@@ -4,6 +4,8 @@ Start with the [decoder](examples/decoder.fab). Then read the [portable definiti
 
 **Design proposal, version 0.1.** The original [CFLLM rationale](cfllm.md) and [Fab syntax notes](fablang.md) are preserved. This draft resolves conflicts for inference. The files in `examples/` illustrate proposed syntax. Run `python3 tests/reference.py -v` for executable mathematical checks. See [implementation status](IMPLEMENTATION.md) for the subset supported by the sibling CFabric compiler and [CPU benchmarks](bench/README.md) for measurements.
 
+The [Chapel pilot](../PLAN.md#chapel-pilot-and-remaining-gaps) comes before general Fab task syntax. These examples describe the model and kernel contracts to test across both languages. CFabric should reuse one scheduler for equivalent operations.
+
 ## The decision that keeps the source small
 
 Give each operation **one meaning and multiple implementations**. A model calls a typed operation. An ordinary Fab expression defines its result, shapes, state changes and numerical requirements. A kernel says `implements linear` and supplies a faster implementation for a subset of inputs. A build binds the two. The model never names the kernel, even indirectly through an untyped callback.
