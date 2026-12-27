@@ -1,0 +1,16 @@
+fab_rows(x: *f32, w: *f32, y: *f32, m: i64, k: i64, n: i64):
+    for row in 0..<m:
+        dst: *f32 = y + row * n
+        for col in 0..<n:
+            dst[col] = 0.0
+        for inner in 0..<k:
+            a: f32 = x[row * k + inner]
+            src: *f32 = w + inner * n
+            for col in 0..<n:
+                dst[col] += a * src[col]
+
+fab_direct(x: *f32, w: *f32, y: *f32, m: i64, k: i64, n: i64):
+    for row in 0..<m:
+        for col in 0..<n:
+            value: f32 = sum(inner in k, x[row*k + inner] * w[inner*n + col])
+            y[row*n + col] = value
