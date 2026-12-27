@@ -1,0 +1,27 @@
+# Q describes a weight encoding. read returns its logical f32 value.
+op linear[M, K, N, Q](x: Tensor[f32, [M, K]], w: Tensor[Q, [K, N]])
+    -> Tensor[f32, [M, N]]:
+    return tensor[m in M, n in N]:
+        yield sum(k in K, x[m,k] * read(w, k, n))
+
+kernel rows[M, K, N, Q] implements linear(
+    x: Tensor[f32, [M, K], global], w: Tensor[Q, [K, N], global],
+    y: out Tensor[f32, [M, N], global]
+) exec grid:
+    parallel for m, n in 0 ..< M, 0 ..< N:
+        y[m,n] = sum(k in K, x[m,k] * read(w, k, n))
+
+# One independent output block per workgroup. Purely synchronous version.
+kernel blocked[M, K, N, BM, BN, BK] implements linear(
+    x: Tensor[f32, [M, K], global], w: Tensor[f32, [K, N], global],
+    y: out Tensor[f32, [M, N], global]
+) exec grid:
+    parallel for i, j in blocks([M, N], [BM, BN]):
+        c = zeros[f32, [BM, BN], acc]()
+        for k in 0 ..< K step BK:
+            a = stage(x, [i,k], [BM,BK], into=shared, pad=0)
+            b = stage(w, [k,j], [BK,BN], into=shared, pad=0)
+            barrier(group)
+            c = mma(a, b, c)
+            barrier(group)
+        store_valid(y, [i,j], c)

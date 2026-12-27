@@ -1,0 +1,33 @@
+# One request. T is the current chunk length, P is the committed prefix.
+model Block[D, H, G, R, F, C] where D == H*R, H % G == 0, R % 2 == 0:
+    pre, post: Tensor[f32, [D]]
+    wq, wo: Tensor[f32, [D, D]]
+    wk, wv: Tensor[f32, [D, G*R]]
+    gate, up: Tensor[f32, [D, F]]
+    down: Tensor[f32, [F, D]]
+
+    forward[T, P](x: Tensor[f32, [T, D]], past: move KV[P, C, G, R])
+        -> (Tensor[f32, [T, D]], KV[P+T, C, G, R]) where P+T <= C:
+        pos = P ..< P+T
+        h = rmsnorm(x, pre, eps=1e-5)
+        q = rope(split_last(h @ wq, H, R), pos)
+        k = rope(split_last(h @ wk, G, R), pos)
+        v = split_last(h @ wv, G, R)
+        history = append(past, k, v)
+        a = attention(q, history, causal_at=pos)
+        y = x + merge_last(a) @ wo
+        z = rmsnorm(y, post, eps=1e-5)
+        return y + (silu(z @ gate) * (z @ up)) @ down, history
+
+# Reference for attention. Same op for prefill, chunking and decode.
+op attention[T, S, H, G, R, C](
+    q: Tensor[f32, [T, H, R]], history: KV[S, C, G, R], causal_at: Range[T]
+) -> Tensor[f32, [T, H, R]] where H % G == 0:
+    scores = tensor[t in T, h in H, s in S]:
+        g = h // (H // G)
+        yield dot(q[t,h,:], history.k[s,g,:]) / sqrt(f32(R))
+    valid = tensor[t in T, s in S]: yield s <= causal_at[t]
+    p = masked_softmax(scores, valid[:,newaxis,:], axis=-1)
+    return tensor[t in T, h in H, r in R]:
+        g = h // (H // G)
+        yield sum(s in S, p[t,h,s] * history.v[s,g,r])

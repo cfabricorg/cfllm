@@ -1,0 +1,7 @@
+# Stride 1, same padding, one 3x3 filter per channel, NHWC.
+op depthwise[B, Y, X, C](
+    x: Tensor[f32, [B, Y, X, C]], w: Tensor[f32, [3, 3, C]]
+) -> Tensor[f32, [B, Y, X, C]]:
+    return tensor[b in B, y in Y, x0 in X, c in C]:
+        yield sum(i in 3, j in 3,
+            get(x, [b, y+i-1, x0+j-1, c], outside=0) * w[i,j,c])
