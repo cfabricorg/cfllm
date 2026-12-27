@@ -1,0 +1,34 @@
+extern malloc(sz: u64) -> *f32
+extern calloc(n: u64, sz: u64) -> *i64
+extern clock_gettime(id: i32, t: *i64) -> i32
+
+relu(x: *f32, y: *f32, n: i32):
+    for i in 0..<n:
+        if x[i] < 0.0:
+            y[i] = 0.0
+        else:
+            y[i] = x[i]
+
+main() -> i32:
+    n: i32 = 4194307
+    x: *f32 = malloc(4*n)
+    y: *f32 = malloc(4*n)
+    t: *i64 = calloc(2, 8)
+    for i in 0..<n:
+        x[i] = i % 31 - 15
+    relu(x, y, n)
+    if clock_gettime(1, t) != 0:
+        return 2
+    start: i64 = t[0]*1000000000 + t[1]
+    for j in 0..<32:
+        relu(x, y, n)
+    if clock_gettime(1, t) != 0:
+        return 2
+    printf("%lld\n", t[0]*1000000000 + t[1] - start)
+    for i in 0..<n:
+        expected: f32 = i % 31 - 15
+        if expected < 0.0:
+            expected = 0.0
+        if y[i] != expected:
+            return 1
+    return 0

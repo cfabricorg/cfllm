@@ -33,3 +33,25 @@ comparison between pairs measures scheduling. On this host the row loops
 use NEON vector multiply-adds. The direct forms walk W with a stride of N
 floats. These are single-core measurements at variable clocks. No claim
 about multicore speed, vendor BLAS or end-to-end inference follows from them.
+
+## Parallel ReLU experiment
+
+Run from this directory on 64-bit Linux. Each command prints elapsed
+nanoseconds for 32 out-of-place FP32 calls after a warmup. Check the exit
+status, since the program verifies all 4,194,307 results after timing.
+Use a CPU set available on your machine. Add `--explain-parallel` on a
+separate run to inspect the alias guard and active worker count.
+
+```sh
+taskset -c 4-7 ../../../cfabric/cfabric relu.fab
+taskset -c 4-7 ../../../cfabric/cfabric --parallel=4 relu.fab
+```
+
+On the same Thor, median of seven alternating runs with CFabric b9b1f98c
+was 82.41 ms serial and 36.02 ms with four workers (2.29×). Before the
+chunk change, the four-worker median was 252.87 ms. With 32 interleaved
+chunks, consecutive writes by one worker were 128 bytes apart and workers
+could share cache lines. Contiguous chunks give each worker adjacent
+writes. Thread startup, synchronization and runtime alias checks are timed.
+This change applies to both Fab and C. It measures worker scaling on a
+large array. Small tensors and fused operations need separate measurements.
