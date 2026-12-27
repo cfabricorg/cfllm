@@ -2,7 +2,7 @@
 
 Start with the [decoder](examples/decoder.fab). Then read the [portable definition and two kernels for linear](examples/linear.fab) and [depthwise convolution](examples/depthwise.fab).
 
-**Design proposal, version 0.1.** The original [CFLLM rationale](cfllm.md) and [Fab syntax notes](fablang.md) are preserved. This draft resolves conflicts for inference. The Fab files illustrate proposed syntax. Run `python3 tests/reference.py -v` for executable mathematical checks. There is no Fab compiler or hardware benchmark here.
+**Design proposal, version 0.1.** The original [CFLLM rationale](cfllm.md) and [Fab syntax notes](fablang.md) are preserved. This draft resolves conflicts for inference. The files in `examples/` illustrate proposed syntax. Run `python3 tests/reference.py -v` for executable mathematical checks. See [implementation status](IMPLEMENTATION.md) for the subset supported by the sibling CFabric compiler and [CPU benchmarks](bench/README.md) for measurements.
 
 ## The decision that keeps the source small
 
