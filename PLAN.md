@@ -36,6 +36,12 @@ Strict GPU support requires CFabric to produce directly loadable device binaries
 
 ### Chapel pilot and remaining gaps
 
+**Use standard Chapel.** Treat the subset as a delivery sequence. Keep
+CFLLM-specific tensor formats, device leases and provider policies in
+libraries. Test portable examples unchanged with upstream Chapel and
+CFabric outside the product build. Track assumptions about unstable GPU
+APIs separately. A missed optimization must not reject valid Chapel.
+
 Start the compiler work alongside the gateway. The sibling compiler roadmap
 is in `../cfabric/src/frontend/chapel/PLAN.md`. The current MicroChapel
 translator runs `examples/micro/chapel/sum_sq.chpl` and prints 385. A probe
@@ -267,7 +273,7 @@ Historical context from `kernels/qwen4/exuo/TRIALS.md` illustrates the risk of o
 ### Changes worth making in `../cfabric`
 
 * **First, close build gaps.** Turn the mixed-object, dynamic import and x64 cross-link failures into small linker tests. Add a mode that fails on any external tool invocation. Keep the single-unit build available until native multi-file tests pass.
-* **Build the Chapel numerical subset.** Start with typed ranges and arrays, then add checked parallel loops and reductions. Share scheduling with Fab. Preserve the existing MicroChapel examples.
+* **Build the Chapel numerical subset.** Start with typed ranges and arrays, then add standard parallel loops and reductions. Share scheduling with Fab. Preserve the existing MicroChapel examples.
 * **Track measured code generation.** Compare `src/frontend/fab/fab_synth.c` with the counted-loop recognition in `src/frontend/c/c_synth_par.inc`. Preserve reduction semantics, aliasing and tails. Require vectorized output and throughput near the C case before moving any numerical loop to Fab.
 * **Extend device support from traces.** Start with `include/cf_cuda.h`, `src/gpu/gpu_ptx.inc` and `src/gpu/gpu_runtime.c`. Test multidimensional grids, configurable shared memory, integer warp reductions, asynchronous events and missing FP8/NVFP4 operations against individual ports. Give HIP and Metal equivalent buffer lifetimes and completion semantics. Track strict device binary generation as a separate feasibility project.
 
