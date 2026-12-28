@@ -215,6 +215,8 @@ fetch-stories:
 
 .PHONY: clean
 clean:
+	rm -f $(BUILD)/ink-pack $(BUILD)/ink-token $(BUILD)/ink-wave $(BUILD)/ink-cuda-sim $(BUILD)/ink-cuda-test $(BUILD)/ink-cuda-host
+	rm -f $(BUILD)/ink-cpu.txt $(BUILD)/ink-gfx1030.txt $(BUILD)/ink-cuda.txt
 	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
@@ -493,7 +495,7 @@ inspect-gfx1030: $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.hsaco
 
 check: check-ink
 .PHONY: check-ink
-check-ink: $(BUILD)/ink-pack
+check-ink: $(BUILD)/ink-pack $(BUILD)/ink-cuda-sim
 	./$(BUILD)/ink-pack
 	./$(BUILD)/ink-cuda-sim
 
@@ -531,9 +533,14 @@ $(BUILD)/ink-cuda-test: $(INK_CHECK) $(CUDA)
 .PHONY: check-ink-cuda
 check-ink-cuda: $(BUILD)/ink-cuda-test
 	./$<
-check-ink: $(BUILD)/ink-cuda-sim
 
 # Execute the CUDA kernel source on CPU through the production model path.
 $(BUILD)/ink-cuda-host: $(SERVER) $(INK_SIM) $(HIP_HEADERS) $(OBJECTS) src/models/inkling.h src/models/ink-layout.h
 	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -I$(dir $(CF))include -Du_int32_t=uint32_t $(LINK_FLAGS) --link -o $@.new $(SERVER) tests/ink-cuda.c $(filter-out $(CUDA) %.h,$(OBJECTS))
 	mv $@.new $@
+
+.PHONY: check-ink-cuda-host
+check-ink-cuda-host: cfllm $(BUILD)/ink-cuda-host
+	./cfllm inkling --cpu --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-cpu.txt
+	./$(BUILD)/ink-cuda-host inkling --cuda --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-cuda.txt
+	cmp $(BUILD)/ink-cpu.txt $(BUILD)/ink-cuda.txt

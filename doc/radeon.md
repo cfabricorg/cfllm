@@ -1,10 +1,39 @@
-# Radeon RX 6800
+# Radeon RX 6800 and NVIDIA CUDA
 
 ## Standalone Inkling 2 Mini SQ15
 
 CFLLM reads the [SC117 abliterated SQ15 pack](https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata)
 in place. The file extension identifies the checkpoint format. Neither
 the Strata engine nor its Python environment is required.
+
+### NVIDIA CUDA
+
+Use `--cuda` for NVIDIA on Linux. CFabric compiles and embeds PTX for
+`sm_70`. The NVIDIA driver loads it through `libcuda.so.1`. The build
+requires no CUDA toolkit or nvcc. Install the PCRE2 8-bit runtime for
+the tokenizer. The model path and tokenizer layout match the Radeon path.
+
+```sh
+make -j4 cfllm check-ink
+make check-ink-cuda
+model=/path/to/Inkling-2-Mini-SQ-15-abliterated.strata
+make check-inkling INK_DEVICE=--cuda INK_MODEL="$model"
+./cfllm inkling --cuda -n 32 "$model" 'What is the capital of France?'
+./cfllm inkling --cuda --port 8181 "$model"
+```
+
+The Python launcher and benchmark also accept `--cuda`. CUDA uses device
+zero and uploads dense matrices and the output head during initialization.
+It caches routed experts in remaining VRAM with 384 MiB of headroom.
+S5 experts and cache misses that exceed the budget run on CPU. The model
+still needs host memory for the mapped checkpoint, attention and KV.
+
+`make check-ink` executes the CUDA kernel source with simulated warp and
+driver calls. `make check-ink-cuda` checks the actual driver and PTX on a
+GPU. For a hardware-free end-to-end comparison, use
+`make check-ink-cuda-host INK_MODEL="$model"`.
+
+### Radeon RX 6800
 
 Build with sibling CFabric `88f88be4d` or later. CFabric compiles the host
 and Chapel kernels and embeds the gfx1030 code object. On Linux install
@@ -19,8 +48,10 @@ model=/path/to/Inkling-2-Mini-SQ-15-abliterated.strata
 ./cfllm inkling --hip --context 8192 --port 8181 "$model"
 ```
 
+### Tokenizer and text generation
+
 Keep `vocab.json` and `merges.txt` under `strata-tokenizer/` next to the file,
-or pass `--tokenizer DIR`. Use `--cpu` to run the reference path without HIP.
+or pass `--tokenizer DIR`. Use `--cpu` to run the reference path without a GPU.
 Use `--raw` for direct completion. All options precede the model path.
 The native engine supports greedy text inference and one active request.
 The server accepts `/v1/completions` and `/v1/chat/completions` with optional
