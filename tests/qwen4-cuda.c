@@ -22,6 +22,27 @@ static int dense(void) {
             if (cuda_bf16(w,x+i*cols,actual,9,cols) ||
                 memcmp(actual,batch+i*9,sizeof(actual))) return 1;
         }
+        float outputs[4][37];
+        CudaOutput group[4];
+        for (int i=0; i<4; i++) {
+            group[i].weights=w+i*cols;
+            group[i].rows=9-i;
+            group[i].cols=cols;
+            group[i].out=outputs[i];
+        }
+        for (int n=1; n<=4; n++) {
+            memset(outputs,0,sizeof(outputs));
+            if (cuda_project_group(n,x,group,4)) return 1;
+            for (int i=0; i<4; i++) {
+                int rows=9-i;
+                for (int t=0; t<n; t++)
+                    if (memcmp(outputs[i]+t*rows,batch+t*9+i,rows*sizeof(float))) return 1;
+                if (outputs[i][n*rows]!=0) return 1;
+            }
+        }
+        group[3].cols=255;
+        outputs[0][0]=42;
+        if (!cuda_project_group(4,x,group,4) || outputs[0][0]!=42) return 1;
         for (int r=0; r<9; r++) {
             double sum=0;
             for (int j=0; j<cols; j++) {

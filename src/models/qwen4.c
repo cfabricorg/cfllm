@@ -116,6 +116,25 @@ static int project_tile(int n,const float *x,Tensor *w,float *y) {
     return 0;
 }
 
+static int projections(int n,Projection *ops,int count) {
+    CudaOutput targets[4];
+    if (count<1 || count>4) return 1;
+    const float *x=ops[0].x;
+    for (int i=0; i<count; i++) {
+        if (ops[i].x!=x) return 1;
+        Tensor *w=ops[i].w;
+        if (!gpu) {
+            if (project_tile(n,x,w,ops[i].out)) return 1;
+            continue;
+        }
+        targets[i].weights=w->data;
+        targets[i].out=ops[i].out;
+        targets[i].rows=w->shape[0];
+        targets[i].cols=w->shape[1];
+    }
+    return gpu && cuda_project_group(n,x,targets,count);
+}
+
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
 typedef struct { char *key; int shard, seen, resident; Tensor tensor; } Entry;
 typedef struct {
@@ -245,8 +264,8 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     widen(row,w[0].data,8192);
     for (int i=0; i<n*8192; i+=2048)
         cf_gemma_group(x+i,row+i%8192,xn+i,2048,0.000001f);
-    if (project_tile(n,xn,w+1,low)) return 1;
-    if (block && project_tile(n,xn,w+3,injection)) return 1;
+    Projection ops[]={{xn,w+1,low},{xn,w+3,injection}};
+    if (projections(n,ops,block ? 2 : 1)) return 1;
     cf_hc_silu_row(low,activated,n*256,4);
     if (project_tile(n,activated,w+2,gates)) return 1;
     for (int t=0; t<n; t++)
@@ -295,8 +314,8 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
         conv.rank!=3 || conv.shape[0]!=8192 || conv.shape[1]!=1 || conv.shape[2]!=4) return 1;
     float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768], w[128];
     float alphas[Q_TILE*32], betas[Q_TILE*32], log_decay[32], dt[32];
-    if (project_tile(n,x,&qkv,qkv_rows) || project_tile(n,x,&z,gates) ||
-        project_tile(n,x,&a,alphas) || project_tile(n,x,&b,betas)) return 1;
+    Projection ops[]={{x,&qkv,qkv_rows},{x,&z,gates},{x,&a,alphas},{x,&b,betas}};
+    if (projections(n,ops,4)) return 1;
     widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
@@ -446,8 +465,8 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
     float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512], hidden[Q_TILE*512];
     float y[Q_TILE*2048], logit[Q_TILE];
-    if (project_tile(n,x,&router,scores) || project_tile(n,x,&shared,logit) ||
-        project_tile(n,x,&gate,a) || project_tile(n,x,&up,b)) return 1;
+    Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
+    if (projections(n,ops,4)) return 1;
     cf_hc_silu_row(a,hidden,n*512,1);
     for (int i=0; i<n*512; i++) hidden[i]*=b[i];
     if (project_tile(n,hidden,&down,y)) return 1;
@@ -650,8 +669,8 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
-    if (project_tile(n,x,&q,queries) || project_tile(n,x,&k,all_keys) ||
-        project_tile(n,x,&v,kv->values+pos*512)) return 1;
+    Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512}};
+    if (projections(n,ops,3)) return 1;
     widen(knorm,kn.data,256);
     widen(qnorm,qn.data,256);
     for (int r=0; r<n; r++) {
@@ -732,8 +751,8 @@ static int ple(Layer *l, QState *s, int token, float *x) {
         bf16(l,PLE "norm_conv.weight",&cn,8192,0) ||
         get(l,PLE "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
         conv.bytes!=8192*4*2) return 1;
-    if (project(input,&k,key)) return 1;
-    if (project(input,&v,value)) return 1;
+    Projection ops[]={{input,&k,key},{input,&v,value}};
+    if (projections(1,ops,2)) return 1;
     int slot=s->pos%9;
     for (int h=0; h<8192; h+=2048) {
         float a[2048], b[2048], filter[8192];

@@ -28,7 +28,7 @@ static int (*map_host)(unsigned long *,void *,unsigned);
 static unsigned long story_weights;
 static void *ctx;
 // CU_STREAM_PER_THREAD lets each HTTP worker synchronize just its sequence.
-#define STORY_STREAM ((void *)2)
+#define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *prefill;
@@ -62,6 +62,7 @@ static int open_device(int host_weights) {
     BIND(function,"cuModuleGetFunction")
     BIND(launch,"cuLaunchKernel")
     BIND(sync_gpu,"cuCtxSynchronize")
+    BIND(sync_stream,"cuStreamSynchronize")
     BIND(error_name,"cuGetErrorName")
     int device;
     if (check(init(0),"init") || check(device_get(&device,0),"device")) return 1;
@@ -75,7 +76,6 @@ static int open_device(int host_weights) {
             return 1;
         }
     } else {
-        BIND(sync_stream,"cuStreamSynchronize")
         BIND(alloc_device,"cuMemAlloc_v2")
         BIND(free_device,"cuMemFree_v2")
         BIND(upload,"cuMemcpyHtoD_v2")
@@ -149,24 +149,60 @@ int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample
     gpu->args[6]=prompt;
     gpu->args[7]=end;
     gpu->args[8]=sample;
-    return enqueue(story,(unsigned long *)gpu->address,1,512,STORY_STREAM);
+    return enqueue(story,(unsigned long *)gpu->address,1,512,WORKER_STREAM);
 }
 
 int cuda_story_wait(void) {
-    return check(sync_stream(STORY_STREAM),"synchronize Stories");
+    return check(sync_stream(WORKER_STREAM),"synchronize Stories");
 }
 
-static int run(void *fn, unsigned long *args,unsigned blocks,unsigned threads) {
-    return enqueue(fn,args,blocks,threads,NULL) || check(sync_gpu(),"synchronize");
+// CFabric kernels dereference their argument arrays on device. Keep every
+// array alive through the stream wait, including after a later launch fails.
+static int finish(int failed) {
+    return check(sync_stream(WORKER_STREAM),"synchronize Qwen4") || failed;
+}
+
+static int run(void *fn,unsigned long *args,unsigned blocks,unsigned threads) {
+    return finish(enqueue(fn,args,blocks,threads,WORKER_STREAM));
+}
+
+static int pair(void *first,unsigned long *a,int blocks,void *second,unsigned long *b,int next) {
+    int failed=enqueue(first,a,blocks,128,WORKER_STREAM);
+    if (!failed && second) failed=enqueue(second,b,next,128,WORKER_STREAM);
+    return finish(failed);
+}
+
+static int valid_dense(const void *w,int rows,int cols) {
+    return w && rows>0 && cols>0 && !(cols%256) && !((unsigned long)w&3);
 }
 
 static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,int cols) {
-    if (rows<=0 || cols<=0 || cols%256 || ((unsigned long)w&3)) {
-        fprintf(stderr,"CUDA BF16 requires 4-byte alignment and a multiple of 256 columns\n");
-        return 1;
-    }
+    if (!valid_dense(w,rows,cols)) return 1;
     unsigned long args[]={(unsigned long)w,(unsigned long)x,(unsigned long)y,rows,cols};
     return run(kernel_fn,args,(rows+3)/4,128);
+}
+
+int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
+    if (!x || !ops || n<1 || n>4 || count<1 || count>4) return 1;
+    for (int i=0; i<count; i++)
+        if (ops[i].cols!=ops[0].cols || !ops[i].out || !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 1;
+    // Three scalar rows times four outputs is the largest tail.
+    unsigned long args[12][5];
+    int used=0;
+    for (int i=0; i<count; i++) {
+        const CudaOutput *op=ops+i;
+        for (int r=0; r<(n==4 ? 1 : n); r++) {
+            unsigned long *a=args[used++];
+            a[0]=(unsigned long)op->weights;
+            a[1]=(unsigned long)(x+r*op->cols);
+            a[2]=(unsigned long)(op->out+r*op->rows);
+            a[3]=op->rows;
+            a[4]=op->cols;
+            if (enqueue(n==4 ? prefill : dense,a,(op->rows+3)/4,128,WORKER_STREAM))
+                return finish(1);
+        }
+    }
+    return finish(0);
 }
 
 int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
@@ -186,7 +222,7 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
         (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,1};
-    return run(experts,a,rows*1024,128) || run(experts,b,rows*4096,128);
+    return pair(experts,a,rows*1024,experts,b,rows*4096);
 }
 
 int cuda_delta(float *packed, float *state, float *decay, float *rate,
@@ -200,7 +236,7 @@ int cuda_delta_into(const float *packed, const float *previous, float *next,
     unsigned long a[]={(unsigned long)packed,(unsigned long)next,(unsigned long)decay,
                        (unsigned long)rate,(unsigned long)out,(unsigned long)previous,(unsigned long)updates};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
-    return run(delta,a,1024,128) || (z && run(gate,b,8,128));
+    return pair(delta,a,1024,z ? gate : NULL,b,8);
 }
 
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {

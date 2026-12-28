@@ -13,6 +13,15 @@ StoryCuda *cuda_story_open(void);
 int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample);
 int cuda_story_wait(void);
 void cuda_story_close(StoryCuda *gpu);
+// Up to four projections of the same 1..4 input rows. The caller owns
+// each nonoverlapping output until this synchronous call returns.
+typedef struct {
+    const void *weights;
+    float *out;
+    int rows, cols;
+} CudaOutput;
+int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
+
 // Four contiguous FP32 input and output rows with shared BF16 weights.
 int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
