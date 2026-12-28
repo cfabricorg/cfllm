@@ -223,12 +223,25 @@ Handling a single unit weight directly brought that case to 2.37 µs against
 - Reuse a prefix only after matching every token ID under the same model.
   Copy committed recurrent, convolution and index state with live KV rows.
   Report reused tokens separately from freshly evaluated prefill tokens.
+- Match the draft state to the same prefix. DFlash2 needs its own complete
+  sliding window. MTP pairs target streams at position `t` before the final
+  mixer with the token at `t+1`. Snapshot before consuming the first uncached
+  token and replay that boundary tile on a hit. Change the user turn, repeat
+  the original turn and change a tool definition in the cache test.
 
 ## Measure speculative decoding by committed output
 
 - Check the draft vocabulary, mask ID, tapped target layers, block size and
   tensor shapes against the selected checkpoint. Keep the target authoritative.
   Compare emitted greedy IDs with target-only decoding on the same backend.
+- For a sliced vocabulary reduction, reject invalid logits in every slice,
+  even on a losing lane. Resolve equal scores by the original token order.
+  Skip a slice only when its upper bound cannot change the selected set.
+  Check ties across warp and slice boundaries and the last partial slice.
+- Measure proposal length against verified tokens per tile. The trained
+  [MTP head on Thor](../speculation-thor.md) worked best with one proposal
+  in the tested cases. Compare corrections and bonus tokens on code and
+  prose before assuming a longer speculative block will save time.
 - Use the same expert policy on both sides of a verifier test. For example,
   run `./tests/dflash.sh --cuda etc/qwen4-exuo.toml --expert-mass 82`.
   Evaluate answer quality separately against the original eight-expert model.

@@ -1,0 +1,137 @@
+# Qwen4 speculative decoding on Thor
+
+Use **DFlash2 for Exuo** or **MTP for the full checkpoint** as starting
+points for greedy code completion. The full model also has a DFlash2
+checkpoint. Each comparison here keeps the target, vocabulary, eight-expert
+routing and prompt fixed within a pair. The two profiles differ, so these
+runs cannot rank the draft algorithms independently of their targets.
+
+## Delivered tokens
+
+CFLLM `e4c450a`, CFabric `17304c72`, Jetson Thor, one request in flight.
+The prompt was `def fibonacci(n):` (four tokens). Each server produced
+48 tokens at temperature zero. The servers alternated order on loopback.
+Round zero warmed both processes. The following five rounds gave these
+medians, with the HTTP minimum and maximum in parentheses.
+
+| Target and mode | HTTP output tok/s | Server prefill tok/s | Server decode tok/s | Faster pairs |
+|---|---:|---:|---:|---:|
+| Exuo alone | 28.32 (27.65–28.67) | 61.91 | 28.81 | |
+| Exuo with DFlash2 | 34.74 (34.00–35.56) | 57.70 | 35.86 | 5/5 |
+| Full alone | 26.39 (25.46–26.98) | 61.44 | 26.81 | |
+| Full with MTP | 35.97 (35.28–36.41) | 57.31 | 37.21 | 5/5 |
+
+Text matched the respective target byte for byte in every pair. HTTP
+throughput includes prompt processing and delivery. Server decode starts
+after token one. The harness does not isolate first-byte latency, peak memory
+or the time to load a process. These are short, warm completions on shared
+hardware with clocks left under system control. At 100 tok/s the complete
+request would have to finish in 480 ms. The median MTP verification time
+alone was 1,087.7 ms.
+
+The [raw samples](speculation-thor.csv) also include an earlier run at
+`24c6bcf` with CFabric `a17eba43` (now `e039f0cc`) on a busier system.
+Exuo went from 12.44 to 22.52 median HTTP tok/s (four wins) and full from
+12.03 to 19.03 (three wins). Text matched in every pair. Compare modes
+within each run. Load and code both changed between runs.
+
+## What the verifier committed
+
+- DFlash2 proposed 63 IDs in nine blocks. Twelve tiles yielded 28 matches,
+  six corrections and three bonuses. The last group of four tiles triggered
+  target-only fallback for ten steps. With the initial token this gives 48.
+  Median draft, verification and serial times were 160.3, 787.3 and 350.7 ms.
+- The full target has one trained MTP layer. It accepted all 23 single
+  proposals on this prompt. Each two-row verification returned a bonus.
+  Token one and the final serial step bring the count to 48. Median draft,
+  verification and serial times were 138.1, 1,087.7 and 37.3 ms.
+- Acceptance depends on the prompt. In a separate test, the shipped
+  one-proposal strategy accepted 15/15 guesses on code and 8/11 on
+  `One surprising thing about a warm ocean is`. An experimental recursive
+  three-proposal version accepted 5/12 and 4/12 before fallback. Only the
+  single-proposal strategy ships.
+- CPU verification is serial. A six-token CPU check on the full profile
+  matched exactly at 2.23 output tok/s for the target and 2.09 with MTP.
+  Leave speculation off on CPU when latency matters.
+
+MTP pairs four 2,048-component target streams before the final mixer with
+the next token embedding. Prefill computes only the prediction layer's KV
+rows. A tool prefix ends one tile before the shifted input would cross the
+cache boundary. The cached state retains that tile's target streams. On
+reuse the prediction layer finishes the tile with the current request's
+token. The HTTP cache test reused 196 of 211 prompt tokens, then evaluated
+15. Changing a tool name forced prefill of the entire template.
+
+## Isolated CUDA measurements
+
+The [kernel samples](speculation-kernels-thor.csv) use synthetic data.
+Times in microseconds include projection, selection where applicable and
+synchronization. Both paths use CUDA projection. The earlier head path
+scans all scores on the CPU. The new path reduces 512-score slices on
+CUDA and merges maxima on the CPU. DFlash2 uses these maxima to skip
+slices that cannot improve its 16 candidates. The full logits remain
+available to the sampler.
+
+| Operation | Baseline median µs | Optimized median µs |
+|---|---:|---:|
+| Eight BF16 MTP gate/up matrices, 1024 × 2048 | 177.0 | 155.9 |
+| Eight BF16 MTP down matrices, 2048 × 512 | 151.4 | 76.2 |
+| Four head rows, 142742 scores each | 6814.4 | 2873.1 |
+| Two head rows, 248320 scores each | 8589.5 | 5699.3 |
+
+The bank test at `89f40fd` alternated order for 64 iterations per run,
+five runs. It checks every output bit, the guard element and invalid expert
+IDs. The head test at `add6716` alternated order for 16 iterations per run,
+three runs. It checks tied maxima and invalid logits. Both used the sibling
+compiler with the Chapel reduction changes.
+
+Offline CUDA 13 assembly for `sm_110` at `e4c450a` used 39 registers for
+`mtpbank` and 20 for `peaks`, with zero stack bytes and zero spills. The
+bank loop contains eight FFMA instructions. The two warp reductions in
+`peaks` use ten butterfly shuffles in total. The runtime driver can schedule
+the embedded PTX differently. See [CPU and CUDA disassembly](attention-cuda-thor.md)
+for the shared attention and scoring kernels.
+
+## Reproduce
+
+Run the two Exuo servers in separate terminals. Wait for both to listen
+before invoking the benchmark from the third terminal.
+
+```sh
+./cfllm --cuda --no-dflash -p 19901 etc/qwen4-exuo.toml
+./cfllm --cuda --dflash -p 19902 etc/qwen4-exuo.toml
+./tools/bench-qwen4.sh --pairs 19901 19902
+```
+
+Stop those two processes and repeat with the full model.
+
+```sh
+./cfllm --cuda --no-mtp -p 19901 etc/qwen4.toml
+./cfllm --cuda --mtp -p 19902 etc/qwen4.toml
+./tools/bench-qwen4.sh --pairs 19901 19902
+```
+
+Run the kernel and parity tests independently of the benchmark.
+
+```sh
+make check check-qwen4-cuda check-qwen4-verify check-dflash-window
+./build/qwen4-cuda-test --bench-mtp
+./build/qwen4-cuda-test --bench-head
+./tests/dflash.sh --cuda
+./tests/mtp.sh --cuda
+./tests/dflash-http.sh --cuda
+./tests/dflash-http.sh --cuda etc/qwen4.toml --mtp
+./tests/dflash-cache.sh
+./tests/dflash-cache.sh etc/qwen4.toml --mtp
+```
+
+The optional offline inspection uses the CUDA toolkit. The application
+build and runtime require no CUDA toolkit.
+
+```sh
+for k in mtpbank peaks
+do
+    ptxas -arch=sm_110 -v build/$k.ptx -o build/$k.cubin
+    cuobjdump -sass build/$k.cubin >build/$k.sass
+done
+```

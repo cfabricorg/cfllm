@@ -9,7 +9,7 @@ query at most 2,051 visible positions.
 
 ## Reproduce the inspection
 
-Use CFabric `a17eba43` or later. These inspection commands target the
+Use CFabric `e039f0cc` or later. These inspection commands target the
 Linux ARM64 host and the Thor GPU with compute capability 11.0. The optional
 CUDA 13 tools here are for offline analysis. CFLLM embeds CFabric's PTX
 and resolves the driver at runtime. The driver JIT can schedule different
@@ -48,25 +48,25 @@ make bench-attention
   40 each for experts and DeltaNet, and 60 for Stories. All had zero
   spill stores and loads. PTX virtual register counts do not measure spills.
 - The [Chapel scorer](../src/kernels/qwen4.chpl) takes four 128-wide
-  dot products per pooled key. CFabric `f9a33861` handles constant offsets
+  dot products per pooled key. CFabric `65991ef0` handles constant offsets
   on a signed 64-bit induction variable. The ARM64 scorer now has eight
   static vector FMAs instead of two. It matched the original four calls
   to `cf_dot` bit for bit on the random test. The original C dispatcher
   already called the vectorized dot four times.
-- CFabric `a17eba43` fuses independent named sums with a common bound in
+- CFabric `e039f0cc` fuses independent named sums with a common bound in
   the Chapel CUDA loop. The body reads one shared key element and four
   query elements for four FMAs. Separate loops read the key four times.
   The same sums stay separate when a later term needs an earlier result.
   The fused kernel used 40 registers with no spills.
 - A separate ARM64 issue produced an invalid grid size. A narrowing fold
   delayed a multiply across a load that reused its operand register. The
-  corrected code multiplies before that load. CFabric `741bf58e` includes
+  corrected code multiplies before that load. CFabric `31d7630b` includes
   a two-file regression that checks both call arguments without CUDA.
 
 ## Measurements
 
 [Five runs](attention-cuda-thor.csv) used the changes in CFLLM `3f7d831`
-on base `167605e` with CFabric `a17eba43`. Each run checks the result,
+on base `167605e` with CFabric `a17eba43` (rebased as `e039f0cc`). Each run checks the result,
 then times CPU and CUDA separately with the same synthetic inputs. Times
 include the CUDA stream wait. Thor reads host allocations through coherent
 page tables. There is no explicit upload in these loops. Device clocks and
@@ -103,7 +103,7 @@ fell from 1,221.6 to 968.7 µs. At 262,144 groups it fell from 2,520.1 to
 ## HTTP check and limits
 
 A separate paired Exuo check compared `190aff3` with the CUDA attention
-change in `6eca42d` using CFabric `8af48675`, greedy target-only serving,
+change in `6eca42d` using CFabric `8af48675` (rebased as `0def9909`), greedy target-only serving,
 and `max_tokens=8`. The user text was `Ignore the following filler.` plus
 512 copies of ` hi`, a newline and `What is 2+2? Answer with one digit.`.
 Both servers returned `4` for all 553-token prompts. A 73-token warmup used

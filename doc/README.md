@@ -32,6 +32,10 @@ The plan also covers [model acquisition](PLAN.md#from-a-model-id-to-a-token),
 
 ## Experiments you can run
 
+The [Qwen4 speculation measurements](speculation-thor.md) compare DFlash2
+and MTP with their respective targets. The [attention measurements](attention-cuda-thor.md)
+cover Chapel scoring, emitted instructions and GPU attention.
+
 ```sh
 # Build the gateway and check Qwen4 kernels, routing and greedy verification.
 make check
