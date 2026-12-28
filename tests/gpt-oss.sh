@@ -33,6 +33,17 @@ printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
     (last.timings | .prompt_n == 0 and .predicted_n == 0 and .predicted_per_second == 0) and
     (last.usage | .prompt_tokens > 0 and .prompt_tokens_details.cached_tokens == .prompt_tokens and
         .completion_tokens_details.cached_tokens == .completion_tokens)' >/dev/null
+# An omitted budget uses the reasoning default. An explicit cap still
+# takes precedence, including when replaying a longer completion.
+request "$base/chat/completions" -d "$(echo "$body" | jq -c 'del(.max_tokens)')" | jq -e '
+    .choices[0].message.content == "7" and .choices[0].finish_reason == "stop"' >/dev/null
+request "$base/chat/completions" -d "$(echo "$body" | jq -c '.max_completion_tokens=1')" | jq -e '
+    .choices[0].finish_reason == "length" and .usage.completion_tokens == 1' >/dev/null
+for bad in 0 null; do
+    status=$(curl --noproxy '*' -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+        "$base/chat/completions" -d "$(echo "$body" | jq -c --argjson n "$bad" '.max_tokens=$n')")
+    test "$status" = 400
+done
 direct=$(echo "$body" | jq -c '.reasoning_effort="none" | .max_tokens=8')
 request "$base/chat/completions" -d "$direct" | jq -e '
     .choices[0].message.content == "7" and .choices[0].finish_reason == "stop" and

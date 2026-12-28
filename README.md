@@ -198,6 +198,11 @@ Only the matching prefix and the model's next token are emitted. Set
 `CFLLM_GPT_SERIAL=1` before launch to disable batching, drafting and
 completion replay for comparison.
 The output budget includes reasoning. Only the final answer is displayed.
+For HTTP requests without a token limit, explicit `low`, `medium` and
+`high` reasoning levels allow up to 1,536 tokens. Other requests default
+to 512. Both defaults fit within the remaining context. Set
+`max_completion_tokens` or `max_tokens` to control latency. A small budget
+can run out before the model produces any visible text.
 The server uses one worker and supports chat completions with optional
 SSE streaming. Tool calls and nonzero temperature are unsupported.
 

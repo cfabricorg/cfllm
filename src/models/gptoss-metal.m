@@ -716,7 +716,13 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (encode(@"final",tokens)) return 400;
         [tokens addObject:@200008];
     }
-    if (tokens.count+limit>context) return 400;
+    if (!limit && fd>=0) {
+        // Reasoning and the final reply share one budget. A long analysis
+        // can consume the whole 512-token default before any text is sent.
+        if (tokens.count>=context) return 400;
+        limit=MIN(effort && !direct ? 1536 : 512,context-(int)tokens.count);
+    }
+    if (limit<1 || tokens.count+limit>context) return 400;
     if (shortlist(tokens)) return 500;
     int pos=(int)tokens.count, cached=0;
     // An exact hit leaves the live KV untouched. If a length-limited
@@ -878,11 +884,11 @@ int gpt_metal_chat(int fd,const char *body,int limit) {
         if (![req isKindOfClass:NSDictionary.class] || ![req[@"model"] isEqual:@"gpt-oss:20b"] ||
             ![req[@"messages"] isKindOfClass:NSArray.class] || ![req[@"messages"] count] ||
             req[@"tools"] || (req[@"temperature"] && ![req[@"temperature"] isEqual:@0])) return 400;
-        id n=req[@"max_completion_tokens"] ?: req[@"max_tokens"] ?: @512;
+        id n=req[@"max_completion_tokens"] ?: req[@"max_tokens"];
         id stream=req[@"stream"] ?: @NO;
         id options=req[@"stream_options"] ?: @{};
-        if (![n isKindOfClass:NSNumber.class] || [n doubleValue]!=[n intValue] || [n intValue]<1 ||
-            [n intValue]>context || ![stream isKindOfClass:NSNumber.class] ||
+        if ((n && (![n isKindOfClass:NSNumber.class] || [n doubleValue]!=[n intValue] ||
+            [n intValue]<1 || [n intValue]>context)) || ![stream isKindOfClass:NSNumber.class] ||
             ![options isKindOfClass:NSDictionary.class]) return 400;
         id effort=req[@"reasoning_effort"];
         if (effort && ![@[@"low",@"medium",@"high",@"none",@"off"] containsObject:effort]) return 400;
