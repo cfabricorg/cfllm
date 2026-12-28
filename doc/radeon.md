@@ -45,6 +45,31 @@ curl -sS http://127.0.0.1:8181/v1/chat/completions \
   -d '{"model":"inkling-2-mini-sq-15-abliterated","messages":[{"role":"user","content":"Hello"}],"stream":true}'
 ```
 
+### Tune DFlash 2 on the RX 6800
+
+Stop any server using port 8102. To measure and then serve the selected
+configuration, run
+
+```sh
+python3 tools/inkling.py "$model" --fetch-draft --tune
+```
+
+Add `--bench` to print the selected flags and exit. The tuner holds KV
+precision and context fixed. It times drafting off, adaptive drafting and
+fixed windows of 2, 4 and 7 proposals using the HIP engine's
+[`STRATA_INK_DFLASH2_FIXED` setting](https://github.com/Niko1221/Strata/blob/main/engine/src/inkling2/hip/ink_hip_backend.hip.cpp).
+A fixed window is an upper bound near the end of a response. Each trial
+starts a fresh engine. Expect up to seven starts before serving.
+
+The tuner checks the difference in Strata's draft counters across the
+three measured prompts. It excludes runs without proposals, concurrent
+requests, changed messages or different completion lengths. It repeats
+the fastest eligible configuration and the baseline in reverse order.
+Both median decode gains must reach 3% to enable drafting. The comparison
+covers these prompts only. Run again for a different KV format or context.
+To reuse a result, pass its printed flags, for example
+`--draft dflash2 --draft-width 4`. No machine-wide settings are changed.
+
 ### Compare single-stream decode
 
 Stop the resident server before these trials. Each starts a fresh engine,

@@ -3,9 +3,11 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -89,14 +91,15 @@ def config(model, home, context, kv="fp8", draft="off"):
 
     return dict(exe="component:strata-inkling", arch="inkling2_loop", backend="hip",
                 args=["--native", str(model), "--max-context", str(context),
-                      "--kv", kv, "--parallel", "1", "--draft", draft],
+                      "--kv", kv, "--parallel", "1", "--draft", draft] +
+                     (["--draft-beam", "1", "--draft-adapt"] if draft == "dflash2" else []),
                 cwd=str(home), tokenizer=str(model.parent/"strata-tokenizer"),
                 model_name=MODEL_ID, log=str(ROOT/"build/inkling.log"),
                 host="127.0.0.1", port=8102, gpu=[0], drafting=draft, parallel=1, lib_dirs=[])
 
 
-def ready():
-    conn = http.client.HTTPConnection("127.0.0.1", 8102, timeout=2)
+def ready(port):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
         conn.request("GET", "/v1/models")
         response = conn.getresponse()
@@ -108,13 +111,31 @@ def ready():
         conn.close()
 
 
+def counters(port):
+    """Keep only engine and aggregate counters, never Strata request history."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/metrics", headers={"Accept": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        data = json.load(response)
+        totals = data["totals"]
+        return (data["engine"].get("drafting"), totals["requests"],
+                totals["drafts_offered"], totals["drafts_accepted"])
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        return None
+    finally:
+        conn.close()
+
+
 def benchmark(port, model_id, tokens):
     prompts = [
         "Write a Python program implementing a red-black tree with insertion and deletion.",
         "Explain how the tides work to a sailor. Include three worked examples.",
         "Write a detailed itinerary for a week in northern Spain using trains.",
     ]
-    samples = []
+    samples, outputs = [], []
     for i, prompt in enumerate(["Count upward from one.", *prompts]):
         body = json.dumps(dict(model=model_id, temperature=0, stream=False,
                                max_tokens=tokens if i else 16,
@@ -131,6 +152,7 @@ def benchmark(port, model_id, tokens):
         if response.status != 200:
             raise SystemExit(f"HTTP {response.status}: {raw[:300]!r}")
         if not i:
+            before = counters(port)
             continue
         data = json.loads(raw)
         n = data["usage"]["completion_tokens"]
@@ -138,26 +160,76 @@ def benchmark(port, model_id, tokens):
         rate = timing.get("predicted_per_second")
         if not rate and timing.get("predicted_ms"):
             rate = 1000*timing.get("predicted_n", n)/timing["predicted_ms"]
-        if not rate or rate <= 0 or n < min(32, tokens):
+        if not rate or not math.isfinite(rate) or rate <= 0 or n < 32:
             raise SystemExit(f"Need Strata decode timings and a long answer, got {n} tokens and {timing}")
         message = json.dumps(data["choices"][0]["message"], sort_keys=True)
         signature = hashlib.sha256(message.encode()).hexdigest()[:12]
         print(f"prompt {i}: {n} completion tokens, {rate:.2f} decode tok/s, "
               f"{n/wall:.2f} end-to-end tok/s, message {signature}", flush=True)
+        outputs.append((n, message))
         samples.append(rate)
+    after = counters(port)
+    offered = None
+    if before and after and after[1]-before[1] == len(samples):
+        offered = after[2]-before[2]
+        accepted = after[3]-before[3]
+        if 0 <= accepted <= offered:
+            print(f"Engine drafting {after[0]}, accepted {accepted}/{offered} draft tokens")
+        else:
+            offered = None
+    if offered is None:
+        print("Draft counters unavailable or concurrent traffic detected")
     median = statistics.median(samples)
     print(f"Median decode {median:.2f} tok/s ({1000/median:.2f} ms/token), goal 50 tok/s")
+    return dict(outputs=outputs, median=median, offered=offered, drafting=after[0] if after else None)
 
 
-def serve(home, cfg, bench_tokens):
+def tune(trial):
+    """Compare single-stream verification widths at fixed KV precision."""
+    baseline = trial(None)
+    if baseline["offered"] != 0:
+        raise SystemExit("Need an idle Strata server with draft counters and drafting off for baseline")
+    best, winner = baseline, None
+    for width in (0, 2, 4, 7):
+        result = trial(width)
+        if width == 0 and result["drafting"] == "off" and result["offered"] == 0:
+            print("Engine disabled drafting, skipping fixed widths")
+            return None
+        if not result["offered"]:
+            print("No draft activity measured, excluding this run")
+            continue
+        if result["outputs"] != baseline["outputs"]:
+            print("Greedy responses or token counts changed, excluding this run")
+            continue
+        if result["median"] > best["median"]:
+            best, winner = result, width
+    if winner is None:
+        return None
+    # Reverse the order for the deciding pair to reduce thermal bias.
+    repeat = trial(winner)
+    control = trial(None)
+    if (not repeat["offered"] or control["offered"] != 0 or
+            repeat["outputs"] != baseline["outputs"] or control["outputs"] != baseline["outputs"]):
+        print("Confirmation failed the output or draft check")
+        return None
+    gain = min(best["median"]/baseline["median"], repeat["median"]/control["median"])
+    print(f"Smaller of the two measured decode gains: {100*(gain-1):.1f}%")
+    return winner if gain >= 1.03 else None
+
+
+def serve(home, cfg, bench_tokens, width=None):
     terminal = home/"terminal" if (home/"terminal/serve/server.py").is_file() else home
     if not (terminal/"serve/server.py").is_file():
         raise SystemExit("Set STRATA_DIR to the Strata checkout with terminal/serve/server.py")
     python = os.environ.get("STRATA_PYTHON", sys.executable)
     if not (ROOT/"cfllm").is_file():
         raise SystemExit("Build cfllm with make first")
-    if ready():
-        raise SystemExit("Inkling is already running. Use ./cfllm etc/inkling-sq15.toml")
+    with socket.socket() as probe:
+        if probe.connect_ex((cfg["host"], cfg["port"])) == 0:
+            raise SystemExit("Port 8102 is occupied. Use --running-port 8102 to benchmark an existing server")
+    env = os.environ.copy()
+    if width is not None:
+        env["STRATA_INK_DFLASH2_FIXED"] = str(width)
     children = []
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     with tempfile.TemporaryDirectory() as tmp:
@@ -166,16 +238,15 @@ def serve(home, cfg, bench_tokens):
         try:
             server = subprocess.Popen([python, "-m", "serve.server", "--engine", "strata",
                                        "--config", str(path), "--host", cfg["host"],
-                                       "--port", str(cfg["port"])], cwd=terminal)
+                                       "--port", str(cfg["port"])], cwd=terminal, env=env)
             children.append(server)
             deadline = time.monotonic()+600
-            while not ready():
+            while not ready(cfg["port"]):
                 if server.poll() is not None or time.monotonic()>deadline:
                     raise SystemExit("Strata failed to serve SQ15 on port 8102. Check build/inkling.log")
                 time.sleep(.25)
             if bench_tokens:
-                benchmark(cfg["port"], MODEL_ID, bench_tokens)
-                return
+                return benchmark(cfg["port"], MODEL_ID, bench_tokens)
             children.append(subprocess.Popen([ROOT/"cfllm", "etc/inkling-sq15.toml"], cwd=ROOT))
             while all(p.poll() is None for p in children):
                 time.sleep(.5)
@@ -196,6 +267,10 @@ def main():
     parser.add_argument("model", nargs="?", type=Path, default=ROOT/"build/models"/NAME)
     parser.add_argument("--kv", choices=["fp8", "fp16"], default="fp8")
     parser.add_argument("--draft", choices=["off", "dflash2"], default="off")
+    parser.add_argument("--draft-width", type=int, choices=range(1, 8),
+                        help="Fix the number of proposed DFlash 2 tokens (default adaptive)")
+    parser.add_argument("--tune", action="store_true",
+                        help="Compare DFlash 2 widths, confirm the winner and serve it unless --bench")
     parser.add_argument("--fetch-draft", action="store_true", help="Download the 552 MB DFlash 2 sidecar")
     parser.add_argument("--bench", action="store_true", help="Warm up, measure three greedy prompts and exit")
     parser.add_argument("--running-port", type=int, help="Benchmark an existing loopback Strata server")
@@ -207,6 +282,10 @@ def main():
     parser.add_argument("--verify", action="store_true", help="Hash the entire checkpoint")
     parser.add_argument("--check", action="store_true", help="Print configuration without launching")
     args = parser.parse_args()
+    if args.tune and (args.check or args.running_port is not None or args.draft_width is not None):
+        parser.error("--tune needs its own engine and controls the draft width")
+    if args.draft_width is not None and args.draft != "dflash2":
+        parser.error("--draft-width requires --draft dflash2")
     if args.tokens < 32:
         parser.error("benchmark requires at least 32 tokens")
     if args.running_port is not None:
@@ -229,11 +308,28 @@ def main():
     home = Path(os.environ.get("STRATA_DIR", ROOT.parent/"Strata")).expanduser().resolve()
     if args.fetch_draft:
         fetch_draft(model.parent)
+    if args.tune:
+        plain = config(model, home, args.context, args.kv)
+        draft = config(model, home, args.context, args.kv, "dflash2")
+
+        def trial(width):
+            label = {None: "off", 0: "adaptive"}.get(width, width)
+            print(f"Testing --kv {args.kv}, draft width {label}", flush=True)
+            return serve(home, plain if width is None else draft, args.tokens, width)
+
+        width = tune(trial)
+        flags = "--draft off" if width is None else "--draft dflash2"
+        if width:
+            flags += f" --draft-width {width}"
+        print(f"Selected --context {args.context} --kv {args.kv} {flags}", flush=True)
+        if args.bench:
+            return
+        return serve(home, plain if width is None else draft, 0, width)
     cfg = config(model, home, args.context, args.kv, args.draft)
     if args.check:
         print(json.dumps(cfg, indent=2))
     else:
-        serve(home, cfg, args.tokens if args.bench else 0)
+        serve(home, cfg, args.tokens if args.bench else 0, args.draft_width)
 
 
 if __name__ == "__main__":

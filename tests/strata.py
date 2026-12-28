@@ -74,3 +74,64 @@ with HTTPServer(("127.0.0.1", 0), Timed) as upstream:
         assert "Median decode 32.00 tok/s (31.25 ms/token)" in log
     finally:
         upstream.shutdown()
+
+# Exercise the launcher with a fresh process for every trial. The fastest
+# fixture changes its output. The second fastest never actually drafts.
+import runpy
+ink = runpy.run_path(str(root/"tools/inkling.py"))
+mock = """
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+cfg = json.load(open(sys.argv[sys.argv.index("--config")+1]))
+width = int(os.getenv("STRATA_INK_DFLASH2_FIXED", "0")) if cfg["drafting"] != "off" else -1
+assert ("--draft-adapt" in cfg["args"]) == (width >= 0)
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def reply(self, **data):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode())
+    def do_GET(self):
+        if self.path == "/v1/models":
+            self.reply(data=[dict(id=cfg["model_name"])])
+        else:
+            assert self.path == "/metrics"
+            n = self.server.count
+            offered = 0 if width in (-1, 2) else n*10
+            self.reply(engine=dict(drafting=cfg["drafting"]),
+                       totals=dict(requests=n,drafts_offered=offered,drafts_accepted=offered//2))
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.count += 1
+        self.reply(usage=dict(completion_tokens=64),
+                   timings=dict(predicted_per_second={-1:32, 0:34, 2:59, 4:48, 7:61}[width]),
+                   choices=[dict(message=dict(content="changed" if width == 7 else "same"))])
+server = HTTPServer((cfg["host"],cfg["port"]),Handler)
+server.count = 0
+server.serve_forever()
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    (home/"serve").mkdir()
+    (home/"serve/__init__.py").touch()
+    (home/"serve/server.py").write_text(mock)
+    (home/"dflash2.safetensors").touch()
+    seen = []
+
+    def trial(width):
+        seen.append(width)
+        cfg = ink["config"](home/"test.strata", home, 8192, "fp8", "off" if width is None else "dflash2")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            cfg["port"] = sock.getsockname()[1]
+        return ink["serve"](home, cfg, 64, width)
+
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()) as log:
+        assert ink["tune"](trial) == 4
+    assert seen == [None, 0, 2, 4, 7, 4, None]
+    assert "accepted 15/30" in log.getvalue()
+    assert "changed, excluding" in log.getvalue()
+    assert "No draft activity" in log.getvalue()
