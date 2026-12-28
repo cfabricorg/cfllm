@@ -21,6 +21,13 @@ stop_server() {
 trap 'stop_server; rm -rf "$dir"' EXIT
 request() { curl --noproxy '*' -fsS --max-time 180 "$@"; }
 port=$((31000+$$%8000))
+limits="9 7 3 1"
+blocks=2
+if [ "$device" = --cuda ] && [ "$method" = DFlash2 ]; then
+    # One prefill token, up to eight verified tokens, then a short final tile.
+    limits="11 12 14 15 16 $limits"
+    blocks=7
+fi
 for mode in target draft; do
     set -- --no-dflash --no-mtp
     if [ "$mode" = draft ]; then
@@ -39,7 +46,7 @@ for mode in target draft; do
         if request "$base/models" 2>/dev/null | grep -q qwen4; then break; fi
         sleep 0.1
     done
-    for limit in 9 7 3 1; do
+    for limit in $limits; do
         stream=false
         temperature=0
         if [ "$limit" = 7 ]; then stream=true; fi
@@ -59,5 +66,5 @@ for mode in target draft; do
     stop_server
 done
 if grep -Eq '^(MTP|DFlash2) blocks=' "$dir/target.log"; then exit 1; fi
-test "$(grep -c "^$method blocks=" "$dir/draft.log")" = 2
+test "$(grep -c "^$method blocks=" "$dir/draft.log")" = "$blocks"
 echo "$method HTTP, SSE, seeded sampling bypass and single-token limit passed"

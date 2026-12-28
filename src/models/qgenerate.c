@@ -118,17 +118,17 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     return n;
 }
 
-// Only a fresh, confident seven-token draft can use all eight rows.
+// A fresh, confident draft can use up to eight rows.
 // Otherwise verify up to four at a time and skip the tail on rejection.
 // Drain only target-selected IDs and never stage beyond the request budget.
 static int verify_next(QGeneration *g,int anchor) {
     if (g->delivered<g->queued) return g->ready[g->delivered++];
     int remaining=g->limit-g->generated;
     if (remaining>q_context+1-g->pos) remaining=q_context+1-g->pos;
-    // A partial tile can use existing guesses. Avoid another draft when
-    // there is no room for its target verification tile.
-    int minimum=g->mtp ? 2 : (g->batch ? VERIFY_ROWS : 1);
-    if (g->fallback || (remaining<minimum && (!g->width || remaining==1))) {
+    // Entry still requires a full DFlash tile on CUDA. Once the draft
+    // cache is live, even one guess plus its target bonus can share a pass.
+    int minimum=g->batch || g->mtp ? 2 : 1;
+    if (g->fallback || remaining<minimum) {
         double start=seconds();
         int id=q_step(g->state,anchor,1,g->scores);
         g->serial_time+=seconds()-start;
@@ -142,10 +142,8 @@ static int verify_next(QGeneration *g,int anchor) {
         if (g->mtp) {
             if (q_mtp_propose(g->state,anchor,g->guesses,g->scores)) return -1;
         } else {
-            count=remaining<DFLASH_STEPS ? remaining : DFLASH_STEPS;
-            // The final row can supply the bonus token.
-            if (g->batch && remaining<2*VERIFY_ROWS)
-                count=remaining>=VERIFY_ROWS+2 ? remaining-1 : VERIFY_ROWS-1;
+            count=remaining-(g->batch ? 1 : 0);
+            if (count>DFLASH_STEPS) count=DFLASH_STEPS;
             if (dflash_propose(g->draft,q_draft_vocab(g->state),anchor,count,g->guesses,g->scores,&wide)) return -1;
         }
         g->draft_time+=seconds()-start;
