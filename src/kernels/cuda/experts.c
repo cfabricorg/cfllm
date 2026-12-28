@@ -37,20 +37,27 @@
         LOAD(third+4*j); \
         e+=s*DOT4(u); \
         if (!down) f+=t*DOT4(v); \
+    } \
+    if ((ROWS)>3) { \
         LOAD(fourth+4*j); \
         g+=s*DOT4(u); \
         if (!down) hsum+=t*DOT4(v); \
     } \
 } while (0)
-#define FOUR(I,ROWS) do { \
-    STRIPE(I,ROWS); STRIPE(I+32,ROWS); \
-    STRIPE(I+64,ROWS); STRIPE(I+96,ROWS); \
+// Unroll four stripes for one token, two for a pair and one for
+// larger groups. Visit columns in the same order in every case.
+#define FOUR(I) do { \
+    STRIPE(I,1); STRIPE(I+32,1); \
+    STRIPE(I+64,1); STRIPE(I+96,1); \
 } while (0)
 #ifdef EXPERT_DOWN
-#define PROJECT(ROWS) FOUR(lane,ROWS)
+#define PROJECT_ONE() FOUR(lane)
+#define ROW_WORDS 128
 #else
-#define PROJECT(ROWS) for (unsigned i=lane; i<512; i+=128) FOUR(i,ROWS)
+#define PROJECT_ONE() for (unsigned i=lane; i<512; i+=128) FOUR(i)
+#define ROW_WORDS 512
 #endif
+#define PROJECT_MANY(ROWS) for (unsigned i=lane; i<ROW_WORDS; i+=32) STRIPE(i,ROWS)
 #define OUTPUT(A,B,IDX) do { \
     A=cf_cuda_warp_sum(A)*factors[m]; \
     if (!down) { \
@@ -106,21 +113,26 @@ void experts(const unsigned short **weights, const unsigned char **scales,
         if (slot3) {
             slot3--;
             third+=down ? slot3*512 : (slot3/8)*2048;
-            // Three matches reuse the fourth accumulator path. Read a
-            // valid input twice and suppress the duplicate store.
-            unsigned last=slot4 ? slot4-1 : slot3;
-            fourth+=down ? last*512 : (last/8)*2048;
-            PROJECT(4);
+            if (slot4) {
+                slot4--;
+                fourth+=down ? slot4*512 : (slot4/8)*2048;
+                PROJECT_MANY(4);
+                OUTPUT(g,hsum,slot4*width+channel);
+            } else {
+                PROJECT_MANY(3);
+            }
             OUTPUT(e,f,slot3*width+channel);
-            if (slot4) OUTPUT(g,hsum,last*width+channel);
         } else {
-            PROJECT(2);
+            for (unsigned i=lane; i<ROW_WORDS; i+=64) {
+                STRIPE(i,2);
+                STRIPE(i+32,2);
+            }
         }
         OUTPUT(c,d,slot2*width+channel);
     } else
 #endif
     {
-        PROJECT(1);
+        PROJECT_ONE();
     }
     OUTPUT(a,b,idx);
 }
