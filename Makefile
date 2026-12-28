@@ -133,6 +133,7 @@ check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(
 	./tests/workers.sh
 	python3 tests/strata.py
 	python3 tests/pull.py
+	python3 tests/flash.py
 	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
 	./$(BUILD)/effort-test
@@ -607,6 +608,10 @@ $(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/ke
 
 $(BUILD)/flashcuda-test: tests/flashcuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/fcuda.h src/kernels/ggml.c src/kernels/ggml.h
 	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c
+
+.PHONY: check-flash-real
+check-flash-real: cfllm
+	sh tests/flash-real.sh
 
 .PHONY: check-flash-cuda
 check-flash-cuda: $(BUILD)/flashcuda-test
