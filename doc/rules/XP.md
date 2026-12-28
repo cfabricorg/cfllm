@@ -38,6 +38,33 @@ The smaller cap saved more draft time on this code prompt. Verification
 still took over 530 ms per request. Acceptance on prose and other
 languages can differ.
 
+## Price the actual verification tile
+
+With `c92f635`, `--expert-mass 82 --draft-vocab 65536` and the same Thor
+setup, a trial used cost 4 instead of survival threshold 0.6 to choose
+between four and eight verification rows. Five warm pairs produced the
+same text. On Fibonacci, verification fell from ten tiles to eight but
+median output went from 62.47 to 62.06 tok/s. On the 48-token sea poem
+both accepted two proposals in four tiles before falling back. Medians
+were 28.11 and 26.87 tok/s respectively. Keep the existing threshold.
+Measure both the number of passes and the cost of the wider passes.
+
+## Amortize the weight layout
+
+CFabric `6c9a2e482` can optionally pack a BF16 head into 16 by 16 tiles.
+This changes activation rounding. On Thor the resident eight-input
+142,742 by 2,048 projection took 2.48 to 2.60 ms against 3.23 to 3.37 ms
+for CFLLM's FP32 activation kernel. These are medians of seven groups
+of three calls in each order. The GPU packer took 6.11 ms per conversion.
+Allow about nine reuses to recover conversion time and account for the
+extra 558 MiB if retaining both layouts. The integral test inputs give
+identical results. Real activations require separate quality checks.
+
+```sh
+# From the CFabric checkout after building CFLLM
+python3 bench/chapel_cuda_tiles.py --rows 2048 12288 142742 --prefill8 ../cfllm/build/prefill8.ptx
+```
+
 ## Keep partial prompt batches together
 
 On M1 Max on 2026-12-28, GPT-OSS prefill used to split 14 remaining
