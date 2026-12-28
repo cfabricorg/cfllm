@@ -91,6 +91,29 @@ static int output(const G4Tokenizer *t) {
     return 0;
 }
 
+static int nested(const G4Tokenizer *t) {
+    const char *request="{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"ping\"}},"
+        "{\"type\":\"function\",\"function\":{\"name\":\"sum\",\"parameters\":{\"type\":\"object\","
+        "\"properties\":{\"data\":{\"type\":\"object\",\"properties\":{\"rows\":{\"type\":\"array\","
+        "\"items\":{\"type\":\"integer\"}},\"round\":{\"type\":\"boolean\"}},\"required\":[\"rows\"]}},"
+        "\"required\":[\"data\"]}}}],\"parallel_tool_calls\":false,"
+        "\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"sum\"}}," ASK "]}";
+    G4Chat c={0};
+    char *call=NULL;
+    CHECK(!g4_chat_prompt(&c,t,request));
+    CHECK(!feed(&c,"data:{rows:[-3,4],round:false}}",0,0,&call));
+    CHECK(g4_chat_token(&c,G4_END_CALL,0,0,&call)==1 && call);
+    CHECK(strstr(call,"\"name\":\"sum\"") && strstr(call,"{\"data\":{\"round\":false,\"rows\":[-3,4]}}"));
+    free(call);
+    CHECK(g4_chat_token(&c,G4_CALL,0,0,&call)<0 && !call);
+    g4_chat_free(&c);
+    G4Chat disabled={0};
+    CHECK(!g4_chat_prompt(&disabled,t,WEATHER "\"tool_choice\":\"none\"," ASK "]}"));
+    CHECK(g4_chat_token(&disabled,G4_CALL,0,0,&call)<0 && !call);
+    g4_chat_free(&disabled);
+    return 0;
+}
+
 static int check(const G4Tokenizer *t) {
     CHECK(matches(t,WEATHER ASK "]}",PREFIX "<|channel>thought\n<channel|>"));
     CHECK(matches(t,WEATHER ASK CALL RESULT "]}",PREFIX "<|tool_call>call:weather{city:" QUOTE "Paris" QUOTE
@@ -120,7 +143,7 @@ static int check(const G4Tokenizer *t) {
 int main(int argc,char **argv) {
     G4Model m;
     if (argc!=2 || g4_open(&m,argv[1])) return 1;
-    int bad=check(m.tokenizer) || output(m.tokenizer);
+    int bad=check(m.tokenizer) || output(m.tokenizer) || nested(m.tokenizer);
     g4_close(&m);
     if (!bad) puts("Gemma 4 tool declarations, history and validated calls passed");
     return bad;
