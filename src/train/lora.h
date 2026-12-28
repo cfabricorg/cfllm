@@ -1,0 +1,19 @@
+#ifndef CFLLM_LORA_H
+#define CFLLM_LORA_H
+#include <math.h>
+
+// Caller checks rows, cols and rank are positive and all offsets fit int.
+// Flat weights and gradients contain A[rank,cols] then B[rows,rank].
+void cf_lora_add(const float *x,const float *weights,float *z,float *logits,
+                 int rows,int cols,int rank);
+float cf_softmax_grad(float *logits,float *margin,int rows,int target);
+static double cross_entropy(float *logits,int rows,int target) {
+    float margin;
+    float mass=cf_softmax_grad(logits,&margin,rows,target);
+    return margin+log(mass);
+}
+void cf_lora_backward(const float *x,const float *weights,const float *z,
+                      const float *dy,float *grad,int rows,int cols,int rank);
+void cf_adamw(float *w,float *m,float *v,const float *grad,int n,float scale,
+              float lr,float corr1,float corr2,float decay);
+#endif

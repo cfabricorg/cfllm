@@ -15,6 +15,7 @@ VERIFY := $(BUILD)/verify.o
 SHORTLIST := $(BUILD)/shortlist.o
 EXUO := $(BUILD)/exuo.o
 STORIES := $(BUILD)/stories.o
+LORA := $(BUILD)/lora.o
 JSON := $(BUILD)/json.o
 TOML := $(BUILD)/toml.o
 ROUTE := $(BUILD)/route.o
@@ -30,6 +31,7 @@ VERIFY := $(BUILD)/verify.chpl.c
 SHORTLIST := $(BUILD)/shortlist.chpl.c
 EXUO := $(BUILD)/exuo.chpl.c
 STORIES := $(BUILD)/stories.chpl.c
+LORA := $(BUILD)/lora.chpl.c
 JSON := $(LSP)/json.c $(LSP)/json.h
 TOML := $(CFPKG)/toml.c
 ROUTE := src/route.c
@@ -47,6 +49,8 @@ $(QWEN4) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 
 $(STORIES): src/models/stories.chpl $(BUILD)/chapel-c
+	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
+$(LORA): src/train/lora.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 endif
 
@@ -82,7 +86,14 @@ $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE)
 $(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/models/qtopk.h $(JSON) | $(BUILD)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
-check: cfllm kernels $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+$(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
+
+check: cfllm kernels $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+	./$(BUILD)/lora-test
 	./$(BUILD)/guide-test
 	./tests/qcontext.sh
 	./tests/workers.sh

@@ -1,0 +1,57 @@
+#include "../src/train/lora.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { Rows=7, Cols=5, Rank=3, Count=(Rows+Cols)*Rank, Target=4 };
+static float x[Cols]={0.2f,-1,0.7f,0.3f,-0.6f};
+static float base[Rows]={997,1000,998,996,999,998,999};
+
+// Independent double-precision reference forms B*A before applying x.
+static double reference(const float *w) {
+    double sum=0, selected=0;
+    for (int j=0;j<Rows;j++) {
+        double y=base[j]-1000;
+        for (int i=0;i<Cols;i++) {
+            double update=0;
+            for (int k=0;k<Rank;k++)
+                update+=(double)w[Rank*Cols+j*Rank+k]*w[k*Cols+i];
+            y+=update*x[i];
+        }
+        if (j==Target) selected=y;
+        sum+=exp(y);
+    }
+    return log(sum)-selected;
+}
+
+int main(void) {
+    float w[Count],grad[Count]={0},m[Count]={0},v[Count]={0},z[Rank],y[Rows];
+    for (int i=0;i<Count;i++) w[i]=(i%13-6)*0.07f;
+    memcpy(y,base,sizeof(y));
+    cf_lora_add(x,w,z,y,Rows,Cols,Rank);
+    double loss=cross_entropy(y,Rows,Target);
+    if (!(fabs(loss-reference(w))<0.0001)) return 1;
+    for (int step=0;step<2;step++)
+        cf_lora_backward(x,w,z,y,grad,Rows,Cols,Rank);
+    for (int i=0;i<Count;i++) {
+        float old=w[i];
+        w[i]=old+0.001f;
+        double plus=reference(w);
+        w[i]=old-0.001f;
+        double minus=reference(w);
+        w[i]=old;
+        if (!(fabs(grad[i]*0.5-(plus-minus)/0.002)<0.0001)) return 2;
+    }
+    float before[Count];
+    memcpy(before,w,sizeof(w));
+    cf_adamw(w,m,v,grad,Count,0.5f,0.01f,10,1000,0.1f);
+    for (int i=0;i<Count;i++) {
+        double g=grad[i]*0.5;
+        double expected=before[i]-0.01*(g/(fabs(g)+1e-8)+0.1*before[i]);
+        if (!(fabs(w[i]-expected)<1e-6 && fabs(m[i]-0.1*g)<1e-6 &&
+              fabs(v[i]-0.001*g*g)<1e-6)) return 3;
+    }
+    if (!(reference(w)<loss)) return 4;
+    puts("LoRA gradients, stable cross-entropy, accumulation and AdamW passed");
+    return 0;
+}

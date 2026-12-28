@@ -5,6 +5,19 @@ and CUDA launches, and the CFabric lowering used to build them. A remote
 provider is observable up to the socket boundary. Its scheduler and kernels
 need a provider trace. The Core ML probe is a separate experiment.
 
+## CPU adapter training
+
+The host lends disjoint FP32 spans to the synchronous
+[Chapel kernels](../src/train/lora.chpl) for one call. `cf_lora_add` computes
+the rank vector before independent vocabulary rows add their update.
+`cf_softmax_grad` saves the target margin before replacing logits with loss
+gradients. The maximum and mass reductions precede normalization.
+`cf_lora_backward` accumulates into separate A and B rows in sample order.
+Complete the batch and reduce its norm before `cf_adamw` updates parameters
+and FP32 moments independently. No gradient buffer is shared between workers.
+The [scalar check](../tests/lora.c) uses odd dimensions and compares both
+factors with finite differences of an independent double-precision loss.
+
 ## Where to look first
 
 On the Apple M1 Max the largest measured opportunity was **expert
