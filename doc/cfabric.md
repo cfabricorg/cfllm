@@ -63,9 +63,7 @@ fixtures for each new feature.
 | 4 | Add device placement, resident arguments, multidimensional launch geometry, shared memory, collectives and asynchronous events. | Execute a projection and a reduction on actual hardware. Exercise partial tiles, packed inputs, failure and cancellation. |
 | 5 | Qualify device-specific instructions and direct binary loading independently for each vendor. | Report the code emitted, the loader used and whether a vendor compiler ran. Apply the strict build policy separately. |
 
-Compare `src/frontend/fab/fab_synth.c` with loop recognition in
-`src/frontend/c/c_synth_par.inc` for equivalent schedules. Reuse shared
-analysis when a transformation applies across languages. For NVIDIA, begin
+For NVIDIA, begin
 with `include/cf_cuda.h`, `src/gpu/gpu_ptx.inc` and `src/gpu/gpu_runtime.c`.
 Use the [Thor traces](PLAN.md#replacing-the-thor-stack) to prioritize
 integer warp reductions and missing FP8 and NVFP4 operations. Require
@@ -74,6 +72,30 @@ equivalent completion and lifetime behavior from HIP and Metal.
 For each optimization, retain a reduced correctness fixture, check emitted
 code and compare the workload before and after the change. Track failed
 optimizations separately from unsupported syntax.
+
+## Shared vector lowering
+
+CFabric `bb161099` recognizes FP32 and FP64 scaled row updates from C,
+Chapel and Fab. The latter two emit C internally. The common loop matcher
+in `src/frontend/c/c_synth_par.inc` recognizes the induction variable with
+an optional invariant signed 64-bit offset. It checks matching types and
+compares the effective row addresses before vectorizing. A short forward
+overlap follows the scalar loop. The scalar tail resumes relative to the
+same source row. CFabric `8b95baaf` also guards the chunk limit against
+signed underflow in SIMD and scalar unrolled loops.
+
+The typed loop builder in `src/ir/vector_axpy.h` handles broadcast, vector
+loads, multiply-adds, stores and pointer increments. Backends select the
+instructions. A frontend that bypasses C can call the builder once it proves
+the same access and arithmetic conditions. The source matcher remains
+specific to the common C path. The [measured speedup](cfab/bench/README.md#shared-vector-lowering-on-thor)
+requires unit-stride writes and reads. Arbitrary strided reductions still
+need a separate scheduling pass.
+
+Keep ordering, ownership, stride, alignment, permitted contraction and
+checked arithmetic visible until a schedule is legal. For future operations,
+share the dependence analysis and typed lowering. Leave source syntax and
+diagnostics in each frontend and instruction selection in the backend.
 
 ## Earlier compiler probes
 

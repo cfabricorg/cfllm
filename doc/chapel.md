@@ -57,8 +57,9 @@ one token.
 
 Consider a dense projection X[M,K] times W[K,N] into a disjoint Y[M,N].
 Each output has one writer. Each writer combines K products. This is the
-portable Chapel definition we want CFabric to support for zero-based arrays.
-The current frontend still needs support for this reduction expression.
+portable Chapel definition for zero-based arrays. A 2 × 7 × 5 fixture with
+X filled with 2 and W filled with 3 returned 42 at `y[1, 4]` on CFabric
+`0aa5108d`.
 
 ```chapel
 const outputs = {0..<M, 0..<N};
@@ -77,12 +78,12 @@ would rule out useful choices.
 | GPU, single-token decode | Let a thread group cooperate on one or more outputs. A packed layout may favor distributing K across lanes and reducing partial sums. | Check contiguous reads in the chosen layout, subgroup width and permission to change reduction order. |
 | GPU, prompt prefill | Give each workgroup an output tile. Stage input tiles, accumulate in registers and use matrix instructions where legal. | Check shared storage, collective participation, accumulator type, synchronization and edge masks. |
 
-Even on one CPU core the loop order matters. In the [Thor projection
-experiment](cfab/bench/README.md), the Fab 1 × 1,024 × 1,024 case took
-1,833.52 µs with a strided walk through W and 120.20 µs updating adjacent
-columns. The C variants showed a similar change. These measurements
-motivate a Chapel schedule comparison. They measure neither Chapel nor GPU
-performance.
+On one Thor CPU core the [three-language comparison](cfab/bench/README.md#shared-vector-lowering-on-thor)
+measured 1,831.59 µs for the direct Chapel projection at 1 × 1,024 × 1,024.
+Walking adjacent columns took 420.88 µs before shared vectorization and
+120.05 µs afterwards. C and Fab reached 120.93 and 119.75 µs with the same
+indexed schedule. The benchmark uses raw pointers. The checked array form
+above gives the compiler a separate scheduling problem.
 
 Chapel's [`forall` semantics](https://chapel-lang.org/docs/language/spec/data-parallelism.html)
 allow serial execution and require completion before continuing. A
@@ -131,10 +132,11 @@ honor. A host task join cannot retire an outstanding device operation.
 ## Current evidence
 
 The [ReLU command](README.md#experiments-you-can-run) reported four active
-workers and zero mismatches across 1,048,579 elements on Linux ARM64. A
-temporary four-column FP32 projection matched seven shapes, including K=0
-and odd tails. It generated scalar ARM64 `fmadd` instructions and ran serially.
-Neither experiment demonstrates GPU execution or end-to-end inference speed.
+workers and zero mismatches across 1,048,579 elements on Linux ARM64.
+The [Qwen4 kernels](../src/kernels/qwen4.chpl) and [TinyStories decoder](../src/models/stories.chpl)
+exercise C pointer interop in real code. The projection benchmark separately
+isolates the effect of loop order and SIMD. GPU execution remains a separate
+qualification step.
 
 See `docs/chapel.md` and `src/frontend/chapel/PLAN.md` in the sibling CFabric
 checkout for the implemented subset. Array exports, general slicing, parameter
