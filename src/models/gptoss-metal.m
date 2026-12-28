@@ -6,7 +6,7 @@ extern int gpt_verified(const int *,const int *,int);
 static int tileWidth=TILE;
 static int context;
 static GptWeights g;
-static Pipeline qkv, linear, head4, winners4, winners, rope, attention, merge;
+static Pipeline qkv, linear, vocab, winners, rope, attention, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
@@ -48,8 +48,7 @@ static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bia
     tensor(w,rows*cols*2,0);
     [enc setBuffer:x offset:0 atIndex:1];
     [enc setBuffer:y offset:0 atIndex:2];
-    if (bias) tensor(bias,rows*4,3);
-    else [enc setBuffer:zeros offset:0 atIndex:3];
+    tensor(bias,rows*4,3);
     [enc setBuffer:skip offset:0 atIndex:4];
     [enc setBytes:&cols length:4 atIndex:5];
     grid(linear,rows*8,128,batch);
@@ -155,18 +154,12 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         for (int l=0;l<GPT_LAYERS;l++) block(l,pos,batch);
         if (predict) {
             normalize(state,g.norm,predict,batch-predict);
-            if (predict==TILE) {
-                tensor(g.output,VOCAB*2880*2,0);
-                [enc setBuffer:norm offset:0 atIndex:1];
-                [enc setBuffer:logits offset:0 atIndex:2];
-                launch(enc,head4,VOCAB);
-                bind_buffers(enc,@[logits,candidates]);
-                launch(enc,winners4,VOCAB/128);
-            } else {
-                matvec(g.output,norm,logits,NULL,zeros,VOCAB,2880,predict);
-                bind_buffers(enc,@[logits,candidates]);
-                grid(winners,VOCAB/4,128,predict);
-            }
+            tensor(g.output,VOCAB*2880*2,0);
+            [enc setBuffer:norm offset:0 atIndex:1];
+            [enc setBuffer:logits offset:0 atIndex:2];
+            grid(vocab,VOCAB*8,128,predict);
+            bind_buffers(enc,@[logits,candidates]);
+            grid(winners,VOCAB/4,128,predict);
         }
         [enc endEncoding];
         enc=nil;
@@ -174,15 +167,14 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         [cmd waitUntilCompleted];
         if (!cmd || cmd.error) { NSLog(@"%@",cmd.error); return 1; }
         for (int t=0;t<predict;t++) {
-            int stride=predict==TILE ? TILE : 1;
-            float *s=(float *)logits.contents+(predict==TILE ? t : t*VOCAB);
+            float *s=(float *)logits.contents+t*VOCAB;
             uint32_t *bestIds=(uint32_t *)candidates.contents+t*(VOCAB/128);
             int best=0;
             for (int i=0;i<VOCAB/128;i++) {
                 if (bestIds[i]>=VOCAB) return 1;
-                if (s[bestIds[i]*stride]>s[best*stride]) best=bestIds[i];
+                if (s[bestIds[i]]>s[best]) best=bestIds[i];
             }
-            if (!isfinite(s[best*stride])) return 1;
+            if (!isfinite(s[best])) return 1;
             out[t]=best;
         }
         return 0;
@@ -289,9 +281,8 @@ static int setup(const char *path) {
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
+    vocab=pipeline(lib,@"vocab");
     linear=pipeline(lib,@"linear");
-    head4=pipeline(lib,@"head4");
-    winners4=pipeline(lib,@"winners4");
     winners=pipeline(lib,@"winners");
     candidates=alloc_buffer(TILE*(VOCAB/128)*4);
     rope=pipeline(lib,@"rope");
@@ -301,7 +292,7 @@ static int setup(const char *path) {
     state=alloc_buffer(TILE*2880*4); residual=alloc_buffer(TILE*2880*4); norm=alloc_buffer(TILE*2880*4);
     q=alloc_buffer(TILE*4096*4); k=alloc_buffer(TILE*512*4); v=alloc_buffer(TILE*512*4); mix=alloc_buffer(TILE*4096*4);
     ids=alloc_buffer(TILE*16); scores=alloc_buffer(TILE*16); hidden=alloc_buffer(TILE*4*2880*4);
-    logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(VOCAB*4);
+    logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(4096*4);
     for (int l=0;l<GPT_LAYERS;l++) {
         int slots=l%2 ? MIN(context,1024) : 128;
         keys[l]=alloc_buffer(slots*512*4);

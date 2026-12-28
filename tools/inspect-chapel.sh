@@ -20,6 +20,9 @@ cp "$build/qscore.ptx" "$out/"
     printf '\n#define cf_mlx_0 cf_head\n'
     cat "$build/gpt-head.metal"
     printf '\n#undef cf_mlx_0\n'
+    printf '#define cf_mlx_0 cf_vocab\n'
+    cat "$build/gpt-vocab.metal"
+    printf '\n#undef cf_mlx_0\n'
     cat src/kernels/gptoss.metal
 } > "$out/gptoss.metal"
 if [ -z "${METAL:-}" ]; then
@@ -31,7 +34,7 @@ if [ -z "${METAL:-}" ]; then
         done
     fi
 fi
-for file in "$build/gpt-linear.metal" "$build/gpt-head.metal" "$build/qscore.metal" "$out/gptoss.metal"; do
+for file in "$build/gpt-linear.metal" "$build/gpt-head.metal" "$build/gpt-vocab.metal" "$build/qscore.metal" "$out/gptoss.metal"; do
     "$METAL" -fmodules-cache-path="$PWD/$out/cache" -S -emit-llvm \
         -o "$out/$(basename "$file").ll" "$file"
 done

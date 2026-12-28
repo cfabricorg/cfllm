@@ -61,41 +61,94 @@ static int check_linear(id<MTLLibrary> lib) {
 }
 
 // Compare all three slices of the fused grid with separate Chapel calls.
-static int check_qkv(id<MTLLibrary> lib,const GptAttention *a) {
-    Pipeline fused=pipeline(lib,@"qkv"), linear=pipeline(lib,@"linear");
-    unsigned rows[]={4096,512,512}, cols=GPT_WIDTH;
+static int check_qkv(id<MTLLibrary> lib,const GptAttention *a,int batch) {
+    Pipeline fused=pipeline(lib,@"qkv");
+    Pipeline linear=pipeline(lib,@"linear");
+    unsigned rows[]={4096,512,512};
     const unsigned short *w[]={a->q,a->k,a->v};
     const float *bias[]={a->qb,a->kb,a->vb};
-    Buffer x=alloc_buffer(cols*4), zero=alloc_buffer(rows[0]*4);
+    Buffer x=alloc_buffer(batch*2880*4), zero=alloc_buffer(4096*4);
     Buffer ref[3], result[3];
-    for (int i=0;i<cols;i++) ((float *)x.contents)[i]=sinf(i*.031f);
+    for (int i=0;i<batch*2880;i++) ((float *)x.contents)[i]=sinf(i*.031f);
+    unsigned cols=GPT_WIDTH;
     id<MTLCommandBuffer> cmd=[queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     for (int i=0;i<3;i++) {
-        ref[i]=alloc_buffer(rows[i]*4);
-        result[i]=alloc_buffer(rows[i]*4);
+        ref[i]=alloc_buffer(batch*rows[i]*4);
+        result[i]=alloc_buffer(batch*rows[i]*4);
         weights(enc,w[i],rows[i]*cols*2,0);
         [enc setBuffer:x offset:0 atIndex:1];
         [enc setBuffer:ref[i] offset:0 atIndex:2];
         weights(enc,bias[i],rows[i]*4,3);
         [enc setBuffer:zero offset:0 atIndex:4];
         [enc setBytes:&cols length:4 atIndex:5];
-        launch(enc,linear,rows[i]/4);
+        [enc setComputePipelineState:linear];
+        [enc dispatchThreads:MTLSizeMake(rows[i]*8,batch,1)
+            threadsPerThreadgroup:MTLSizeMake(128,1,1)];
     }
     bind_buffers(enc,@[x,zero]);
     for (int i=0;i<3;i++) {
-        weights(enc,w[i],rows[i]*cols*2,2+i);
+        weights(enc,w[i],rows[i]*2880*2,2+i);
         weights(enc,bias[i],rows[i]*4,5+i);
         [enc setBuffer:result[i] offset:0 atIndex:8+i];
     }
-    launch(enc,fused,(4096+512+512)/4);
+    [enc setComputePipelineState:fused];
+    [enc dispatchThreads:MTLSizeMake(5120*8,batch,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
     [enc endEncoding];
     [cmd commit];
     [cmd waitUntilCompleted];
     if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
     for (int i=0;i<3;i++)
-        if (memcmp(result[i].contents,ref[i].contents,rows[i]*4)) return 1;
-    puts("Fused QKV matches all three Chapel projections");
+        if (memcmp(result[i].contents,ref[i].contents,rows[i]*batch*4)) {
+            fprintf(stderr,"Projection %d differs at batch %d\n",i,batch);
+            return 1;
+        }
+    printf("Chapel projections match at batch %d\n",batch);
+    return 0;
+}
+
+// Compare every logit with the previous projection, including the transposed
+// four-token head. Time only GPU work after the weights have been touched.
+static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
+    enum { rows=201088, cols=2880 };
+    Pipeline linear=pipeline(lib,@"linear"), head=pipeline(lib,@"head4"), vocab=pipeline(lib,@"vocab");
+    Buffer x=alloc_buffer(4*cols*4), zero=alloc_buffer(rows*4);
+    Buffer ref=alloc_buffer(4*rows*4), got=alloc_buffer(4*rows*4);
+    for (int i=0;i<4*cols;i++) ((float *)x.contents)[i]=sinf(i*.031f);
+    unsigned width=cols;
+    for (int batch=1;batch<=4;batch++) {
+        double ms[2];
+        for (int run=0;run<4;run++) @autoreleasepool {
+            int test=run%2, repeats=run<2 ? 1 : 8;
+            id<MTLCommandBuffer> cmd=[queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+            weights(enc,w,rows*cols*2,0);
+            [enc setBuffer:x offset:0 atIndex:1];
+            [enc setBuffer:test ? got : ref offset:0 atIndex:2];
+            if (!test && batch<4) {
+                [enc setBuffer:zero offset:0 atIndex:3];
+                [enc setBuffer:zero offset:0 atIndex:4];
+                [enc setBytes:&width length:4 atIndex:5];
+            }
+            [enc setComputePipelineState:test ? vocab : batch==4 ? head : linear];
+            MTLSize grid=!test && batch==4 ? MTLSizeMake(rows*32,1,1) : MTLSizeMake(rows*8,batch,1);
+            for (int i=0;i<repeats;i++)
+                [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+            ms[test]=(cmd.GPUEndTime-cmd.GPUStartTime)*1000/repeats;
+        }
+        float *a=ref.contents,*b=got.contents;
+        for (int t=0;t<batch;t++) for (int i=0;i<rows;i++)
+            if (a[batch==4 ? i*4+t : t*rows+i]!=b[t*rows+i]) {
+                fprintf(stderr,"Vocabulary mismatch at batch %d token %d row %d\n",batch,t,i);
+                return 1;
+            }
+        printf("Chapel vocabulary batch %d passed, reference %.2f ms, specialized %.2f ms\n",
+               batch,ms[0],ms[1]);
+    }
     return 0;
 }
 
@@ -209,7 +262,8 @@ int main(int argc,char **argv) {
         NSError *error=nil;
         id<MTLLibrary> lib=gpt_library(&error);
         if (!lib) { NSLog(@"%@",error); return 1; }
-        if (check_qkv(lib,&g.attn[0]) || check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
+        if (check_qkv(lib,&g.attn[0],1) || check_qkv(lib,&g.attn[0],4) || check_vocab(lib,g.output) ||
+            check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
         rms=pipeline(lib,@"rms");

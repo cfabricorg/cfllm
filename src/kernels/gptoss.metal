@@ -157,31 +157,22 @@ kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[b
     cf_mlx_0(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
-// Keep four logits together for the entire reduction. The vocabulary
+// Four vocabulary rows per SIMD group, with fixed GPT-OSS dimensions.
+kernel void vocab(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *out [[buffer(2)]],uint3 gid [[thread_position_in_grid]],
+    uint3 grid [[threads_per_grid]]) {
+    uint2 tile=tile_position(gid,grid);
+    uint64_t args[]={uint64_t(x+tile.y*2880),uint64_t(w),uint64_t(out+tile.y*201088),201088,2880};
+    cf_vocab(args,tile.x,201088*8,128,32);
+}
+
+// Reference for testing the token-major Chapel projection. The vocabulary
 // weights are read once per tile instead of once per predicted token.
 kernel void head4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
     device float *out [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
     uint row=tid/32;
     uint64_t args[]={uint64_t(w+row*2880),uint64_t(x),uint64_t(out+row*4),4,2880};
     cf_head(args,tid%32,32,32,32);
-}
-
-kernel void winners4(device const float4 *logits [[buffer(0)]],device uint *ids [[buffer(1)]],
-    uint tid [[thread_position_in_grid]]) {
-    uint lane=tid%32, start=(tid/32)*128;
-    uint4 best=uint4(start+lane);
-    float4 high=logits[start+lane];
-    for (uint j=32;j<128;j+=32) {
-        uint i=start+j+lane;
-        float4 value=logits[i];
-        best=select(best,uint4(i),value>high);
-        high=max(high,value);
-    }
-    for (uint t=0;t<4;t++) {
-        float top=simd_max(high[t]);
-        uint token=simd_min(high[t]==top ? best[t] : 0xffffffffu);
-        if (!lane) ids[t*(201088/128)+tid/32]=token;
-    }
 }
 
 // One winner per 128 logits. Break ties in favor of the lowest token ID.
