@@ -221,6 +221,29 @@ static int check_prefix(void) {
     return 0;
 }
 
+static int check_direct_growth(void) {
+    NSArray *first=@[@42,@17,@91], *extended=[first arrayByAddingObject:@36];
+    int cached;
+    select_request_cache(YES,first,SHORT_CONTEXT-3);
+    PromptCache *original=active;
+    if (original!=directCache || prefill(first,0,&cached)<0 || cached) return 1;
+    select_request_cache(YES,extended,SHORT_CONTEXT-3);
+    if (active!=original || active!=chatCache) return 1;
+    int next=prefill(extended,0,&cached);
+    if (next<0 || cached!=3) return 1;
+    NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
+    select_request_cache(YES,@[@12],1);
+    if (active!=directCache || prefill(@[@12],0,&cached)<0 || cached) return 1;
+    select_request_cache(YES,extended,1);
+    if (active!=original || prefill(extended,0,&cached)!=next || cached!=4) return 1;
+    active->prompt=nil;
+    if (prefill(extended,0,&cached)!=next || cached ||
+        memcmp(expected.bytes,logits.contents,expected.length)) return 1;
+    active->prompt=nil;
+    puts("Direct prompt growth preserves KV and all logits across the short cache limit");
+    return 0;
+}
+
 int main(int argc,char **argv) {
     @autoreleasepool {
         context=2048;
@@ -245,7 +268,7 @@ int main(int argc,char **argv) {
         if (gpt_draft(repeated,19,predicted,1)!=1 || predicted[0]!=66) return 1;
         int edge[]={INT_MAX-3,INT_MAX-2,INT_MAX-1,INT_MAX};
         if (gpt_draft(edge,4,predicted,3)!=0 || gpt_draft(NULL,0,predicted,3)!=0) return 1;
-        if (check_tile(0) || check_prepared()) return 1;
+        if (check_direct_growth() || check_tile(0) || check_prepared()) return 1;
         // A follow-up prompt consumes the previous output except its last
         // token directly from KV. Check against a complete fresh prefill.
         int cached, output[3];

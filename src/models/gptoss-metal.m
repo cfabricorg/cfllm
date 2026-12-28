@@ -60,7 +60,7 @@ typedef struct {
     BOOL stop;
 } PromptCache;
 
-static PromptCache chatCache, directCache, *active=&chatCache;
+static PromptCache caches[2], *chatCache=&caches[0], *directCache=&caches[1], *active=&caches[0];
 
 static void select_cache(PromptCache *slot) {
     active=slot;
@@ -72,6 +72,32 @@ static void select_cache(PromptCache *slot) {
         slot->keys[l]=alloc_buffer(slots*512*4);
         slot->values[l]=alloc_buffer(slots*512*4);
     }
+}
+
+static BOOL extends_prompt(PromptCache *slot,NSArray<NSNumber *> *tokens) {
+    NSUInteger n=slot->prompt.count;
+    if (!n || n>tokens.count) return NO;
+    for (NSUInteger i=0;i<n;i++)
+        if (slot->prompt[i].intValue!=tokens[i].intValue) return NO;
+    return YES;
+}
+
+static void select_request_cache(BOOL direct,NSArray<NSNumber *> *tokens,int limit) {
+    if (direct && tokens.count+limit<=SHORT_CONTEXT) {
+        // A smaller output budget can bring a promoted chat below the threshold.
+        select_cache(!chatCache->reasoningLimit && extends_prompt(chatCache,tokens) ?
+                     chatCache : directCache);
+        return;
+    }
+    // Keep an expanding direct conversation in place. Exchange roles only
+    // with an unused slot so the small cache never inherits a large KV.
+    if (direct && !chatCache->prompt && chatCache->keys[1].length<=SHORT_CONTEXT*512*4 &&
+        extends_prompt(directCache,tokens)) {
+        PromptCache *unused=chatCache;
+        chatCache=directCache;
+        directCache=unused;
+    }
+    select_cache(chatCache);
 }
 
 static id<MTLComputeCommandEncoder> enc;
@@ -427,7 +453,7 @@ static int reusable(const Checkpoint *cp,int match) {
 // and leave the original prompt snapshot and replay buffer intact.
 int gpt_metal_prepare(void) {
     // A short direct request may have interrupted chat preparation.
-    active=&chatCache;
+    active=chatCache;
     if (!active->replyStart || !active->output) return 0;
     int length=(int)(active->output.length/sizeof(int))-1-active->replyStart;
     int pos=(int)active->prompt.count+active->prepared;
@@ -574,7 +600,7 @@ static int setup(const char *path) {
     }
 #endif
     prepare_bindings();
-    select_cache(&chatCache);
+    select_cache(chatCache);
     return 0;
 }
 
@@ -797,7 +823,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (shortlist(tokens)) return 500;
     // Keep short direct requests (e.g. effort selection) from evicting
     // the conversation. Longer requests always use the growable slot.
-    select_cache(direct && tokens.count+limit<=SHORT_CONTEXT ? &directCache : &chatCache);
+    select_request_cache(direct,tokens,limit);
     int pos=(int)tokens.count, cached=0;
     // An exact hit leaves the live KV untouched. If a length-limited
     // request resumes, its last emitted token becomes the next input.
