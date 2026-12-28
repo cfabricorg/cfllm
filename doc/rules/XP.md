@@ -730,3 +730,70 @@ fell from 4.863 to 4.564 seconds (6.1%). All 201,088 logits matched on
 every pass. The last paired run took 5.152 seconds versus 5.021 seconds
 independently. This measures fresh prompt processing through the first
 prediction, not a complete response or a comparison with Ollama.
+
+## Separate Metal waits from GPU execution after idle time
+
+A four-second pause between messages can be long enough to lose weight
+residency on the M1 Max. In one trace the first prompt tile waited
+1.194 s from submission until GPU start and executed in 0.049 s.
+Measure both intervals. A high KV hit rate alone cannot predict this
+delay. Check for other processes mapping the same GGUF, including test
+binaries, before collecting timings.
+
+In a separate experiment the same four-token prefill ran twice per
+policy after four seconds without inference. The process used the
+existing GGUF views (458 allocations, 12.63 GB). With a single initial
+residency request, machine-wide wired memory fell by about 12 GiB and
+the first batch took 210 and 236 ms. Renewing the hint every 500 ms
+gave 53 and 48 ms. Adding the set to the command queue as well gave
+58 and 55 ms. No idle inference was needed to renew the hint.
+
+With `--warmup`, the worker sleeps on the listener and refreshes the
+hint until `idle_seconds` have passed since GPU work. In a separate
+three-second timeout test, one health check per second still allowed
+wired memory to fall from 15.8 to 3.7 GiB. The next chat succeeded.
+This trades memory for latency. The driver can still reclaim memory.
+
+The first time a conversation grows, retain its opening prompt by
+swapping the local KV buffers. The additional snapshot costs up to
+12 MiB. Keep the highest written position with each snapshot. A second
+small rewind can otherwise read slots overwritten before the first
+rewind. Test this with `make check-gpt-oss-verify`. Also check a change
+to the next message's role and a partially edited reply. Only an exact
+matching prefix with a complete attention window is reusable.
+
+### Compare full-vocabulary chat through pmai
+
+Use [bench-pmai.py](../../tools/bench-pmai.py) with pmai `e8005f45`,
+low effort, tools disabled and four seconds between turns. Start
+`./cfllm --metal --warmup -p 9999 etc/gptoss.toml` and wait for health
+before timing. Leave `--vocab` unset for all 201,088 rows. Run three
+fresh three-turn sessions against the same process, then repeat with
+the other server running alone. Keep the client's working directory
+fixed. The [27 request records](../pmai-full-m1-max.csv) include
+startup effects on Ollama's first request. CFLLM startup warmup took
+6.30 s before and 6.70 s after, outside request times.
+
+The table covers turns two and three of all three sessions on a 32 GiB
+M1 Max with the same GPT-OSS 20B GGUF. Divide the sum of output tokens
+by the sum of request seconds, including prefill and hidden reasoning.
+Decode is the median backend rate. The sessions ran sequentially, with
+no guarantee of identical machine load. The generated Metal batch helper
+changed during concurrent CFabric development. Both builds used at most
+four rows per tile.
+
+| Server | Follow-up tokens | Seconds | End-to-end tok/s | Decode tok/s | Median first event (s) |
+|---|---:|---:|---:|---:|---:|
+| CFLLM `d438345` | 642 | 26.84 | 23.92 | 33.51 | 1.52 |
+| CFLLM `e334f65` | 642 | 23.63 | 27.17 | 35.36 | 1.11 |
+| Ollama | 894 | 40.49 | 22.08 | 25.93 | 0.89 |
+
+CFLLM reused 216 of 234 and 334 of 351 tokens, up from 212 and 330.
+Restarting a conversation reused 121 of 122 tokens, up from zero.
+For all turns of the two warm sessions, throughput went from 23.65 to
+26.67 tok/s. Ollama reached 23.02 tok/s. The templates and generated
+answers differ. Ollama can stream reasoning before visible text, so
+first events measure different content. Retain the slow requests in
+the totals. The last CFLLM reply took 6.60 s despite only 210 ms of
+prefill and brought turn three alone to 21.10 tok/s versus Ollama's
+21.09. Idle residency cannot prevent a stall during generation.
