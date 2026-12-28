@@ -666,8 +666,9 @@ float *cuda_replay_buffer(int count,int depth) {
 }
 
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {
+    if (count<1 || count>7) return 1;
     unsigned long args[]={(unsigned long)layers,(unsigned long)steps,count,stride};
-    return run(replay,args,depth*4096,128);
+    return run(replay,args,depth*(REPLAY_THREADS/128),128);
 }
 
 

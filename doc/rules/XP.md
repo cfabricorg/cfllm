@@ -1,5 +1,23 @@
 # XP — lessons from inference experiments
 
+## Share accepted DeltaNet coefficients across a warp
+
+The verification kernel already recorded one update per value row and
+one decay per head. Replay those coefficients across four columns per
+lane in the same order as the original update. Only the last three raw
+inputs survive in the convolution history. Retain the older entries on
+one- and two-token commits. Check every commit length against serial
+logits, taps, live KV, PLE and recurrent state with both input modes.
+
+On Thor the 48-token Exuo Fibonacci request spent 13.46 ms in replay
+with one column per lane. Updating only the final history took 13.26 ms.
+Two columns per lane took 7.79 ms and four took 5.57 ms. Unrolling all
+seven steps at four columns took 5.43 ms. Keep the loop. Each number is
+a median of three warm Nsight Systems decodes. The shipping loop uses
+36 registers and no spills on sm_110. Across ten warm HTTP pairs with
+server order reversed halfway, median output rose from 82.14 to 82.92
+tokens/s with six wins and matching text throughout.
+
 ## Reprice the fallback window after speeding up verification
 
 On Thor, one warm four-row Exuo verification took about 43–45 ms.
