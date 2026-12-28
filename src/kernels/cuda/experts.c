@@ -31,14 +31,17 @@ static inline float decode_scale(unsigned v) {
 #define SECOND_PAIR(CODE)
 #endif
 
-// The long gate/up rows benefit from a warp-uniform loop counter and
-// pointer-width offsets on Thor. Keep lane-relative iteration for down.
+// On Thor use a uniform loop bound for both projections. Only the
+// longer gate/up rows benefit from pointer-width offsets.
 #if defined(EXPERT_NATIVE) && !defined(EXPERT_DOWN)
 typedef unsigned long StripeIndex;
+#else
+typedef unsigned StripeIndex;
+#endif
+#ifdef EXPERT_NATIVE
 #define FIRST_STRIPE 0
 #define STRIPE_AT(I) (lane+(I))
 #else
-typedef unsigned StripeIndex;
 #define FIRST_STRIPE lane
 #define STRIPE_AT(I) (I)
 #endif
@@ -95,8 +98,8 @@ typedef unsigned StripeIndex;
 #else
 #define ROW_WORDS 512
 #endif
-// The grouped down loop makes one pass. Keeping the same loop as
-// gate/up reduced its register count from 80 to 72 on sm_110.
+// The grouped down loop makes one pass. Keeping the loop lets the
+// compiler use the same uniform bounds for all group sizes on Thor.
 #if defined(EXPERT_DOWN) && !defined(EXPERT_GROUP)
 #define PROJECT_ONE() FOUR(lane)
 #else
@@ -126,7 +129,13 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
     if (down) idx*=DOWN_CHANNELS;
+#if defined(EXPERT_NATIVE) && defined(EXPERT_GROUP) && defined(EXPERT_DOWN)
+    // At four channels per warp, each route spans 512 warps. Derive
+    // the route from the block so the slot branches are uniform.
+    unsigned expert=cf_cuda_block()*(cf_cuda_block_size()/32)/512;
+#else
     unsigned expert=down ? idx/2048 : idx/512;
+#endif
     const float *second=x,*third=x,*fourth=x;
     float a=0, b=0, c=0, d=0, e=0, f=0, g=0, hsum=0;
 #if DOWN_CHANNELS == 4

@@ -1,5 +1,50 @@
 # XP — lessons from inference experiments
 
+## Tune route selection and stripe iteration together on Thor
+
+The native grouped down projection writes four channels per warp.
+Each route spans 512 warps, so a four-warp block always sees one
+route. Compute the route from the block's first warp and count stripes
+from zero with a 32-bit counter. Add the lane at each use. This keeps
+the accumulation order and lets the compiler see both the uniform
+slot branches and the uniform loop bounds. On sm_110a the offline
+assembly fell from 72 registers to 64, 2,021 non-NOP instructions to
+1,406 and 80 WARPSYNC instructions to zero. Neither version spilled.
+
+The [down replay](../thor-down-replay.csv) used 1,920 saved Exuo
+router rows at 82% mass, with 7,796 groups in 280 launches per sweep.
+Use 512 synthetic weight and scale pairs, distinct inputs per slot
+and one stream wait after all launches. Rotate six variants and reverse
+each round's order before advancing the rotation. Check all outputs
+byte for byte in the two warmup rounds. Median times in milliseconds
+over the next 18 rounds were as follows.
+
+| Route and counter | Run 1 | Run 2 |
+|---|---:|---:|
+| Original | 38.89 | 37.88 |
+| Counter only | 37.74 | 36.99 |
+| Block only | 39.31 | 37.94 |
+| Block and counter | 35.12 | 33.54 |
+| Block dimension and counter | 33.72 | 33.43 |
+| Local channel and counter | 34.42 | 33.18 |
+
+Use the block dimension for the shipped variant. It won all 36
+comparisons against the original. The fixed block variant divides
+the block index by 128. The local variant also computes the channel
+from the block modulo 128 and the warp within that block.
+
+Check [real expert routes](../thor-expert-blocks.csv) before applying
+the same change to gate/up. Two Nsight Systems trials each alternated
+five variants in forward and reverse order for 74 Fibonacci requests.
+Skip ten warmups and incomplete windows. All responses matched, with
+40 of 45 proposals accepted. Changing the route alone slowed gate/up
+from 63.00 to 71.60 ms even though it removed 40 WARPSYNC instructions.
+The local variants also lost, including the 32-bit gate/up index.
+Leave gate/up unchanged. In the down-only trial the original and
+shipped down medians were 39.41 and 32.48 ms. Paging affected this
+trial. Even the unchanged gate/up medians varied by 13 ms between
+those two groups. Use the paired replay to estimate the kernel gain.
+
 ## Expose shared loop bounds in split attention
 
 On Thor each 128-thread block processes four of the 16 heads in one
@@ -122,16 +167,17 @@ clamps. The offline SASS count fell from 2,093 to 2,021 instructions
 excluding NOPs. CFLLM `ed9caf4` starts the native gate/up loop at zero
 and adds the lane at each indexed use. The loop counter and index both
 use pointer width. Gate/up fell from 1,341 to 1,315 instructions.
-Down still uses 72 registers and gate/up uses 64. Neither spills.
+That version used 72 registers for down and 64 for gate/up with no spills.
 
 Check the [index variants](../thor-stripe-trace.csv) on actual routes.
 With the new compiler and the old lane-relative indices (`slot`),
 gate/up took 73.37 ms and down took 33.92 ms. Making both indices
-wide and the loop uniform (`wide`) took 69.23 and 35.02 ms. Keep
-lane-relative down even though the wide version has only 1,913
-instructions. Widening just the index (`id`), just the counter
+wide and the loop uniform (`wide`) took 69.23 and 35.02 ms. That
+experiment favored lane-relative down even though the wide version had
+only 1,913 instructions. Widening just the index (`id`), just the counter
 (`offset`) or the original lane-relative index (`jonly`) missed
-the gate/up gain.
+the gate/up gain. The [later down experiment](#tune-route-selection-and-stripe-iteration-together-on-thor)
+combines a narrower uniform counter with a block-level route.
 
 Test cache hints against the real sequence of layers. Streaming FP4
 weights and FP8 scales helped on repeated synthetic groups but raised
