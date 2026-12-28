@@ -674,3 +674,8 @@ check-linear-cuda: $(BUILD)/linear-test
 	./$< --cuda
 check-linear-hip: $(BUILD)/linear-test hip-plugin
 	CFLLM_HIP_LIBRARY="$(abspath $(BUILD)/project.so)" ./$< --hip
+
+.PHONY: check-stories-hip
+check-stories-hip: hip
+	./tests/local-http.sh --hip
+	./tests/tune.sh --hip

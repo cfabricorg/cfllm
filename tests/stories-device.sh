@@ -20,4 +20,10 @@ if ./cfllm -q run "$tmp/cuda.toml" hi 2>"$tmp/error"; then exit 1; fi
 grep -Eq 'NVIDIA driver|CUDA .*failed' "$tmp/error"
 if ./cfllm --hybrid run etc/stories.toml hi 2>/dev/null; then exit 1; fi
 if ./cfllm --cpu --cuda run etc/stories.toml hi 2>/dev/null; then exit 1; fi
+sed 's/"cuda"/"hip"/' "$tmp/cuda.toml" >"$tmp/hip.toml"
+export CFLLM_HIP_LIBRARY="$PWD/$tmp/missing.so"
+./cfllm --cpu -q run "$tmp/hip.toml" hi >"$tmp/cpu"
+cmp "$tmp/default" "$tmp/cpu"
+if ./cfllm -q run "$tmp/hip.toml" hi 2>"$tmp/error"; then exit 1; fi
+grep -q 'Cannot load HIP backend' "$tmp/error"
 echo "CPU override and unavailable device checks passed"

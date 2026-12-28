@@ -36,7 +36,7 @@ expect 131072
 expect 131072 --cpu
 reject --hip --cuda
 reject --hip --tensor-cores
-./cfllm --hip etc/gguf.toml 2>&1 | grep -q 'requires a Qwen4 profile'
+./cfllm --hip --cuda run etc/gguf.toml hi 2>&1 | grep -q 'device'
 write_profile 'device = "metal"'
 expect 131072 --hip
 expect 131072

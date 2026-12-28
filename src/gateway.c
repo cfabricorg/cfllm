@@ -790,8 +790,8 @@ int main(int argc, char **argv) {
     }
     if (device>=0) cfg.device=device;
     if (adapter && (cfg.count || cfg.gptoss || cfg.snapshot ||
-                    (cfg.device!=DEVICE_CPU && cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HYBRID))) {
-        fprintf(stderr,"--adapter requires local CPU, CUDA or hybrid Stories\n");
+                    (cfg.device!=DEVICE_CPU && cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HYBRID && cfg.device!=DEVICE_HIP))) {
+        fprintf(stderr,"--adapter requires local CPU, CUDA, HIP or hybrid Stories\n");
         return 1;
     }
     if (tensor_cores>=0 && (!cfg.snapshot || inspect || (tensor_cores && cfg.device!=DEVICE_CUDA))) {
@@ -802,10 +802,6 @@ int main(int argc, char **argv) {
     if (cfg.device!=DEVICE_CUDA) cfg.tensor_cores=0;
     if (device>=0 && cfg.count) {
         fprintf(stderr,"Device selection requires a local model\n");
-        return 1;
-    }
-    if (cfg.device==DEVICE_HIP && !cfg.snapshot) {
-        fprintf(stderr,"--hip requires a Qwen4 profile\n");
         return 1;
     }
     if (cfg.device==DEVICE_METAL && !cfg.snapshot && !cfg.gptoss) {
@@ -947,7 +943,17 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (adapter && load_story_adapter(adapter)) return 1;
-    int story_gpu=!cfg.snapshot && !cfg.gptoss && cfg.device!=DEVICE_CPU;
+    int local_story=!cfg.snapshot && !cfg.gptoss && !cfg.count;
+    if (local_story && cfg.device==DEVICE_HIP) {
+        void *lib=hip_library();
+        if (!lib) return 1;
+        HipStory (*init)(void)=dlsym(lib,"cfllm_hip_stories");
+        HipStory run_story=init ? init() : NULL;
+        if (!run_story) { fprintf(stderr,"Cannot initialize TinyStories HIP backend\n"); return 1; }
+        stories_enable_hip(run_story);
+        if (!quiet) fprintf(stderr,"TinyStories FP32 on HIP device 0\n");
+    }
+    int story_gpu=local_story && (cfg.device==DEVICE_CUDA || cfg.device==DEVICE_HYBRID);
     if (story_gpu) {
         if (stories_enable_cuda()) return 1;
         if (!quiet) fprintf(stderr,"TinyStories FP32 on CUDA device 0 (driver JIT)%s\n",

@@ -2,6 +2,7 @@
 #define CFLLM_STORIES_H
 
 #include "../sampling.h"
+#include "../kernels/hip.h"
 
 // One private, reusable workspace per worker. Only initialized KV slots
 // up to the current position are read, so resetting a request is constant time.
@@ -20,6 +21,7 @@ typedef struct {
 extern int story_vocab;
 int stories_load(const char *weights, const char *tokenizer);
 int stories_enable_cuda(void);
+void stories_enable_hip(HipStory run);
 int stories_begin(Story *s, const char *prompt);
 int stories_next(Story *s, char *piece);
 

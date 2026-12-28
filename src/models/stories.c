@@ -22,6 +22,9 @@ static char vocab[512][8];
 static float scores[512];
 static int words[512];
 
+static HipStory hip_story;
+void stories_enable_hip(HipStory run) { hip_story=run; }
+
 int stories_enable_cuda(void) {
     return cuda_story_start(weights,sizeof(((StoryPack *)0)->data),
                             adapter,adapter ? STORY_PARAMS*sizeof(float) : 0);
@@ -265,6 +268,15 @@ static int submit(Story *s, int start, int prompt, int sample) {
 
 static int predict(Story *s, int start, int prompt) {
     int sample=s->sampling.guide || (s->sampling.temperature>0 && s->sampling.top_k!=1);
+    if (hip_story) {
+        if (prompt<=s->ready) return s->tokens[prompt];
+        int end=sample || s->stream ? prompt : prompt+7;
+        if (end>s->last) end=s->last;
+        if (hip_story(weights,s->tokens,s->scratch+600,start,prompt,end,sample,story_vocab,
+                      adapter,adapter ? STORY_PARAMS*sizeof(float) : 0)) return -1;
+        s->ready=end;
+        return sample ? sample_token(s,s->scratch+600) : s->tokens[prompt];
+    }
     if (!s->cuda) {
         for (int i=start; i<prompt-1; i++)
             cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[i],i,0,story_vocab);

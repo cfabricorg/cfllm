@@ -128,7 +128,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         const char *name=cfpkg_toml_table_get_string(source,"device",&len);
         if (!name || len!=strlen(name)) return 1;
         if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
-        else if (snapshot && !strcmp(name,"hip")) cfg->device=DEVICE_HIP;
+        else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
         else if (snapshot && !strcmp(name,"metal")) cfg->device=DEVICE_METAL;
         else if (local && !strcmp(name,"hybrid")) cfg->device=DEVICE_HYBRID;
         else if (strcmp(name,"cpu")) return 1;
