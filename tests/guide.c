@@ -58,7 +58,12 @@ static int tool_loop(int stories,int qwen) {
     free(value);
     guide_free(g);
     free(body);
-    if (qwen) return 0; // Native template handles auto and none.
+    if (qwen) {
+        body=strdup(CHAT TOOLS "}");
+        CHECK(!guide_prepare(&g,&body,0,qwen) && !g && !strcmp(body,CHAT TOOLS "}"));
+        free(body);
+        return 0;
+    }
     body=strdup("{\"messages\":[{\"role\":\"user\",\"content\":\"test\"},"
                 "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\","
                 "\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{}\"}}]},"
@@ -79,7 +84,7 @@ static int tool_loop(int stories,int qwen) {
 }
 
 int main(void) {
-    CHECK(!tool_loop(0,0) && !tool_loop(1,0) && !tool_loop(0,1));
+    CHECK(!tool_loop(0,0) && !tool_loop(1,0) && !tool_loop(0,GUIDE_QWEN4) && !tool_loop(0,GUIDE_QWEN3));
     Guide *args=guide_parameters("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}");
     CHECK(args && !guide_accepts(args,"{}") && !guide_accepts(args,"{\"n\":true}"));
     CHECK(guide_accepts(args,"{\"n\":2}") && !guide_accepts(args,"{\"n\":1,\"n\":2}"));

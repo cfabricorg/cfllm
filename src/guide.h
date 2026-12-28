@@ -1,15 +1,19 @@
 #ifndef CFLLM_GUIDE_H
 #define CFLLM_GUIDE_H
 #include "sampling.h"
+#include "json.h"
 #include <stddef.h>
 
 typedef struct Guide Guide;
+enum { GUIDE_STANDARD, GUIDE_QWEN4, GUIDE_QWEN3 };
 // The request owns its decoder until the synchronous generation finishes.
 const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
 // Native tool syntaxes are validated after conversion to compact JSON.
 // A missing schema describes a function taking no arguments.
 Guide *guide_parameters(const char *schema);
 int guide_accepts(const Guide *g,const char *object);
+// Native Qwen3 calls follow the advertised strictness of the function.
+int guide_accepts_tool(Json *j,size_t function,const char *object);
 void guide_free(Guide *g);
 int guide_auto_tools(const Guide *g);
 int guide_done(const Guide *g);

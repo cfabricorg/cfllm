@@ -251,10 +251,11 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         else {
             generated++;
             if (!qwen) last=seconds();
-            if (qwen && o->chat) {
-                if (o->thinking && g->token==q_control(Q_THINK_END)) marker=Q_THINK_END;
-                else if (chat->tools && !o->thinking && !o->calling && g->token==q_control(Q_CALL)) marker=Q_CALL;
-                else if (o->calling && g->token==q_control(Q_CALL_END)) marker=Q_CALL_END;
+            if ((qwen || qwen3) && o->chat) {
+                int current=qwen3 ? token-1 : g->token;
+                if (o->thinking && current==q_control(Q_THINK_END)) marker=Q_THINK_END;
+                else if (chat->tools && !o->thinking && !o->calling && current==q_control(Q_CALL)) marker=Q_CALL;
+                else if (o->calling && current==q_control(Q_CALL_END)) marker=Q_CALL_END;
             }
             if ((gemma && !piece[0]) || (s && token<259 && (token==3 || (unsigned char)piece[0]>=128)))
                 piece="\xef\xbf\xbd";
@@ -277,7 +278,11 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         if (marker==Q_THINK && o->chat) o->thinking=1;
         if (marker==Q_THINK_END) o->thinking=0;
         if (marker==Q_CALL) o->calling=1;
-        if (marker==Q_CALL_END && end_call(o,chat,id,1)) return;
+        if (marker==Q_CALL_END) {
+            if (end_call(o,chat,id,1)) return;
+            // Qwen3 represents one call followed by one observation.
+            if (qwen3 && o->count) break;
+        }
     }
     if (o->calling && end_call(o,chat,id,0)) return;
     if (o->count) finish="\"tool_calls\"";
@@ -308,7 +313,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     G4Chat gc={0};
     int prompt;
     if (model==LOCAL_GEMMA4) prompt=g4_begin_chat(&gc,req.prompt,req.limit);
-    else if (model==LOCAL_QWEN3) prompt=q3_begin(req.prompt,req.limit,&req.sampling);
+    else if (model==LOCAL_QWEN3) prompt=q3_begin(&c,req.prompt,req.limit,&req.sampling);
     else if (model==LOCAL_GPT) prompt=gpt_begin(req.prompt,chat,req.limit,&req.sampling);
     else if (s) {
         s->sampling=req.sampling;

@@ -1,6 +1,7 @@
 #ifndef CFLLM_QWEN3_MODEL_H
 #define CFLLM_QWEN3_MODEL_H
 #include "safetensors.h"
+#include "qchat.h"
 #include "../sampling.h"
 #include "../kernels/linear.h"
 
@@ -32,7 +33,7 @@ int q3_inspect(const char *dir);
 int q3_run(int argc,char **argv);
 int q3_start(const char *dir,int device,int threads,const char *path);
 int q3_cached(void);
-int q3_begin(const char *json,int limit,const Sampling *sampling);
+int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling);
 int q3_next(const char **piece);
 int q3_generate(const char *dir,const char *input,int device,int limit,int threads,
                 const char *path,int raw,int json);

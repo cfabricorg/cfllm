@@ -210,7 +210,7 @@ int parse_local(char *json, int chat, Request *req) {
         req->prompt=json;
         return 0;
     }
-    if (req->model!=LOCAL_GEMMA4 && find_field(json,"\"tools\"",&f)) return -1;
+    if (req->model!=LOCAL_GEMMA4 && req->model!=LOCAL_QWEN3 && find_field(json,"\"tools\"",&f)) return -1;
     has=find_field(json,"\"reasoning_effort\"",&f);
     if (has<0 || (has && (!direct ||
         (!match(f.start,f.end,"\"none\"") && !match(f.start,f.end,"\"off\""))))) return -1;

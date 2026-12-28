@@ -282,7 +282,8 @@ static void serve(int client, Story *state) {
         if (local) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
-            if (!error && is_chat && !ink_context && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
+            int dialect=qwen3 ? GUIDE_QWEN3 : cfg.snapshot ? GUIDE_QWEN4 : GUIDE_STANDARD;
+            if (!error && is_chat && !ink_context && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,dialect);
             // Consume the bounded POST body before closing so a late body packet
             // cannot reset the connection while the client reads the 404.
             if (!is_chat && (cfg.gptoss || gemma || qwen3))
@@ -739,7 +740,7 @@ int main(int argc, char **argv) {
             const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
             const char *piece;
             if ((warmup>=0 ? warmup : cfg.warmup) &&
-                (q3_begin(hello,1,&cfg.sampling)<0 || q3_next(&piece)<0)) {
+                (q3_begin(NULL,hello,1,&cfg.sampling)<0 || q3_next(&piece)<0)) {
                 fprintf(stderr,"Qwen3 warmup failed\n");
                 return 1;
             }

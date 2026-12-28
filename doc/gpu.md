@@ -101,9 +101,12 @@ allowed function. Keep the assistant message and reuse its call ID.
 Use `auto` to let the model decide when to call another tool. See
 [streaming and schema limits](api.md#schema-and-streaming-limits).
 
-* Qwen3 and GPU GPT-OSS use guided JSON with their own chat templates.
-  Qwen3 also supports [native CLI tool calls](tune.md#local-qwen3-8b-inference)
-  with `./cfllm run etc/gpu/qwen3.toml --chat request.json`.
+* Qwen3 uses its native template for automatic calls. Each turn can
+  return one call. Send its matching result before asking for the next
+  step. Named, required and strict calls use guided JSON. The
+  [CLI](tune.md#local-qwen3-8b-inference) accepts
+  `./cfllm run etc/gpu/qwen3.toml --chat request.json`.
+* GPU GPT-OSS uses guided JSON in the Harmony final channel.
 * Qwen4 uses its native template for ordinary automatic calls and
   guided JSON for named or required calls. [Gemma](api.md#gemma-4-tool-calls)
   validates its native calls and uses greedy generation. Allow space for

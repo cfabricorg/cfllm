@@ -41,6 +41,16 @@ static int tools(QTokens *t) {
     char missing[]="<function=other>\n</function>";
     char partial[]="<function=lookup>\n<parameter=n>\n42";
     if (q_tool_call(&c,missing,1,1,0) || q_tool_call(&c,partial,1,1,0)) return 1;
+    c.json_calls=1;
+    char json[]="\n{\"name\": \"lookup\", \"arguments\": {\"n\": 42}}\n";
+    result=q_tool_call(&c,json,456,0,1);
+    if (!result || strcmp(result,"{\"index\":0,\"id\":\"call_456_0\",\"type\":\"function\",\"function\":"
+            "{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":42}\"}}")) return 1;
+    free(result);
+    if (q_tool_call(&c,"{\"name\":\"unknown\",\"arguments\":{}}",1,0,0) ||
+        q_tool_call(&c,"{\"name\":\"lookup\",\"arguments\":{\"n\":true}}",1,0,0) ||
+        q_tool_call(&c,"{\"name\":\"lookup\",\"arguments\":{\"n\":1,\"n\":2}}",1,0,0) ||
+        q_tool_call(&c,"{\"name\":\"lookup\",\"arguments\":",1,0,0)) return 1;
     json_free(&c.json);
     return 0;
 }

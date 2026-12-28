@@ -314,7 +314,7 @@ check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
 	./cfllm inspect etc/qwen4.toml
 	./$(BUILD)/qwen4-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target/model-00006-of-00011.safetensors"
 
-$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(ROUTE) src/models/safetensors.c src/models/formats.c $(JSON)
+$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c src/guide.c $(ROUTE) src/models/safetensors.c src/models/formats.c $(JSON)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4-inference

@@ -317,6 +317,16 @@ int guide_accepts(const Guide *g,const char *object) {
     return consume(&c,object,strlen(object)) && c.mode==DONE;
 }
 
+int guide_accepts_tool(Json *j,size_t function,const char *object) {
+    Guide *g=calloc(1,sizeof(Guide));
+    if (!g) return 0;
+    g->cursor.rule=parameters(g,j,json_get(j,function,"parameters"),
+                              json_is(j,json_get(j,function,"strict"),'t'));
+    int ok=g->cursor.rule && guide_accepts(g,object);
+    guide_free(g);
+    return ok;
+}
+
 int guide_auto_tools(const Guide *g) { return g && g->automatic; }
 
 int guide_done(const Guide *g) { return g && g->cursor.mode==DONE; }
@@ -494,11 +504,13 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
         else if (eq(j,type,"json_schema")) answer=compile(g,j,schema,0,1);
         if (!answer || answer->type!=OBJECT || (answer->count && !answer->child[0])) return "Expected a supported object response_format schema";
     }
-    // Preserve Qwen's native parallel-call template for ordinary auto requests.
-    int native=qwen && !answer && (automatic || none);
+    // Qwen3 and Qwen4 have different native control tokens and call bodies.
+    // Named, required and strict requests always use the schema filter.
+    int native=!answer && ((qwen==GUIDE_QWEN4 && (automatic || none)) ||
+                           (qwen==GUIDE_QWEN3 && automatic && use));
     if (native) for (size_t i=json_first(j,tools);i;i=json_next(j,tools,i))
         if (json_is(j,json_get(j,json_get(j,i,"function"),"strict"),'t')) native=0;
-    if (native) return NULL;
+    if (native && qwen==GUIDE_QWEN4) return NULL;
     Rule *root=answer;
     if (use) {
         root=new_rule(g,OBJECT);
@@ -520,6 +532,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
                 return "Unsupported function parameters, duplicate name or too many tools";
         }
         if (!root->count) return "Unknown function in tool_choice";
+        if (native) return NULL; // The declared tools have passed validation.
         if (automatic && !add(root,strdup("\"$answer\""),answer ? answer : &string_rule)) return "Too many tools";
         g->answer=answer!=NULL;
     }

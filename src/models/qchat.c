@@ -1,5 +1,6 @@
-// Qwen4 text chat. Only trusted template delimiters become control IDs.
+// Qwen4 chat rendering and Qwen3/Qwen4 call decoding. Only trusted template delimiters become control IDs.
 #include "qchat.h"
+#include "../guide.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -263,18 +264,10 @@ static int read_args(FILE *f,Json *j,size_t fn,char *p) {
     }
 }
 
-char *q_tool_call(QChat *chat,char *body,long id,int index,int stream) {
-    char *name=tag(&body,"<function=");
-    if (!name) return NULL;
-    size_t fn=lookup_function(chat,name);
-    if (!fn) return NULL;
+static char *serialize_call(const char *name,const char *args,long id,int index,int stream) {
+    char *call=NULL;
     size_t len;
-    char *args=NULL,*call=NULL;
-    FILE *f=open_memstream(&args,&len);
-    if (!f) return NULL;
-    int bad=read_args(f,&chat->json,fn,body);
-    if (fclose(f) || bad) { free(args); return NULL; }
-    f=open_memstream(&call,&len);
+    FILE *f=open_memstream(&call,&len);
     if (f) {
         fputc('{',f);
         if (stream) fprintf(f,"\"index\":%d,",index);
@@ -285,6 +278,48 @@ char *q_tool_call(QChat *chat,char *body,long id,int index,int stream) {
         fputs("}}",f);
         if (fclose(f)) { free(call); call=NULL; }
     }
+    return call;
+}
+
+// Qwen3 places a JSON object between its two tool-call control tokens.
+// Reject unknown functions, incomplete argument objects and duplicate keys.
+static char *json_call(QChat *chat,const char *body,long id,int index,int stream) {
+    Json j;
+    if (!json_parse(&j,body)) return NULL;
+    char *name=json_string(&j,json_get(&j,1,"name"));
+    size_t fn=name ? lookup_function(chat,name) : 0;
+    size_t args=json_get(&j,1,"arguments");
+    char *call=NULL,*text=NULL;
+    int fields=0;
+    if (json_is(&j,1,'{')) for (size_t i=2;i<j.tokens[1].next;i=j.tokens[i+1].next) fields++;
+    if (fields==2 && fn && json_is(&j,args,'{')) {
+        size_t n;
+        FILE *f=open_memstream(&text,&n);
+        if (f) {
+            int ok=json_sorted(f,&j,args);
+            if (!fclose(f) && ok && guide_accepts_tool(&chat->json,fn,text))
+                call=serialize_call(name,text,id,index,stream);
+        }
+    }
+    free(text);
+    free(name);
+    json_free(&j);
+    return call;
+}
+
+char *q_tool_call(QChat *chat,char *body,long id,int index,int stream) {
+    if (chat->json_calls) return json_call(chat,body,id,index,stream);
+    char *name=tag(&body,"<function=");
+    if (!name) return NULL;
+    size_t fn=lookup_function(chat,name);
+    if (!fn) return NULL;
+    size_t len;
+    char *args=NULL;
+    FILE *f=open_memstream(&args,&len);
+    if (!f) return NULL;
+    int bad=read_args(f,&chat->json,fn,body);
+    if (fclose(f) || bad) { free(args); return NULL; }
+    char *call=serialize_call(name,args,id,index,stream);
     free(args);
     return call;
 }

@@ -127,7 +127,12 @@ static int system_turn(QTokens *t,Json *j,const char *content,size_t tool) {
         if (content) fputs("\n\n",f);
         fputs("# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
               "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n",f);
-        bad=dump(f,j,tool);
+        if (json_is(j,tool,'[')) {
+            for (size_t i=json_first(j,tool);i && !bad;i=json_next(j,tool,i)) {
+                if (i!=json_first(j,tool)) fputc('\n',f);
+                bad=dump(f,j,i);
+            }
+        } else bad=dump(f,j,tool);
         fputs("\n</tools>\n\nFor each function call, return a json object with function name and arguments within ",f);
     }
     if (finish_text(t,f,&text,bad)) return 1;
@@ -185,7 +190,14 @@ static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start
         fputs("\n{\"name\": ",f);
         int bad=dump(f,j,json_get(j,fn,"name"));
         fputs(", \"arguments\": ",f);
-        bad|=dump(f,j,json_get(j,fn,"arguments"));
+        size_t args=json_get(j,fn,"arguments");
+        if (json_is(j,args,'"')) {
+            char *raw=json_string(j,args);
+            Json obj={0};
+            bad|=!raw || !json_parse(&obj,raw) || !json_is(&obj,1,'{') || dump(f,&obj,1);
+            json_free(&obj);
+            free(raw);
+        } else bad|=!json_is(j,args,'{') || dump(f,j,args);
         fputs("}\n",f);
         if (finish_text(t,f,&text,bad) || q_special(t,Q_CALL_END)) return 1;
     }
@@ -243,16 +255,68 @@ int q3_prompt(QTokens *t,TrainChat *chat,const char *line) {
     return chat_prompt(chat,line) || conversation(NULL,NULL,t,chat,0);
 }
 
-// HTTP tool instructions and results have already been rendered as text.
-// The CLI and supervised data continue to use the native tool markers.
+// Use the trained tool template for automatic calls. Named and strict
+// requests have already been converted to text by the schema filter.
 static int text_turn(QTokens *t,const char *role,const char *content) {
     if (!strcmp(role,"user")) return observation(t,content,0);
     if (!strcmp(role,"assistant")) return assistant(t,NULL,content,0,NULL);
     return system_turn(t,NULL,content,0);
 }
 
-int q3_history(QTokens *t,const char *json) {
-    return q_history(t,json,text_turn) || generation(t);
+static int role_is(Json *j,size_t msg,const char *role) {
+    char *value=json_string(j,json_get(j,msg,"role"));
+    int ok=value && !strcmp(value,role);
+    free(value);
+    return ok;
+}
+
+int q3_history(QTokens *t,QChat *chat,const char *json) {
+    if (!chat || !strstr(json,"\"tools\"")) return q_history(t,json,text_turn) || generation(t);
+    Json *j=&chat->json;
+    if (!json_parse(j,json)) return 1;
+    chat->tools=json_get(j,1,"tools");
+    if (!json_first(j,chat->tools)) return q_history(t,json,text_turn) || generation(t);
+    chat->json_calls=1;
+    size_t messages=json_get(j,1,"messages"),i=json_first(j,messages);
+    char *system=NULL;
+    if (role_is(j,i,"system") || role_is(j,i,"developer")) {
+        system=json_string(j,json_get(j,i,"content"));
+        if (!system) return 1;
+        i=json_next(j,messages,i);
+    }
+    int bad=system_turn(t,j,system,chat->tools),last=0;
+    free(system);
+    char *pending=NULL;
+    for (;i && !bad;i=json_next(j,messages,i)) {
+        size_t calls=json_get(j,i,"tool_calls"),call=json_first(j,calls);
+        if (calls && !json_is(j,calls,'[')) { bad=1; break; }
+        size_t c=json_get(j,i,"content");
+        char *text=json_string(j,c);
+        last=0;
+        if (pending) {
+            char *id=json_string(j,json_get(j,i,"tool_call_id"));
+            bad=!role_is(j,i,"tool") || call || !id || strcmp(id,pending) || !text || observation(t,text,1);
+            free(id);
+            free(pending);
+            pending=NULL;
+            last=1;
+        } else if (role_is(j,i,"user")) {
+            bad=call || !text || observation(t,text,0);
+            last=1;
+        } else if (role_is(j,i,"assistant")) {
+            size_t fn=json_get(j,call,"function");
+            if (call) {
+                pending=json_string(j,json_get(j,call,"id"));
+                if (!c || json_is(j,c,'n')) text=strdup("");
+                bad=!fn || !pending || !*pending || json_next(j,calls,call) ||
+                    !json_is(j,json_get(j,fn,"name"),'"');
+            }
+            if (!bad) bad=!text || assistant(t,j,text,fn,NULL);
+        } else bad=1;
+        free(text);
+    }
+    free(pending);
+    return bad || !last || generation(t);
 }
 
 int q3_user(QTokens *t,const char *user) {

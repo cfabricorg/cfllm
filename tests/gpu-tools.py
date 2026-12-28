@@ -67,18 +67,24 @@ def exercise(device, profile):
         if profile != "inkling":
             unknown = dict(type="function", function=dict(name="unknown"))
             request(dict(data, tool_choice=unknown), 400)
-        first = request(dict(data, tool_choice=choice))["choices"][0]
-        assert first["finish_reason"] == "tool_calls", first
-        msg = first["message"]
-        call, = msg["tool_calls"]
-        fn = call["function"]
-        assert call["type"] == "function" and fn["name"] == "weather" and call["id"], call
-        assert json.loads(fn["arguments"]) == ({} if profile == "stories" else {"city": "Paris"}), call
-        messages.extend([msg, dict(role="tool", tool_call_id=call["id"], content="17 degrees Celsius.")])
-        events = request(dict(data, tool_choice="none", stream=True, max_tokens=64))
-        assert events and all(not e["delta"].get("tool_calls") for e in events), events
-        answer = "".join(e["delta"].get("content") or "" for e in events)
-        assert answer and (profile == "stories" or "17" in answer), (events, answer)
+        for selection in ([choice, "auto"] if profile == "qwen3" else [choice]):
+            automatic = selection == "auto"
+            del messages[1:]
+            first = request(dict(data, tool_choice=selection))["choices"][0]
+            assert first["finish_reason"] == "tool_calls", first
+            msg = first["message"]
+            call, = msg["tool_calls"]
+            fn = call["function"]
+            assert call["type"] == "function" and fn["name"] == "weather" and call["id"], call
+            assert json.loads(fn["arguments"]) == ({} if profile == "stories" else {"city": "Paris"}), call
+            result = dict(role="tool", tool_call_id=call["id"], content="17 degrees Celsius.")
+            if automatic:
+                request(dict(data, messages=[*messages, msg, dict(result, tool_call_id="wrong")]), 400)
+            messages.extend([msg, result])
+            events = request(dict(data, tool_choice="auto" if automatic else "none", stream=True, max_tokens=64))
+            assert events and all(not e["delta"].get("tool_calls") for e in events), events
+            answer = "".join(e["delta"].get("content") or "" for e in events)
+            assert answer and (profile == "stories" or "17" in answer), (events, answer)
         print(profile, "tool call and streamed follow-up passed", flush=True)
     finally:
         proc.terminate()

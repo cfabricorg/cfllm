@@ -136,10 +136,10 @@ static int prefill(const QTokens *t,int capacity,const Sampling *sampling) {
 
 int q3_cached(void) { return decoder.cached; }
 
-int q3_begin(const char *json,int limit,const Sampling *sampling) {
+int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling) {
     QTokens t={0};
     if (q_tokens(&t,Q3_CONTEXT)) return -2;
-    int bad=q3_history(&t,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
+    int bad=q3_history(&t,chat,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
     int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,sampling);
     q_tokens_free(&t);
     return prompt;
@@ -165,7 +165,7 @@ int q3_next(const char **piece) {
     if (best==151643 || best==151645) return 0;
     decoder.previous=best;
     *piece=q_piece(best);
-    return 1;
+    return best+1; // Reserve zero for end of sequence.
 }
 
 static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
