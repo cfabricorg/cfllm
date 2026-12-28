@@ -18,10 +18,16 @@ def report(rows, limit):
         if "prefill" in name or "bf16" in name:
             name += f"[{grid}]"
         elif name == "cf_tiled":
-            # The mixer and DeltaNet QKV both launch 128 blocks. Their
-            # producers distinguish them on the single worker stream.
-            tag = {("cf_hcdown", 128): "mixer-up", ("cf_hcmix", 128): "qkv",
-                   ("cf_tiled[qkv]", 64): "z"}.get((last, grid), grid)
+            # Asynchronous DeltaNet submits the two small projections
+            # after mixing and before the packed weights.
+            tag = grid
+            if grid == 128 and last == "cf_hcdown":
+                tag = "mixer-up"
+            elif last in ("cf_hcmix", "cf_bf16[16]") or (
+                    last and last.startswith("cf_prefill") and last.endswith("[16]")):
+                tag = {128: "qkv", 192: "qkvz"}.get(grid, grid)
+            elif grid == 64 and last == "cf_tiled[qkv]":
+                tag = "z"
             name += f"[{tag}]"
         elif name == "cf_split8":
             # All split projections have the same grid. The last kernel

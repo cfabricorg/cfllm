@@ -69,8 +69,10 @@ a request before removing prefill. For example, an Exuo Tensor Core trace
 with 140 startup packing kernels and 8,086 kernels per request used
 `--skip 8226 --take 8086 --decode` for the second request. Check the
 sequence first. Acceptance and prompt length can change the counts.
-The tool labels packed mixer up, QKV and Z separately using the preceding
-kernel and grid size. It also distinguishes `split8` projections after
+The tool labels packed mixer up, separate QKV and Z, and joined QKVZ
+using the preceding kernel and grid size. It recognizes the two small
+projections that can run between mixing and QKV. It also distinguishes
+`split8` projections after
 DeltaNet, attention, the draft MLP and verifier replay. An unrecognized
 launch retains the grid size.
 
