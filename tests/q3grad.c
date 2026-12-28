@@ -30,7 +30,7 @@ static int inference(const Q3Model *m,double expected) {
         loss+=peak-row[ids[N-1+i]]+log(mass);
     }
     printf("Inference loss %.8f\n",loss);
-    bad=!(fabs(expected-loss)<0.002);
+    bad=!(fabs(expected-loss)<0.00001);
 done:
     free(scores);
     q3_free(s);

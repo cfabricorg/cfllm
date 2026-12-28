@@ -21,12 +21,15 @@ export proc cf_softmax_grad(logits: c_ptr(real(32)), margin: c_ptr(real(32)), n:
     var peak = logits[0];
     for i in 1..<n do peak = max(peak, logits[i]);
     margin[0] = peak - logits[target];
-    var mass: real(32);
+    // The individual tail probabilities can sit below one FP32 ulp at
+    // the peak. Sum in double before rounding the normalizer once.
+    var total: real(64);
     for i in 0..<n {
         const p = exp(logits[i] - peak);
         logits[i] = p;
-        mass += p;
+        total += p:real(64);
     }
+    const mass = total:real(32);
     forall i in 0..<n do logits[i] = logits[i] / mass;
     logits[target] -= 1.0:real(32);
     return mass;

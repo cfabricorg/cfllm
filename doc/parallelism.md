@@ -12,6 +12,9 @@ The host lends disjoint FP32 spans to the synchronous
 the rank vector before independent vocabulary rows add their update.
 `cf_softmax_grad` saves the target margin before replacing logits with loss
 gradients. The maximum and mass reductions precede normalization.
+Sum FP32 exponentials in FP64, then round the denominator once. A
+151,936-way regression with one peak and all remaining logits at -17
+relative to that peak catches loss of the whole tail in an FP32 sum.
 `cf_lora_backward` accumulates into separate A and B rows in sample order.
 Complete the batch and reduce its norm before `cf_adamw` updates parameters
 and FP32 moments independently. No gradient buffer is shared between workers.

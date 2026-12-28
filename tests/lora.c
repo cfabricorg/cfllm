@@ -59,7 +59,24 @@ static int projection(void) {
     return 0;
 }
 
+static int vocabulary(void) {
+    // Each small term is below half an FP32 ulp at the leading one.
+    // Discarding all of them would incorrectly report zero loss.
+    enum { Vocab=151936 };
+    static float y[Vocab];
+    for (int i=1;i<Vocab;i++) y[i]=-17;
+    double loss=cross_entropy(y,Vocab,0),total=0;
+    for (int i=0;i<Vocab;i++) total+=y[i];
+    double expected=log(1+(Vocab-1)*exp(-17.0));
+    if (!(fabs(loss-expected)<1e-6 && fabs(total)<1e-6)) {
+        fprintf(stderr,"softmax loss %.9f expected %.9f, gradient sum %.9f\n",loss,expected,total);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void) {
+    if (vocabulary()) return 6;
     if (projection()) return 5;
     float w[Count],grad[Count]={0},m[Count]={0},v[Count]={0},z[Rank],y[Rows];
     for (int i=0;i<Count;i++) w[i]=(i%13-6)*0.07f;
