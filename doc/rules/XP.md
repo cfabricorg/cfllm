@@ -1,5 +1,67 @@
 # XP — lessons from inference experiments
 
+## Queue target rotary work while the CPU updates the attention index
+
+Separate time waiting for the GPU from time the GPU spends idle.
+In a warm Exuo trace, 644 matched stream waits covered 337.29 ms of
+a 380.86 ms decode. Only 0.62 ms of those waits came after the last
+kernel finished. Look at the interval from the preceding projection
+to the next consumer, including any kernels inserted between them.
+
+CFLLM `13ca9d9` projects keys into their final KV rows. On the ARM64
+CUDA path with persistent launch records, queue `qrope` before pooling
+and selecting index rows. It normalizes 16 queries and two keys per
+token and rotates the first 32 pairs of each. Keep the 256 query gate
+values untouched. Preserve the ARM64 order of the eight energy sums,
+the FP32 square root and the fused products. The host angle ring spans
+the current tile and the preceding compression group. Keep that ring,
+the Q and K storage and the launch arguments live until the stream drains.
+The first tile and KV-only MTP append still use host normalization.
+
+For the [layer intervals](../thor-layer-gaps.csv), profile a one-worker
+server with Nsight Systems. Switch implementations per request in
+forward then reverse order. Discard the first six requests and incomplete
+trace windows. Start after the prompt peak reduction and end at the
+seventh replay. All 78 greedy Fibonacci completions matched, with 40 of
+45 proposals accepted. The Q/K interval sums all 70 projection-to-attention
+intervals in each decode, including `qrope` itself. Values are medians.
+
+| Normalization | Samples | Grids | Stream waits | Q/K interval, ms | Decode span, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Host | 23 | 5,789 | 644 | 5.81 | 398.50 |
+| GPU after index update | 24 | 5,859 | 644 | 3.50 | 392.16 |
+| GPU before index update | 24 | 5,859 | 644 | 2.61 | 390.76 |
+
+Use the Q/K interval to attribute the change. Expert routing and device
+time also varied between requests. A separate [block size repeat](../thor-warps.csv)
+kept dense projections fixed and alternated grouped expert grids in
+ABBA order. After eight warmups, 64 threads took 104.43 ms for both
+expert kernels and 128 took 103.81 ms. Keep 128 threads. The smaller
+blocks had looked faster when all projection grids changed together.
+
+## Cache the router cutoff and hoist the PLE history rows
+
+CFLLM `8a5716b` sorts the first eight experts, then only inserts a
+strict improvement over the last retained score. Refresh the cutoff
+after each insertion so ties still favor earlier IDs. [Replay timings](../thor-route-replay.csv)
+use the 1,920 score rows from seven Exuo verification passes with 82%
+routing. Alternate the order of four variants over 52 sweeps and drop
+the first four. Original selection took 2.00 ms per decode, a cutoff
+inside one loop took 1.78 ms, separate initialization and scan loops
+took 1.67 ms and the shared insertion helper took 1.73 ms. All selected
+IDs and weights agreed byte for byte. Test every width from 8 to 256
+against a full sort, including ties.
+
+The original ARM64 PLE convolution recalculated three modulo-nine row
+indices for every channel. CFLLM `2147d82` resolves those pointers once
+per token and exposes the contiguous value row to CFabric `f98817d9f`.
+The compiler emits two four-lane FP32 multiplies per gate loop iteration
+without loading the destination. Retain the scalar tail and guard
+forward overlap. In the PLE trial in the layer intervals above, median
+time from key and value projection to the next mixer fell from 6.02 to
+5.76 ms over 17 and 18 complete warm decodes. A separate convolution
+helper measured 5.73 ms. All 64 completions matched.
+
 ## Choose the loop index and load policy per projection on Thor
 
 CFabric `ccd2da924` follows a local write immediately consumed by a
