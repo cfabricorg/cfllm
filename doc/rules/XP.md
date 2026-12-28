@@ -1,5 +1,26 @@
 # XP — lessons from inference experiments
 
+## Pair adjacent down channels to reuse FP32 inputs
+
+The NVFP4 gate and up projections already shared each four-value input.
+For down, let the same warp compute two neighboring 512-column dot
+products with separate weights and scales. This halves the down grid
+and activation load instructions per output. The weight traffic and
+order of each dot product stay the same. Check the first and last pairs
+with different signs and scales.
+
+On sm_110 the grouped kernel went from 48 to 64 registers with no spills.
+The single-token kernel stayed at 40. In three warm Nsight Systems
+decodes of 48 greedy Exuo Fibonacci tokens, median grouped down time
+fell from 67.38 to 46.98 ms. The full span fell from 466.38 to 458.08 ms.
+Gaps between kernels increased from 48.30 to 57.96 ms.
+
+At four workers, one discarded request left three workers cold. Median
+HTTP throughput in the first ten pairs was 74.41 → 73.80 tokens/s.
+With four discarded pairs per launch and server order reversed halfway,
+the new build won 16/20 warm pairs at 90.83 versus 87.54 tokens/s.
+All outputs matched. Report the two regimes separately.
+
 ## Share the CUDA context across concurrent requests
 
 On Thor four HTTP clients sent twelve distinct greedy Exuo prompts,

@@ -290,6 +290,11 @@ static int experts(void) {
     memset(one,0x38,65536);
     probe[0]=0x7f;
     probe[524288+1]=probe[2*524288]=2;
+    // Neighboring down channels share the input, with separate packed
+    // weights and scales. Include the last pair of the expert.
+    probe[2*524288+256]=10;
+    probe[2*524288+2047*256]=4;
+    one[2047*32]=0x40;
     PackedBatch test=first, last=down;
     test.weights[0]=probe;
     test.weights[1]=probe+524288;
@@ -298,6 +303,7 @@ static int experts(void) {
     test.factors[0]=test.factors[1]=last.factors[0]=1;
     float cancel[2048]={1.00000011920928955078125f,1.00000011920928955078125f,1};
     if (cuda_experts(1,&test,&last,cancel,out) || !(out[0]>1.19e-7f && out[0]<1.20e-7f)) return 1;
+    if (out[1]!=-out[0] || out[2046]!=0 || out[2047]!=4*out[0]) return 1;
     free(probe);
     free(one);
     int ids[8*8];
