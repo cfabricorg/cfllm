@@ -568,3 +568,35 @@ Both generated 39 tokens and returned the changed region. The fresh
 lookup took 3.867 and 3.149 seconds respectively, versus 2.055 for
 Ollama with its own chat template. Short requests also varied between
 runs, so these timings cannot isolate the kernel speedup.
+
+## Measure resumed chat in the client
+
+Run `python3 tools/bench-pmai.py PORT` against one resident server at a
+time. Keep the system message, prompts, tools, effort and reading pause
+fixed. Check client time to first token, total wait, actual cached input
+and server decode separately. With hidden generation, pmai can divide
+completion tokens by the entire request duration. With streamed reasoning
+or a direct answer, it can use the interval between streamed tokens.
+
+One sequential M1 Max run with GPT-OSS 20B, low effort and a four-second
+pause unless indicated gave these seconds to the first token observed
+by pmai. The client included its working directory and shell instructions
+even with tools off. Keep the directory fixed across runs.
+CFLLM had started listening before timing began. Ollama loaded its weights
+on the first request. The client can observe a reasoning token before
+the answer when the server streams reasoning.
+
+| Server | Turn 1 | Turn 2 | Turn 3 | Turn 3 total | Turn 3 cached / input |
+|---|---:|---:|---:|---:|---:|
+| CFLLM | 6.41 | 3.28 | 4.13 | 5.62 | 291 / 461 |
+| CFLLM with `--warmup` | 3.09 | 2.69 | 0.81 | 2.09 | 440 / 461 |
+| CFLLM with `--warmup`, client `--pause 0` | 2.75 | 2.43 | 3.52 | 5.09 | 311 / 461 |
+| Ollama | 6.29 | 0.88 | 1.15 | 6.06 | 375 / 569 |
+
+All three CFLLM runs generated 103, 183 and 84 tokens. Preparing
+the visible history while idle cut turn three's uncached input from 170
+to 21 tokens and prompt time from 3.408 to 0.439 seconds. Startup warmup
+took 4.827 seconds outside the timed requests. Answers and chat templates
+can differ, so use repeated trials before drawing a throughput conclusion.
+Compare interrupted preparation with a fresh prefill and check all logits
+after a history edit. Never carry hidden reasoning into a visible turn.

@@ -65,6 +65,20 @@ Measure time to the first visible token and total request time separately.
 `usage.completion_tokens_details.reasoning_tokens` counts reasoning text
 without exposing it. A zero value lets clients recognize direct answers.
 
+With pmai installed, run a three-turn chat through any local OpenAI-compatible
+server. Use its port and model name, for example
+
+```sh
+python3 tools/bench-pmai.py 9999 --model gpt-oss:20b --effort low
+```
+
+The script uses a temporary pmai home, disables tools and resumes the same
+conversation after a four-second pause. Try `--pause 0` for immediate
+follow-ups. Compare `first_s` and `wall_s` across servers. The client's
+`pmai_tok_s` can include prompt time when reasoning is hidden. The
+`decode_tok_s` column is blank unless both pmai and the server support
+decode timings. See the [three-turn measurements](doc/rules/XP.md#measure-resumed-chat-in-the-client).
+
 ## GPT-OSS on Metal
 
 From the repository root on Apple silicon, build the server and its Metal
