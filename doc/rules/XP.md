@@ -722,3 +722,11 @@ The separate experiment with four times as much attention scratch won
 five of ten warm pairs at 4,096 positions using repeated KV. Median tile
 time was 82.08 ms versus 82.30 ms. Keep the existing allocation and split
 rows when scratch is tight.
+
+The isolated build of `ce22683` ran `--compare-experts` at a 65,536
+context limit on the M1 Max. With trial zero excluded for both paths,
+the paired kernel won three of four alternating rounds. Median time
+fell from 4.863 to 4.564 seconds (6.1%). All 201,088 logits matched on
+every pass. The last paired run took 5.152 seconds versus 5.021 seconds
+independently. This measures fresh prompt processing through the first
+prediction, not a complete response or a comparison with Ollama.
