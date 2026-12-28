@@ -455,7 +455,7 @@ static void show_usage(void) {
          "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
          "cfllm inspect MODEL\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
-         "cfllm run qwen3 MODEL_DIR [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
+         "cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl [--profile PROFILE]\n"
@@ -505,7 +505,22 @@ int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
     if (argc>1 && !strcmp(argv[1],"pull")) return pull_model(argc,argv);
     if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
-    if (argc>=3 && !strcmp(argv[1],"run") && !strcmp(argv[2],"qwen3")) return q3_run(argc,argv);
+    // Qwen3 has its own adapter and chat parser. Move leading run options
+    // behind the model directory while leaving the prompt untouched.
+    int first=1;
+    while (first<argc) {
+        if (!strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
+            !strcmp(argv[first],"--hip") || !strcmp(argv[first],"-q")) first++;
+        else if (!strcmp(argv[first],"-n") || !strcmp(argv[first],"--adapter") ||
+                 !strcmp(argv[first],"--threads")) first+=2;
+        else break;
+    }
+    if (first+2<argc && !strcmp(argv[first],"run") && !strcmp(argv[first+1],"qwen3")) {
+        char *command=argv[first], *model=argv[first+1], *dir=argv[first+2];
+        memmove(argv+4,argv+1,(first-1)*sizeof(*argv));
+        argv[1]=command; argv[2]=model; argv[3]=dir;
+        return q3_run(argc,argv);
+    }
     if (argc>=3 && !strcmp(argv[1],"eval") && !strcmp(argv[2],"qwen3")) return q3_eval(argc,argv);
     if (argc>=3 && !strcmp(argv[1],"tune") && !strcmp(argv[2],"qwen3")) return q3_tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);

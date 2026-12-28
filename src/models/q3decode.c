@@ -171,6 +171,7 @@ static void head_rows(void *arg,int lane,int lanes) {
 
 int q3_head(const Q3Model *m,const float *hidden,float *logits,int n) {
     if (!m || !hidden || !logits || n<1 || n>Q3_TILE) return 1;
+    if (m->linear) return m->linear(LINEAR_BF16,m->head,NULL,1,Q3_VOCAB,Q3_D,hidden,logits,n);
     Job p={NULL,m->head,hidden,logits,n};
     q_parallel(head_rows,&p);
     for (int i=0;i<16;i++) if (p.bad[i]) return 1;
@@ -205,6 +206,11 @@ static void rotate(Q3State *s,float *x,const unsigned short *w,int heads,int n) 
     }
 }
 
+static int q3_project(Q3State *s,const Q3Linear *w,const float *x,float *out,int n) {
+    if (!s->model->linear) return project(w,x,out,n);
+    return s->model->linear(LINEAR_NVFP4,w->packed,w->scales,w->factor,w->rows,w->cols,x,out,n);
+}
+
 // Supply the two raw rows only while replaying a block in reverse.
 static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     const Q3Block *b=s->model->layers+index;
@@ -212,8 +218,8 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     float *keys=s->cache+2*index*span;
     float *k=keys+s->pos*Q3_KV;
     norm(s->x,b->input,s->h,n);
-    if (project(&b->q,s->h,s->q,n) || project(&b->k,s->h,k,n) ||
-        project(&b->v,s->h,k+span,n)) return 1;
+    if (q3_project(s,&b->q,s->h,s->q,n) || q3_project(s,&b->k,s->h,k,n) ||
+        q3_project(s,&b->v,s->h,k+span,n)) return 1;
     adapters(s,index,s->h,s->q,k+span,n);
     if (raw_q) {
         memcpy(raw_q,s->q,n*Q3_D*sizeof(float));
@@ -223,13 +229,13 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     rotate(s,k,b->knorm,8,n);
     Attention a={s,keys,keys+span,n};
     q_parallel(attention,&a);
-    if (project(&b->o,s->a,s->h,n)) return 1;
+    if (q3_project(s,&b->o,s->a,s->h,n)) return 1;
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     norm(s->x,b->post,s->h,n);
-    if (project(&b->gate,s->h,s->gate,n) || project(&b->up,s->h,s->up,n)) return 1;
+    if (q3_project(s,&b->gate,s->h,s->gate,n) || q3_project(s,&b->up,s->h,s->up,n)) return 1;
     if (raw_q) return 0;
     cf_swiglu(s->gate,s->up,n*Q3_FF);
-    if (project(&b->down,s->gate,s->h,n)) return 1;
+    if (q3_project(s,&b->down,s->gate,s->h,n)) return 1;
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     return 0;
 }

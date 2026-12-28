@@ -1,6 +1,7 @@
 #ifndef CFLLM_QWEN3_MODEL_H
 #define CFLLM_QWEN3_MODEL_H
 #include "safetensors.h"
+#include "../kernels/linear.h"
 
 // Fixed Qwen3-8B ModelOpt NVFP4 profile. No tensor aliases or tied head.
 enum { Q3_D=4096, Q3_FF=12288, Q3_KV=1024, Q3_HEAD=128, Q3_LAYERS=36,
@@ -21,12 +22,15 @@ typedef struct {
     TensorFile shards[2];
     const unsigned short *embed,*head,*norm;
     Q3Block layers[Q3_LAYERS];
+    Linear linear; // Inference only. CPU by default.
 } Q3Model;
 
 int q3_open(Q3Model *m,const char *dir);
 void q3_close(Q3Model *m);
 int q3_inspect(const char *dir);
 int q3_run(int argc,char **argv);
+int q3_generate(const char *dir,const char *input,int device,int limit,int threads,
+                const char *path,int raw,int json);
 
 enum { Q3_TILE=32 };
 // The last (36-first) blocks, each with Q then V in [A, B] order.

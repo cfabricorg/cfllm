@@ -1,5 +1,6 @@
 // Local greedy Qwen3 inference. The caller handles all function execution.
 #include "qwen3.h"
+#include "../config.h"
 #include "../timing.h"
 #include "qwen4.h"
 #include "../train/qwen3.h"
@@ -123,27 +124,13 @@ static int decode(Session *session,const Q3Model *m,const QTokens *t,int limit,T
     return bad || fflush(stdout) || ferror(stdout);
 }
 
-int q3_run(int argc,char **argv) {
-    int limit=128,threads=8,raw=0,json=0;
-    const char *path=NULL;
-    if (argc<5) goto usage;
-    for (int i=4;i<argc-1;i++) {
-        if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
-        else if (!strcmp(argv[i],"--chat") && !raw && !json) json=1;
-        else if (!strcmp(argv[i],"--chat-stream") && !raw && !json) json=2;
-        else if (i+2<argc && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
-        else if (i+2<argc && (!strcmp(argv[i],"-n") || !strcmp(argv[i],"--threads"))) {
-            int length=!strcmp(argv[i],"-n");
-            const char *v=argv[++i];
-            if (strlen(v)>5 || strspn(v,"0123456789")!=strlen(v) || atoi(v)<1) goto usage;
-            if (length) limit=atoi(v);
-            else threads=atoi(v);
-        } else goto usage;
+int q3_generate(const char *dir,const char *input,int device,int limit,int threads,
+                const char *path,int raw,int json) {
+    if (limit<1 || limit>Q3_CONTEXT || threads<1 || threads>16) {
+        fprintf(stderr,"Invalid Qwen3 token limit or thread count\n");
+        return 1;
     }
-    if (threads>16 || limit>Q3_CONTEXT) goto usage;
-    if (q3_tokenizer(argv[3])) return 1;
-    const char *input=argv[argc-1];
+    if (q3_tokenizer(dir)) return 1;
     QTokens t={0};
     FILE *in=NULL;
     if (json) {
@@ -155,14 +142,20 @@ int q3_run(int argc,char **argv) {
     Q3Model m={0};
     Session session={0};
     q_threads(threads);
-    int bad=q_tokens(&t,Q3_CONTEXT) || q3_open(&m,argv[3]);
+    int bad=q_tokens(&t,Q3_CONTEXT) || q3_open(&m,dir);
     Q3Adapter *adapter=NULL;
     Q3Lora view={0};
     float *qv=NULL;
     if (!bad && path) {
-        if (q3_is_qv(path)) qv=q3_load_qv(path,&m,argv[3],&view);
-        else adapter=q3_adapter(path,&m,argv[3]);
+        if (q3_is_qv(path)) qv=q3_load_qv(path,&m,dir,&view);
+        else adapter=q3_adapter(path,&m,dir);
         if (!adapter && !qv) bad=1;
+    }
+    if (!bad && device>DEVICE_CPU) {
+        m.linear=linear_open(device,0);
+        if (!m.linear) bad=1;
+        else if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
+                     device==DEVICE_HIP ? "HIP" : "CUDA");
     }
     while (!bad) {
         TrainChat chat={0};
@@ -188,10 +181,36 @@ int q3_run(int argc,char **argv) {
     q3_free(session.state);
     free(qv);
     free(adapter);
+    if (m.linear) linear_close();
     q3_close(&m);
     q_tokens_free(&t);
     return bad;
+}
+
+int q3_run(int argc,char **argv) {
+    int limit=128,threads=8,raw=0,json=0,device=-1;
+    const char *path=NULL;
+    if (argc<5) goto usage;
+    for (int i=4;i<argc-1;i++) {
+        if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (device<0 && !strcmp(argv[i],"--cuda")) device=DEVICE_CUDA;
+        else if (device<0 && !strcmp(argv[i],"--hip")) device=DEVICE_HIP;
+        else if (device<0 && !strcmp(argv[i],"--cpu")) device=DEVICE_CPU;
+        else if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
+        else if (!strcmp(argv[i],"--chat") && !raw && !json) json=1;
+        else if (!strcmp(argv[i],"--chat-stream") && !raw && !json) json=2;
+        else if (i+2<argc && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
+        else if (i+2<argc && (!strcmp(argv[i],"-n") || !strcmp(argv[i],"--threads"))) {
+            int length=!strcmp(argv[i],"-n");
+            const char *v=argv[++i];
+            if (strlen(v)>5 || strspn(v,"0123456789")!=strlen(v) || atoi(v)<1) goto usage;
+            if (length) limit=atoi(v);
+            else threads=atoi(v);
+        } else goto usage;
+    }
+    if (threads>16 || limit>Q3_CONTEXT) goto usage;
+    return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json);
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
+    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
     return 1;
 }
