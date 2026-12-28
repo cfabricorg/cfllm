@@ -106,8 +106,8 @@ On M1 Max on 2026-12-28, we ran the first four C coding turns with
 `--effort medium --turns 4 --tokens 2048`. All replies finished before
 the cap. Each server used the same visible history and rendered its own
 chat template. These [client timings](../gpt-reasoning-m1-max.csv) use
-CFLLM `5d03363` before changing the suffix predictor. Each engine ran
-once, in the order shown, after warmup.
+CFLLM `5d03363` for the first run (`recent`), before changing the suffix
+predictor. Each engine ran once per configuration after warmup.
 
 | Engine | Generated tokens | Total wall s | Tokens/s including prefill | Median first visible s |
 |---|---:|---:|---:|---:|
@@ -143,6 +143,23 @@ decode fell from 45.665 to 45.224 seconds, about 1%. Voting improved
 mean time on three turns and regressed on the fourth. CPU compilation
 overlapped the last turn. These samples do not establish a sustained
 throughput gain. Compare time per useful token alongside acceptance.
+
+The second client run (`vote`) used the same isolated build with the
+Chapel predictor from `395258c`. Both CFLLM paths returned the same four
+answer hashes, reasoning counts and generation lengths as before.
+Adaptive CFLLM accepted 145 guesses and rejected 81. Ollama again
+differed on turn two and generated 825 tokens against CFLLM's 866.
+
+| Engine | Total wall s | Tokens/s including prefill | Median first visible s |
+|---|---:|---:|---:|
+| CFLLM greedy | 27.985 | 30.95 | 4.055 |
+| CFLLM adaptive | 27.551 | 31.43 | 4.066 |
+| Ollama | 35.559 | 23.20 | 4.705 |
+
+Ollama wall time varied by over six seconds across runs. The difference
+between CFLLM modes was under half a second in this run. The new
+predictor did not reduce median latency to the first visible answer
+relative to greedy decoding.
 
 ## Follow a direct conversation across the small cache limit
 
