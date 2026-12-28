@@ -42,8 +42,17 @@ __device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned sho
 }
 #endif
 #define cf_cuda_lane() (threadIdx.x & 31u)
+#define cf_cuda_thread() threadIdx.x
 #define cf_cuda_block() blockIdx.x
 #define cf_cuda_block_size() blockDim.x
+#define cf_cuda_barrier() __syncthreads()
+#define CF_CUDA_HAS_SHARED_BYTES 1
+#define cf_cuda_shared_bytes(bytes) scratch<bytes>()
+template<unsigned bytes>
+__device__ __forceinline__ float *scratch() {
+    __shared__ __align__(16) float data[bytes / sizeof(float)];
+    return data;
+}
 #define __cf_tid() ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x)
 #define cf_cuda_uint_as_float __uint_as_float
 #define cf_cuda_load_f32x2(x) (*(const unsigned long long *)(x))
@@ -65,6 +74,8 @@ __device__ __forceinline__ float cf_cuda_warp_sum(float v) {
 }
 """
 DENSE = ["const unsigned *", "const float *", "float *", "unsigned", "unsigned"]
+HC_DOWN = ["const unsigned *", "const unsigned *", "const float *", "float *",
+           "float *", "unsigned", "unsigned"]
 EXPERT = ["const unsigned short **", "const unsigned char **", "const float *",
           "const float *", "const float *", "float *", "unsigned"]
 CASES = {
@@ -81,6 +92,11 @@ CASES = {
     "prefill7": ("prefill", "PREFILL_ROWS 7", DENSE),
     "prefill8": ("prefill", "PREFILL_ROWS 8", DENSE),
     "split8": ("split8", "", DENSE),
+    "hcdown": ("hcdown", "", HC_DOWN),
+    "hcdown8": ("hcdown8", "", HC_DOWN),
+    "hcres": ("hcres", "", ["float *", "const float *", "const float *",
+                            "const unsigned short *", "float *"]),
+    "hcmix": ("hcmix", "", ["const float *", "const float *", "float *"]),
     "experts": ("experts", "", EXPERT),
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),
     "expertgroup": ("experts", "EXPERT_GROUP", EXPERT[:-1]+["const unsigned *"]),
