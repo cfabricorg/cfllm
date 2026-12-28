@@ -166,6 +166,13 @@ kernel void vocab(device const ushort *w [[buffer(0)]],device const float *x [[b
     cf_vocab(args,tile.x,201088*8,128,32);
 }
 
+// Share weights and activations across 16 logits without a scatter pass.
+kernel void vocab4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *out [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
+    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(out),201088,2880,4};
+    cf_batch(args,tid,201088*8,128,32);
+}
+
 // Reference for testing the token-major Chapel projection. The vocabulary
 // weights are read once per tile instead of once per predicted token.
 kernel void head4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],

@@ -6,7 +6,7 @@ extern int gpt_verified(const int *,const int *,int);
 static int tileWidth=TILE;
 static int context;
 static GptWeights g;
-static Pipeline qkv, linear, vocab, winners, rope, attention, merge;
+static Pipeline qkv, linear, vocab, vocab4, winners, rope, attention, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
@@ -162,7 +162,8 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
             tensor(g.output,VOCAB*2880*2,0);
             [enc setBuffer:norm offset:0 atIndex:1];
             [enc setBuffer:logits offset:0 atIndex:2];
-            grid(vocab,VOCAB*8,128,predict);
+            if (predict==TILE) launch(enc,vocab4,VOCAB/4);
+            else grid(vocab,VOCAB*8,128,predict);
             bind_buffers(enc,@[logits,candidates]);
             grid(winners,VOCAB/4,128,predict);
         }
@@ -308,6 +309,7 @@ static int setup(const char *path) {
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
     vocab=pipeline(lib,@"vocab");
+    vocab4=pipeline(lib,@"vocab4");
     linear=pipeline(lib,@"linear");
     winners=pipeline(lib,@"winners");
     candidates=alloc_buffer(TILE*(VOCAB/128)*4);

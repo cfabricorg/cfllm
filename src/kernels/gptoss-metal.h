@@ -19,12 +19,16 @@ static id<MTLLibrary> gpt_library(NSError **error) {
     NSString *vocab=[NSString stringWithContentsOfFile:@"build/gpt-vocab.metal"
         encoding:NSUTF8StringEncoding error:error];
     if (!vocab) return nil;
+    NSString *batch=[NSString stringWithContentsOfFile:@"build/gpt-batch.metal"
+        encoding:NSUTF8StringEncoding error:error];
+    if (!batch) return nil;
     NSString *src=[NSString stringWithContentsOfFile:@"src/kernels/gptoss.metal"
         encoding:NSUTF8StringEncoding error:error];
     if (!src) return nil;
     NSString *source=[NSString stringWithFormat:@"#define CFABRIC_MLX 1\n%@\n"
         @"#define cf_mlx_0 cf_head\n%@\n#undef cf_mlx_0\n"
-        @"#define cf_mlx_0 cf_vocab\n%@\n#undef cf_mlx_0\n%@",linear,head,vocab,src];
+        @"#define cf_mlx_0 cf_vocab\n%@\n#undef cf_mlx_0\n"
+        @"#define cf_mlx_0 cf_batch\n%@\n#undef cf_mlx_0\n%@",linear,head,vocab,batch,src];
     return [gpu newLibraryWithSource:source options:nil error:error];
 }
 

@@ -112,6 +112,7 @@ static int check_qkv(id<MTLLibrary> lib,const GptAttention *a,int batch) {
 static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
     enum { rows=201088, cols=2880 };
     Pipeline linear=pipeline(lib,@"linear"), head=pipeline(lib,@"head4"), vocab=pipeline(lib,@"vocab");
+    Pipeline vocab4=pipeline(lib,@"vocab4");
     Buffer x=alloc_buffer(4*cols*4), zero=alloc_buffer(rows*4);
     Buffer ref=alloc_buffer(4*rows*4), got=alloc_buffer(4*rows*4);
     for (int i=0;i<4*cols;i++) ((float *)x.contents)[i]=sinf(i*.031f);
@@ -130,8 +131,10 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
                 [enc setBuffer:zero offset:0 atIndex:4];
                 [enc setBytes:&width length:4 atIndex:5];
             }
-            [enc setComputePipelineState:test ? vocab : batch==4 ? head : linear];
-            MTLSize grid=!test && batch==4 ? MTLSizeMake(rows*32,1,1) : MTLSizeMake(rows*8,batch,1);
+            Pipeline path=test ? (batch==4 ? vocab4 : vocab) : (batch==4 ? head : linear);
+            [enc setComputePipelineState:path];
+            MTLSize grid=!test && batch==4 ? MTLSizeMake(rows*32,1,1) :
+                MTLSizeMake(rows*8,batch==4 ? 1 : batch,1);
             for (int i=0;i<repeats;i++)
                 [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(128,1,1)];
             [enc endEncoding];
