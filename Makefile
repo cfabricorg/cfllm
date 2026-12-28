@@ -79,7 +79,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -139,3 +139,10 @@ $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 
 $(BUILD)/cuda.o: src/kernels/cuda.c src/kernels/cuda.h $(BUILD)/device.h $(CF)
 	$(CF) -I$(BUILD) -c -o $@ $<
+
+.PHONY: check-qwen4-cuda
+check-qwen4-cuda: $(BUILD)/qwen4-cuda-test
+	./$<
+
+$(BUILD)/qwen4-cuda-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda.o $(BUILD)/qwen4.o
+	$(CF) --link -o $@ $^

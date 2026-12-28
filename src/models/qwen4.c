@@ -106,7 +106,7 @@ static int project(const float *x, Tensor *w, float *y) {
 }
 
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
-typedef struct { char *key; int shard, seen; Tensor tensor; } Entry;
+typedef struct { char *key; int shard, seen, resident; Tensor tensor; } Entry;
 typedef struct {
     Entry *slots;
     unsigned mask;
@@ -180,6 +180,16 @@ static int get(Layer *layer, const char *name, Tensor *t) {
     if (layer->file) return tensor_get(layer->file,name,t);
     Entry *e=find(&model,name);
     if (!e->seen) { fprintf(stderr,"Missing tensor %s\n",name); return 1; }
+    // A CPU read resolves file faults much faster than a GPU fault on Thor.
+    // Touch only selected weights and never sweep the multi-GB n-gram tables.
+    // The CUDA profile has a single dispatcher and retains no second copy.
+    if (gpu && !e->resident && e->tensor.bytes>=4096 &&
+        (strncmp(e->tensor.dtype,"F8_",3) || e->tensor.bytes<=65536)) {
+        const volatile char *data=e->tensor.data;
+        for (long i=0; i<e->tensor.bytes; i+=4096) (void)data[i];
+        (void)data[e->tensor.bytes-1];
+        e->resident=1;
+    }
     *t=e->tensor;
     return 0;
 }
@@ -300,6 +310,7 @@ static int packed_weights(Layer *f, int id, const char *part, int rows,
     float factor;
     memcpy(&factor,global.data,4);
     if (!(factor>0 && factor<1e30f)) return 1;
+    if (gpu && ((unsigned long)w.data&1)) return 1;
     batch->weights[slot]=(const unsigned char *)w.data;
     batch->scales[slot]=(const unsigned char *)scale.data;
     batch->factors[slot]=factor;
@@ -505,6 +516,11 @@ int q_eos(void) { return eos_id; }
 
 QState *q_new(void) {
     QState *s=calloc(1,sizeof(QState));
+    // Give each recurrent state page physical backing before the first launch.
+    if (gpu && s) {
+        volatile char *pages=(volatile char *)s->delta;
+        for (long i=0; i<sizeof(s->delta); i+=4096) pages[i]=0;
+    }
     if (s) s->previous[0]=s->previous[1]=eos_id;
     return s;
 }

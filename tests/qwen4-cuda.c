@@ -1,0 +1,97 @@
+#include "../src/kernels/cuda.h"
+#include "../src/kernels/qwen4.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The parallel reductions reorder FP32 operations. Check every element
+// against the CPU path, including every recurrent state coefficient.
+static int different(float x,float ref) {
+    return !(fabs(x-ref)<=0.00005*(1.0+fabs(ref)));
+}
+
+static int dense(void) {
+    float x[8192], actual[9];
+    unsigned short w[9*8192];
+    for (int cols=256; cols<=8192; cols*=2) {
+        for (int j=0; j<cols; j++) x[j]=(j%27-13)*0.03125f;
+        for (int i=0; i<9*cols; i++) w[i]=0x3e00+(i%721);
+        if (cuda_bf16(w,x,actual,9,cols)) return 1;
+        for (int r=0; r<9; r++) {
+            double sum=0;
+            for (int j=0; j<cols; j++) {
+                unsigned bits=(unsigned)w[r*cols+j]<<16;
+                float v;
+                memcpy(&v,&bits,4);
+                sum+=v*x[j];
+            }
+            if (different(actual[r],sum)) return 1;
+        }
+    }
+    return 0;
+}
+
+static int experts(void) {
+    PackedBatch first, down;
+    unsigned char *w=malloc(24*524288), *s=malloc(24*65536);
+    if (!w || !s) return 1;
+    for (int i=0; i<24; i++) {
+        PackedBatch *p=i<16 ? &first : &down;
+        int k=i%16;
+        p->weights[k]=w+524288*i;
+        p->scales[k]=s+65536*i;
+        p->factors[k]=(i+1)*0.00025f;
+        for (int j=0; j<524288; j++) w[524288*i+j]=(i*3+j*13+j/23)%256;
+        for (int j=0; j<65536; j++) s[65536*i+j]=(i+j)%65;
+    }
+    float x[2048], out[8*2048], ref[2048], hidden[512], gate[512], up[512];
+    for (int j=0; j<2048; j++) x[j]=(j%37-18)*0.0625f;
+    if (cuda_experts(&first,&down,x,out)) return 1;
+    for (int i=0; i<8; i++) {
+        int a=2*i, b=a+1;
+        if (qwen4_nvfp4(first.weights[a],first.scales[a],first.factors[a],x,gate,512,2048) ||
+            qwen4_nvfp4(first.weights[b],first.scales[b],first.factors[b],x,up,512,2048)) return 1;
+        for (int j=0; j<512; j++) hidden[j]=gate[j]*up[j]/(1+exp(-gate[j]));
+        if (qwen4_nvfp4(down.weights[i],down.scales[i],down.factors[i],hidden,ref,2048,512)) return 1;
+        for (int j=0; j<2048; j++) if (different(out[2048*i+j],ref[j])) return 1;
+    }
+    free(s);
+    free(w);
+    return 0;
+}
+
+static int delta(void) {
+    float *state=calloc(524288,4), *cpu=calloc(524288,4);
+    if (!state || !cpu) return 1;
+    float packed[8192], gate[4096], decay[32], beta[32], norm[128], y[4096], z[4096];
+    for (int h=0; h<32; h++) {
+        decay[h]=0.5f+h/64.0f;
+        beta[h]=0.25f+h/64.0f;
+    }
+    for (int i=0; i<128; i++) norm[i]=(i%13-6)*0.125f;
+    for (int t=0; t<4; t++) {
+        for (int i=0; i<8192; i++) packed[i]=((i+13*t)%59-29)*0.03125f;
+        for (int i=0; i<4096; i++) gate[i]=((i+7*t)%17-8)*0.125f;
+        if (cuda_delta(packed,state,decay,beta,gate,norm,y)) return 1;
+        for (int h=0; h<32; h++) {
+            float *q=packed+(h/2)*128;
+            cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,norm,
+                          cpu+h*16384,z+h*128,decay[h],beta[h]);
+        }
+        for (int i=0; i<4096; i++) if (different(y[i],z[i])) return 1;
+        for (int i=0; i<524288; i++) if (different(state[i],cpu[i])) return 1;
+    }
+    free(cpu);
+    free(state);
+    return 0;
+}
+
+int main(void) {
+    if (cuda_start()) return 1;
+    if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
+    if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }
+    if (delta()) { puts("CUDA recurrence mismatch"); return 1; }
+    puts("CUDA BF16, eight NVFP4 experts and four recurrent updates passed");
+    return 0;
+}

@@ -59,6 +59,10 @@ static int open_device(void) {
         return 1;
     }
     void *ctx;
+    // Minimize wakeup latency for short synchronous decode kernels. A
+    // previously active primary context keeps its existing scheduling mode.
+    int (*schedule)(int,unsigned)=dlsym(lib,"cuDevicePrimaryCtxSetFlags_v2");
+    if (schedule) schedule(device,1);
     return check(retain(&ctx,device),"context") || check(current(ctx),"activate");
 }
 
@@ -97,14 +101,14 @@ int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
 }
 
 int cuda_experts(PackedBatch *first, PackedBatch *down, const float *x, float *out) {
-    float intermediate[8192];
+    float intermediate[4096];
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
         (unsigned long)first->factors,(unsigned long)fp4,(unsigned long)fp8,
         (unsigned long)x,(unsigned long)intermediate,0};
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
         (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,1};
-    return run(experts,a,2048,128) || run(experts,b,4096,128);
+    return run(experts,a,1024,128) || run(experts,b,4096,128);
 }
 
 int cuda_delta(float *packed, float *state, float *decay, float *rate,
