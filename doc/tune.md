@@ -40,7 +40,14 @@ questions to measure transfer. Serve the result with
   positions predict the continuation including EOS.
 - Use `--eval held-out.jsonl` for a separate, read-only loss pass. Supply
   your own split. Standard output reports mean cross-entropy in nats per
-  target token, counts, epochs and optimizer steps as JSON.
+  target token, counts, epochs and optimizer steps as JSON. Compare
+  `initial_eval_loss` at the start of this run with `eval_loss` after fitting.
+  `exact_turns` counts whole greedy token matches including EOS. The
+  `exact_call_turns` subset includes any text preceding a call. Fields
+  prefixed with `eval_` use the separate dataset. Each turn starts from
+  reference history. Once a prediction differs the turn is a miss, so
+  cached teacher logits suffice to measure exact matches. Use a live
+  session to assess alternative wording or recovery after a wrong call.
 - `--epochs N` defaults to one. Use `--resume old.adapter` with a **new**
   output path to add epochs, up to 10,000 total. Each run saves once at
   the final epoch and refuses to overwrite a file. The local binary format
@@ -52,8 +59,8 @@ questions to measure transfer. Serve the result with
 ## Implementation and checks
 
 The [C trainer](../src/train/tune.c) runs the frozen decoder once, caching
-64 normalized features, 512 base logits and one label per supervised
-position (2,308 bytes before allocation slack). Use small datasets on this
+64 normalized features, 512 base logits, a label and a turn boundary per supervised
+position (2,312 bytes before allocation slack). Use small datasets on this
 path. The [Chapel operations](../src/train/lora.chpl) add B(Ax) to the
 output logits. The embedding table remains frozen. A starts from a fixed
 seed and B starts at zero. Update in file order every 32 targets and on

@@ -11,9 +11,14 @@
 #include <string.h>
 
 enum { Batch=32, MaxEpochs=10000 };
+enum { Body, AnswerEnd, CallEnd };
+typedef struct {
+    size_t turns,calls;
+} Exact;
+
 typedef struct {
     float x[64], logits[512];
-    int target;
+    int target,end;
 } Example;
 
 typedef struct {
@@ -68,7 +73,7 @@ static int save(const char *path,const Checkpoint *c) {
 
 // The tiny reference model has no native chat template. Keep plain pairs
 // byte-compatible and expose exactly the same prompts used by the trainer.
-static int append_turn(Dataset *d,Story *s,const char *prompt,const char *target) {
+static int append_turn(Dataset *d,Story *s,const char *prompt,const char *target,int ending) {
     if (!d) {
         fputs("{\"messages\":[{\"role\":\"user\",\"content\":",stdout);
         json_quote(stdout,prompt);
@@ -99,13 +104,14 @@ static int append_turn(Dataset *d,Story *s,const char *prompt,const char *target
         memcpy(e->x,s->scratch+64,sizeof(e->x));
         memcpy(e->logits,s->scratch+600,sizeof(e->logits));
         e->target=s->tokens[pos+1];
+        e->end=pos+2==n ? ending : Body;
     }
     return 0;
 }
 
 static int render(Dataset *d,Story *s,TrainChat *c) {
     if (c->count==2 && !c->tool)
-        return append_turn(d,s,c->items[0].content,c->items[1].content);
+        return append_turn(d,s,c->items[0].content,c->items[1].content,AnswerEnd);
     char *text=NULL;
     size_t len=0;
     FILE *f=open_memstream(&text,&len);
@@ -137,7 +143,7 @@ static int render(Dataset *d,Story *s,TrainChat *c) {
         if (!prompt) { bad=1; break; }
         memcpy(prompt,text,start);
         prompt[start]=0;
-        bad=append_turn(d,s,prompt,text+start);
+        bad=append_turn(d,s,prompt,text+start,m->fn ? CallEnd : AnswerEnd);
         free(prompt);
         fputc('\n',f);
     }
@@ -197,14 +203,28 @@ static void update(Checkpoint *c,float *grad,int n) {
     memset(grad,0,STORY_PARAMS*sizeof(float));
 }
 
-static double pass(Checkpoint *c,const Dataset *d,int train) {
+static double pass(Checkpoint *c,const Dataset *d,int train,Exact *exact) {
     float grad[STORY_PARAMS]={0}, y[512], z[STORY_RANK];
     double loss=0;
-    int batch=0;
+    int batch=0,match=1;
     for (size_t i=0;i<d->count;i++) {
         const Example *e=d->items+i;
         memcpy(y,e->logits,sizeof(y));
         cf_lora_add(e->x,c->w,z,y,512,64,STORY_RANK);
+        // The teacher prefix equals greedy generation until its first miss.
+        // Count only entire matching turns, including the EOS prediction.
+        if (exact) {
+            if (match) {
+                int best=0;
+                for (int k=1;k<512;k++) if (y[k]>y[best]) best=k;
+                match=best==e->target;
+            }
+            if (e->end) {
+                exact->turns+=match;
+                if (e->end==CallEnd) exact->calls+=match;
+                match=1;
+            }
+        }
         loss+=cross_entropy(y,512,e->target);
         if (train) {
             cf_lora_backward(e->x,c->w,z,y,grad,512,64,STORY_RANK);
@@ -235,15 +255,17 @@ static int fit(Checkpoint *c,Dataset *train,Dataset *eval,const char *resume,int
             c->w[i]=((int)(seed>>16)-32768)/262144.0f;
         }
     }
-    double initial=pass(c,train,0);
+    Exact fitted={0},held_out={0};
+    double initial=pass(c,train,0,NULL);
+    double baseline=eval->count ? pass(c,eval,0,NULL) : 0;
     for (int e=0;e<epochs;e++) {
-        double loss=pass(c,train,1);
+        double loss=pass(c,train,1,NULL);
         if (!isfinite(loss)) { fprintf(stderr,"Non-finite training loss\n"); return 1; }
         c->epochs++;
     }
-    double final=pass(c,train,0);
-    double held=eval->count ? pass(c,eval,0) : 0;
-    if (!isfinite(initial) || !isfinite(final) || !isfinite(held)) {
+    double final=pass(c,train,0,&fitted);
+    double held=eval->count ? pass(c,eval,0,&held_out) : 0;
+    if (!isfinite(initial) || !isfinite(baseline) || !isfinite(final) || !isfinite(held)) {
         fprintf(stderr,"Non-finite loss\n");
         return 1;
     }
@@ -251,7 +273,11 @@ static int fit(Checkpoint *c,Dataset *train,Dataset *eval,const char *resume,int
     printf("{\"rows\":%zu,\"targets\":%zu,\"epochs\":%llu,\"steps\":%llu,"
            "\"initial_loss\":%.8f,\"train_loss\":%.8f",train->rows,train->count,c->epochs,c->steps,initial,final);
     printf(",\"turns\":%zu,\"calls\":%zu,\"results\":%zu",train->turns,train->calls,train->results);
-    if (eval->count) printf(",\"eval_targets\":%zu,\"eval_loss\":%.8f",eval->count,held);
+    printf(",\"exact_turns\":%zu,\"exact_call_turns\":%zu",fitted.turns,fitted.calls);
+    if (eval->count)
+        printf(",\"eval_targets\":%zu,\"eval_loss\":%.8f,\"initial_eval_loss\":%.8f,"
+               "\"eval_turns\":%zu,\"eval_calls\":%zu,\"eval_exact_turns\":%zu,\"eval_exact_call_turns\":%zu",
+               eval->count,held,baseline,eval->turns,eval->calls,held_out.turns,held_out.calls);
     puts("}");
     return 0;
 }

@@ -50,7 +50,7 @@ head -1 "$tmp/rendered" | grep -q 'p8 2'
 if head -1 "$tmp/rendered" | grep -q ff00; then exit 1; fi
 tail -1 "$tmp/rendered" | grep -Fq 'T:ff00\u000aA:'
 PATH="" ./cfllm tune "$profile" "$tmp/chat" "$tmp/direct" --eval "$tmp/chat" >"$tmp/report"
-grep -q '"turns":2,"calls":1,"results":1,"eval_targets":' "$tmp/report"
+grep -q '"turns":2,"calls":1,"results":1,.*"eval_targets":' "$tmp/report"
 ./cfllm tune "$profile" "$tmp/rendered" "$tmp/expanded"
 cmp "$tmp/direct" "$tmp/expanded"
 sed 's/"content":"ff00"}/"content":"different observation"}/1' "$tmp/chat" >"$tmp/changed"
@@ -62,3 +62,25 @@ done
 cmp "$tmp/report.count" "$tmp/report2.count"
 if cmp -s "$tmp/direct" "$tmp/new"; then exit 1; fi
 echo "Stories target masking, adapter replay, deterministic resume and rejection tests passed"
+# A deliberate one-row overfit gives a positive control for exact greedy turns.
+./cfllm tune "$profile" "$tmp/chat" "$tmp/overfit" --eval "$tmp/chat" --epochs 100 >"$tmp/exact"
+grep -q '"eval_turns":2,"eval_calls":1,"eval_exact_turns":2,"eval_exact_call_turns":1' "$tmp/exact"
+prompt='F:r2cmd
+U:Bytes?
+A:'
+call='Check.
+{"name":"r2cmd","arguments":{"command":"p8 2"}}'
+for turn in call answer; do
+    if test "$turn" = call; then
+        target=$call
+    else
+        prompt="$prompt$call
+T:ff00
+A:"
+        target=ff00
+    fi
+    printf '%s%s\n' "$prompt" "$target" >"$tmp/expected"
+    ./cfllm -q -n 100 --adapter "$tmp/overfit" run "$profile" "$prompt" >"$tmp/actual"
+    cmp "$tmp/expected" "$tmp/actual"
+done
+echo "Exact assistant and function-call counts matched greedy continuation"
