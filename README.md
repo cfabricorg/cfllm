@@ -62,11 +62,16 @@ Use `make check-gpt-oss-cpu` for the CPU expert reference,
 `make check-gpt-oss-metal` for projection timing and CPU/GPU comparisons,
 and `make check-gpt-oss` for native HTTP and streaming tests.
 
-For comparison, `./cfllm etc/gptoss-ollama.toml` starts a separate proxy
-on port 8185 to Ollama on port 11434. With Ollama and the native server
-running, `./tools/bench-gpt-oss.sh 8184` compares final answers and warm
-end-to-end throughput, including prefill. The two chat templates may
-produce different answers and reasoning lengths.
+Run `./tools/bench-gpt-oss.sh --only 8184` to check three integer
+sequences and measure warm end-to-end throughput including prefill.
+Run `./tools/bench-gpt-oss.sh` separately for the Ollama baseline.
+Loading both models together can exhaust unified memory on an M1 Max.
+Use `ollama stop gpt-oss:20b` to release Ollama's copy before native tests.
+
+The optional `./cfllm etc/gptoss-ollama.toml` proxy listens on port 8185
+and forwards to Ollama on port 11434. On machines with enough memory,
+`./tools/bench-gpt-oss.sh 8184` compares the two servers directly.
+The chat templates may produce different answers and reasoning lengths.
 
 ## Choosing a device for TinyStories
 
