@@ -29,18 +29,27 @@ static struct {
 } state;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 
-void *hip_library(void) {
-    static void *handle;
-    if (handle) return handle;
-    char path[4096];
+static const char *hip_path(void) {
+    static char path[4096];
     long n=readlink("/proc/self/exe",path,sizeof(path)-32);
     if (n<0) strcpy(path,"build/project.so");
     else {
         path[n]=0;
         strcpy(strrchr(path,'/')+1,"build/project.so");
     }
+    return path;
+}
+
+int hip_plugin_present(void) {
     const char *plugin=getenv("CFLLM_HIP_LIBRARY");
-    handle=dlopen(plugin && *plugin ? plugin : path,RTLD_NOW);
+    return (plugin && *plugin) || !access(hip_path(),F_OK);
+}
+
+void *hip_library(void) {
+    static void *handle;
+    if (handle) return handle;
+    const char *plugin=getenv("CFLLM_HIP_LIBRARY");
+    handle=dlopen(plugin && *plugin ? plugin : hip_path(),RTLD_NOW);
     if (!handle) fprintf(stderr,"Cannot load HIP backend (make hip): %s\n",dlerror());
     return handle;
 }

@@ -16,6 +16,7 @@
 #include "local.h"
 #include "guide.h"
 #include "kernels/hip.h"
+#include "kernels/linear.h"
 #include "models/formats.h"
 #include "models/qgenerate.h"
 #include "models/qtoken.h"
@@ -468,7 +469,7 @@ static void show_usage(void) {
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
          "  --adapter FILE           Apply a trained output adapter\n"
-         "  --hip                    Use HIP for Qwen4 BF16 projections\n"
+         "  --hip                    Select AMD HIP (make hip)\n"
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
          "  --warmup                 Run inference before the server starts listening\n"
@@ -862,20 +863,42 @@ int main(int argc, char **argv) {
         }
         if (cfg.device==DEVICE_CUDA) {
             cuda_set_blocking(cfg.cuda_blocking);
-            if (q_cuda()) return 1;
+            int rc=cuda_staged() ? CUDA_NEEDS_STAGING : q_cuda();
+            if (rc==CUDA_NEEDS_STAGING) {
+                if (tensor_cores==1) {
+                    fprintf(stderr,"Qwen4 Tensor Cores require coherent CUDA host memory\n");
+                    return 1;
+                }
+                if (!quiet && cfg.tensor_cores) fprintf(stderr,"Disabling Tensor Cores for staged CUDA transfers\n");
+                cfg.tensor_cores=0;
+                if (q_offload(NULL,linear_open(DEVICE_CUDA,0))) return 1;
+                if (!quiet) fprintf(stderr,"Qwen4 CUDA: staged BF16 and NVFP4 projections on device 0, CPU attention\n");
+            } else if (rc) return 1;
             if (cfg.tensor_cores && q_prepare_tiles()) {
                 fprintf(stderr,"Cannot prepare CUDA BF16 tiles. Use --no-tensor-cores for FP32 inputs.\n");
                 return 1;
             }
             q_threads(cfg.threads);
-            if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
+            if (!quiet && !rc) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else {
             if (cfg.device==DEVICE_HIP) {
-                if (q_hip(cfllm_hip_init())) {
+                // The native gfx1030 path needs only the HIP runtime.
+                // With the plugin, also offload packed expert projections.
+                HipProject (*init)(void)=cfllm_hip_init;
+                Linear packed=NULL;
+                if (hip_plugin_present()) {
+                    void *lib=hip_library();
+                    if (!lib) return 1;
+                    init=dlsym(lib,"cfllm_hip_init");
+                    packed=linear_open(DEVICE_HIP,1);
+                    if (!packed) return 1;
+                }
+                HipProject grouped=init ? init() : NULL;
+                if (!grouped || q_offload(grouped,packed)) {
                     fprintf(stderr,"Cannot initialize Qwen4 HIP projections\n");
                     return 1;
                 }
-                if (!quiet) fprintf(stderr,"Qwen4 CPU with HIP BF16 projections on device 0\n");
+                if (!quiet) fprintf(stderr,"Qwen4 CPU with HIP BF16%s projections on device 0\n",packed ? " and NVFP4" : "");
             }
             if (cfg.device==DEVICE_METAL) {
                 void *lib=dlopen("build/qscore.dylib",RTLD_NOW);

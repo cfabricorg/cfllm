@@ -109,20 +109,24 @@ static void rows(void *data, int lane, int count) {
 static int gpu;
 static const QMetal *metal;
 static HipProject hip;
-int q_hip(HipProject api) {
-    if (!api || gpu || metal) return 1;
+static Linear offload;
+int q_offload(HipProject api,Linear packed) {
+    if ((!api && !packed) || hip || offload || gpu || metal) return 1;
+    offload=packed;
     hip=api;
     return 0;
 }
 int q_metal(const QMetal *api) {
-    if (!api || gpu || hip) return 1;
+    if (!api || gpu || hip || offload) return 1;
     metal=api;
     return 0;
 }
 int q_on_cuda(void) { return gpu; }
-const char *q_backend(void) { return gpu ? "CUDA" : hip ? "CPU+HIP" : metal ? "CPU+Metal" : "CPU"; }
+const char *q_backend(void) { return gpu ? "CUDA" : hip ? "CPU+HIP" : offload ? "CPU+CUDA" : metal ? "CPU+Metal" : "CPU"; }
 int q_cuda(void) {
-    if (hip || metal || cuda_start()) return 1;
+    if (hip || offload || metal) return 1;
+    int status=cuda_start();
+    if (status) return status;
     gpu=1;
     return q_worker_start();
 }
@@ -143,6 +147,10 @@ static int project_tile(int n,const float *x,Tensor *w,float *y) {
         int rc=hip(n,x,&op,1);
         if (rc>=0) return rc;
     }
+    // Oversized grouped HIP calls and discrete CUDA use the same
+    // bounded transfers. Keep tiny gate and normalization rows on CPU.
+    if (offload && w->shape[0]*w->shape[1]>=500000)
+        return offload(LINEAR_BF16,w->data,NULL,1,w->shape[0],w->shape[1],x,y,n);
     if (n==1) return project(x,w,y);
     if (gpu) {
         CudaOutput op={w->data,y,w->shape[0],w->shape[1]};
@@ -576,6 +584,8 @@ static int packed_projection(Layer *f, int id, const char *part, int rows,
                              int cols, float *x, float *out) {
     PackedBatch batch;
     if (packed_weights(f,id,part,rows,cols,&batch,0,NULL)) return 1;
+    if (offload) return offload(LINEAR_NVFP4,batch.weights[0],batch.scales[0],
+                                      batch.factors[0],rows,cols,x,out,1);
     return qwen4_nvfp4(batch.weights[0],batch.scales[0],batch.factors[0],x,out,rows,cols);
 }
 

@@ -24,5 +24,6 @@ typedef struct {
 int cuda_linear_driver(LinearDriver *driver);
 Linear linear_open(int device,int share);
 void linear_close(void);
+int hip_plugin_present(void);
 void *hip_library(void);
 #endif
