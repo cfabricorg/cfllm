@@ -20,6 +20,11 @@ it. Apply the checks that cover the changed behavior.
   allowed widths and renormalization. Test thresholds on both sides and
   exactly at equality. Mix different widths in one tile and poison skipped
   expert pointers so an accidental read fails the test.
+- Count repeated expert IDs within each layer and tile before sharing weight
+  loads. Group only active slots that use the same matrices, scales and
+  factors. Preserve each token's output slots and reduction order. Check
+  singletons, partially filled groups, repeated full groups and the final
+  slot against serial results. Report saved loads separately from elapsed time.
 
 ## Measure dependencies and waits
 
@@ -171,7 +176,8 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   CFabric kernels read the argument array on device. Keep a distinct array
   for each outstanding launch. Validate the entire chain before changing
   state and drain submitted work even when a later launch fails. Check
-  one to four rows, including tails with multiple scalar launches.
+  every supported row count. Measure the actual tail widths used by the
+  draft and prompt. A split tail can reread a whole vocabulary matrix.
 - Inspect [CPU objects, PTX and assembled GPU instructions](../attention-cuda-thor.md).
   Check address calculations, physical registers and spills. Label offline
   assembly separately from driver JIT results. Test the actual driver before
@@ -256,6 +262,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   [MTP head on Thor](../speculation-thor.md) worked best with one proposal
   in the tested cases. Compare corrections and bonus tokens on code and
   prose before assuming a longer speculative block will save time.
+- For adaptive verification, measure how often the draft survives to the
+  next tile boundary. Use corrected draft scores for scheduling only.
+  Check low acceptance followed by a predictable run. Narrower tiles can
+  trigger a token-count fallback even when every guess succeeds.
 - Use the same expert policy on both sides of a verifier test. For example,
   run `./tests/dflash.sh --cuda etc/qwen4-exuo.toml --expert-mass 82`.
   Evaluate answer quality separately against the original eight-expert model.
@@ -270,11 +280,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   length and checks the next round after the PLE ring wraps. Run it with
   `make check-qwen4-verify` and check generated output with
   `./tests/dflash.sh --cuda` on Thor.
-- Bound workspace by the largest group consumed at once. In
-  [DFlash2](../../src/models/dflash.c) drafting and greedy verification take
-  turns using the same four rows of logits. This saves seven vocabulary
-  rows per request, about 6.63 MiB at 248,320 FP32 entries per row. Verify
-  the last partial group and check that no outstanding reader needs it.
+- Bound workspace by the largest group consumed at once. The seven
+  [DFlash2](../../src/models/dflash.c) proposals and up to eight target
+  rows take turns using one eight-row logit buffer. Verify the last partial
+  group and check that no outstanding reader needs it.
 - Record proposals, accepted tokens, corrections, bonus tokens, verification
   cost and elapsed time. Count only delivered tokens in output throughput.
   Report prompt processing and time to first token separately from decode.

@@ -514,8 +514,10 @@ the other method in the profile. Both keys default to false when omitted.
 ./cfllm --cuda --mtp -p 9999 etc/qwen4.toml
 ```
 
-CUDA verifies up to four rows for DFlash2 and two for MTP. CPU verification
-is serial. The target decides every token. Sampled requests with multiple
+CUDA normally checks four DFlash2 rows at a time. When the draft scores
+suggest that all four predictions will match, it can check the entire
+seven-token draft plus its anchor in one pass. MTP uses two rows. CPU
+verification is serial. The target decides every token. Sampled requests with multiple
 candidates and short requests skip speculation. After each four CUDA tiles,
 generation switches to target-only if those tiles committed at most ten
 tokens for DFlash2 or five for MTP. The next request starts fresh.
