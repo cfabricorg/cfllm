@@ -70,6 +70,42 @@ Check text and token counts on each pair. Use rounds 4–13 for the
 warm comparison. Restart the servers with the ports exchanged and
 repeat. Plain `--pairs` retains the six-pair run for older comparisons.
 
+## Cold starts with routed experts
+
+CFLLM `a39f657` uses each layer's router count to prepare the CUDA target
+experts on the CPU pool during `--warmup`. Both shipped Qwen4 profiles
+enable this in `1965b1b`. Use `--no-warmup` to defer those reads until a
+prompt selects an expert. One-shot generation ignores server warmup.
+
+We compared `96063f7` with `a39f657` on Exuo, both with `--warmup`, eight
+CPU threads and four request workers. Only one server ran at a time.
+We copied the five target shards containing experts to private files
+on the local NVMe drive. Before each cold launch we used
+`POSIX_FADV_DONTNEED` on those copies only. Other files, including
+sparse embedding shards, shared the normal cache. A cached launch
+restarted the server immediately after that build's cold run.
+
+Each round used the twelve prompts from the four-client benchmark
+above. All 576 tokens per round matched the reference in text and count.
+The times below are seconds. Ready measures process launch through the
+listening message. Total includes startup and the first round.
+
+| Launch order | Build | Ready | First round | Total | Second round |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1, cold | Parallel | 5.742 | 8.856 | 14.599 | 8.911 |
+| 2, cached | Parallel | 1.369 | 8.640 | 10.009 | 8.139 |
+| 3, cold | Reference | 11.447 | 10.635 | 22.082 | 8.302 |
+| 4, cached | Reference | 1.226 | 8.668 | 9.894 | 7.922 |
+| 5, cold | Reference | 15.255 | 11.588 | 26.843 | 8.148 |
+| 6, cold | Parallel | 6.846 | 8.575 | 15.421 | 7.910 |
+
+An earlier isolated cold reference launch took 2.853 s to listen and
+28.009 s on the first round. This variation makes startup alone a poor
+predictor of service latency. The two reversed cold comparisons cut
+launch through first round by 34% and 43%. The cached pair took 0.115 s
+longer with parallel preparation. These are small samples with different
+disk and cache conditions. See the [page checks](rules/XP.md#measure-expert-reads-before-and-after-listening).
+
 ## Decoder reuse and DFlash2 fallback
 
 We compared `514f46a` with `96063f7` using four HTTP workers per server.

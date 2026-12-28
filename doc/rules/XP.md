@@ -1,5 +1,27 @@
 # XP — lessons from inference experiments
 
+## Measure expert reads before and after listening
+
+One short prompt reaches only a fraction of the routed experts. CFLLM
+`a39f657` uses the CPU pool during CUDA warmup to bind and read the
+target experts in batches of up to 64 per lane. Each lane owns complete
+layers and uses the validated router width. The Exuo weights and scales
+span about 16 GiB. Keep the sparse embeddings and the separate MTP
+expert banks lazy. The read-only pages remain reclaimable.
+
+Run `./tests/qwen4-pages.sh` on Thor. With four Exuo workers the mapped
+dense weights occupied 21,782,584 KiB after warmup and 3,784,720 KiB
+with `--no-warmup`. Only 224 KiB and 0 KiB of the 20,713,632 KiB of
+sparse mappings were resident respectively. Use one worker to isolate
+the MTP vocabulary head. Multiple workers also prepare shared projections
+before listening. The single-worker lazy MTP check saw 1,042,048 KiB of
+file-backed memory.
+
+Separate disk reads from steady-state decoder work. Use private copies
+of the affected shards for cold trials, reverse launch order and report
+the time from process start through the first batch. Keep the cached
+restart and second batch in the [same table](../qwen4-thor.md#cold-starts-with-routed-experts).
+
 ## Check serial fallback on prompts that recover
 
 CFLLM `96063f7` keeps packed DFlash2 active when eight tiles commit at
