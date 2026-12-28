@@ -26,9 +26,10 @@ typedef struct {
 } Projection;
 
 int q_projections(int n,Projection *ops,int count);
-// CUDA only. ids[0] is committed. Return 1..Q_TILE verified predictions.
-// Provide Q_TILE rows of logits and taps. Discard state on a negative result.
-int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result);
+// CUDA only. Verify 2..Q_TILE rows starting at a committed anchor.
+// Return 1..rows predictions. Provide rows of logits and taps and discard
+// the request state on a negative result.
+int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result);
 // Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);
 int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps);

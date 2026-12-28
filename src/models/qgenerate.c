@@ -111,11 +111,14 @@ static int verify_next(QGeneration *g,int anchor) {
     double start=seconds();
     float *taps=dflash_taps(g->draft);
     int n=1;
-    if (g->batch && remaining>=Q_TILE && g->width-g->cursor>=Q_TILE-1) {
+    if (g->batch && remaining>1 && g->cursor<g->width) {
+        int rows=g->width-g->cursor+1;
+        if (rows>Q_TILE) rows=Q_TILE;
+        if (rows>remaining) rows=remaining;
         int ids[Q_TILE];
         ids[0]=anchor;
-        for (int i=1; i<Q_TILE; i++) ids[i]=g->guesses[g->cursor+i-1];
-        n=q_verify_four(g->state,ids,g->scores,taps,g->ready);
+        for (int i=1; i<rows; i++) ids[i]=g->guesses[g->cursor+i-1];
+        n=q_verify_tile(g->state,ids,rows,g->scores,taps,g->ready);
         if (n<1) return -1;
         g->tiles++;
     } else {

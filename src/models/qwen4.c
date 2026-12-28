@@ -999,26 +999,27 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
 
 // The first input is an already emitted anchor. Keep its update in place.
 // Later inputs use register state until the target confirms the prefix.
-int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result) {
-    if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>q_context-Q_TILE) return -1;
-    for (int i=0; i<Q_TILE; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
+int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
+    if (rows<2 || rows>Q_TILE) return -1;
+    if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>q_context-rows) return -1;
+    for (int i=0; i<rows; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     if (!s->trial) {
         s->trial=malloc(sizeof(Verification));
         if (!s->trial) return -1;
     }
     Verification *v=s->trial;
     int start=s->pos, previous=s->previous[0];
-    for (int i=1; i<Q_TILE; i++)
+    for (int i=1; i<rows; i++)
         memcpy(v->ple[i-1],s->ple[(start+i)%9],sizeof(v->ple[0]));
-    if (forward(s,ids,Q_TILE,1,logits,taps,v)<0) return -1;
+    if (forward(s,ids,rows,1,logits,taps,v)<0) return -1;
     int used=0;
-    while (used<Q_TILE) {
+    while (used<rows) {
         int token=v->best[used];
         result[used++]=token;
-        if (token==eos_id || token==eos_id+2 || used==Q_TILE || ids[used]!=token) break;
+        if (token==eos_id || token==eos_id+2 || used==rows || ids[used]!=token) break;
     }
     // KV entries past pos are unreachable and overwritten on the next append.
-    for (int i=used; i<Q_TILE; i++)
+    for (int i=used; i<rows; i++)
         memcpy(s->ple[(start+i)%9],v->ple[i-1],sizeof(v->ple[0]));
     s->pos=start+used;
     s->previous[0]=ids[used-1];
