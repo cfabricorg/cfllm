@@ -82,21 +82,7 @@ static int g4_setup(G4Cuda *g) {
     int device,pageable=0,tables=0;
     if (check(device_get(&device,0),"Gemma device")) return 1;
     if (!attribute(&pageable,88,device) && pageable &&
-        !attribute(&tables,100,device) && tables) {
-        long page=getpagesize();
-        g4_touch(&m->embed,page);
-        for (int i=0;i<G4_LAYERS;i++) {
-            const G4Layer *b=m->layers+i;
-            g4_touch(&b->q,page);
-            g4_touch(&b->k,page);
-            g4_touch(&b->v,page);
-            g4_touch(&b->o,page);
-            g4_touch(&b->gate,page);
-            g4_touch(&b->up,page);
-            g4_touch(&b->down,page);
-        }
-        return 0;
-    }
+        !attribute(&tables,100,device) && tables) return 0;
     if (check(alloc_device(&address,m->size),"allocate packed Gemma weights")) return 1;
     g->weights=address;
     return g4_upload(address,m->mapping,m->size);
@@ -170,13 +156,28 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
             check(upload((unsigned long)s->global,global,n*512*sizeof(float)),"Gemma global angles");
     if (check(sync_stream(NULL),"finish Gemma inputs") || bad) return 1;
     g->used=0;
+    // On the first mapped pass, fault in each layer as the GPU works on
+    // earlier ones. Bound the queue so that reading the rest of the file
+    // cannot evict the first layers before the GPU even starts on them.
+    long page=!g->weights && !pos ? getpagesize() : 0;
     float *kv=s->cache;
     for (int i=0;i<G4_LAYERS && !bad;i++) {
         const G4Layer *b=m->layers+i;
+        if (page) {
+            g4_touch(&b->q,page);
+            g4_touch(&b->k,page);
+            g4_touch(&b->v,page);
+            g4_touch(&b->o,page);
+            g4_touch(&b->gate,page);
+            g4_touch(&b->up,page);
+            g4_touch(&b->down,page);
+            if (i && i%4==0 && check(sync_stream(WORKER_STREAM),"synchronize Gemma layers")) return 1;
+        }
         long span=(long)g->cap*b->kv;
         bad=g4_layer(g,b,kv,kv+span,n);
         kv+=2*span;
     }
+    if (!bad && page) g4_touch(&m->embed,page);
     if (!bad && best) {
         unsigned long args[]={(unsigned long)s->logits,(unsigned long)g->device->winners,G4_VOCAB};
         bad=g4_norm(g,1,s->x+(n-1)*G4_D,m->norm,s->h,0,NULL) ||
