@@ -21,5 +21,6 @@ typedef struct {
 int chat_prompt(TrainChat *chat,const char *line);
 int train_chat(TrainChat *chat,const char *line);
 void train_chat_free(TrainChat *chat);
+int split_training(int argc,char **argv);
 int merge_training(int argc,char **argv);
 #endif

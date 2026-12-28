@@ -232,3 +232,25 @@ live session as well.
   checksum. Resume also checks the training stream and step count. The
   format is for the same build and host ABI. It has no authenticity
   guarantee. Use trusted local files.
+
+## Split before tokenization
+
+```sh
+./cfllm split all.jsonl build/train.jsonl build/dev.jsonl --percent 10 --seed 42
+```
+
+The default split uses ten percent and seed 42. Inputs are complete chat
+rows in the merge format. Both outputs must be new paths. Related rows
+stay together, including transitive links through user text, assistant
+targets, or a command and its tool-selection equivalent. Multi-step
+examples share a key for the ordered function sequence. An individual
+intermediate command can occur on both sides. Matching folds ASCII case
+and whitespace and discards ASCII punctuation other than underscores in
+user text. Non-ASCII bytes are preserved.
+
+The order of group digests determines which groups are held out. Row order
+inside each output stays unchanged. Group sizes may prevent the exact
+requested proportion. A single connected group fails. The JSON summary
+counts groups, conversations and assistant turns. This split measures
+validation loss. Reserve separate fixtures and task families for testing
+transfer to new problems.

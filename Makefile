@@ -91,6 +91,7 @@ FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
 SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/tune.c src/train/qwen3.c src/train/chat.c
+SERVER += src/train/split.c
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c
@@ -121,6 +122,7 @@ check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(
 	./$(BUILD)/q3decode-test
 	./$(BUILD)/guide-test
 	./tests/merge.sh
+	./tests/split.sh
 	./tests/qcontext.sh
 	./tests/workers.sh
 	python3 tests/strata.py

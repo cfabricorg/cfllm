@@ -403,6 +403,7 @@ static void show_usage(void) {
          "cfllm inspect MODEL\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
          "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
+         "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
@@ -452,6 +453,7 @@ int main(int argc, char **argv) {
     if (argc>=3 && !strcmp(argv[1],"eval") && !strcmp(argv[2],"qwen3")) return q3_eval(argc,argv);
     if (argc>=3 && !strcmp(argv[1],"tune") && !strcmp(argv[2],"qwen3")) return q3_tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
+    if (argc>1 && !strcmp(argv[1],"split")) return split_training(argc,argv);
     if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);
     if (argc==4 && !strcmp(argv[1],"prepare") && !strcmp(argv[2],"stories")) return prepare_stories(argv[3]);
     if (argc>1 && !strcmp(argv[1],"prepare")) return prepare_qwen3(argc,argv);
