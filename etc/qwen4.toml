@@ -1,6 +1,8 @@
 # Full RadixArk snapshots pinned by run-qwen4-good.sh.
 [snapshot]
 device = "cuda"
+# --tensor-cores is optional here. It adds 1760 MiB and can change answers.
+tensor_cores = false
 dflash = true
 # Limit proposals only. The target still scores every token.
 draft_vocab = 65536

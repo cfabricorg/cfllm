@@ -104,8 +104,8 @@ Both shipped profiles now enable DFlash2, so the full model baseline
 also needs `--no-dflash`.
 
 ```sh
-./cfllm --no-expert-mass --no-dflash -p 19901 etc/qwen4-exuo.toml
-./cfllm --no-expert-mass --draft-vocab 142742 -p 19902 etc/qwen4-exuo.toml
+./cfllm --no-tensor-cores --no-expert-mass --no-dflash -p 19901 etc/qwen4-exuo.toml
+./cfllm --no-tensor-cores --no-expert-mass --draft-vocab 142742 -p 19902 etc/qwen4-exuo.toml
 ./tools/bench-qwen4.sh --pairs 19901 19902
 ```
 

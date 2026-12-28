@@ -1,6 +1,9 @@
 # The compact Latin profile uses its own tokenizer and token IDs.
 [snapshot]
 device = "cuda"
+# BF16 projection inputs can change answers and use 1760 MiB of packed weights.
+# Pass --no-tensor-cores for the original FP32 inputs.
+tensor_cores = true
 dflash = true
 # Limit proposals only. The target still scores every token.
 draft_vocab = 65536

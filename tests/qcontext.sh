@@ -133,6 +133,11 @@ for shipped in etc/qwen4.toml etc/qwen4-exuo.toml; do
     sed 's|^target = .*|target = "missing-target"|' "$shipped" >"$profile"
     expect 131072
     printf '%s\n' "$log" | grep -q 'retains at least 82%'
+    if [ "$shipped" = etc/qwen4-exuo.toml ]; then
+        printf '%s\n' "$log" | grep -q 'Qwen4 Tensor Cores'
+        expect 131072 --no-tensor-cores
+    fi
+    if printf '%s\n' "$log" | grep -q 'Qwen4 Tensor Cores'; then exit 1; fi
     # A CLI draft budget is only accepted when DFlash2 is active.
     expect 131072 --draft-vocab 8192
     expect 131072 --cpu --no-dflash --no-expert-mass

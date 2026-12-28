@@ -7,6 +7,10 @@ The live vLLM reference uses its own serving stack and DFlash2. CFLLM
 ships both Qwen4 profiles with CUDA, DFlash2, a 65,536-row draft budget
 and 82% expert mass. Pass `--no-dflash` for target-only measurements.
 The greedy DFlash2 path can verify up to eight rows per CUDA pass.
+Exuo also packs mixer and DeltaNet weights for BF16 Tensor Core inference.
+Use `--no-tensor-cores` to reproduce the earlier FP32 input measurements.
+The [paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
+explain why the full checkpoint still uses FP32 inputs by default.
 
 ## Where the 100 tokens/s budget goes
 
@@ -62,7 +66,7 @@ interval includes prefill, page faults and CPU work between kernels.
 
 ```sh
 nsys profile --trace=cuda --sample=none --cpuctxsw=none -o build/q4-trace \
-  ./cfllm --cuda --dflash --expert-mass 82 -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+  ./cfllm --cuda --no-tensor-cores --dflash --expert-mass 82 -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
 nsys stats --report cuda_api_sum,cuda_gpu_kern_sum build/q4-trace.nsys-rep
 ```
 
@@ -110,11 +114,11 @@ loopback ports and leaves servers and caches running.
 ../cfabric/cfpkg build
 make check-qwen4-cuda check-qwen4-prefill check-qwen4-verify
 ./tests/dflash.sh --cuda
-./cfllm --no-expert-mass --draft-vocab 142742 -p 8184 etc/qwen4-exuo.toml
+./cfllm --no-tensor-cores --no-expert-mass --draft-vocab 142742 -p 8184 etc/qwen4-exuo.toml
 # In another terminal, with an existing vLLM Qwen4 reference on 8000
 ./tools/bench-qwen4.sh 8184 8000
 # For the adaptive comparison above, launch this server on a free port
-./cfllm --draft-vocab 142742 -p 8185 etc/qwen4-exuo.toml
+./cfllm --no-tensor-cores --draft-vocab 142742 -p 8185 etc/qwen4-exuo.toml
 # In another terminal
 ./tools/bench-qwen4.sh --pairs 8185 8000
 ```

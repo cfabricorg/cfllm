@@ -5,8 +5,8 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 
 ## Run locally
 
-Use sibling CFabric `cf7a5b9e3` or later for fused Chapel projection stores,
-packed BF16 mixer SIMD on ARM64, CUDA E2M1 unpacking and in-place activations.
+Use sibling CFabric `5021dcea1` or later for packed Chapel Tensor Core
+projections, BF16 mixer SIMD on ARM64 and CUDA E2M1 unpacking.
 On Apple silicon, build `cfabric` and `libcfabric.dylib`
 from the same checkout. The build uses the library's Chapel frontend to
 generate C for CFabric's source-only Mach-O linker.
@@ -511,6 +511,14 @@ budget. **Adaptive expert routing at 82% can change answers.** Pass
 `--no-expert-mass` to use all eight experts. CLI options override TOML.
 Use `-p PORT` to run a second server or `--cpu` for CPU inference.
 
+Exuo enables `tensor_cores = true` under `[snapshot]`. CUDA packs 140
+weight matrices once at model load, using an extra 1,760 MiB. Mixer up
+projections and DeltaNet QKV and Z round their inputs to BF16 and
+accumulate in FP32. **This can change answers.** Use `--no-tensor-cores`
+to keep FP32 inputs or `--tensor-cores` to enable the same mode on the
+full checkpoint. The full profile and profiles without the key default
+to FP32 inputs. CPU and Metal ignore the TOML setting.
+
 ```sh
 ./cfllm -n 12 run etc/qwen4-exuo.toml 'The capital of France is'
 ./cfllm --cpu --no-dflash --no-expert-mass -p 8184 etc/qwen4.toml
@@ -604,8 +612,8 @@ CUDA scores compressed keys from position 2,052, preserving the ARM64
 reduction order through 65,535 positions. Longer scans use the original
 warp reduction. Each launch shares keys across up to eight queries.
 The CPU selects the top 512 groups. See the [Thor timings](doc/thor-routing.md).
-The target path uses FP32 activations and can choose different tokens from
-vLLM.
+For the original target arithmetic and routing, use
+`--no-tensor-cores --no-expert-mass`. Token choices can differ from vLLM.
 
 For lower CPU use, set `cuda_blocking = true` under `[snapshot]` before
 starting the CUDA server. By default the worker polls for GPU completion to
@@ -628,7 +636,9 @@ the other method in the profile. Both keys default to false when omitted.
 
 CUDA normally checks four DFlash2 rows at a time. When the draft scores
 suggest that all four predictions will match, it can check the entire
-seven-token draft plus its anchor in one pass. MTP uses two rows. CPU
+seven-token draft plus its anchor in one pass. Once the draft cache is
+live, two or three remaining tokens can share one verification pass.
+MTP uses two rows. CPU
 verification is serial. The target decides every token. Sampled requests with multiple
 candidates and short requests skip speculation. After each four CUDA tiles,
 generation switches to target-only if those tiles committed at most ten
@@ -654,6 +664,7 @@ make check-stories-cuda  # requires a working NVIDIA driver and GPU
 make check-qwen4 check-qwen4-inference  # requires both cached snapshots above
 make check-qwen4-cuda  # numerical checks on Thor
 make check-qwen4-verify  # forced rejections, with the Exuo snapshot on Thor
+make check-qwen4-tiles  # packed Tensor Core projections, prefill and forced rejections
 ./tests/dflash.sh --cuda  # greedy text parity
 make check-qwen4-mtp  # full snapshot, draft logits, greedy text and rejections on Thor
 ```

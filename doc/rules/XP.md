@@ -1,5 +1,73 @@
 # XP — lessons from inference experiments
 
+## Test packed projections at every verification width
+
+On Thor, CFLLM `0f5f61c` with CFabric `5021dcea1` packs 80 mixer up
+matrices and 60 DeltaNet QKV and Z matrices once per checkpoint. The
+1,760 MiB allocation takes one stream wait to populate. Check the source
+alignment independently of the tile alignment. Some Exuo matrices start
+four bytes past an eight-byte boundary. The packer reads 32-bit words.
+The Chapel projection emits `HMMA.16816.F32.BF16` on sm_110 with 38
+registers and no spills.
+
+Choose projections by shape. In isolated trials, packing the 8,192 by
+256 mixer cut four-input time from 25.0 to 11.4 µs. The 2,048 by 4,096
+output projection went from 48.4 to 75.5 µs for four inputs, despite
+improving from 118.5 to 77.4 µs for eight. Leave that one in FP32.
+For each selected projection, use the same arithmetic for one through
+eight rows. Switching precision by batch size could change target IDs
+on rejection or at the end of a request. Run `make check-qwen4-tiles`
+to check prefill, logits and recurrent state against serial execution
+in the same mode, including forced rejections.
+
+Two sets of five warm HTTP pairs used `tools/bench-qwen4.sh --pairs`
+with reversed process order, DFlash2, expert mass 82%, a 65,536-row
+draft budget, full target vocabulary and 48 greedy Fibonacci tokens.
+Each comparison used the same binary and toggled `--tensor-cores`
+against `--no-tensor-cores`. Values are median HTTP output tokens/s.
+
+| Checkpoint | FP32 inputs | BF16 inputs on selected projections | BF16 wins |
+| --- | ---: | ---: | ---: |
+| Exuo | 68.31 | 75.10 | 10/10 |
+| Full | 62.22 | 62.67 | 6/10 |
+
+Both produced the same code in all pairs. Exuo needed nine verification
+tiles instead of ten, so the speedup includes a change in acceptance.
+The poem continuation changed on both checkpoints in a separate sample
+at `d12089b`. The France and planet prompts also changed on the full
+checkpoint. Only Exuo enables this mode by default.
+
+In five separate pairs the combined changes improved Exuo from 63.48
+at `834aa07` to 73.95 tokens/s with matching text. Against the local
+vLLM server the medians were 74.32 and 125.53 respectively, with different
+text in every warm pair. One vLLM response returned 47 tokens. Use actual
+completion counts and compare within each experiment.
+
+## Vary the output limit when optimizing DFlash2 tails
+
+Once a CUDA draft cache is live, reserve one output for the target bonus
+and try even one or two guesses. Keep the four-row entry threshold.
+Use the first four corrected scores' distributions to decide whether to
+verify five to eight rows together. Zero unused rows in the fixed-size
+confidence buffer. Compare identical target settings before and after.
+
+With the same Exuo prompt, limits 46–52, 63 and 64 and four warm pairs
+per limit, the change in `0f5f61c` won 29/36 FP32 and 24/36 Tensor Core
+pairs. Mean HTTP output rates rose from 65.92 to 67.89 and 72.15 to
+74.08 tokens/s respectively. All 72 pairs matched text. A 48-token test
+alone favored the old Tensor Core schedule in three of four pairs.
+
+## Check register use after removing memory reads
+
+Paired FP32 loads for aligned mixer down and injection inputs kept
+the reduction order in `329e171`. On the same Exuo workload they won
+16/20 warm pairs, with median HTTP output rising from 63.55 to 64.33
+tokens/s. Keep the scalar path for shifted views and test both at every
+width. Replacing the NVFP4 scale table with integer decoding and a
+subnormal correction increased the ungrouped gate/up register count
+from 40 to 48. That variant won only 4/10 pairs at 73.12 versus 73.68
+tokens/s. Keep the table. Both experiments matched text in every pair.
+
 ## Count both vocabulary heads in a CUDA trace
 
 For the shipped Exuo profile at `d23c7db`, identify `cf_bf16` and
