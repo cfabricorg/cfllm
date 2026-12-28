@@ -1,5 +1,79 @@
 # XP — lessons from inference experiments
 
+## Queue the draft filter with its consumers
+
+CFLLM `deebbb6` queues the DFlash2 coefficient projection, two-tap
+filter and consuming projections together. The output filter adds
+directly to the residual. Each thread reads both taps from an
+unchanged input. When draft attention crosses the KV ring boundary,
+the host filters the whole tile before the two projections. Splitting
+the filter there would drop the previous token from the second span.
+
+On Thor the ARM64 object and CFabric PTX use a rounded product, a
+fused multiply-add for the preceding row and a separate residual add.
+`ptxas -arch=sm_110 -v` reported 22 registers and zero spills. The
+checkpoint test compares every proposal length, logit, ID and width
+with host convolution, including a wrap three rows into a block.
+
+For five complete warm HTTP requests per build on one worker, profile
+the CUDA driver and export SQLite. Use `tools/thor-waits.py TRACE.sqlite
+--waits --skip START --take COUNT` on each request. Associate host
+calls with the last submitted grid. The median time still inside
+`cuStreamSynchronize` after that grid ended was under 1 ms in total.
+
+| 48 output tokens | Kernels | Waits | Host waiting, ms | Return tail, ms | Device span, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Host filters | 6,288 | 976 | 422.60 | 0.963 | 478.62 |
+| CUDA filters | 6,428 | 906 | 411.09 | 0.899 | 459.75 |
+
+These spans exclude startup packing. The 140 new grids ran for a
+median 0.426 ms combined. Seven blocks each avoided ten waits.
+The host still normalizes the draft and applies rotary embeddings.
+
+For the [unprofiled measurements](../thor-dflash-filters.csv), start
+both builds with `./cfllm -p PORT etc/qwen4-exuo.toml`, using the
+default four workers. Run `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2`
+and reverse startup order on a second launch. Exclude rounds zero
+through three per run. All 24 measured pairs of `def fibonacci(n):`
+matched text and accepted 40 of 45 proposals. The new build won
+14 pairs. The table shows medians for one HTTP client.
+
+| Commit | Draft, ms | Verification, ms | Decode, tok/s | HTTP, tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| `6562639` | 61.25 | 389.90 | 103.55 | 94.65 |
+| `17486c4` | 54.05 | 389.20 | 106.31 | 97.26 |
+
+With `tools/bench-qwen4-workers.py --clients 4 --rounds 2 PORT1 PORT2`,
+four measured rounds in the same two startup orders produced 2,304
+matching tokens per build. Aggregate throughput went from 71.14 to
+71.83 tok/s. The first order favored the baseline by 0.12 s over two
+rounds, the other favored the new build by 0.43 s. Repeat before
+relying on a concurrency gain.
+
+We also tested a CUDA Graph for the four packed mixer kernels. Two
+servers with reversed startup order gave replay 9 wins in 24 warm
+pairs, at 94.17 versus 94.98 median HTTP tok/s. Switching modes within
+one worker gave replay 12 wins in 24 pairs. Keep direct launches.
+Across the 96 measured requests in the latter run, prefill peaked at
+43.16 ms, with no major faults or process disk reads. The earlier
+1.661 s outlier remains unexplained.
+
+## Copy the live draft window
+
+CFLLM `17486c4` initializes position tags and copies at most two ring
+spans per key or value array. For 128 template tokens this copies
+1.25 MiB across five layers. The original copy covered 20.08 MiB.
+Unused slots are outside the causal window. Each caller fills target
+taps before appending them. Run `make check-dflash-window` with
+`MALLOC_PERTURB_=173` on glibc to exercise reuse with nonzero memory.
+
+In an alternating allocation, clone and free test on Thor, median
+time over ten warm samples fell from 1,513 to 66 µs for 128 tokens
+and from 1,407 to 1,180 µs at position 2,112. In a separate HTTP test,
+all 14 responses matched, including 13 cache hits of 136 template
+tokens each. Median prefill on those hits was 150 versus 154 ms.
+The isolated savings did not give a measurable chat speedup.
+
 ## Measure packed projections at serving concurrency
 
 CFLLM `516cb71` uses one 192-block Tensor Core grid for Qwen4 DeltaNet

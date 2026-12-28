@@ -32,6 +32,11 @@ it. Apply the checks that cover the changed behavior.
 
 ## Measure dependencies and waits
 
+- Correlate a stream wait with submitted work on the same thread. Log
+  the time still inside the API after the last grid finishes. If most
+  of the wait overlaps execution, measure [the work between dependent
+  launches](XP.md#queue-the-draft-filter-with-its-consumers) before
+  adding graph capture or changing spin policy.
 - Before joining packed projections, check the common input width, tile
   boundaries and offsets inside one live allocation. Trace the new output
   stride through every consumer and compare state after replay. Repeat
