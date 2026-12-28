@@ -15,7 +15,10 @@ for attempt in $(seq 1 300); do
     if request "$base/models" 2>/dev/null | grep -q '"id":"qwen4"'; then break; fi
     sleep 0.1
 done
-request "$base/models" | grep -q '"id":"qwen4"'
+request "$base/models" | jq -e '.data[0] | .id=="qwen4" and .max_model_len==131072' >/dev/null
+jq -nc '{model:"qwen4",messages:[{role:"user",content:("7"*131073)}]}' |
+    curl --noproxy '*' -sS --max-time 10 "$base/chat/completions" --data-binary @- |
+    jq -e '.error.code=="context_length_exceeded"' >/dev/null
 result=$(request "$base/completions" -d '{"model":"qwen4","prompt":"K","max_tokens":4}')
 printf '%s\n' "$result" | grep -Fq '"text":"ubernetes 1."'
 printf '%s\n' "$result" | grep -Fq '"completion_tokens":4'

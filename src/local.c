@@ -241,7 +241,14 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         prompt=error ? -1 : q_begin(&g,t.ids,t.count,c.prefix,req.limit,&req.sampling,client);
         q_tokens_free(&t);
         if (error) {
-            fail(client,400,error);
+            if (t.overflow) {
+                char response[384];
+                snprintf(response,sizeof(response),
+                    "HTTP/1.1 400 Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                    "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":"
+                    "\"Qwen4 input exceeds the configured context of %d tokens\"}}\n",q_context);
+                send_text(client,response);
+            } else fail(client,400,error);
             json_free(&c.json);
             return;
         }

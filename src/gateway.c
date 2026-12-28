@@ -165,10 +165,11 @@ static void serve(int client, Story *state) {
     }
     int local=state || cfg.snapshot;
     if (local && get) {
-        const char *models = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-            "{\"object\":\"list\",\"data\":[{\"id\":\"stories260K\",\"object\":\"model\",\"owned_by\":\"cfllm\"}]}\n";
-        if (cfg.snapshot) models="HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-            "{\"object\":\"list\",\"data\":[{\"id\":\"qwen4\",\"object\":\"model\",\"owned_by\":\"cfllm\"}]}\n";
+        char models[384];
+        snprintf(models,sizeof(models),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+            "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
+            "\"max_model_len\":%d}]}\n",cfg.snapshot ? "qwen4" : "stories260K",cfg.snapshot ? q_context : 512);
         send_all(client,models,strlen(models));
         return;
     }

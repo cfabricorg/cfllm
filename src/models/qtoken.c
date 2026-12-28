@@ -186,7 +186,7 @@ static int long_span(const char *s,int len,int *out,int cap) {
     ByteNode *nodes=malloc(len*sizeof(ByteNode));
     // At most len-1 initial pairs, plus one net entry per merge.
     Merge *heap=malloc(2*len*sizeof(Merge));
-    if (!nodes || !heap) { free(nodes); free(heap); return -1; }
+    if (!nodes || !heap) { free(nodes); free(heap); return -2; }
     int count=0;
     for (int i=0; i<len; i++) {
         nodes[i].id=byte_ids[(unsigned char)s[i]];
@@ -246,6 +246,7 @@ static int encode_span(const char *s,int len,int *out,int cap) {
 
 int q_tokens(QTokens *t,int capacity) {
     t->count=0;
+    t->overflow=0;
     t->capacity=capacity;
     t->ids=malloc(capacity*sizeof(int));
     t->match=match_new(pattern,NULL);
@@ -260,7 +261,7 @@ void q_tokens_free(QTokens *t) {
 int q_control(int kind) { return controls[kind]; }
 
 int q_special(QTokens *t,int kind) {
-    if (t->count>=t->capacity) return 1;
+    if (t->count>=t->capacity) { t->overflow=1; return 1; }
     t->ids[t->count++]=controls[kind];
     return 0;
 }
@@ -277,7 +278,7 @@ int q_text(QTokens *t,const char *s) {
         size_t *range=bounds(t->match);
         if (range[0]!=pos || range[1]<=pos || range[1]>len) return 1;
         int n=encode_span(s+pos,range[1]-pos,t->ids+t->count,t->capacity-t->count);
-        if (n<0) return 1;
+        if (n<0) { t->overflow=n==-1; return 1; }
         t->count+=n;
         pos=range[1];
     }

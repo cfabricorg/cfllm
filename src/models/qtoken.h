@@ -1,7 +1,7 @@
 #ifndef CFLLM_QTOKEN_H
 #define CFLLM_QTOKEN_H
 typedef struct {
-    int *ids, count, capacity;
+    int *ids, count, capacity, overflow;
     void *match;
 } QTokens;
 enum { Q_START, Q_END, Q_THINK, Q_THINK_END, Q_CALL, Q_CALL_END, Q_CONTROLS };

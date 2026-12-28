@@ -194,12 +194,12 @@ const char *q_chat(QChat *chat,QTokens *t,const char *body) {
     snprintf(system,sizeof(system),"system\nReasoning effort is set to %s.",names[level]);
     if (q_special(t,Q_START) || q_text(t,system) ||
         (chat->tools && definitions(chat,t)) || q_special(t,Q_END) || q_text(t,"\n"))
-        return "Invalid function definitions or context too small for chat template";
+        return "Invalid function definitions";
     chat->prefix=t->count;
     size_t messages=json_get(j,1,"messages");
     int last=0;
     for (size_t i=json_first(j,messages); i; i=json_next(j,messages,i)) {
-        if (message(j,i,t,&last)) return "Invalid text message or chat exceeds configured context";
+        if (message(j,i,t,&last)) return "Invalid text message";
     }
     if (!last) return "Expected chat messages ending with a user or tool result";
     if (q_special(t,Q_START) || q_text(t,"assistant\n") || q_special(t,Q_THINK) ||
