@@ -2,14 +2,6 @@
 // for reuse by every input in the prompt tile.
 #include "ggml.h"
 
-long gg_row_bytes(int type,int width) {
-    if (width<=0) return 0;
-    if (type==GG_F32) return width*4L;
-    if (type==GG_F16) return width*2L;
-    if (width%256) return 0;
-    return (width/256)*(type==GG_Q4_K ? 144 : type==GG_Q6_K ? 210 : 0);
-}
-
 static float half(const unsigned char *src) {
     unsigned h=src[0]+256u*src[1],e=(h>>10)&31,m=h&1023;
     if (!e) return (h&32768 ? -0x1p-24f : 0x1p-24f)*m;

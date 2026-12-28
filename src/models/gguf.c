@@ -1,5 +1,7 @@
 #include "gptoss.h"
 #include "gguf.h"
+#include "../kernels/ggml.h"
+#include <limits.h>
 #include "formats.h"
 #include <stdio.h>
 #include <string.h>
@@ -125,8 +127,19 @@ int gguf_magic(const char *path) {
     return yes;
 }
 
-// A download must contain a complete directory and data past every
-// declared start. Backends check exact byte spans for the types they use.
+// Exact byte count for known encodings. Zero means an unrecognized type,
+// which can still be downloaded and inspected. Negative means malformed.
+long gguf_bytes(const GgufTensor *t) {
+    if (t->type!=GG_F32 && t->type!=GG_F16 && t->type!=GG_Q4_K && t->type!=GG_Q6_K) return 0;
+    if (t->dim[0]>INT_MAX) return -1;
+    long bytes=gg_row_bytes(t->type,t->dim[0]);
+    if (!bytes) return -1;
+    for (int j=1;j<t->rank;j++) {
+        if (t->dim[j]>LONG_MAX/bytes) return -1;
+        bytes*=t->dim[j];
+    }
+    return bytes;
+}
 int gguf_probe(const char *path,GgufInfo *info,int directory) {
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
@@ -136,12 +149,15 @@ int gguf_probe(const char *path,GgufInfo *info,int directory) {
         for (long i=0;i<info->tensors;i++) {
             GgufTensor t;
             if (gguf_tensor(f,info->alignment,&t)) { bad=1; break; }
-            if (t.offset>last) last=t.offset;
+            long bytes=gguf_bytes(&t);
+            if (!bytes) bytes=1;
+            if (bytes<0 || t.offset>LONG_MAX-bytes) { bad=1; break; }
+            if (t.offset+bytes>last) last=t.offset+bytes;
         }
         long pos=ftell(f);
         long pad=(-pos)&(info->alignment-1);
         if (!info->tensors || !*info->arch || pos<0 || fseek(f,0,SEEK_END) ||
-            ftell(f)-pos-pad<=last) bad=1;
+            ftell(f)-pos-pad<last) bad=1;
     }
     fclose(f);
     if (bad) fprintf(stderr,"Invalid or incomplete GGUF in %s\n",path);

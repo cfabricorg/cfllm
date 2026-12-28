@@ -2,6 +2,13 @@
 #define CFLLM_GGML_H
 enum { GG_F32=0, GG_F16=1, GG_Q4_K=12, GG_Q6_K=14 };
 // Width in elements. K blocks hold 256 values, including the last block.
-long gg_row_bytes(int type,int width);
+static inline long gg_row_bytes(int type,int width) {
+    if (width<=0) return 0;
+    if (type==GG_F32) return width*4L;
+    if (type==GG_F16) return width*2L;
+    if (width%256) return 0;
+    return (width/256)*(type==GG_Q4_K ? 144 : type==GG_Q6_K ? 210 : 0);
+}
+
 int gg_unpack(const unsigned char *src,int type,float *out,int width);
 #endif

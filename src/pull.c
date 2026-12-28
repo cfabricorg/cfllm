@@ -27,11 +27,17 @@ static int verify(const char *path,const char *expected) {
     if (!expected) return 0;
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
+    fprintf(stderr,"Verifying SHA-256 for %s\n",path);
     CfPkgSha256 s;
     cfpkg_sha256_init(&s);
     unsigned char buf[65536];
-    size_t n;
-    while ((n=fread(buf,1,sizeof(buf),f))) cfpkg_sha256_update(&s,buf,n);
+    size_t n,total=0;
+    while ((n=fread(buf,1,sizeof(buf),f))) {
+        cfpkg_sha256_update(&s,buf,n);
+        total+=n;
+        if (!(total%1073741824) && isatty(2))
+            fprintf(stderr,"  Hashed %zu GiB\n",total/1073741824);
+    }
     int bad=ferror(f);
     fclose(f);
     char hex[65];

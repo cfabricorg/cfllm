@@ -29,7 +29,14 @@ class Download(BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append(self.path)
         data = b"<html>not a model</html>" if self.path == "/bad" else model
-        self.send_response(200)
+        if self.path == "/truncated":
+            data = model[:-1]
+        if self.path == "/resume" and self.headers.get("Range") == "bytes=32-":
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes 32-{len(data)-1}/{len(data)}")
+            data = data[32:]
+        else:
+            self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -61,11 +68,18 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Download
     assert "architecture=test" in cli("run", local, "hello", ok=False, offline=True)
     cli("pull", link, "--sha256", "0"*64, ok=False)
     cli("pull", url + "/bad", ok=False)
+    cli("pull", url + "/truncated", ok=False)
     cli("pull", link + "2", "--sha256", "0"*64, ok=False)
     cli("pull", "file:///etc/hosts", ok=False)
     cache = Path(tmp) / "build/models"
     assert list(cache.glob("*.gguf")) == [Path(tmp) / path]
     assert not list(cache.glob("*.part"))
+    resume = url + "/resume"
+    key = hashlib.sha256(resume.encode()).hexdigest()
+    part = cache / (key + ".gguf.part")
+    part.write_bytes(model[:32])
+    result = cli("pull", resume, "--sha256", digest)
+    assert not part.exists() and (Path(tmp) / result).read_bytes() == model
     # Seed offline entries to check URL rewriting without contacting providers.
     for raw, args in [
         ("https://raw.githubusercontent.com/o/r/main/dir/m.gguf",

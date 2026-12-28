@@ -19,6 +19,7 @@ typedef struct {
 typedef int (*GgufCheck)(FILE *,const char *,unsigned,void *);
 int gguf_header(FILE *f,GgufInfo *info,GgufCheck check,void *arg);
 int gguf_tensor(FILE *f,unsigned alignment,GgufTensor *t);
+long gguf_bytes(const GgufTensor *t);
 int gguf_string(FILE *f,char *s,long capacity);
 int gguf_probe(const char *path,GgufInfo *info,int directory);
 int gguf_magic(const char *path);

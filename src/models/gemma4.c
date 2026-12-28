@@ -69,7 +69,7 @@ static int directory(FILE *f,G4Model *m,Directory *d,unsigned align) {
     if (align<4 || align>65536) return 1;
     for (int i=0;i<d->count;i++) {
         GgufTensor *t=&d->entries[i].t;
-        if (gguf_tensor(f,align,t) || t->dim[0]>2147483647) return 1;
+        if (gguf_tensor(f,align,t)) return 1;
     }
     long pos=ftell(f);
     if (pos<0 || fseek(f,0,SEEK_END)) return 1;
@@ -80,14 +80,10 @@ static int directory(FILE *f,G4Model *m,Directory *d,unsigned align) {
     for (int i=0;i<d->count;i++) {
         Entry *e=d->entries+i;
         GgufTensor *t=&e->t;
-        long bytes=gg_row_bytes(t->type,t->dim[0]);
-        if (!bytes) {
+        long bytes=gguf_bytes(t);
+        if (bytes<=0) {
             fprintf(stderr,"Unsupported GGML type or row width for %s (type %u)\n",t->name,t->type);
             return 1;
-        }
-        for (int j=1;j<t->rank;j++) {
-            if (t->dim[j]>size/bytes) return 1;
-            bytes*=t->dim[j];
         }
         if (t->offset>size-bytes) return 1;
         e->bytes=bytes;
