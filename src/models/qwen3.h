@@ -26,6 +26,7 @@ typedef struct {
 int q3_open(Q3Model *m,const char *dir);
 void q3_close(Q3Model *m);
 int q3_inspect(const char *dir);
+int q3_run(int argc,char **argv);
 
 enum { Q3_TILE=32 };
 typedef struct Q3State Q3State;

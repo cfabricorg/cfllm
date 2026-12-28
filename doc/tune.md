@@ -150,3 +150,25 @@ requests ending in a user or matching tool message. Each line yields
 one `input_ids` array. The chat formatter and non-thinking generation
 prefix are shared with training. The prompt path rejects completed
 assistant answers and calls still awaiting an observation.
+
+## Local Qwen3-8B inference
+
+```sh
+./cfllm run qwen3 "$QWEN3" --threads 12 -n 16 'What is 2+2? Answer with one digit.'
+./cfllm run qwen3 "$QWEN3" --threads 12 -n 96 --chat request.json
+make check-qwen3 QWEN3_DIR="$QWEN3"
+```
+
+This is a greedy CPU reference with FP32 activations and KV storage. It
+decodes packed weights on demand. The optional activation and KV
+quantizers are bypassed. Use 1 to 16 lanes (default 8), up to 40,960
+positions and an explicit token budget when possible. Each cached
+position uses 288 KiB. This mode does not start an HTTP service.
+
+By default the last argument is a user message. Use `--raw TEXT` for a
+plain continuation. Use `--chat FILE` for one compact JSON request with
+`messages` and optional `tools`, or `--chat -` for stdin. Chat mode
+requires a complete response including the stop token. It returns an
+assistant message with at most one structured call. The caller must
+validate every action, handle tool execution, then append both the
+assistant message and the matching result before the next request.

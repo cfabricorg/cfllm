@@ -81,7 +81,7 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
 SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-SERVER += src/models/qwen3.c src/models/q3decode.c src/train/tune.c src/train/qwen3.c src/train/chat.c
+SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 OBJECTS := $(CUDA) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
 cfllm: src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/models/inkling.h src/models/ink-layout.h src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
@@ -559,3 +559,4 @@ check-qwen3: cfllm $(BUILD)/q3decode-test
 	./tests/qwen3-load.sh "$(QWEN3_DIR)"
 	./tests/prepare.sh "$(QWEN3_DIR)"
 	./$(BUILD)/q3decode-test "$(QWEN3_DIR)"
+	./tests/q3run.sh "$(QWEN3_DIR)"
