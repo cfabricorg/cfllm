@@ -838,7 +838,10 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
             else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
         }
     }
-    if (gpu && cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,y)) return 1;
+    if (gpu) {
+        CudaOutput projection={o.data,out,2048,4096};
+        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,y,&projection);
+    }
     return project_tile(n,y,&o,out);
 }
 

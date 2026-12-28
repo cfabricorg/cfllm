@@ -31,7 +31,33 @@ static void reference(int n,int sparse) {
 }
 
 static int gpu(int n) {
-    return cuda_attention(n,query,keys,values,LEN,indices,out+1);
+    return cuda_attention(n,query,keys,values,LEN,indices,out+1,NULL);
+}
+
+static int projected(int n,int bench) {
+    static unsigned short w[2048*4096];
+    static float gated[4*4096], merged[4*4096], separate[4*2048], queued[4*2048];
+    if (n==1) for (int i=0; i<2048*4096; i++) w[i]=0x3c00+(i*37)%1021;
+    CudaOutput a={w,separate,2048,4096}, b={w,queued,2048,4096};
+    int trials=bench ? 50 : 1;
+    double elapsed[2]={0};
+    for (int t=0; t<trials; t++) {
+        for (int i=0; i<2; i++) {
+            int chain=(t+i)%2;
+            double start=seconds();
+            if (chain) {
+                if (cuda_attention(n,query,keys,values,LEN,indices,merged,&b)) return 1;
+            } else if (cuda_attention(n,query,keys,values,LEN,indices,gated,NULL) ||
+                       cuda_project_group(n,gated,&a,1)) return 1;
+            elapsed[chain]+=seconds()-start;
+        }
+    }
+    if (memcmp(merged,gated,n*4096*sizeof(float)) ||
+        memcmp(separate,queued,n*2048*sizeof(float))) return 1;
+    if (bench) printf("projection rows=%d separate=%.1f us queued=%.1f us\n",
+                      n,1e6*elapsed[0]/trials,1e6*elapsed[1]/trials);
+    b.cols=2048;
+    return !cuda_attention(n,query,keys,values,LEN,indices,merged,&b);
 }
 
 static int compare(int n,int tokens,int sparse,int bench) {
@@ -78,7 +104,7 @@ int main(int argc,char **argv) {
     for (int n=1; n<=4; n++) {
         for (int i=0; i<14; i++)
             if (compare(n,lengths[i],0,bench && (n==1 || n==4))) return 1;
-        if (compare(n,2048,1,bench)) return 1;
+        if (compare(n,2048,1,bench) || projected(n,bench)) return 1;
     }
     indices[0]=ATTENTION_STRIDE;
     if (!gpu(1)) return 1;

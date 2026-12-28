@@ -1,10 +1,6 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
 #include "cuda/attention.h"
-// 1..4 consecutive positions, 16 query/gate heads each at stride 512.
-// indices holds a count and up to 2051 absolute positions per row.
-int cuda_attention(int n,const float *queries,const float *keys,const float *values,
-                   int length,const int *indices,float *out);
 int cuda_start(void);
 // Only this control block is mapped into both address spaces. The weights
 // and both KV spans stay in device allocations throughout generation.
@@ -26,6 +22,11 @@ typedef struct {
     int rows, cols;
 } CudaOutput;
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
+// 1..4 consecutive positions, 16 query/gate heads each at stride 512.
+// indices holds a count and up to 2051 absolute positions per row.
+// Optionally project the gated [n,4096] rows before the worker stream waits.
+int cuda_attention(int n,const float *queries,const float *keys,const float *values,
+                   int length,const int *indices,float *out,const CudaOutput *projection);
 
 // Four contiguous FP32 input and output rows with shared BF16 weights.
 int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);

@@ -277,12 +277,15 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     return pair(experts,b,rows*4096,expertmix,c,rows*16);
 }
 
+static int valid_projection(const CudaOutput *op) {
+    return op && op->out && op->cols==4096 && valid_dense(op->weights,op->rows,op->cols);
+}
+
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                float *steps, const CudaOutput *projection) {
     if (n<1 || n>4 || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
-    if (projection && (!projection->out || projection->cols!=4096 ||
-        !valid_dense(projection->weights,projection->rows,projection->cols))) return 1;
+    if (projection && !valid_projection(projection)) return 1;
     unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,(unsigned long)steps};
     if (filter && enqueue(deltaconv,conv,64,128,WORKER_STREAM)) return finish(1);
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
@@ -303,8 +306,9 @@ int cuda_replay(float *layers,const float *steps,int count,int stride,int depth)
 // The snapshot has a single CUDA worker. Its allocations live with the
 // context and launches reuse the same stream and bounded split storage.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
-                   int length,const int *indices,float *out) {
+                   int length,const int *indices,float *out,const CudaOutput *projection) {
     if (n<1 || n>4 || !queries || !keys || !values || !indices || !out || length<n || length>1048576) return 1;
+    if (projection && !valid_projection(projection)) return 1;
     int parts=0;
     for (int i=0; i<n; i++) {
         const int *list=indices+i*ATTENTION_STRIDE;
@@ -320,6 +324,8 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
                        (unsigned long)indices,attn_scratch,parts};
     unsigned long b[]={attn_scratch,(unsigned long)indices,(unsigned long)queries,
                        (unsigned long)out,parts};
-    if (enqueue(attention,a,n*4*parts,128,WORKER_STREAM)) return finish(1);
-    return run(attnmerge,b,n*32,128);
+    if (enqueue(attention,a,n*4*parts,128,WORKER_STREAM) ||
+        enqueue(attnmerge,b,n*32,128,WORKER_STREAM)) return finish(1);
+    unsigned long args[3][5];
+    return finish(projection && enqueue_projection(n,out,projection,args));
 }
