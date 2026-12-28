@@ -391,8 +391,8 @@ int ink_listen(int port,int context) {
 static void show_usage(void) {
     puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml]\n"
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
-         "cfllm inkling [--cpu|--hip] [-n COUNT] MODEL PROMPT\n"
-         "cfllm inkling [--cpu|--hip] --port PORT MODEL\n"
+         "cfllm inkling [--cpu|--hip|--cuda] [-n COUNT] MODEL PROMPT\n"
+         "cfllm inkling [--cpu|--hip|--cuda] --port PORT MODEL\n"
          "cfllm inspect MODEL\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl\n"

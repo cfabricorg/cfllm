@@ -532,3 +532,8 @@ $(BUILD)/ink-cuda-test: $(INK_CHECK) $(CUDA)
 check-ink-cuda: $(BUILD)/ink-cuda-test
 	./$<
 check-ink: $(BUILD)/ink-cuda-sim
+
+# Execute the CUDA kernel source on CPU through the production model path.
+$(BUILD)/ink-cuda-host: $(SERVER) $(INK_SIM) $(HIP_HEADERS) $(OBJECTS) src/models/inkling.h src/models/ink-layout.h
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -I$(dir $(CF))include -Du_int32_t=uint32_t $(LINK_FLAGS) --link -o $@.new $(SERVER) tests/ink-cuda.c $(filter-out $(CUDA) %.h,$(OBJECTS))
+	mv $@.new $@

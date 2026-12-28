@@ -266,7 +266,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", nargs="?", type=Path, default=ROOT/"build/models"/NAME)
     parser.add_argument("--strata", action="store_true", help="Use the optional external reference engine")
-    parser.add_argument("--cpu", action="store_true", help="Run the native decoder without HIP")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--cpu", action="store_true", help="Run the native decoder on CPU")
+    device.add_argument("--cuda", action="store_true", help="Run the native decoder on NVIDIA CUDA")
     parser.add_argument("--download-only", action="store_true", help="Verify model files and exit")
     parser.add_argument("--kv", choices=["fp8", "fp16"], default="fp8")
     parser.add_argument("--draft", choices=["off", "dflash2"], default="off")
@@ -313,7 +315,7 @@ def main():
     if not (args.strata or args.tune or args.fetch_draft or args.draft != "off"):
         if args.context > 32768:
             parser.error("native context limit is 32768")
-        cmd = [str(ROOT/"cfllm"), "inkling", "--cpu" if args.cpu else "--hip",
+        cmd = [str(ROOT/"cfllm"), "inkling", "--cpu" if args.cpu else "--cuda" if args.cuda else "--hip",
                "--context", str(args.context), "--port", "8181", str(model)]
         if args.check:
             return print(json.dumps(cmd))
@@ -333,8 +335,8 @@ def main():
         finally:
             proc.terminate()
             proc.wait()
-    if args.cpu:
-        parser.error("--cpu requires native inference")
+    if args.cpu or args.cuda:
+        parser.error("--cpu and --cuda require native inference")
     home = Path(os.environ.get("STRATA_DIR", ROOT.parent/"Strata")).expanduser().resolve()
     if args.fetch_draft:
         fetch_draft(model.parent)

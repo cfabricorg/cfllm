@@ -67,6 +67,8 @@ typedef struct {
 typedef struct {
     InkPack pack;
     HipProject hip;
+    int cuda;
+    int (*upload)(const void *,size_t,void **);
     size_t available;
     unsigned cold;
     int gpu_error;
@@ -245,7 +247,7 @@ static void upload_experts(void *arg,int id,int workers) {
         ink_indexed(buffer,w->body+(sf ? 16 : D),w->gate,D*D,sf ? sc[0]/sc[1] : 1);
         ink_indexed(buffer+split,w->body+w->split,w->down,D*F,sf ? sc[2]/sc[3] : 1);
         void *ptr=NULL;
-        if (!hip_expert_upload(buffer,size,&ptr)) w->device=ptr;
+        if (!m->upload(buffer,size,&ptr)) w->device=ptr;
         free(buffer);
     }
 }
@@ -275,6 +277,12 @@ static int cache_experts(Model *m) {
     return count;
 }
 
+static int packed_group(Model *m,const float *x,int inputs,const CudaOutput *ops,
+                        int count,const Byte *indices,unsigned compact) {
+    if (m->cuda) return cuda_ink_project(x,inputs,ops,count,indices,1,compact);
+    return hip_indexed(x,inputs,ops,count,indices,compact);
+}
+
 static int gpu_experts(Model *m) {
     CudaOutput gu[8],down[8];
     Byte common[8]={0},indices[8];
@@ -291,13 +299,13 @@ static int gpu_experts(Model *m) {
         indices[count]=count;
         count++;
     }
-    if (hip_indexed(m->in[0],1,gu,count,common,compact)) return -1;
+    if (packed_group(m,m->in[0],1,gu,count,common,compact)) return -1;
     for (int k=0;k<count;k++) {
         const float *pair=m->gu[k];
         for (int i=0;i<F;i++)
             m->activated[k][i]=activate(pair[2*i],pair[2*i+1],scales[k],i);
     }
-    if (hip_indexed(m->activated[0],count,down,count,indices,compact)) return -1;
+    if (packed_group(m,m->activated[0],count,down,count,indices,compact)) return -1;
     return 0;
 }
 
@@ -329,7 +337,7 @@ static void experts(void *arg,int id,int workers) {
     }
 }
 
-// The calling thread owns the HIP stream. Helpers write only the output
+// The calling thread owns the device stream. Helpers write only the output
 // slots for nonresident experts. The reduction waits for both paths.
 static void mixed_experts(void *arg,int id,int workers) {
     Model *m=arg;
@@ -341,7 +349,7 @@ static void mixed_experts(void *arg,int id,int workers) {
 }
 
 static int run_experts(Model *m) {
-    int resident=m->hip ? cache_experts(m) : 0;
+    int resident=m->upload ? cache_experts(m) : 0;
     if (resident==8) return gpu_experts(m);
     if (!resident) {
         parallel(experts,m);
@@ -401,6 +409,7 @@ static void cpu_projection(void *arg,int id,int workers) {
 }
 
 static int project(Model *m,const float *x,CudaOutput *ops,int count) {
+    if (m->cuda) return cuda_ink_project(x,1,ops,count,NULL,0,0);
     if (m->hip) return m->hip(1,x,ops,count);
     Job job={x,ops,count};
     parallel(cpu_projection,&job);
@@ -419,7 +428,9 @@ static int visit(Model *m) {
                       {b[3],m->k,K,D},{b[4],m->v,K,D}};
     if (loop || l%6==5) {
         static const Byte inputs_by_matrix[]={0,0,0,1,2};
-        if (m->hip) {
+        if (m->cuda) {
+            if (cuda_ink_project(m->in[0],3,ops,5,inputs_by_matrix,0,0)) return 1;
+        } else if (m->hip) {
             if (hip_project_rows(m->in[0],3,ops,5,inputs_by_matrix)) return 1;
         } else if (project(m,m->in[0],ops,3) || project(m,m->in[1],ops+3,1) ||
                    project(m,m->in[2],ops+4,1)) return 1;
@@ -491,6 +502,17 @@ static int step(Model *m,int token,int predict) {
     return best;
 }
 
+// Upload each dense matrix once. Converted host buffers can be released
+// immediately on CUDA. HIP keeps host addresses as immutable cache keys.
+static const BF *dense_weight(Model *m,unsigned off,int rows,int cols,int expand_row) {
+    const BF *b=expand_row ? convert(m,off,rows,cols) : (const BF *)(m->pack.trunk+off);
+    if (!m->cuda || !b) return b;
+    void *device=NULL;
+    int failed=m->upload(b,(size_t)rows*cols*sizeof(BF),&device);
+    if (expand_row) free((void *)b);
+    return failed ? NULL : device;
+}
+
 static int prepare(Model *m,int context,int threads) {
     if (m->hip) m->available=hip_expert_capacity();
     pool.workers=1;
@@ -509,14 +531,15 @@ static int prepare(Model *m,int context,int threads) {
     for (int l=0;l<24;l++) {
         const InkLayer *w=ink_layers+l;
         unsigned offsets[]={w->q,w->gate,w->rel,w->k,w->v,w->out};
+        const int rows[]={Q,Q,384,K,K,D};
         for (int i=0;i<6;i++) {
-            const BF *b=(const BF *)(m->pack.trunk+offsets[i]);
-            if (l%6!=5 && (i<2 || i==5)) b=convert(m,offsets[i],i==5 ? D : Q,i==5 ? Q : D);
-            if (!b) return 1;
-            m->weights[l][i]=b;
+            int q8=l%6!=5 && (i<2 || i==5);
+            m->weights[l][i]=dense_weight(m,offsets[i],rows[i],i==5 ? Q : D,q8);
+            if (!m->weights[l][i]) return 1;
         }
     }
-    m->head=convert(m,INK_HEAD,V,D);
+    m->head=dense_weight(m,INK_HEAD,V,D,1);
+    if (m->cuda) m->available=cuda_ink_capacity();
     return !m->head;
 }
 
@@ -549,12 +572,14 @@ static int text_channel(QTokens *t) {
 
 int ink_main(int argc,char **argv) {
     int port=0,context=8192;
-    int cpu=0,limit=32,threads=8,raw=0,i=2;
+    enum { HIP,CPU,CUDA };
+    int device=HIP,limit=32,threads=8,raw=0,i=2;
     const char *dir=NULL;
     while (i<argc && argv[i][0]=='-') {
         const char *arg=argv[i++];
-        if (!strcmp(arg,"--cpu")) cpu=1;
-        else if (!strcmp(arg,"--hip")) cpu=0;
+        if (!strcmp(arg,"--cpu")) device=CPU;
+        else if (!strcmp(arg,"--hip")) device=HIP;
+        else if (!strcmp(arg,"--cuda")) device=CUDA;
         else if (!strcmp(arg,"--raw")) raw=1;
         else if (i<argc && !strcmp(arg,"--port")) port=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"--context")) context=atoi(argv[i++]);
@@ -579,7 +604,14 @@ int ink_main(int argc,char **argv) {
         fprintf(stderr,"Expected SC117 Inkling 2 Mini abliterated SQ15 layout\n");
         return 1;
     }
-    if (!cpu && !(m->hip=cfllm_hip_init())) return 1;
+    if (device==HIP) {
+        if (!(m->hip=cfllm_hip_init())) return 1;
+        m->upload=hip_expert_upload;
+    } else if (device==CUDA) {
+        if (cuda_ink_start()) return 1;
+        m->cuda=1;
+        m->upload=cuda_ink_upload;
+    }
     QTokens t;
     if (qtoken_inkling(dir) || (!port && q_tokens(&t,context))) {
         fprintf(stderr,"Cannot load Inkling o200k vocab, merges or PCRE2 from %s\n",dir);
@@ -594,7 +626,7 @@ int ink_main(int argc,char **argv) {
     int bad=raw ? q_text(&t,prompt) :
         message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt) || text_channel(&t);
     if (bad || t.count<1 || t.count+limit>context) goto usage;
-    fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",cpu ? "CPU" : "gfx1030",threads,t.count);
+    fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",device==CPU ? "CPU" : device==CUDA ? "CUDA" : "gfx1030",threads,t.count);
     if (prepare(m,t.count+limit,threads)) return 1;
     double start=now();
     int next=0;
@@ -617,7 +649,7 @@ int ink_main(int argc,char **argv) {
     fputc('\n',stderr);
     return 0;
 usage:
-    fprintf(stderr,"usage: cfllm inkling [--hip|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] [--context N] [--port PORT] MODEL [PROMPT]\n");
+    fprintf(stderr,"usage: cfllm inkling [--hip|--cuda|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] [--context N] [--port PORT] MODEL [PROMPT]\n");
     return 1;
 }
 
