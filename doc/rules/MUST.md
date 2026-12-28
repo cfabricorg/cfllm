@@ -130,11 +130,27 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   stop IDs, the remaining output limit and the context boundary. Ensure KV,
   recurrent state, convolution history and draft context represent only the
   committed prefix when resuming.
+- Separate the committed anchor from tentative rows. Reuse scratch across
+  layers when their lifetimes permit it. Compare the cost of recording and
+  replaying compact updates with copying the entire recurrent state.
+  [The CUDA verifier test](../../tests/qwen4-verify.c) forces every commit
+  length and checks the next round after the PLE ring wraps. Run it with
+  `make check-qwen4-verify` and check generated output with
+  `./tests/dflash.sh --cuda` on Thor.
+- Bound workspace by the largest group consumed at once. In
+  [DFlash2](../../src/models/dflash.c) drafting and greedy verification take
+  turns using the same four rows of logits. This saves seven vocabulary
+  rows per request, about 6.63 MiB at 248,320 FP32 entries per row. Verify
+  the last partial group and check that no outstanding reader needs it.
 - Record proposals, accepted tokens, corrections, bonus tokens, verification
   cost and elapsed time. Count only delivered tokens in output throughput.
   Report prompt processing and time to first token separately from decode.
   Measure the wall time of a full block against generating the same output
   with speculation off.
+- Convert a throughput goal to a time budget. At 200 delivered tokens/s
+  each token has 5 ms. A verification tile that commits three tokens has
+  15 ms for its share of drafting, verification, replay and delivery.
+  Use the observed commit length when deciding which cost to tackle.
 
 ## Verify and commit
 

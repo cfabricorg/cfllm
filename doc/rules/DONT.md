@@ -79,6 +79,12 @@ Use these checks during review with the [required practices](MUST.md).
   speculative inference. Exercise real proposals, target verification and
   continued generation after a mismatch. A high acceptance rate can still
   lose time if verification rereads the target weights for every proposal.
+- Don't roll back only the KV length. A rejected row can overwrite a PLE
+  ring slot and mutate convolution history and DeltaNet memory. Compare
+  the live state with serial execution after continuing from a correction.
+- Don't size a conversion buffer from the target model's largest projection.
+  The Qwen4 draft concatenates five 2,048-element inputs. An 8,192-element
+  target scratch row is too small for that 10,240-element input.
 - Don't count masked slots, rejected guesses, EOS or buffered tokens the
   client never received toward a tokens-per-second goal. Don't apply a
   greedy verifier to stochastic sampling.
