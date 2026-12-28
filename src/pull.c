@@ -17,6 +17,20 @@
     "c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf"
 #define GEMMA_SHA "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
 
+static const struct { const char *name,*url,*sha; } pins[]={
+    {"gemma4:31b",GEMMA_URL,GEMMA_SHA},
+    {"glm-4.7-flash","https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/0d32489ecb9db6d2a4fc93bd27ef01519f95474d/GLM-4.7-Flash-Q4_K_M.gguf",
+     "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174"},
+    {"sophon:4b","https://huggingface.co/Xylolabs/Sophon-Realtime-4B-Flash-GGUF/resolve/baf989385031c4fb4d0d7abb0a74465447cd56d7/Sophon-Realtime-4B-Flash-Q4_K_M.gguf",
+     "c01eac9a05ec3ad98766110ef317da4d80a900305ec21098f13f6cbaffea7936"}
+};
+
+static int pin(const char *s) {
+    for (int i=0;i<sizeof(pins)/sizeof(*pins);i++)
+        if (!strcmp(s,pins[i].name) || !strcmp(s,pins[i].url)) return i;
+    return -1;
+}
+
 static void finish(CfPkgSha256 *s,char hex[65]) {
     unsigned char digest[32];
     cfpkg_sha256_final(s,digest);
@@ -86,15 +100,16 @@ static int normalize(const char *source,char url[8192]) {
 }
 
 static int download(const char *source,const char *sha,char *path) {
-    if (!strcmp(source,"gemma4:31b")) source=GEMMA_URL;
+    int idx=pin(source);
+    if (idx>=0) source=pins[idx].url;
     char url[8192],key[65],lock[1024],part[1024];
     if (normalize(source,url)) {
         fprintf(stderr,"Expected a direct HTTP(S) URL to a GGUF file\n");
         return 1;
     }
-    int gemma=!strcmp(url,GEMMA_URL);
-    if (gemma && sha && strcasecmp(sha,GEMMA_SHA)) {
-        fprintf(stderr,"Digest differs from pinned Gemma 4 31B\n");
+    idx=pin(url);
+    if (idx>=0 && sha && strcasecmp(sha,pins[idx].sha)) {
+        fprintf(stderr,"Digest differs from pinned %s\n",pins[idx].name);
         return 1;
     }
     CfPkgSha256 hash;
@@ -115,7 +130,7 @@ static int download(const char *source,const char *sha,char *path) {
         bad=verify(path,sha) || gguf_probe(path,&info,1);
         goto done;
     }
-    if (gemma) sha=GEMMA_SHA;
+    if (idx>=0) sha=pins[idx].sha;
     // Resume only when the final digest is known. A changed URL must
     // never splice two different revisions into a published model.
     if (!sha) unlink(part);
@@ -136,7 +151,7 @@ done:
 }
 
 const char *model_path(const char *source,char cache[1024]) {
-    if (strcmp(source,"gemma4:31b") && strncmp(source,"https://",8) &&
+    if (pin(source)<0 && strncmp(source,"https://",8) &&
         strncmp(source,"http://",7)) return source;
     return download(source,NULL,cache) ? NULL : cache;
 }
@@ -166,7 +181,7 @@ int pull_model(int argc,char **argv) {
     puts(path);
     return 0;
 usage:
-    fprintf(stderr,"cfllm pull URL|gemma4:31b [--sha256 HEX]\n"
+    fprintf(stderr,"cfllm pull URL|gemma4:31b|glm-4.7-flash|sophon:4b [--sha256 HEX]\n"
                    "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n");
     return 1;
 }

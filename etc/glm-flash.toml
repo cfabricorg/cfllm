@@ -1,0 +1,17 @@
+# The first use downloads the pinned 18.31 GB Q4_K_M file.
+# For an existing file use an absolute path or a path relative to this file.
+[flash]
+weights = "glm-4.7-flash"
+device = "cuda"
+context = 8192
+memory_bytes = 32000000000
+thinking = false
+
+[server]
+port = 8183
+workers = 1
+idle_seconds = 300
+max_body_bytes = 16777216
+
+[sampling]
+temperature = 0

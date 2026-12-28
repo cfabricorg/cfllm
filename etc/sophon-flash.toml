@@ -1,0 +1,6 @@
+[flash]
+weights = "sophon:4b"
+device = "cuda"
+context = 8192
+memory_bytes = 32000000000
+thinking = false
