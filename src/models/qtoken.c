@@ -20,7 +20,7 @@ static size_t *(*bounds)(void *);
 
 static int inkling;
 
-static int init_pattern(void) {
+static int init_pattern(int harmony) {
     // PCRE2 UTF and Unicode properties, using the snapshot's Split pattern.
     void *lib=dlopen("libpcre2-8.so.0",RTLD_NOW);
     if (!lib) lib=dlopen("libpcre2-8.dylib",RTLD_NOW);
@@ -33,10 +33,10 @@ static int init_pattern(void) {
     bounds=dlsym(lib,"pcre2_get_ovector_pointer_8");
     if (!compile || !match_new || !match_free || !match || !bounds) return 1;
     const char *re="(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
-    if (inkling) re=
-        "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
-        "|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
-        "|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+    if (harmony) re=
+        "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+        "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+        "\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
     int code;
     size_t off;
     pattern=compile(re,strlen(re),0xa0000,&code,&off,NULL);
@@ -81,8 +81,7 @@ static int merges(const char *path, Symbol *table) {
     return bad;
 }
 
-static int vocab(const char *dir, Symbol *table) {
-    int decode[324];
+static void byte_map(int *decode) {
     for (int i=0; i<324; i++) decode[i]=-1;
     int extra=256;
     for (int i=0; i<256; i++) {
@@ -91,6 +90,79 @@ static int vocab(const char *dir, Symbol *table) {
         decode[code]=i;
         byte_ids[i]=-1;
     }
+}
+
+static int piece(int id,const char *s,const int *decode) {
+    char *p=malloc(strlen(s)+1);
+    if (!p) return 1;
+    pieces[id]=p;
+    int n=0;
+    while (*s) {
+        unsigned c=(unsigned char)*s++;
+        if (c>=128) {
+            if (c<194 || c>197 || (*s&192)!=128) return 1;
+            c=(c&31)*64+(*s++&63);
+        }
+        if (c>=324 || decode[c]<0 || n>=128) return 1;
+        p[n++]=decode[c];
+    }
+    p[n]=0;
+    if (n==1) byte_ids[(unsigned char)p[0]]=id;
+    return 0;
+}
+
+// o200k ranks are the ordinary token IDs. Index all valid lower-rank
+// splits, keeping Harmony control symbols outside the byte-pair encoder.
+int gpt_tokenizer(const void *mapping,long size,long offset) {
+    if (!mapping || offset<0 || init_pattern(1)) return 1;
+    split_span=NULL;
+    num_tokens=end_text=199998;
+    int decode[324];
+    byte_map(decode);
+    pieces=calloc(num_tokens,sizeof(char *));
+    pairs=calloc(MASK+1,sizeof(Pair));
+    Symbol *table=calloc(MASK+1,sizeof(Symbol));
+    int bad=1,count=0;
+    if (!pieces || !pairs || !table) goto done;
+    for (int id=0;id<num_tokens;id++) {
+        long len;
+        if (offset>size-8) goto done;
+        memcpy(&len,(const char *)mapping+offset,8);
+        offset+=8;
+        if (len<=0 || len>256 || len>size-offset) goto done;
+        char word[257];
+        memcpy(word,(const char *)mapping+offset,len);
+        offset+=len;
+        word[len]=0;
+        if (memchr(word,0,len) || piece(id,word,decode)) goto done;
+        Symbol *sym=symbol(table,word);
+        if (sym->key || !(sym->key=strdup(word))) goto done;
+        sym->id=id;
+        for (int i=1;i<len;i++) {
+            if ((word[i]&192)==128) continue;
+            char saved=word[i];
+            word[i]=0;
+            Symbol *a=symbol(table,word);
+            word[i]=saved;
+            if (!a->key) continue;
+            Symbol *b=symbol(table,word+i);
+            if (!b->key) continue;
+            if (++count>480000) goto done;
+            Pair *p=pair(a->id,b->id);
+            *p=(Pair){a->id,b->id,id};
+        }
+    }
+    for (int i=0;i<256;i++) if (byte_ids[i]<0) goto done;
+    bad=0;
+done:
+    if (table) for (int i=0;i<=MASK;i++) free(table[i].key);
+    free(table);
+    return bad;
+}
+
+static int vocab(const char *dir, Symbol *table) {
+    int decode[324];
+    byte_map(decode);
     TensorFile f;
     char path[1200];
     snprintf(path,sizeof(path),"%s/vocab.json",dir);
@@ -104,21 +176,7 @@ static int vocab(const char *dir, Symbol *table) {
         if (sym->key) return 1;
         sym->key=s;
         sym->id=id;
-        char *p=malloc(strlen(s)+1);
-        if (!p) return 1;
-        pieces[id]=p;
-        int n=0;
-        while (*s) {
-            unsigned c=(unsigned char)*s++;
-            if (c>=128) {
-                if (c<194 || c>197 || (*s&192)!=128) return 1;
-                c=(c&31)*64+(*s++&63);
-            }
-            if (c>=324 || decode[c]<0 || n>=128) return 1;
-            p[n++]=decode[c];
-        }
-        p[n]=0;
-        if (n==1) byte_ids[(unsigned char)p[0]]=id;
+        if (piece(id,s,decode)) return 1;
     }
     tensor_close(&f);
     for (int i=0; i<256; i++) if (byte_ids[i]<0) return 1;
@@ -158,7 +216,7 @@ static int load_profile(const char *dir,int count,int eos,QSplit split) {
     pieces=calloc(count,sizeof(char *));
     pairs=calloc(MASK+1,sizeof(Pair));
     Symbol *table=calloc(MASK+1,sizeof(Symbol));
-    if (!pieces || !pairs || !table || (!split && init_pattern())) return 1;
+    if (!pieces || !pairs || !table || (!split && init_pattern(inkling))) return 1;
     int bad=vocab(dir,table);
     for (int i=0; i<=MASK; i++) free(table[i].key);
     free(table);

@@ -94,8 +94,8 @@ SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/
 SERVER += src/train/q3lora.c
 cfllm: src/train/q3lora.h
 SERVER += src/train/split.c
-SERVER += src/kernels/linear.c
-cfllm: src/kernels/linear.h
+SERVER += src/kernels/linear.c src/models/gptoss.c src/models/gptrun.c
+cfllm: src/kernels/linear.h src/models/gptrun.h
 $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
@@ -677,6 +677,12 @@ check-linear-cuda: $(BUILD)/linear-test
 	./$< --cuda
 check-linear-hip: $(BUILD)/linear-test hip-plugin
 	CFLLM_HIP_LIBRARY="$(abspath $(BUILD)/project.so)" ./$< --hip
+
+.PHONY: check-gpt-oss-cuda check-gpt-oss-hip
+check-gpt-oss-cuda: cfllm
+	python3 tests/gpt-gpu.py --cuda
+check-gpt-oss-hip: hip
+	python3 tests/gpt-gpu.py --hip
 
 .PHONY: check-stories-hip
 check-stories-hip: hip

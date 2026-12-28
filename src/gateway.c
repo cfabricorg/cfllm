@@ -13,6 +13,7 @@
 #include "vocab.h"
 #include "models/gptoss.h"
 #include "models/inkling.h"
+#include "models/gptrun.h"
 #include "local.h"
 #include "guide.h"
 #include "kernels/hip.h"
@@ -72,6 +73,11 @@ static int metal_open(int warmup,int rows) {
 // generation state so the first real prompt always starts with an empty cache.
 static int warm_model(int story_gpu) {
     if (metal_chat) return !metal_warmup || metal_warmup();
+    if (cfg.gptoss) {
+        int n=gpt_begin("Hi",1,&cfg.sampling);
+        gpt_end();
+        return n<0;
+    }
     if (cfg.snapshot) {
         QGeneration g;
         Sampling greedy={0};
@@ -743,7 +749,11 @@ int main(int argc, char **argv) {
             }
             return start_server(0);
         }
-        if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
+        if (!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss")) {
+            cfg.gptoss=1;
+            cfg.context=131072;
+            cfg.max_reasoning_tokens=-1;
+        } else if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
             fprintf(stderr,"Unsupported GGUF for run (architecture=%s, tensors=%ld)\n",
                     info.arch,info.tensors);
             return 1;
@@ -949,7 +959,16 @@ int main(int argc, char **argv) {
     }
     if (cfg.gptoss) {
         if (inspect) return inspect_gptoss(cfg.weights);
-        if (run || !cfg.count) {
+        if (!cfg.count && (cfg.device==DEVICE_HIP || cfg.device==DEVICE_CUDA)) {
+            if ((!run && cfg.workers!=1) || (cfg.reasoning_effort[0] &&
+                strcmp(cfg.reasoning_effort,"none") && strcmp(cfg.reasoning_effort,"off")) ||
+                cfg.max_reasoning_tokens>0) {
+                fprintf(stderr,"GPT-OSS CUDA/HIP uses one worker and the direct final channel\n");
+                return 1;
+            }
+            if (gpt_start(cfg.weights,cfg.device,cfg.context,vocab)) return 1;
+            if (run) return gpt_run(argv[3],limit ? limit : 512,&cfg.sampling);
+        } else if (run || !cfg.count) {
             if ((device>=0 && device!=DEVICE_METAL) || (!run && cfg.workers!=1)) {
                 fprintf(stderr,"Native GPT-OSS requires Metal and one worker\n");
                 return 1;
@@ -966,7 +985,7 @@ int main(int argc, char **argv) {
         }
         cfg.port=port;
     }
-    if (!metal_chat && !cfg.snapshot && !cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
+    if (!cfg.gptoss && !cfg.snapshot && !cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
     }

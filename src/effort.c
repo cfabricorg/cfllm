@@ -210,7 +210,7 @@ int parse_local(char *json, int chat, Request *req) {
     }
     if (req->model!=LOCAL_GEMMA4 && find_field(json,"\"tools\"",&f)) return -1;
     has=find_field(json,"\"reasoning_effort\"",&f);
-    int direct=req->model==LOCAL_GEMMA4;
+    int direct=req->model==LOCAL_GPT || req->model==LOCAL_GEMMA4;
     if (has<0 || (has && (!direct ||
         (!match(f.start,f.end,"\"none\"") && !match(f.start,f.end,"\"off\""))))) return -1;
     if (direct) {

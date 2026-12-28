@@ -101,7 +101,7 @@ static int header(FILE *f,GgufInfo *info,StoryPack *p,int gptoss,GptWeights *g,
             if (type!=4 || fread(&heads,4,1,f)!=1 || heads!=(strstr(key,"_kv")?4:8)) return 1;
         } else if (skip(f,type,1)) return 1;
     }
-    if (gptoss) return strcmp(info->arch,"gptoss")!=0;
+    if (gptoss) return strcmp(info->arch,"gptoss") && strcmp(info->arch,"gpt-oss");
     return p && (!tokens || !scores || strcmp(info->arch,"llama"));
 }
 
@@ -203,6 +203,11 @@ static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g
             }
             if (layer==GPT_LAYERS) return 1;
             suffix+=strlen(prefix);
+            // Ollama and llama.cpp use different names for these four tensors.
+            if (!strcmp(suffix,"attn_output.weight")) suffix="attn_out.weight";
+            else if (!strcmp(suffix,"attn_output.bias")) suffix="attn_out.bias";
+            else if (!strcmp(suffix,"attn_sinks.weight")) suffix="attn_sinks";
+            else if (!strcmp(suffix,"post_attention_norm.weight")) suffix="ffn_norm.weight";
             j=0;
             stop=PER_LAYER;
         }

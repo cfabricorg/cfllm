@@ -97,6 +97,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     }
     if (cfg->profile==PROFILE_GEMMA4) return 0;
+    CfPkgTomlValue *gptoss=cfpkg_toml_table_get(root,"gptoss");
     if (flash) {
         if (flash->kind!=CFPKG_TOML_TABLE) return 1;
         cfg->flash=1;
@@ -120,7 +121,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
             !strcmp(w,"sophon:4b")) { strcpy(cfg->weights,w); return 0; }
         return file_path(flash,"weights",cfg->weights,config);
     }
-    CfPkgTomlValue *source=snapshot ? snapshot : local;
+    CfPkgTomlValue *source=snapshot ? snapshot : local ? local : gptoss;
     if (source && source->kind!=CFPKG_TOML_TABLE) return 1;
     int device=source && cfpkg_toml_table_get(source,"device")!=NULL;
     if (device) {
@@ -129,9 +130,9 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (!name || len!=strlen(name)) return 1;
         if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
         else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
-        else if (snapshot && !strcmp(name,"metal")) cfg->device=DEVICE_METAL;
+        else if ((snapshot || gptoss) && !strcmp(name,"metal")) cfg->device=DEVICE_METAL;
         else if (local && !strcmp(name,"hybrid")) cfg->device=DEVICE_HYBRID;
-        else if (strcmp(name,"cpu")) return 1;
+        else if (gptoss || strcmp(name,"cpu")) return 1;
     }
     if (snapshot) {
         CfPkgTomlValue *threads=cfpkg_toml_table_get(snapshot,"threads");
@@ -177,7 +178,6 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (local->as.table.count != 2+device) return 1;
         return file_path(local,"weights",cfg->weights,config) || file_path(local,"tokenizer",cfg->tokenizer,config);
     }
-    CfPkgTomlValue *gptoss = cfpkg_toml_table_get(root, "gptoss");
     if (gptoss) {
         if (gptoss->kind != CFPKG_TOML_TABLE ||
             file_path(gptoss,"weights",cfg->weights,config)) return 1;
@@ -196,9 +196,9 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
             size_t len=0;
             const char *level=cfpkg_toml_table_get_string(gptoss,"reasoning_effort",&len);
             if (level && (strlen(level)!=len || set_gpt_effort(cfg,level))) return 1;
-            return gptoss->as.table.count!=1+(ctx!=NULL)+(cap!=NULL)+(level!=NULL);
+            return gptoss->as.table.count!=1+device+(ctx!=NULL)+(cap!=NULL)+(level!=NULL);
         }
-        if (ctx || gptoss->as.table.count!=2) return 1;
+        if (ctx || device || gptoss->as.table.count!=2) return 1;
         int port = number(cfpkg_toml_table_get(gptoss,"ollama_port"),65535);
         if (!port || port == cfg->port) return 1;
         cfg->upstream[0] = port;
@@ -236,7 +236,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [gemma4], [snapshot] or [server] with [local], [gptoss], [strata] or [qwen4]\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [local], [gptoss], [strata] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }
