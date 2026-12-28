@@ -82,11 +82,9 @@ typedef struct {
 static void rows(void *data, int lane, int count) {
     Projection *p=data;
     int n=p->w->shape[0], cols=p->w->shape[1];
-    float row[8192];
-    for (int i=n*lane/count; i<n*(lane+1)/count; i++) {
-        widen(row,p->w->data+(long)i*cols*2,cols);
-        p->out[i]=cf_dot(p->x,row,cols);
-    }
+    const unsigned short *weights=(const unsigned short *)p->w->data;
+    for (int i=n*lane/count; i<n*(lane+1)/count; i++)
+        p->out[i]=cf_bf16_dot(p->x,weights+(long)i*cols,cols);
 }
 
 static int gpu;

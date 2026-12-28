@@ -5,6 +5,24 @@ extern void cf_gemma_group(const float *, const float *, float *, int, float);
 extern void cf_hc_silu_row(const float *, float *, int, int);
 extern float cf_dot(const float *, const float *, int);
 
+// Keep the packed row mapped. CFabric widens eight BF16 weights at a
+// time in the vector loop. Older compilers use the scalar conversion.
+#if __has_builtin(__builtin_cfabric_bf16)
+#define from_bf16 __builtin_cfabric_bf16
+#else
+static float from_bf16(unsigned short v) {
+    union { unsigned bits; float f; } u;
+    u.bits=(unsigned)v<<16;
+    return u.f;
+}
+#endif
+
+float cf_bf16_dot(const float *x, const unsigned short *w, int n) {
+    float sum=0;
+    for (int i=0; i<n; i++) sum+=x[i]*from_bf16(w[i]);
+    return sum;
+}
+
 static int fits(Rows a, int rows, int width) {
     if (rows < 0 || width <= 0) return 0;
     if (!rows) return 1;

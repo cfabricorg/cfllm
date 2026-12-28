@@ -52,6 +52,21 @@ static int check(int n, int groups, int shared) {
     return 0;
 }
 
+static int test_bf16(void) {
+    static unsigned short w[10241];
+    double ref=0;
+    for (int i=0; i<10240; i++) {
+        union { unsigned bits; float value; } u;
+        u.value=affine[i];
+        w[i+1]=u.bits>>16;
+        ref+=input[i]*affine[i];
+        int n=i+1;
+        if ((n<=33 || n==2048 || n==8192 || n==10240) &&
+            !close_enough(cf_bf16_dot(input,w+1,n),ref)) return 1;
+    }
+    return cf_bf16_dot(input,w,0)!=0;
+}
+
 static int test_packed(void) {
     unsigned char data[127*8], scales[127];
     float x[16], y[127];
@@ -156,6 +171,7 @@ int main(void) {
             if (rc) { printf("failed n=%d shared=%d check=%d\n", sizes[i], shared, rc); return rc; }
         }
     }
+    if (test_bf16()) { puts("BF16 mismatch"); return 13; }
     if (test_packed()) { puts("NVFP4 mismatch"); return 10; }
     if (test_delta()) { puts("Gated delta mismatch"); return 11; }
     if (test_values()) { puts("Attention value or energy mismatch"); return 12; }
