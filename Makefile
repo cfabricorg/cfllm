@@ -25,5 +25,12 @@ $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
 $(BUILD)/route.o: src/route.v $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-cfllm: src/gateway.c src/config.c src/config.h $(BUILD)/route.o $(BUILD)/toml.o
-	$(CF) -I$(CFPKG) --link -o $@ src/gateway.c src/config.c $(BUILD)/route.o $(BUILD)/toml.o
+cfllm: src/gateway.c src/config.c src/effort.c src/config.h $(BUILD)/route.o $(BUILD)/toml.o
+	$(CF) -I$(CFPKG) --link -o $@.new src/gateway.c src/config.c src/effort.c $(BUILD)/route.o $(BUILD)/toml.o
+	mv $@.new $@
+
+$(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o
+	$(CF) --link -o $@ $^
+
+check: $(BUILD)/effort-test
+	./$(BUILD)/effort-test

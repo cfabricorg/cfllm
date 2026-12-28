@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+extern int qwen4_chat(char *, int);
 extern int cf_route(int sequence, int count);
 static Config cfg;
 static int listener;
@@ -154,14 +155,35 @@ static void serve(int client) {
         fail(client, 400, "Invalid request length");
         return;
     }
+    char *chat = NULL;
+    int have = used-offset;
+    if (!strcmp(buf, "POST /v1/chat/completions HTTP/1.1")) {
+        chat = malloc(length+65);
+        if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
+        memcpy(chat, buf+offset, have);
+        while (have < length) {
+            int n = recv(client, chat+have, length-have, 0);
+            if (n <= 0) { free(chat); return; }
+            have += n;
+        }
+        chat[length] = 0;
+        length = qwen4_chat(chat, length);
+        if (length < 0) {
+            free(chat);
+            fail(client, 400, "Invalid Qwen4 chat body or conflicting reasoning settings");
+            return;
+        }
+        have = length;
+    }
     int port = choose_port();
     int upstream = local_socket(port, 0);
-    if (upstream < 0) { fail(client, 502, "Qwen4 upstream unavailable"); return; }
+    if (upstream < 0) { free(chat); fail(client, 502, "Qwen4 upstream unavailable"); return; }
     timeout(upstream);
     char header[512];
     int h = snprintf(header, sizeof(header), "%s\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", buf, port, length);
-    int have = used-offset;
-    if (!send_all(upstream, header, h) && !send_all(upstream, buf+offset, have)) {
+    int failed = send_all(upstream, header, h) || send_all(upstream, chat ? chat : buf+offset, have);
+    free(chat);
+    if (!failed) {
         while (have < length) {
             int want = length-have;
             int n = recv(client, buf, want > 16384 ? 16384 : want, 0);
