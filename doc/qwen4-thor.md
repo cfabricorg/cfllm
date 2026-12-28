@@ -261,3 +261,47 @@ The current implementation misses that budget even with free drafting.
    correction and replay costs. At a goal of 200 tokens/s, a four-row
    verification tile has at most 20 ms including its share of drafting
    and delivery. A typical tile with three commits has only 15 ms.
+
+## Mixer and grouped projection measurements
+
+For greedy Exuo CUDA generation, each of the 40 layers runs two
+hyper-connection mixers. At `34d2e08` the down and injection projections,
+SiLU, up projection and stream mixing share one stream wait per mixer.
+This removes 80 host waits per target pass. SiLU uses the same approximate
+CUDA base-two exponential as gate mixing. Individual FP32 outputs may differ
+slightly from CPU SiLU. Injection stays linear.
+
+At `3878ebb` one grid covers two to four independent BF16 matrices sharing
+an input for single-row decode and four-row verification. Warps select a
+matrix from cumulative row counts. Short tails retain the queued dispatch.
+The synthetic group test compares every output bit with separate projections.
+
+Three alternating CLI pairs on Thor used all eight experts and the same
+four-token prompt. Each process generated 32 tokens. The comparison spans
+the mixer and grouped projections as well as intervening draft scheduling
+and index scoring changes. The latter two paths are inactive for this short
+target-only request. Every pair produced identical completion bytes.
+
+| Trial | First build | Before decode | After decode | Before output | After output |
+|---|---|---:|---:|---:|---:|
+| 1 | Before | 21.68 | 22.43 | 17.00 | 18.20 |
+| 2 | After | 21.57 | 23.17 | 17.60 | 18.68 |
+| 3 | Before | 21.03 | 23.03 | 17.38 | 18.61 |
+
+All rates are tok/s. Output includes prefill. A separate DFlash2 run on
+the new build matched the output and reached 31.25 decode and 23.88 output
+tok/s. Two successive target-only HTTP requests to a freshly started server
+delivered 18.01 and 25.90 output tok/s including transport.
+
+```sh
+../cfabric/cfpkg build
+./cfllm --cuda -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+```
+
+Check GPU utilization before each run. With another server actively using
+the GPU, a separate 24-token mixer comparison measured median decode of
+5.70 before and 6.88 after. Those samples have different contention and
+lengths from the table. The packed E2M1 register unpacker in CFabric was
+tested independently. Its expert kernel variant gave inconsistent results
+so the production expert kernel retains table loads.
