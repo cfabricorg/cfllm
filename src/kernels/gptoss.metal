@@ -5,14 +5,18 @@ constant float fp4[16]={0,.5,1,1.5,2,3,4,6,0,-.5,-1,-1.5,-2,-3,-4,-6};
 
 // Each SIMD group computes one row, with 90 packed blocks shared across 32 lanes.
 inline float project(device const uchar *w, device const float *x, uint lane) {
+    device const float4 *input=(device const float4 *)x;
     float sum=0;
-    for (uint b=lane;b<90;b+=32) {
+    for (uint b=lane/4;b<90;b+=8) {
         device const uchar *p=w+17*b;
-        float partial=0;
-        for (uint j=0;j<16;j++) {
-            uint v=p[1+j];
-            partial+=fp4[v&15]*x[b*32+j]+fp4[v>>4]*x[b*32+16+j];
+        uint j=lane%4;
+        uchar4 v=*(device const packed_uchar4 *)(p+1+4*j);
+        float4 lo,hi;
+        for (uint t=0;t<4;t++) {
+            lo[t]=fp4[v[t]&15];
+            hi[t]=fp4[v[t]>>4];
         }
+        float partial=dot(lo,input[b*8+j])+dot(hi,input[b*8+j+4]);
         sum+=partial*as_type<float>(uint(p[0])<<23);
     }
     return simd_sum(sum);
