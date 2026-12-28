@@ -34,22 +34,58 @@ static unsigned hip_find(const void *host,size_t bytes,void **result) {
     }
 }
 
+// Cold uploads reserve bytes and an entry under the lock. Only another
+// request for that exact span must wait for the transfer to finish.
+typedef struct HipPending {
+    const void *host;
+    size_t bytes;
+    struct HipPending *next;
+} HipPending;
+static HipPending *hip_pending;
+static unsigned hip_busy,hip_waiters;
+static pthread_cond_t hip_published=PTHREAD_COND_INITIALIZER;
+
 static int hip_resident(const void *host,size_t bytes,size_t budget,void **result,
                         int (*upload)(const void *,size_t,void **)) {
     if (hip_find(host,bytes,result)==HIP_SLOTS) return 0;
     pthread_mutex_lock(&hip_writer);
-    unsigned i=hip_find(host,bytes,result);
-    int rc=0;
-    if (i!=HIP_SLOTS) {
-        if (hip_count==HIP_CAPACITY || hip_used>budget || bytes>budget-hip_used) rc=-1;
-        else if (upload(host,bytes,result)) rc=1;
-        else {
-            hip_entries[hip_count++]=(HipWeight){host,bytes,*result};
-            hip_used+=bytes;
-            __atomic_store_n(&hip_table[i],hip_count,__ATOMIC_RELEASE);
+    for (;;) {
+        if (hip_find(host,bytes,result)==HIP_SLOTS) {
+            pthread_mutex_unlock(&hip_writer);
+            return 0;
         }
+        HipPending *p=hip_pending;
+        while (p && (p->host!=host || p->bytes!=bytes)) p=p->next;
+        if (!p) break;
+        hip_waiters++;
+        pthread_cond_wait(&hip_published,&hip_writer);
+        hip_waiters--;
     }
+    if (hip_count+hip_busy==HIP_CAPACITY || hip_used>budget || bytes>budget-hip_used) {
+        pthread_mutex_unlock(&hip_writer);
+        return -1;
+    }
+    HipPending job={host,bytes,hip_pending};
+    hip_pending=&job;
+    hip_busy++;
+    hip_used+=bytes;
     pthread_mutex_unlock(&hip_writer);
-    return rc;
+
+    int failed=upload(host,bytes,result);
+    pthread_mutex_lock(&hip_writer);
+    HipPending **link=&hip_pending;
+    while (*link!=&job) link=&(*link)->next;
+    *link=job.next;
+    hip_busy--;
+    if (failed) hip_used-=bytes;
+    else {
+        // A different span may have taken the original slot.
+        unsigned i=hip_find(host,bytes,result);
+        hip_entries[hip_count++]=(HipWeight){host,bytes,*result};
+        __atomic_store_n(&hip_table[i],hip_count,__ATOMIC_RELEASE);
+    }
+    if (hip_waiters) pthread_cond_broadcast(&hip_published);
+    pthread_mutex_unlock(&hip_writer);
+    return failed ? 1 : 0;
 }
 #endif
