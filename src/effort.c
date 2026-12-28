@@ -141,3 +141,58 @@ int qwen4_chat(char *body, int length) {
     memcpy(insert,field,size);
     return length+size;
 }
+
+#include "local.h"
+
+// The first local model is a continuation model. The chat adapter accepts
+// exactly one plain user message, without silently discarding prior turns.
+int parse_local(char *json, int chat, Request *req) {
+    Field f;
+    char *end = value_end(space(json));
+    if (!end || *space(end)) return -1;
+    if (find_field(json,"\"model\"",&f) != 1 || !match(f.start,f.end,"\"stories260K\"")) return -1;
+    int has = find_field(json,"\"stream\"",&f);
+    if (has < 0) return -1;
+    req->stream = has && match(f.start,f.end,"true");
+    if (has && !req->stream && !match(f.start,f.end,"false")) return -1;
+    req->limit = 64;
+    has = find_field(json,"\"max_tokens\"",&f);
+    if (has < 0) return -1;
+    if (has) {
+        int n = 0;
+        for (char *p = f.start; p < f.end; p++) {
+            if (*p < '0' || *p > '9') return -1;
+            n = n*10 + *p-'0';
+            if (n > 512) return -1;
+        }
+        if (!n) return -1;
+        req->limit = n;
+    }
+    has = find_field(json,"\"temperature\"",&f);
+    if (has < 0 || (has && !match(f.start,f.end,"0") && !match(f.start,f.end,"0.0"))) return -1;
+    if (find_field(json,"\"tools\"",&f) || find_field(json,"\"stop\"",&f) ||
+        find_field(json,"\"reasoning_effort\"",&f)) return -1;
+    if (chat) {
+        if (find_field(json,"\"messages\"",&f) != 1 || *f.start != '[') return -1;
+        char *user = space(f.start+1);
+        end = value_end(user);
+        if (!end || *space(end) != ']') return -1;
+        if (find_field(user,"\"role\"",&f) != 1 || !match(f.start,f.end,"\"user\"")) return -1;
+        if (find_field(user,"\"content\"",&f) != 1) return -1;
+    } else if (find_field(json,"\"prompt\"",&f) != 1) return -1;
+    if (*f.start != '"') return -1;
+    req->prompt = f.start+1;
+    char *out = req->prompt;
+    for (char *p = out; p < f.end-1; p++) {
+        if (*p == '\\') {
+            p++;
+            if (*p == 'n') *out++ = '\n';
+            else if (*p == 't') *out++ = '\t';
+            else if (*p == 'r') *out++ = '\r';
+            else if (*p == '"' || *p == '/' || *p == '\\') *out++ = *p;
+            else return -1;
+        } else *out++ = *p;
+    }
+    *out = 0;
+    return 0;
+}

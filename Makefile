@@ -24,8 +24,10 @@ $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
 $(BUILD)/route.o: src/route.v $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-cfllm: src/gateway.c src/config.c src/effort.c src/config.h $(BUILD)/route.o $(BUILD)/toml.o
-	$(CF) -I$(CFPKG) --link -o $@.new src/gateway.c src/config.c src/effort.c $(BUILD)/route.o $(BUILD)/toml.o
+SERVER := src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+OBJECTS := $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
+cfllm: $(SERVER) src/config.h src/local.h src/models/stories.h $(OBJECTS)
+	$(CF) -I$(CFPKG) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o

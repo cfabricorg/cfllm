@@ -8,16 +8,30 @@ static int number(CfPkgTomlValue *v, int max) {
     return (int)v->as.integer;
 }
 
+static int file_path(CfPkgTomlValue *local, const char *name, char *path) {
+    size_t n = 0;
+    const char *s = cfpkg_toml_table_get_string(local, name, &n);
+    if (!s || !n || n >= 1024 || strlen(s) != n) return 1;
+    strcpy(path,s);
+    return 0;
+}
+
 static int settings(CfPkgTomlValue *root, Config *cfg) {
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
-    if (!server || !model || server->kind != CFPKG_TOML_TABLE || model->kind != CFPKG_TOML_TABLE) return 1;
-    if (root->as.table.count != 2 || server->as.table.count != 4 || model->as.table.count != 1) return 1;
+    CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
+    if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
+    if (root->as.table.count != 2 || server->as.table.count != 4) return 1;
     cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
     cfg->workers = number(cfpkg_toml_table_get(server, "workers"), 64);
     cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
     cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
     if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
+    if (local) {
+        if (local->kind != CFPKG_TOML_TABLE || local->as.table.count != 2) return 1;
+        return file_path(local,"weights",cfg->weights) || file_path(local,"tokenizer",cfg->tokenizer);
+    }
+    if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;
     CfPkgTomlValue *ports = cfpkg_toml_table_get(model, "upstream_ports");
     if (!ports || ports->kind != CFPKG_TOML_ARRAY || !ports->as.array.count || ports->as.array.count > 16) return 1;
     cfg->count = (int)ports->as.array.count;
@@ -44,7 +58,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg);
-    if (rc) printf("Invalid settings in %s. Check [server] and [qwen4] against cfllm.toml\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [server] and either [local] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }

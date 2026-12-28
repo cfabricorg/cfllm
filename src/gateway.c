@@ -1,5 +1,6 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
+#include "local.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +54,7 @@ static void timeout(int fd) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t));
 }
 
-static int send_all(int fd, const char *data, int n) {
+int send_all(int fd, const char *data, int n) {
     while (n > 0) {
         int sent = send(fd, data, n, MSG_NOSIGNAL);
         if (sent <= 0) return -1;
@@ -63,7 +64,7 @@ static int send_all(int fd, const char *data, int n) {
     return 0;
 }
 
-static void fail(int fd, int code, const char *message) {
+void fail(int fd, int code, const char *message) {
     char buf[512];
     int n = snprintf(buf, sizeof(buf), "HTTP/1.1 %d Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"%s\"}}\n", code, message);
     send_all(fd, buf, n);
@@ -121,7 +122,7 @@ static void relay(int client, int upstream) {
     }
 }
 
-static void serve(int client) {
+static void serve(int client, Story *state) {
     char buf[16385];
     int used = 0;
     char *end = NULL;
@@ -155,9 +156,20 @@ static void serve(int client) {
         fail(client, 400, "Invalid request length");
         return;
     }
+    if (state && get) {
+        const char *models = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+            "{\"object\":\"list\",\"data\":[{\"id\":\"stories260K\",\"object\":\"model\",\"owned_by\":\"cfllm\"}]}\n";
+        send_all(client,models,strlen(models));
+        return;
+    }
+    if (state && !strcmp(buf,"POST /v1/responses HTTP/1.1")) {
+        fail(client,404,"Local model supports completions and chat completions");
+        return;
+    }
     char *chat = NULL;
     int have = used-offset;
-    if (!strcmp(buf, "POST /v1/chat/completions HTTP/1.1")) {
+    int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
+    if (state || is_chat) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -167,6 +179,11 @@ static void serve(int client) {
             have += n;
         }
         chat[length] = 0;
+        if (state) {
+            local_reply(client,state,chat,is_chat);
+            free(chat);
+            return;
+        }
         length = qwen4_chat(chat, length);
         if (length < 0) {
             free(chat);
@@ -196,18 +213,36 @@ static void serve(int client) {
 }
 
 static void *worker(void *unused) {
+    Story *state = cfg.count ? NULL : calloc(1,sizeof(Story));
+    if (!cfg.count && !state) exit(1);
     for (;;) {
         int client = accept(listener, NULL, NULL);
         if (client < 0) { sleep(1); continue; }
-        serve(client);
+        serve(client,state);
         close(client);
     }
     return NULL;
 }
 
 int main(int argc, char **argv) {
-    if (argc > 2) { printf("Usage: cfllm [cfllm.toml]\n"); return 1; }
-    if (read_config(argc == 2 ? argv[1] : "cfllm.toml", &cfg)) return 1;
+    int run = argc == 4 && !strcmp(argv[1],"run");
+    if (!run && argc > 2) { printf("Usage: cfllm [config.toml] | cfllm run stories.toml PROMPT\n"); return 1; }
+    if (read_config(run ? argv[2] : argc == 2 ? argv[1] : "cfllm.toml", &cfg)) return 1;
+    if (!cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
+        printf("Invalid or missing local model. Run make fetch-stories\n");
+        return 1;
+    }
+    if (run) {
+        if (cfg.count) { printf("run requires a local model\n"); return 1; }
+        Story *state = calloc(1,sizeof(Story));
+        if (!state || stories_begin(state,argv[3]) < 0) { free(state); return 1; }
+        printf("%s",argv[3]);
+        char piece[8];
+        for (int i=0; i<64 && stories_next(state,piece); i++) printf("%s",piece);
+        printf("\n");
+        free(state);
+        return 0;
+    }
     listener = local_socket(cfg.port, 1);
     if (listener < 0) { perror("listen"); return 1; }
     for (int i = 1; i < cfg.workers; i++) {
