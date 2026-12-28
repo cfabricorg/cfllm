@@ -2,6 +2,7 @@
 #include "config.h"
 #include "pull.h"
 #include "models/gguf.h"
+#include "models/flash.h"
 #include "models/gemma4.h"
 #include "train/tune.h"
 #include "train/chat.h"
@@ -584,7 +585,14 @@ int main(int argc, char **argv) {
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
     const char *ext = strrchr(path,'.');
     if ((ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path))) {
-        if (inspect) return gguf(path,NULL);
+        if (inspect) {
+            GgufInfo probe;
+            if (gguf_probe(path,&probe,0)) return 1;
+            printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
+                   probe.arch,probe.version,probe.tensors,probe.keys);
+            if (flash_candidate(&probe)) return flash_inspect(path,context ? context : 8192);
+            return 0;
+        }
         if (!run) { fprintf(stderr,"Use run or inspect with a GGUF file\n"); return 1; }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;

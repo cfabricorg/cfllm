@@ -97,6 +97,8 @@ SERVER += src/train/split.c
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c
+SERVER += src/models/flash.c
+cfllm: src/models/flash.h
 G4_CUDA_HEADERS := src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
 SERVER += src/pull.c $(CFPKG)/sha256.c

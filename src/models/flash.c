@@ -1,0 +1,282 @@
+// Bind checked GGUF views before allocating any decoder or device state.
+#include "flash.h"
+#include "../kernels/ggml.h"
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static const FlashShape shapes[]={
+    {"glm4moelite","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,20,256,64,154880,154820,1e6f,1e-5f},
+    {"deepseek2","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,1,256,64,154880,154820,1e6f,1e-5f},
+    {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f},
+    {"llama","Reka-Flash-3","dbrx",FLASH_REKA,44,6144,19648,64,8,96,96,100352,100257,8e6f,1e-5f},
+    {"qwen2","Sky-T1-Flash","qwen2",FLASH_SKY,64,5120,27648,40,8,128,128,152064,151643,1e6f,1e-6f},
+    {"qwen3","Sophon-4B","qwen2",FLASH_Q3,36,2560,9728,32,8,128,128,151936,151645,1e6f,1e-6f},
+    {"qwen3vl","Sophon-32B","qwen2",FLASH_VL,64,5120,25600,64,8,128,128,151936,151645,5e6f,1e-6f},
+    {"qwen3vlmoe","Salience-Flash","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,5e6f,1e-6f},
+    {"qwen35","CoPaw-Flash","qwen35",FLASH_HYBRID,32,4096,12288,16,4,256,64,248320,248046,1e7f,1e-6f},
+    {"qwen35","Micius-Flash","qwen35",FLASH_HYBRID,64,5120,17408,24,4,256,64,248320,248046,1e7f,1e-6f}
+};
+
+int flash_candidate(const GgufInfo *info) {
+    for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
+        if (!strcmp(info->arch,shapes[i].arch) && info->vocab==shapes[i].vocab &&
+            (shapes[i].family!=FLASH_GLM || info->pairs==321649)) return 1;
+    return !strcmp(info->arch,"glm4moelite");
+}
+
+typedef struct {
+    char key[128];
+    double value;
+} Field;
+typedef struct {
+    Field field[128];
+    int count;
+    char pre[64],model[64];
+    GgufTensor t[1536];
+    int used[1536];
+    long base;
+} Directory;
+
+static int meta(FILE *f,const char *key,unsigned type,void *arg) {
+    Directory *d=arg;
+    if (!strcmp(key,"tokenizer.ggml.pre") || !strcmp(key,"tokenizer.ggml.model")) {
+        char *p=!strcmp(key,"tokenizer.ggml.pre") ? d->pre : d->model;
+        return type!=8 || *p || gguf_string(f,p,64) ? -1 : 1;
+    }
+    if ((type!=4 && type!=6 && type!=7) || !strncmp(key,"general.",8)) return 0;
+    if (strlen(key)>=128 || d->count==128) return -1;
+    for (int i=0;i<d->count;i++) if (!strcmp(d->field[i].key,key)) return -1;
+    Field *b=&d->field[d->count++];
+    strcpy(b->key,key);
+    union { unsigned u; float f; } v;
+    v.u=0;
+    if (fread(&v,type==7 ? 1 : 4,1,f)!=1) return -1;
+    b->value=type==6 ? (double)v.f : (double)v.u;
+    return 1;
+}
+
+static double field(Directory *d,const char *arch,const char *name) {
+    char key[256];
+    snprintf(key,sizeof(key),"%s.%s",arch,name);
+    for (int i=0;i<d->count;i++) if (!strcmp(d->field[i].key,key)) return d->field[i].value;
+    return -1;
+}
+
+static int identify(Flash *m,Directory *d) {
+    const char *a=m->info.arch;
+    const FlashShape *s=NULL;
+    for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
+        if (!strcmp(a,shapes[i].arch) && field(d,a,"embedding_length")==shapes[i].width) s=shapes+i;
+    if (!s || strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
+        !m->info.tokens || !m->info.merges || m->info.pairs<1 || m->info.pairs>480000 ||
+        field(d,"tokenizer.ggml","eos_token_id")!=s->eos) return 1;
+    m->shape=s;
+#define EXPECT(key,value) if (field(d,a,key)!=(value)) { fprintf(stderr,"Incompatible %s.%s\n",a,key); return 1; }
+    EXPECT("block_count",s->layers)
+    EXPECT("feed_forward_length",s->ff)
+    EXPECT("attention.head_count",s->heads)
+    EXPECT("attention.head_count_kv",s->kv)
+    EXPECT("attention.layer_norm_rms_epsilon",s->eps)
+    EXPECT("rope.freq_base",s->base)
+    if (s->rot!=s->head || field(d,a,"rope.dimension_count")>=0) {
+        EXPECT("rope.dimension_count",s->rot)
+    }
+    double ctx=field(d,a,"context_length");
+    if (!(ctx>=1 && ctx<=1048576)) return 1;
+    m->context=ctx;
+    if (s->family==FLASH_GLM) {
+        EXPECT("attention.q_lora_rank",768)
+        EXPECT("attention.kv_lora_rank",512)
+        EXPECT("attention.key_length",s->kv==1 ? 576 : 256)
+        EXPECT("attention.value_length",s->kv==1 ? 512 : 256)
+        EXPECT("attention.key_length_mla",s->kv==1 ? 256 : 576)
+        EXPECT("attention.value_length_mla",s->kv==1 ? 256 : 512)
+        EXPECT("leading_dense_block_count",1)
+        EXPECT("expert_gating_func",2)
+        EXPECT("expert_weights_scale",1.8f)
+        EXPECT("expert_weights_norm",1)
+        EXPECT("expert_shared_count",1)
+        if (m->info.pairs!=321649) return 1;
+    } else if (field(d,a,"attention.key_length")>=0 || field(d,a,"attention.value_length")>=0) {
+        EXPECT("attention.key_length",s->head)
+        EXPECT("attention.value_length",s->head)
+    }
+    if (s->family==FLASH_GLM || s->family==FLASH_MOE) {
+        EXPECT("expert_count",s->family==FLASH_GLM ? 64 : 128)
+        EXPECT("expert_used_count",s->family==FLASH_GLM ? 4 : 8)
+        EXPECT("expert_feed_forward_length",s->family==FLASH_GLM ? 1536 : 768)
+    }
+    if (s->family==FLASH_HYBRID) {
+        EXPECT("ssm.conv_kernel",4)
+        EXPECT("ssm.state_size",128)
+        EXPECT("ssm.group_count",16)
+        EXPECT("ssm.time_step_rank",2*s->heads)
+        EXPECT("ssm.inner_size",256*s->heads)
+        EXPECT("full_attention_interval",4)
+    }
+#undef EXPECT
+    return 0;
+}
+
+static int bind_view(Flash *m,Directory *d,FlashMatrix *w,int layer,const char *name,int x,int y,int z) {
+    char key[256];
+    if (layer<0) strcpy(key,name);
+    else snprintf(key,sizeof(key),"blk.%d.%s",layer,name);
+    for (int i=0;i<m->info.tensors;i++) {
+        GgufTensor *t=d->t+i;
+        if (strcmp(t->name,key)) continue;
+        if (d->used[i] || t->rank!=(z ? 3 : y ? 2 : 1) || t->dim[0]!=x ||
+            (y && t->dim[1]!=y) || (z && t->dim[2]!=z) || ((!y || x==4) && t->type!=GG_F32)) break;
+        w->data=(const unsigned char *)m->map+d->base+t->offset;
+        w->type=t->type;
+        w->cols=x;
+        w->rows=y ? y : 1;
+        w->slices=z ? z : 1;
+        w->stride=gg_row_bytes(t->type,x);
+        d->used[i]=1;
+        return 0;
+    }
+    fprintf(stderr,"Missing or incompatible tensor %s\n",key);
+    return 1;
+}
+
+static int bind_model(Flash *m,Directory *d) {
+    const FlashShape *s=m->shape;
+    int f=s->family,x=s->width,h=s->heads*s->head,k=s->kv*s->head;
+    if (bind_view(m,d,&m->embed,-1,"token_embd.weight",x,s->vocab,0) ||
+        bind_view(m,d,&m->final,-1,"output_norm.weight",x,0,0)) return 1;
+    if (f==FLASH_Q3) m->out=m->embed;
+    else if (bind_view(m,d,&m->out,-1,"output.weight",x,s->vocab,0)) return 1;
+    for (int l=0;l<s->layers;l++) {
+        FlashLayer *b=m->layer+l;
+#define B(dst,name,u,v,z) if (bind_view(m,d,&b->dst,l,name,u,v,z)) return 1
+#define W(dst,name,u,v) B(dst,name ".weight",u,v,0)
+        W(norm,"attn_norm",x,0);
+        if (f==FLASH_HYBRID) { W(ffn,"post_attention_norm",x,0); }
+        else { W(ffn,"ffn_norm",x,0); }
+        if (f==FLASH_GLM) {
+            W(qa,"attn_q_a",x,768); W(qn,"attn_q_a_norm",768,0);
+            W(q,"attn_q_b",768,h); W(ka,"attn_kv_a_mqa",x,576);
+            W(kn,"attn_kv_a_norm",512,0);
+            B(k,"attn_k_b.weight",192,512,20);
+            B(v,"attn_v_b.weight",512,256,20);
+            W(o,"attn_output",h,x);
+        } else if (f==FLASH_HYBRID && l%4!=3) {
+            int v=2*s->heads,c=4096+h;
+            if (v==48) {
+                W(q,"attn_qkv_gate",x,c+h); W(beta,"ssm_beta_alpha",x,2*v);
+            } else {
+                W(q,"attn_qkv",x,c); W(z,"attn_gate",x,h);
+                W(beta,"ssm_beta",x,v); W(alpha,"ssm_alpha",x,v);
+            }
+            W(conv,"ssm_conv1d",4,c); B(dt,"ssm_dt.bias",v,0,0);
+            B(decay,"ssm_a",v,0,0); W(qn,"ssm_norm",128,0); W(o,"ssm_out",h,x);
+        } else {
+            W(q,"attn_q",x,f==FLASH_HYBRID ? h*2 : h);
+            W(k,"attn_k",x,k); W(v,"attn_v",x,k); W(o,"attn_output",h,x);
+            if (f==FLASH_SKY || f==FLASH_V) {
+                B(qb,"attn_q.bias",h,0,0); B(kb,"attn_k.bias",k,0,0); B(vb,"attn_v.bias",k,0,0);
+            } else if (f!=FLASH_REKA) {
+                W(qn,"attn_q_norm",s->head,0); W(kn,"attn_k_norm",s->head,0);
+            }
+        }
+        if ((f==FLASH_GLM && l) || f==FLASH_MOE) {
+            int e=f==FLASH_GLM ? 64 : 128,r=f==FLASH_GLM ? 1536 : 768;
+            W(router,"ffn_gate_inp",x,e);
+            B(eg,"ffn_gate_exps.weight",x,r,e); B(eu,"ffn_up_exps.weight",x,r,e);
+            B(ed,"ffn_down_exps.weight",r,x,e);
+            if (f==FLASH_GLM) {
+                B(bias,"exp_probs_b.bias",e,0,0);
+                W(gate,"ffn_gate_shexp",x,r); W(up,"ffn_up_shexp",x,r); W(down,"ffn_down_shexp",r,x);
+            }
+        } else {
+            if (f==FLASH_V) {
+                W(post,"post_attention_norm",x,0); W(postff,"post_ffw_norm",x,0);
+                W(up,"ffn_up",x,2*s->ff);
+            } else { W(gate,"ffn_gate",x,s->ff); W(up,"ffn_up",x,s->ff); }
+            W(down,"ffn_down",s->ff,x);
+        }
+#undef W
+#undef B
+    }
+    for (int i=0;i<m->info.tensors;i++) if (!d->used[i]) {
+        fprintf(stderr,"Unexpected tensor %s\n",d->t[i].name);
+        return 1;
+    }
+    return 0;
+}
+
+void flash_close(Flash *m) {
+    if (m->map) munmap(m->map,m->size);
+    memset(m,0,sizeof(*m));
+}
+
+int flash_open(Flash *m,const char *path) {
+    memset(m,0,sizeof(*m));
+    FILE *f=fopen(path,"rb");
+    Directory *d=calloc(1,sizeof(Directory));
+    GgufInfo *g=&m->info;
+    int bad=1;
+    if (!f || !d || gguf_header(f,g,meta,d) || g->alignment<4 ||
+        g->tensors<1 || g->tensors>1536 || identify(m,d)) goto done;
+    for (int i=0;i<g->tensors;i++) {
+        GgufTensor *t=d->t+i;
+        if (gguf_tensor(f,g->alignment,t)) goto done;
+        long bytes=gguf_bytes(t);
+        if (bytes<=0) {
+            fprintf(stderr,"Unsupported or invalid type %u in %s\n",t->type,t->name);
+            goto done;
+        }
+        m->hist[t->type]++;
+        for (int j=0;j<i;j++) {
+            GgufTensor *p=d->t+j;
+            long delta=t->offset-p->offset;
+            if (!strcmp(p->name,t->name) || (delta>=0 ? delta<gguf_bytes(p) : -delta<bytes)) {
+                fprintf(stderr,"Duplicate or overlapping tensor %s\n",t->name);
+                goto done;
+            }
+        }
+    }
+    long pos=ftell(f);
+    if (pos<0 || pos>268435456 || fseek(f,0,SEEK_END)) goto done;
+    d->base=pos+((-pos)&(g->alignment-1));
+    m->size=ftell(f);
+    if (m->size<d->base) goto done;
+    for (int i=0;i<g->tensors;i++)
+        if (d->t[i].offset>m->size-d->base-gguf_bytes(d->t+i)) goto done;
+    void *map=mmap(NULL,m->size,PROT_READ,MAP_PRIVATE,fileno(f),0);
+    if (map==MAP_FAILED) goto done;
+    m->map=map;
+    bad=bind_model(m,d);
+done:
+    if (f) fclose(f);
+    free(d);
+    if (bad) {
+        fprintf(stderr,"Invalid or unsupported Flash GGUF layout in %s\n",path);
+        flash_close(m);
+    }
+    return bad;
+}
+
+long flash_cache(const FlashShape *s,int context) {
+    if (s->family==FLASH_GLM) return 2L*s->layers*576*context;
+    long kv=4L*s->kv*s->head*context;
+    if (s->family!=FLASH_HYBRID) return s->layers*kv;
+    long state=4L*(2*s->heads*128*128+3*(4096+s->heads*256));
+    return s->layers/4*(kv+3*state);
+}
+
+int flash_inspect(const char *path,int context) {
+    Flash m;
+    if (flash_open(&m,path)) return 1;
+    const char *names[31]={[0]="F32",[1]="F16",[6]="Q5_0",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[30]="BF16"};
+    long cache=flash_cache(m.shape,context);
+    printf("family=%s layers=%d context=%d weights=%ld cache[%d]=%ld estimated_bytes=%ld\n",
+           m.shape->name,m.shape->layers,m.context,m.size,context,cache,m.size+cache+4000000000L);
+    for (int i=0;i<31;i++) if (m.hist[i]) printf("%s=%d ",names[i],m.hist[i]);
+    putchar('\n');
+    flash_close(&m);
+    return 0;
+}
