@@ -47,6 +47,7 @@ typedef struct {
     const float *weights, *hidden, *gate;
     float *out;
     const void *shared_weights;
+    const int *widths; // One of 4, 6, 8 per row. NULL keeps all eight.
 } ExpertMix;
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *scratch,const ExpertMix *mix);

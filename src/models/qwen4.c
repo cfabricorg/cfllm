@@ -2,6 +2,7 @@
 #include "safetensors.h"
 #include "qwen4.h"
 #include "qindex.h"
+#include "qroute.h"
 #include "dflash.h"
 #include "../kernels/cuda.h"
 #include "../kernels/cuda/replay.h"
@@ -386,12 +387,12 @@ typedef struct {
     int *top;
     float *x;
     float *output;
-    int bad[8];
+    int count, bad[8];
 } Experts;
 
 static void expert_rows(void *data, int lane, int count) {
     Experts *p=data;
-    for (int k=lane; k<8; k+=count) {
+    for (int k=lane; k<p->count; k+=count) {
         float a[512], b[512];
         int id=p->top[k];
         p->bad[k]=1;
@@ -400,23 +401,6 @@ static void expert_rows(void *data, int lane, int count) {
         cf_swiglu(a,b,512);
         p->bad[k]=packed_projection(p->layer,id,"down",2048,512,a,p->output+k*2048);
     }
-}
-
-static void select_experts(int count,const float *scores,int *top,float *weights) {
-    for (int i=0; i<count; i++) {
-        int j=i<8 ? i : 8;
-        while (j>0 && scores[i]>scores[top[j-1]]) {
-            if (j<8) top[j]=top[j-1];
-            j--;
-        }
-        if (j<8) top[j]=i;
-    }
-    double mass[8], sum=0;
-    for (int k=0; k<8; k++) {
-        mass[k]=exp(scores[top[k]]-scores[top[0]]);
-        sum+=mass[k];
-    }
-    for (int k=0; k<8; k++) weights[k]=mass[k]/sum;
 }
 
 // One dispatcher owns these borrowed views. Resolve only selected experts
@@ -457,36 +441,43 @@ static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *
     return 0;
 }
 
+int q_expert_mass;
+
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
                   const void *shared,const float *hidden,const float *gate) {
     PackedBatch first, down;
+    int widths[Q_TILE];
     float weights[Q_TILE*8], output[Q_TILE*8*2048];
     if (n>EXPERT_ROWS) return 1;
     for (int t=0; t<n; t++) {
         int top[8];
-        select_experts(count,scores+t*count,top,weights+t*8);
+        int keep=select_experts(q_expert_mass,count,scores+t*count,top,weights+t*8);
+        if (!keep) return 1;
+        widths[t]=keep;
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
         if (gpu) {
-            for (int k=0; k<8; k++)
+            for (int k=0; k<keep; k++)
                 if (bind_expert(f,top[k],t*8+k,&first,&down)) return 1;
         } else {
             Experts experts;
+            experts.count=keep;
             experts.layer=f;
             experts.top=top;
             experts.x=x+t*2048;
             experts.output=output+t*8*2048;
             parallel(expert_rows,&experts);
-            for (int k=0; k<8; k++) if (experts.bad[k]) return 1;
+            for (int k=0; k<keep; k++) if (experts.bad[k]) return 1;
         }
     }
     if (gpu) {
-        ExpertMix mix={weights,hidden,gate,out,shared};
+        ExpertMix mix={weights,hidden,gate,out,shared,widths};
         return cuda_expert_mix(n,&first,&down,x,output,&mix);
     }
     memset(out,0,n*2048*sizeof(float));
-    for (int k=0; k<n*8; k++) {
-        float *row=out+k/8*2048;
-        for (int i=0; i<2048; i++) row[i]+=weights[k]*output[k*2048+i];
+    for (int t=0; t<n; t++) {
+        float *row=out+t*2048;
+        for (int k=t*8; k<t*8+widths[t]; k++)
+            for (int i=0; i<2048; i++) row[i]+=weights[k]*output[k*2048+i];
     }
     return 0;
 }

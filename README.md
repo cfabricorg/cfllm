@@ -183,8 +183,8 @@ and checks the draft projection shape. It leaves the running server alone.
 
 The [decoder](src/models/qwen4.c) maps validated target shards and uses
 the [local tokenizer](src/models/qtoken.c). CUDA handles BF16 projections,
-the eight selected NVFP4 experts and the recurrent state update. The CPU
-handles tokenization, routing, full-attention scoring, mixing and sampling.
+the selected NVFP4 experts, attention, mixing and recurrent state updates.
+The CPU handles tokenization, expert selection and sampling.
 The target path uses FP32 activations and can choose different tokens from
 vLLM.
 
@@ -195,6 +195,14 @@ The CUDA path verifies up to four positions together. CPU verification is
 serial. Sampled requests with more than one candidate stay on the ordinary
 target path. Draft overhead and rejected proposals can make short or
 unpredictable completions slower. See the [verification results](doc/qwen4-thor.md#dflash2-verification).
+
+The default router uses eight experts per token. To try the approximate
+policy used by the local Exuo fast profile, add `--expert-mass 82` to a
+Qwen4 CPU or CUDA command. The router keeps the first four, six or eight
+experts covering at least 82% of the top-eight probability mass, then
+renormalizes their weights. The allowed range is 50 to 99. **This changes
+model behavior and can change answers**, including with greedy decoding.
+Omit the flag for the original routing policy.
 
 ## Tests
 

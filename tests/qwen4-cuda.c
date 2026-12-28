@@ -157,7 +157,7 @@ static int experts(void) {
     for (int i=0; i<2048*512; i++) shared[i]=0x3b00+(i%321);
     for (int t=0; t<4; t++)
         if (cuda_bf16(shared,inputs+t*512,shared_out+t*2048,2048,512)) return 1;
-    ExpertMix mix={weights,inputs,gates,out_mix,NULL};
+    ExpertMix mix={weights,inputs,gates,out_mix,NULL,NULL};
     if (!cuda_expert_mix(1,&first,&down,inputs,batch,&mix)) return 1;
     mix.shared_weights=shared;
     for (int n=1; n<=4; n++) {
@@ -169,6 +169,29 @@ static int experts(void) {
             for (int k=0; k<8; k++) expected+=weights[t*8+k]*serial[(t*8+k)*2048+i%2048];
             expected+=gates[t]*shared_out[i];
             if (different(out_mix[i],expected)) return 1;
+        }
+    }
+    // Poison unused views. Rejected ranks must neither load a pointer nor
+    // write the routed scratch slot. Each row makes an independent decision.
+    int widths[4]={4,6,8,5};
+    mix.widths=widths;
+    if (!cuda_expert_mix(4,&first,&down,inputs,batch,&mix)) return 1;
+    widths[3]=4;
+    for (int t=0; t<4; t++) {
+        for (int k=widths[t]; k<8; k++) {
+            int j=t*8+k;
+            first.weights[j*2]=first.weights[j*2+1]=down.weights[j]=NULL;
+            batch[j*2048]=123;
+        }
+    }
+    if (cuda_expert_mix(4,&first,&down,inputs,batch,&mix)) return 1;
+    for (int t=0; t<4; t++) {
+        for (int k=widths[t]; k<8; k++) if (batch[(t*8+k)*2048]!=123) return 1;
+        for (int i=0; i<2048; i++) {
+            float expected=0;
+            for (int k=0; k<widths[t]; k++) expected+=weights[t*8+k]*serial[(t*8+k)*2048+i];
+            expected+=gates[t]*shared_out[t*2048+i];
+            if (different(out_mix[t*2048+i],expected)) return 1;
         }
     }
     free(s);

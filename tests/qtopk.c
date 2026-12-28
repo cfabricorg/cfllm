@@ -1,7 +1,28 @@
 #include "../src/models/qtopk.h"
+#include "../src/models/qroute.h"
 #include <stdio.h>
 
+// Equal scores put four winners exactly on the 50 percent boundary
+// and six on the 75 percent boundary. Ties must favor the lower ID.
+static int router(void) {
+    float x[10]={0}, weights[8];
+    int ids[8];
+    int percent[]={0,50,51,75,76,99}, expected[]={8,4,6,6,8,8};
+    for (int i=0; i<6; i++) {
+        int n=select_experts(percent[i],10,x,ids,weights);
+        if (n!=expected[i]) return 1;
+        for (int j=0; j<n; j++)
+            if (ids[j]!=j || weights[j]!=1.0f/n) return 1;
+    }
+    x[9]=x[7]=x[6]=x[5]=12;
+    if (select_experts(82,10,x,ids,weights)!=4 || ids[0]!=5 || ids[3]!=9) return 1;
+    x[2]=x[3]=12;
+    if (select_experts(82,10,x,ids,weights)!=6 || ids[0]!=2 || ids[5]!=9) return 1;
+    return select_experts(0,10,x,ids,weights)!=8;
+}
+
 int main(void) {
+    if (router()) { puts("Qwen4 router mass or order mismatch"); return 1; }
     enum { N=4099 };
     float scores[N];
     Choice sorted[N], top[N];

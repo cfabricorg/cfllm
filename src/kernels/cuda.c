@@ -248,20 +248,30 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *out,const ExpertMix *mix) {
     if (rows<1 || rows>EXPERT_ROWS) return 1;
+    // One byte per row. Inactive warps must not touch unbound pointers.
+    unsigned widths=0x08080808u;
+    if (mix && mix->widths) {
+        widths=0;
+        for (int i=0; i<rows; i++) {
+            int k=mix->widths[i];
+            if (k!=4 && k!=6 && k!=8) return 1;
+            widths|=(unsigned)k<<(i*8);
+        }
+    }
     float intermediate[EXPERT_ROWS*4096];
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
         (unsigned long)first->factors,(unsigned long)fp4,(unsigned long)fp8,
-        (unsigned long)x,(unsigned long)intermediate,0};
+        (unsigned long)x,(unsigned long)intermediate,0,widths};
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
         (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
-        (unsigned long)intermediate,(unsigned long)out,1};
+        (unsigned long)intermediate,(unsigned long)out,1,widths};
     if (!mix) return pair(experts,a,rows*1024,experts,b,rows*4096);
     if (!mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
     CudaOutput projection={mix->shared_weights,mix->out,2048,512};
     unsigned long args[3][5];
     unsigned long c[]={(unsigned long)out,(unsigned long)mix->weights,
-                       (unsigned long)mix->gate,(unsigned long)mix->out};
+                       (unsigned long)mix->gate,(unsigned long)mix->out,widths};
     if (enqueue_projection(rows,mix->hidden,&projection,args) ||
         enqueue(experts,a,rows*1024,128,WORKER_STREAM)) return finish(1);
     return pair(experts,b,rows*4096,expertmix,c,rows*16);

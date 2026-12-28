@@ -5,17 +5,21 @@ set -eu
 cd "$(dirname "$0")/.."
 device=${1:---cpu}
 profile=${2:-etc/qwen4-exuo.toml}
+# Optional trailing generation flags must apply to both sides.
+if [ "$#" -ge 2 ]; then shift 2; else set --; fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 compare() {
-    ./cfllm "$device" -n "$1" run "$profile" "$2" >"$dir/base"
-    ./cfllm "$device" --dflash -n "$1" run "$profile" "$2" >"$dir/spec" 2>"$dir/times"
+    limit=$1 prompt=$2
+    shift 2
+    ./cfllm "$device" "$@" -n "$limit" run "$profile" "$prompt" >"$dir/base"
+    ./cfllm "$device" "$@" --dflash -n "$limit" run "$profile" "$prompt" >"$dir/spec" 2>"$dir/times"
     cat "$dir/times"
     cmp "$dir/base" "$dir/spec"
     grep -Eq 'DFlash2 blocks=[1-9]' "$dir/times"
 }
-compare 2 'The capital of France is'
-compare 16 'def fibonacci(n):'
+compare 2 'The capital of France is' "$@"
+compare 16 'def fibonacci(n):' "$@"
 grep -Eq 'accepted=[1-9]' "$dir/times"
 if [ "$device" = "--cuda" ]; then grep -Eq 'tiles=[1-9]' "$dir/times"; fi
 echo "DFlash2 greedy parity passed"

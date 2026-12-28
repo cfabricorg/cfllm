@@ -21,6 +21,12 @@ write_profile ''
 expect 131072
 write_profile 'context = 4096'
 expect 4096
+expect 4096 --expert-mass 50
+expect 4096 --expert-mass 99
+reject --expert-mass 49
+reject --expert-mass 100
+reject --expert-mass 8x
+reject --expert-mass 82 --expert-mass 82
 expect 65536 -c 65536
 expect 1048576 --context 1048576
 reject --context 1048577

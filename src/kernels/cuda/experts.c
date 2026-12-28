@@ -4,11 +4,13 @@
 // Down reads the 512 activated values once per output row.
 void experts(const unsigned short **weights, const unsigned char **scales,
              const float *factors, const float *fp4, const float *fp8,
-             const float *x, float *out, unsigned down) {
+             const float *x, float *out, unsigned down, unsigned widths) {
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
     unsigned cols=down ? 512 : 2048;
     unsigned expert=down ? idx/2048 : idx/512;
+    unsigned keep=(widths>>((expert/8)*8))&255;
+    if (expert%8>=keep) return;
     unsigned m=down ? expert : expert*2;
     unsigned base=down ? (idx%2048)*128 : (idx%512)*512;
     unsigned offset=down ? expert*512 : (expert/8)*2048;
