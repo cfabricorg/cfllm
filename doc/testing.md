@@ -27,7 +27,7 @@ to test CUDA and hybrid serving. Use `make bench-stories` and
 ## Gemma 4 31B
 
 `make check` exercises downloads against a local HTTP server and checks
-the CPU math on synthetic rows. For the [18.32 GB instruction checkpoint](getting-started.md#gemma-4-31b-on-cpu),
+the CPU math on synthetic rows. For the [18.32 GB instruction checkpoint](getting-started.md#gemma-4-31b),
 compare fixed prompt tokens and run a complete offline generation.
 
 ```sh
@@ -35,6 +35,12 @@ model=$(./cfllm pull gemma4:31b)
 make check-gemma4-load GEMMA4="$model"
 ./tests/gemma4.sh "$model"
 ```
+
+With an NVIDIA GPU, `make check-gemma4-cuda` compares the embedded CUDA
+kernels with CPU reference rows without downloading any weights. It checks
+both K formats, all 32 tile lengths, local and global KV heads and the last
+context position. Run `./tests/gemma4.sh "$model" --cuda` for the offline
+prompt and stop-token check with the same checkpoint.
 
 ## GPT-OSS
 

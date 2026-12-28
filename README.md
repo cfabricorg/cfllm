@@ -40,11 +40,12 @@ Pass a local file, a direct URL or a GitHub file link to `inspect` or
 `run`. To [choose a file on Hugging Face](doc/getting-started.md#pull-a-gguf-or-use-a-local-file),
 use `./cfllm pull OWNER/REPO FILE.gguf`. It prints the cached path.
 
-The [Gemma 4 31B shortcut](doc/getting-started.md#gemma-4-31b-on-cpu)
-downloads an 18.32 GB Q4_K_M file once and runs text prompts on CPU.
+The [Gemma 4 31B shortcut](doc/getting-started.md#gemma-4-31b)
+downloads an 18.32 GB Q4_K_M file once. Use `--cuda` on an NVIDIA GPU
+or omit it to run on CPU.
 
 ```sh
-./cfllm -n 4 run gemma4:31b 'What is the capital of France? Reply with one word.'
+./cfllm --cuda -n 4 run gemma4:31b 'What is the capital of France? Reply with one word.'
 ```
 
 See the [supported layouts](doc/getting-started.md#model-files) before
