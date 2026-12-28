@@ -6,6 +6,9 @@ checkpoint. Each comparison here keeps the target, vocabulary, eight-expert
 routing and prompt fixed within a pair. The two profiles differ, so these
 runs cannot rank the draft algorithms independently of their targets.
 
+See the [layer profile and compiler comparison](thor-layers.md) for subsequent
+paired runs, GPU waits, disassembly and verification costs.
+
 ## Delivered tokens
 
 CFLLM `e4c450a`, CFabric `17304c72`, Jetson Thor, one request in flight.

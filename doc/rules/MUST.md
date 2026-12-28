@@ -308,3 +308,14 @@ workload before making a [service performance claim](../PLAN.md#how-to-earn-a-pe
 Commit each completed, tested change promptly with its regression test.
 Keep unrelated work out of the commit. Record the required sibling compiler
 revision when CFLLM starts depending on a new capability.
+
+For dependent kernels on one stream, keep intermediate rows resident until
+the first host consumer. Preserve scratch and argument lifetimes through
+completion. Count launches and waits separately. Shared host pointers can
+still carry traffic when a trace reports zero explicit copies.
+
+For kernel compiler comparisons, match the argument ABI, alignment and
+reduction order. Check every output, time through completion and inspect
+registers and spills alongside static instruction counts. Test launch ABI
+changes with a helper whose arity differs from the entry point. See the
+[Thor measurements](../thor-layers.md).

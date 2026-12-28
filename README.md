@@ -5,8 +5,9 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 
 ## Run locally
 
-Use a sibling CFabric checkout with fused Chapel projection stores
-(`cf7a5b9e3` or later). On Apple silicon, build `cfabric` and `libcfabric.dylib`
+Use sibling CFabric `cf7a5b9e3` or later for fused Chapel projection
+stores and packed BF16 mixer SIMD on ARM64.
+On Apple silicon, build `cfabric` and `libcfabric.dylib`
 from the same checkout. The build uses the library's Chapel frontend to
 generate C for CFabric's source-only Mach-O linker.
 
