@@ -197,13 +197,21 @@ typedef struct {
 
 static Index model;
 static TensorFile mappings[64];
-static int vocab_size, eos_id;
+static int vocab_size, eos_id, mtp_layers;
+// The trained prediction block has its own full attention and BF16 experts.
+#define MTP_LAYER (-1)
+static struct {
+    int enabled;
+    Tensor embedding, head, fc_embed, fc_hidden, gate_up, down;
+    float embed_norm[2048], hidden_norm[8192];
+} mtp;
 static int *original;
 
 static int get(Layer *layer, const char *name, Tensor *t) {
     char path[192];
     if (*name=='@') {
-        snprintf(path,sizeof(path),"model.language_model.layers.%d.%s",layer->number,name+1);
+        if (layer->number==MTP_LAYER) snprintf(path,sizeof(path),"mtp.layers.0.%s",name+1);
+        else snprintf(path,sizeof(path),"model.language_model.layers.%d.%s",layer->number,name+1);
         name=path;
     }
     if (layer->file) return tensor_get(layer->file,name,t);
@@ -254,7 +262,8 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     Tensor w[4];
     for (int i=0; i<(block ? 4 : 3); i++) {
         char name[160];
-        if (!block) snprintf(name,sizeof(name),"model.language_model.hyper_connection_mixer.%s.weight",names[i]);
+        if (!block) snprintf(name,sizeof(name),"%s.hyper_connection_mixer.%s.weight",
+                             f->number==MTP_LAYER ? "mtp" : "model.language_model",names[i]);
         else snprintf(name,sizeof(name),LAYER "%s_hyper_connection.%s.weight",block,names[i]);
         if (bf16(f,name,w+i,rows[i],cols[i])) return 1;
     }
@@ -481,6 +490,35 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     return 0;
 }
 
+// The MTP layer stores a single BF16 bank for all experts. Group the
+// eight selected gate/up projections and keep their original router order.
+static int mtp_routed(float *scores,float *x,float *out) {
+    int top[8];
+    float weight[8], gate[8][1024], y[2048];
+    if (select_experts(0,256,scores,top,weight)!=8) return 1;
+    Tensor first[8];
+    Projection ops[8];
+    for (int i=0; i<8; i++) {
+        first[i]=mtp.gate_up;
+        first[i].data+=top[i]*1024L*2048*2;
+        first[i].shape[0]=1024;
+        first[i].shape[1]=2048;
+        ops[i]=(Projection){x,first+i,gate[i]};
+    }
+    if (q_projections(1,ops,8)) return 1;
+    memset(out,0,2048*sizeof(float));
+    for (int i=0; i<8; i++) {
+        cf_swiglu(gate[i],gate[i]+512,512);
+        Tensor down=mtp.down;
+        down.data+=top[i]*2048L*512*2;
+        down.shape[0]=2048;
+        down.shape[1]=512;
+        if (project(gate[i],&down,y)) return 1;
+        for (int j=0; j<2048; j++) out[j]+=weight[i]*y[j];
+    }
+    return 0;
+}
+
 static int moe(int n, Layer *f, float *x, float *out) {
     Tensor router,gate,up,down,shared;
     if (get(f,MLP "gate.weight",&router) || strcmp(router.dtype,"BF16") ||
@@ -495,8 +533,12 @@ static int moe(int n, Layer *f, float *x, float *out) {
     if (q_projections(n,ops,4)) return 1;
     cf_swiglu(a,b,n*512);
     for (int t=0; t<n; t++) logit[t]=1.0/(1.0+exp(-logit[t]));
-    if (routed(n,f,router.shape[0],scores,x,out,down.data,a,logit)) return 1;
-    if (gpu) return 0;
+    if (f->number==MTP_LAYER) {
+        if (n!=1 || router.shape[0]!=256 || mtp_routed(scores,x,out)) return 1;
+    } else {
+        if (routed(n,f,router.shape[0],scores,x,out,down.data,a,logit)) return 1;
+        if (gpu) return 0;
+    }
     float y[Q_TILE*2048];
     if (project_tile(n,a,&down,y)) return 1;
     for (int t=0; t<n; t++) {
@@ -638,7 +680,14 @@ static int reserve(KV *kv,int count) {
     return 0;
 }
 
+typedef struct {
+    KV kv;
+    int pos, last;
+    float hidden[Q_TILE*8192];
+} MtpState;
+
 struct QState {
+    MtpState *mtp;
     DeltaState delta[30];
     KV kv[10];
     float ple[9][8192];
@@ -667,6 +716,14 @@ void q_free(QState *s) {
         free(s->kv[i].values);
         free(s->kv[i].index);
         free(s->kv[i].scores);
+    }
+    if (s->mtp) {
+        KV *kv=&s->mtp->kv;
+        free(kv->keys);
+        free(kv->values);
+        free(kv->index);
+        free(kv->scores);
+        free(s->mtp);
     }
     free(s->trial);
     free(s);
@@ -702,6 +759,7 @@ int q_load(const char *dir) {
     size_t text=json_get(j,1,"text_config");
     long vocab=json_integer(j,json_get(j,text,"vocab_size"));
     long eos=json_integer(j,json_get(j,text,"eos_token_id"));
+    mtp_layers=json_integer(j,json_get(j,text,"mtp_num_hidden_layers"));
     char *type=json_string(j,json_get(j,text,"model_type"));
     int bad=!type || strcmp(type,"qwen4_moe_text") ||
         json_integer(j,json_get(j,text,"num_hidden_layers"))!=40 ||
@@ -774,7 +832,7 @@ static int index_row(KV *kv,float *row,float *knorm,float *qnorm,int pos,int *ro
         }
         rope_norm(kv->index+start/Q_GROUP*128,pooled,knorm,start,128);
     }
-    if (tokens<=Q_VISIBLE) return tokens;
+    if (!rows || tokens<=Q_VISIBLE) return tokens;
     float queries[512];
     for (int h=0; h<512; h+=128) rope_norm(queries+h,row+h,qnorm,pos,128);
     // Keep short scans on the CPU to avoid a device round trip.
@@ -805,7 +863,9 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
     Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
-    if (q_projections(n,ops,kv->index ? 4 : 3)) return 1;
+    // MTP prefill only needs the keys and values used by future proposals.
+    int first=out ? 0 : 1;
+    if (q_projections(n,ops+first,(kv->index ? 4 : 3)-first)) return 1;
     int selected[Q_TILE*ATTENTION_STRIDE];
     widen(knorm,kn.data,256);
     widen(qnorm,qn.data,256);
@@ -814,6 +874,10 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         int now=pos+r;
         for (int h=0; h<512; h+=256)
             rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
+        if (!out) {
+            if (kv->index) index_row(kv,index+r*640,ik,iq,now,NULL);
+            continue;
+        }
         int *list=selected+r*ATTENTION_STRIDE;
         int *rows=list+1;
         int count=kv->index ? index_row(kv,index+r*640,ik,iq,now,rows) : now+1;
@@ -843,6 +907,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
             else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
         }
     }
+    if (!out) return 0;
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
         return cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,y,&projection);
@@ -939,6 +1004,94 @@ int q_shared_weights(Tensor *embedding, Tensor *head) {
            bf16(&layer,"lm_head.weight",head,vocab_size,2048);
 }
 
+static int mtp_bank(Layer *l,const char *name,Tensor *w,int rows,int cols) {
+    return get(l,name,w) || strcmp(w->dtype,"BF16") || w->rank!=3 ||
+        w->shape[0]!=256 || w->shape[1]!=rows || w->shape[2]!=cols;
+}
+
+int q_mtp_load(void) {
+    Layer l={NULL,MTP_LAYER};
+    Tensor en,hn;
+    if (mtp_layers!=1 || q_shared_weights(&mtp.embedding,&mtp.head) ||
+        bf16(&l,"mtp.pre_fc_norm_embedding.weight",&en,2048,0) ||
+        bf16(&l,"mtp.pre_fc_norm_hidden.weight",&hn,8192,0) ||
+        bf16(&l,"mtp.fc_embedding.weight",&mtp.fc_embed,2048,2048) ||
+        bf16(&l,"mtp.fc_hidden.weight",&mtp.fc_hidden,2048,2048) ||
+        mtp_bank(&l,MLP "experts.gate_up_proj",&mtp.gate_up,1024,2048) ||
+        mtp_bank(&l,MLP "experts.down_proj",&mtp.down,2048,512)) return 1;
+    widen(mtp.embed_norm,en.data,2048);
+    widen(mtp.hidden_norm,hn.data,8192);
+    mtp.enabled=1;
+    return 0;
+}
+
+int q_mtp_enabled(void) { return mtp.enabled; }
+
+int q_mtp_start(QState *s) {
+    if (!mtp.enabled || !s || s->pos || s->mtp) return 1;
+    s->mtp=calloc(1,sizeof(MtpState));
+    return !s->mtp;
+}
+
+// At position t the shared hidden projection consumes four target streams
+// and adds the projected embedding of token t+1 to each branch.
+static int mtp_input(int n,const int *ids,float *hidden,float *x,float *mix,float *inject) {
+    Layer l={NULL,MTP_LAYER};
+    float embedding[Q_TILE*2048], z[Q_TILE*2048], norm[8192], row[2048];
+    for (int i=0; i<n; i++) {
+        if (ids[i]<0 || ids[i]>=vocab_size) return 1;
+        widen(row,mtp.embedding.data+ids[i]*4096L,2048);
+        cf_gemma_group(row,mtp.embed_norm,embedding+i*2048,2048,1e-6f);
+    }
+    if (project_tile(n,embedding,&mtp.fc_embed,z)) return 1;
+    for (int i=0; i<n; i++) {
+        cf_gemma_group(hidden+i*8192,mtp.hidden_norm,norm,8192,1e-6f);
+        float *dst=x+i*8192;
+        if (project_tile(4,norm,&mtp.fc_hidden,dst)) return 1;
+        for (int j=0; j<8192; j++) dst[j]+=z[i*2048+j%2048];
+    }
+    return mix_streams(n,&l,"attn",x,mix,inject);
+}
+
+// Fill only causal KV rows. Use the verified target streams to advance
+// through the accepted token and save the last row for the next proposal.
+int q_mtp_append(QState *s,const int *next,int rows) {
+    MtpState *d=s->mtp;
+    if (!d || rows<0 || rows>Q_TILE || d->pos+rows>s->pos) return 1;
+    d->last=rows;
+    if (!rows) return 0;
+    Layer l={NULL,MTP_LAYER};
+    float x[Q_TILE*8192], mix[Q_TILE*2048], inject[Q_TILE*4];
+    if (mtp_input(rows,next,d->hidden,x,mix,inject) ||
+        attention(rows,&l,&d->kv,d->pos,mix,NULL)) return 1;
+    d->pos+=rows;
+    return 0;
+}
+
+// One trained next-token prediction per tile. The first input is known,
+// so its KV row is committed whether the proposal matches or not.
+int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
+    MtpState *d=s->mtp;
+    if (!d || d->last>=Q_TILE || d->pos+1!=s->pos) return 1;
+    Layer l={NULL,MTP_LAYER};
+    float x[8192], mix[2048], inject[4], out[2048];
+    float *prev=d->hidden+d->last*8192;
+    if (mtp_input(1,&anchor,prev,x,mix,inject) ||
+        attention(1,&l,&d->kv,d->pos,mix,out)) return 1;
+    cf_hc_add(x,out,inject);
+    if (mix_streams(1,&l,"mlp",x,mix,inject) || moe(1,&l,mix,out)) return 1;
+    cf_hc_add(x,out,inject);
+    if (mix_streams(1,&l,NULL,x,mix,NULL) || project(mix,&mtp.head,logits)) return 1;
+    int best=0;
+    for (int j=0; j<vocab_size; j++) {
+        if (!(logits[j]>-1e20f && logits[j]<1e20f)) return 1;
+        if (logits[j]>logits[best]) best=j;
+    }
+    *guess=best;
+    d->pos++;
+    return 0;
+}
+
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    Verification *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
@@ -974,6 +1127,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         if (mix_streams(n,&layer,"mlp",x,mix,injection) || moe(n,&layer,mix,out)) return -1;
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
     }
+    if (s->mtp) memcpy(s->mtp->hidden,x,n*8192*sizeof(float));
     if (!sample) return 0;
     Tensor head;
     int rows=trial ? n : 1;
@@ -1001,7 +1155,7 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
 // Later inputs use register state until the target confirms the prefix.
 int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
     if (rows<2 || rows>Q_TILE) return -1;
-    if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>q_context-rows) return -1;
+    if (!gpu || !s || !ids || !logits || (!taps && !s->mtp) || !result || s->pos>q_context-rows) return -1;
     for (int i=0; i<rows; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     if (!s->trial) {
         s->trial=malloc(sizeof(Verification));

@@ -255,9 +255,13 @@ int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port = 0, limit=0, device=-1, context=0;
-    int args=1, dflash=-1;
+    int args=1, dflash=-1, mtp=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--mtp") || !strcmp(argv[i],"--no-mtp")) {
+            if (mtp>=0) { fprintf(stderr,"Specify only one MTP override\n"); return 1; }
+            mtp=!strcmp(argv[i],"--mtp");
+        }
         else if (!strcmp(argv[i],"--dflash") || !strcmp(argv[i],"--no-dflash")) {
             if (dflash>=0) { fprintf(stderr,"Specify only one DFlash2 override\n"); return 1; }
             dflash=!strcmp(argv[i],"--dflash");
@@ -304,7 +308,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash|--no-dflash] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash|--no-dflash] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }
@@ -342,8 +346,12 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Hybrid mode requires a Stories server with at least two workers\n");
         return 1;
     }
-    if (dflash>=0 && (!cfg.snapshot || inspect)) {
-        fprintf(stderr,"DFlash2 overrides require a Qwen4 generation profile\n");
+    if (mtp==1 && dflash==1) {
+        fprintf(stderr,"Choose either --mtp or --dflash\n");
+        return 1;
+    }
+    if ((mtp>=0 || dflash>=0) && (!cfg.snapshot || inspect)) {
+        fprintf(stderr,"Speculative decoding overrides require a Qwen4 generation profile\n");
         return 1;
     }
     if (cfg.snapshot) {
@@ -359,7 +367,12 @@ int main(int argc, char **argv) {
             if (q_cuda()) return 1;
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else q_threads(cfg.threads);
-        if ((dflash<0 ? cfg.dflash : dflash) && dflash_load(cfg.draft)) {
+        if (mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp)) {
+            if (q_mtp_load()) {
+                fprintf(stderr,"MTP requires the full Qwen4 target with one BF16 prediction layer\n");
+                return 1;
+            }
+        } else if ((dflash<0 ? cfg.dflash : dflash) && dflash_load(cfg.draft)) {
             fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
             return 1;
         }

@@ -10,6 +10,12 @@ int q_cuda(void);
 const char *q_backend(void);
 void q_threads(int count);
 int q_load(const char *dir);
+int q_mtp_load(void);
+int q_mtp_enabled(void);
+int q_mtp_start(QState *s);
+// Pair pre-final target streams with the following token at the same position.
+int q_mtp_append(QState *s,const int *next,int rows);
+int q_mtp_propose(QState *s,int anchor,int *guess,float *logits);
 int q_vocab(void);
 int q_eos(void);
 QState *q_new(void);
