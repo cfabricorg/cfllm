@@ -9,6 +9,11 @@ The roadmaps describe intended behavior. The [experiments](#experiments-you-can-
 below can run independently from the CFLLM repository root with CFabric in
 `../cfabric`.
 
+## Engineering rules
+
+Read [MUST](rules/MUST.md) and [DONT](rules/DONT.md) before implementing a
+kernel, optimizing a hot path or refactoring the compiler or runtime.
+
 ## Roadmaps
 
 | Where to start | What to build first |

@@ -1,0 +1,90 @@
+# MUST — CFLLM engineering rules
+
+Use this checklist when changing a kernel, optimizing the compiler or
+refactoring a runtime path. Review the [mistakes to avoid](DONT.md) alongside
+it. Apply the checks that cover the changed behavior.
+
+## Define the operation first
+
+- Write down shapes, layout, stride units, alignment, storage and accumulator
+  types, valid tails, aliasing and which buffers the operation can modify.
+  Include the owner and lifetime of every borrowed view.
+- Keep an independent scalar reference. Set the [numerical policy](../safety.md#numerical-contracts)
+  before tuning. Specify rounding points, permitted FMA and reduction order,
+  exceptional values and tolerances. Accumulate BF16 and FP16 in FP32 by
+  default. Compare indices, masks, cache positions and lengths exactly.
+- Preserve visible behavior across a refactor. Cover the existing behavior
+  with a test first, including errors and cleanup. Isolate intentional API,
+  layout or precision changes so callers and fixtures can migrate together.
+
+## Budget memory traffic
+
+1. Count input reads, output writes, temporary writes **and reads**, copies
+   between devices and peak live scratch per worker or workgroup. Multiply
+   by active workers, heads, layers and tokens as appropriate. Separate
+   one-time setup from the cost of each decode step.
+2. Read mapped weights in place when the layout permits. Validate and pack
+   once per weight revision, format, layout and target when packing pays off.
+   Keep reusable weights, KV pages and intermediates resident near the next
+   consumer. Keep a bound on retained memory and account for eviction.
+3. Walk the contiguous dimension in the inner loop. Reuse an input load for
+   repeated operands, hoist invariant work and accumulate in registers.
+   Size tiles for the live data in the target cache or workgroup memory.
+   Partition writes to avoid cache line contention. Check for spills.
+4. Fuse a producer with its consumer when it removes a pass and preserves
+   precision, aliasing, synchronization and state updates. Compare the fused
+   and separate paths at realistic widths and concurrency.
+
+For example, widening an 8,192-element BF16 row into FP32 scratch costs
+32 KiB of writes and 32 KiB of reads per output row, in addition to the
+16 KiB weight input. Widening at the multiply can remove both scratch
+passes. These are logical bytes. Use hardware counters to report DRAM traffic.
+
+## Keep optimization reusable
+
+- Use [Chapel](../chapel.md) for portable math and kernel definitions. Keep
+  storage, device calls, scheduling and service ownership in [C](../runtime.md).
+  Isolate target intrinsics and any C fallback for unsupported Chapel features.
+- Put reusable loop recognition, legality checks and transformations in the
+  [shared CFabric lowering](../cfabric.md#shared-vector-lowering) when possible.
+  Test equivalent inputs from the affected frontends. Keep model constants,
+  quantization formats and dispatch policy in CFLLM.
+- Express iteration independence and reductions in the model. Select the
+  [schedule](../chapel.md#target-dependent-parallelism) for the actual shape
+  and hardware. Check CPU SIMD tails and worker budgets, NVIDIA PTX warp
+  participation, AMD HIP wave size and Apple Metal threadgroup limits as
+  applicable. Guard specializations and keep a correct general path.
+- Build project sources, tests and generators with CFabric. Follow the
+  [build modes](../PLAN.md#what-only-cfabric-means) and disclose any vendor
+  compilation, including driver JIT and MLX custom Metal kernels.
+
+## Protect storage and state
+
+- Validate [byte ranges](../safety.md#byte-ranges) before forming pointers.
+  Use checked 64-bit arithmetic for sizes, offsets and strides. Check narrowing,
+  packed block counts, scale spans and the last reachable byte independently.
+- Prove writes are disjoint or enforce the operation's in-place rules.
+  Keep mappings and buffers alive through the [last reader](../runtime.md#ownership-and-completion).
+  Bound queues, scratch and parallelism. Test failure and cancellation.
+- Preserve append order and publish each KV update exactly once. Keep the
+  committed prefix valid on failure. Preserve local-only routing, request
+  isolation, streaming order and backpressure when changing the server.
+
+## Verify and commit
+
+| Change | Evidence to collect |
+|---|---|
+| Kernel | Run `make kernels` and compare against the reference. Include tiny inputs, vector or block boundaries on both sides, odd strides, invalid spans, guard values and the actual model widths. |
+| Compiler | Keep a reduced regression in `../cfabric`. Compare scalar and optimized outputs. Inspect the netlist or emitted instructions for loads, spills, branches and tails. Execute on each target claimed as verified. |
+| Runtime or refactor | Run `make check` and the affected integration tests. Use `make check-local` with the Stories fixture, `make check-gguf check-safe` for formats and `make check-qwen4` with both snapshots. Record unavailable fixtures. |
+| Performance | Start with `make bench` for the covered kernels. Add a focused benchmark for other paths. Measure cold setup, warm prefill and decode separately wherever affected. |
+
+Alternate baseline and candidate runs with matching inputs, hardware, clocks,
+thread counts and compiler options except for the change under test. Save
+commands, revisions, raw samples, medians and spread. Time device completion
+and report transfers separately. Check peak memory and the affected end-to-end
+workload before making a [service performance claim](../PLAN.md#how-to-earn-a-performance-claim).
+
+Commit each completed, tested change promptly with its regression test.
+Keep unrelated work out of the commit. Record the required sibling compiler
+revision when CFLLM starts depending on a new capability.

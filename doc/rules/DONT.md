@@ -1,0 +1,64 @@
+# DONT — CFLLM mistakes to avoid
+
+Use these checks during review with the [required practices](MUST.md).
+
+## Memory and locality
+
+- Don't copy a mapped shard per request, transpose weights per token or
+  expand a packed matrix to feed one dot product. Check whether a view,
+  register conversion or bounded tile can feed the consumer directly.
+- Don't materialize a temporary just to reduce it, reload `x[i]` for
+  `x[i] * x[i]`, recompute an invariant scale inside a lane loop or clear
+  an output that the next operation fully overwrites.
+- Don't sweep the value cache once per output component when a row scan
+  will do. In Qwen4 a 512-float stride jumps 2 KiB per token. Consume the
+  contiguous 256-float head while its cache lines are hot.
+- Don't allocate scratch, create threads, compile kernels or upload invariant
+  weights in the steady-state token loop. Watch for hidden copies from
+  argument marshalling, automatic packing, layout conversions and readbacks.
+- Don't assume a larger tile, more workers or additional fusion will help.
+  Check cache misses, register spills, occupancy, synchronization and the
+  combined working set of concurrent requests.
+
+## Safety and numerical behavior
+
+- Don't trust checkpoint metadata or a raw C pointer to prove a span is
+  valid. Don't check for overflow after computing `offset + count * width`.
+  Don't truncate dimensions, clamp corrupt lengths or overread a tail.
+- Don't remove a release-build guard without proving its condition on
+  every path. Never use an assertion or a process trap to handle a malformed
+  request that should return an error.
+- Don't silently change accumulation precision, quantization group order,
+  softmax stabilization, rounding, tie handling or the random stream.
+  Don't loosen tolerances after a failure to make the new path pass.
+- Don't assume two slices are disjoint because they have different pointers.
+  Don't turn a recurrence into a parallel loop or let a partial workgroup
+  skip a required collective.
+- Don't free, reuse or unmap buffers on submission or cancellation while a
+  worker or device can still access them. Discard stale completions before
+  they can publish results into a reused slot.
+
+## Architecture and refactoring
+
+- Don't put a warp width, CPU thread count or device selection in a portable
+  model expression. Don't assume CUDA launch geometry also fits HIP or Metal.
+- Don't duplicate an optimization in each frontend or teach the compiler
+  to recognize a particular model name. Match the operation and prove the
+  conditions under which the transformation is legal.
+- Don't hide ownership transfers, copies, blocking waits or fallbacks inside
+  a convenience wrapper. Don't silently switch compilers, change a public
+  ABI or forward a local request to a remote service.
+- Don't mix a mechanical move or rename with a new algorithm. Preserve the
+  reference path and regression coverage while replacing an implementation.
+
+## Evidence
+
+- Don't compare different shapes, precisions, expert counts, cache states
+  or sampling settings as if they were the same workload. Include tails,
+  small batches and cases that got slower.
+- Don't count asynchronous submission as execution time, logical byte
+  savings as measured bandwidth, or a hot microbenchmark as tokens per
+  second. Identify exactly what the timer includes.
+- Don't claim hardware support from generated PTX, HIP or Metal source.
+  Distinguish emission, compilation, device execution and numerical agreement.
+  Report skipped targets and tests explicitly.
