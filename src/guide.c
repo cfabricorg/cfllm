@@ -416,19 +416,23 @@ static char *rewrite(Json *j,const char *instruction,int stories,int guided) {
         json_quote(out,instruction); fputs("},",out);
     } else if (instruction) fprintf(f,"%s\n",instruction);
     size_t messages=json_get(j,1,"messages");
-    int bad=!json_first(j,messages);
+    int bad=0, included=0;
     for (size_t i=json_first(j,messages);i;i=json_next(j,messages,i)) {
         size_t role=json_get(j,i,"role");
+        size_t calls=json_get(j,i,"tool_calls");
+        if (eq(j,role,"assistant") && json_is(j,json_get(j,i,"content"),'n') &&
+            (!calls || (json_is(j,calls,'[') && !json_first(j,calls)))) continue;
         char *text=message_text(j,i);
         if (!text) { bad=1; break; }
         if (stories) { json_raw(f,j,role); fprintf(f,": %s\n",text); }
         else {
+            if (included) fputc(',',out);
             fputs("{\"role\":",out);
             if (eq(j,role,"tool")) fputs("\"user\"",out);
             else json_raw(out,j,role);
             fputs(",\"content\":",out); json_quote(out,text); fputc('}',out);
-            if (json_next(j,messages,i)) fputc(',',out);
         }
+        included++;
         free(text);
     }
     if (stories) {
@@ -441,7 +445,7 @@ static char *rewrite(Json *j,const char *instruction,int stories,int guided) {
         free(flat); fputc('}',out);
     }
     fputs("]}",out);
-    if (fclose(out) || bad) { free(body); return NULL; }
+    if (fclose(out) || bad || !included) { free(body); return NULL; }
     return body;
 }
 

@@ -55,6 +55,15 @@ assert json.loads(reply["message"]["content"]) == {"target": "local"}, reply
 assert isinstance(request(tools=[], tool_choice="required"), bytes)
 assert isinstance(request(tools=tools, tool_choice={"type": "function", "function": {"name": "other"}}), bytes)
 if model == "gpt-oss:20b":
+    # pmai serializes an assistant turn with no visible output as null.
+    empty = {"role": "assistant", "content": None}
+    interrupted = [{"role": "user", "content": "Hi"}, empty] + messages
+    replay = request(messages=interrupted, stream=True, reasoning_effort="none", max_tokens=8)
+    assert isinstance(replay, list) and replay[-1]["choices"][0]["finish_reason"], replay
+    assert isinstance(request(messages=[empty]), bytes)
+    assert isinstance(request(messages=[{"role": "user", "content": None}]), bytes)
+    resumed = request(messages=interrupted, tools=tools, tool_choice="required")
+    check_call(resumed["message"]["tool_calls"][0])
     auto = request(tools=tools)
     assert auto["finish_reason"] == "tool_calls", auto
     check_call(auto["message"]["tool_calls"][0])

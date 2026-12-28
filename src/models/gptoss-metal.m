@@ -807,27 +807,31 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (encode(system,tokens)) return 400;
         [tokens addObject:@200007];
     }
-    int split=0;
-    for (NSUInteger i=0;i<messages.count;i++) {
-        id m=messages[i];
-        if (![m isKindOfClass:NSDictionary.class] ||
-            ![@[@"user",@"assistant",@"system",@"developer"] containsObject:m[@"role"]] ||
+    int split=0, included=0;
+    for (id m in messages) {
+        if (![m isKindOfClass:NSDictionary.class]) return 400;
+        NSString *role=m[@"role"];
+        // A length-limited turn can finish before any text reaches the client.
+        // Calls with null content were already rendered by the tool template.
+        if ([role isEqual:@"assistant"] && m[@"content"]==NSNull.null && !m[@"tool_calls"]) continue;
+        if (![@[@"user",@"assistant",@"system",@"developer"] containsObject:role] ||
             ![m[@"content"] isKindOfClass:NSString.class]) return 400;
         [tokens addObject:@200006];
-        NSString *role=m[@"role"];
         if (encode([role isEqual:@"system"] ? @"developer" : role,tokens)) return 400;
         if ([role isEqual:@"assistant"]) {
             [tokens addObject:@200005];
             if (encode(@"final",tokens)) return 400;
         }
         [tokens addObject:@200008];
-        if (i && [role isEqual:@"user"]) split=(int)tokens.count;
+        if (included && [role isEqual:@"user"]) split=(int)tokens.count;
+        included++;
         NSString *content=m[@"content"];
         if (effort && !direct && [role isEqual:@"system"])
             content=[@"\n\n# Instructions\n\n" stringByAppendingString:content];
         if (encode(content,tokens)) return 400;
         [tokens addObject:@200007];
     }
+    if (!included) return 400;
     [tokens addObject:@200006];
     if (encode(@"assistant",tokens)) return 400;
     // Explicit low-latency option. Start inside the Harmony final message.
