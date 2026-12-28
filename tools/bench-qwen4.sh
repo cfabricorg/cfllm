@@ -2,18 +2,25 @@
 # Compare actual HTTP output rates. No routing, server restarts or cache manipulation.
 set -eu
 export LC_ALL=C
-pairs=0
-if [ "${1-}" = --pairs ]; then
+case "${1-}" in
+    --pairs) pairs=6 ;;
+    --pairs=*)
+        pairs=${1#--pairs=}
+        case "$pairs" in ''|0*|*[!0-9]*) echo "Expected a positive pair count" >&2; exit 1 ;; esac
+        [ "$pairs" -gt 0 ] 2>/dev/null || { echo "Pair count too large" >&2; exit 1; }
+        ;;
+    *) pairs=0 ;;
+esac
+if [ "$pairs" -gt 0 ]; then
     shift
     if { [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; } || [ "$1" = "$2" ]; then
-        echo "usage: $0 --pairs first-port second-port [max-tokens prompt]" >&2
+        echo "usage: $0 --pairs[=count] first-port second-port [max-tokens prompt]" >&2
         exit 1
     fi
     limit=${3-48}
     prompt=${4-'def fibonacci(n):'}
     case "$limit" in ''|0*|*[!0-9]*) echo "Expected a positive token limit" >&2; exit 1 ;; esac
     set -- "$1" "$2"
-    pairs=1
 fi
 if [ "$#" -eq 0 ]; then set -- 8184; fi
 for port do
@@ -33,10 +40,11 @@ request() {
     jq -ej '.choices[0].text' "$dir/result" >"$dir/$1.text"
 }
 
-if [ "$pairs" = 1 ]; then
-    # Round zero warms both servers. Alternate order with one request in flight.
+if [ "$pairs" -gt 0 ]; then
+    # Include warmup rounds in the output. Keep one request in flight.
     printf 'round\tport\tprompt_tokens\toutput_tokens\tseconds\toutput_tok/s\ttext_vs_other_port\n'
-    for i in 0 1 2 3 4 5; do
+    i=0
+    while [ "$i" -lt "$pairs" ]; do
         if [ $((i%2)) -eq 1 ]; then order="$2 $1"; else order="$1 $2"; fi
         for port in $order; do
             request "$port" "$limit" "$prompt"
@@ -45,6 +53,7 @@ if [ "$pairs" = 1 ]; then
         done
         if cmp -s "$dir/$1.text" "$dir/$2.text"; then same=same; else same=different; fi
         for port in $order; do printf '%s\t%s\n' "$(cat "$dir/$port.row")" "$same"; done
+        i=$((i+1))
     done
     exit 0
 fi

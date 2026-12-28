@@ -46,6 +46,19 @@ aggregate throughput. Each round returned 576 tokens per server.
 All 24 measured prompt pairs matched. The rates below for individual
 Fibonacci completions use one client and a different prompt mix.
 
+For a single client talking to two four-worker servers, include at
+least four warmup pairs so each worker can see the prompt. Start each
+build on a different port with the same profile. This example alternates
+request order and prints all 14 pairs, including warmup.
+
+```sh
+./tools/bench-qwen4.sh --pairs=14 19961 19962
+```
+
+Check text and token counts on each pair. Use rounds 4–13 for the
+warm comparison. Restart the servers with the ports exchanged and
+repeat. Plain `--pairs` retains the six-pair run for older comparisons.
+
 ## Grouped experts and eight-token projections
 
 CFLLM `28465ba` changes the [NVFP4 loop sizes](rules/XP.md#match-nvfp4-loop-unrolling-to-the-number-of-active-tokens),
