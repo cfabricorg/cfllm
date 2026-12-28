@@ -135,3 +135,22 @@ do
     cuobjdump -sass build/$k.cubin >build/$k.sass
 done
 ```
+
+## Compiler and runtime retest
+
+The [retest samples](speculation-retest-thor.csv) compare CFLLM `e4c450a`
+with CFabric `17304c72` against CFLLM `73ea4dd` with CFabric `dbed521f`.
+Use the same benchmark above with both servers speculating, then swap
+the port arguments for the second pass. Exclude round zero in each pass.
+
+| Method | Previous median tok/s | New median tok/s | New wins | Median paired change |
+|---|---:|---:|---:|---:|
+| DFlash2 | 35.37 | 35.57 | 6/10 | +0.55% |
+| MTP | 35.835 | 36.14 | 8/10 | +0.76% |
+
+These small changes overlap run-to-run variation. All 20 PTX files matched
+byte for byte. ARM64 cf_qscore uses four vector accumulators per dot instead
+of two, but this four-token prompt never activates sparse scoring.
+A separate five-pair run on the new build measured 28.29 to 35.43 tok/s
+for Exuo with DFlash2 and 26.47 to 36.51 for full with MTP. All paired
+responses matched byte for byte.
