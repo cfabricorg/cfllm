@@ -8,6 +8,7 @@ typedef struct {
     float x[512*4],y[4096],bias[128],prob[8];
     int ids[8];
     unsigned short cache[576*3];
+    float partial[2*128*514];
     float packed[10240],state[48*128*128],output[6144],a[48],dt[48];
 } Data;
 static Data *cpu,*gpu;
@@ -62,7 +63,14 @@ static int latent(void *fn) {
     for (int i=0;i<2048;i++) cpu->x[i]=0;
     for (int i=0;i<3*576;i++) cpu->cache[i]=i<576 ? 0x3c00 : i<1152 ? 0x4000 : 0x7e00;
     cpu->x[0]=8; cpu->x[192+1024]=8;
-    GRID(fn,1,128,ADDR(x),ADDR(x+1024),ADDR(cache),ADDR(y),2,2,1,512,512,fg_float(0.0625f));
+    GRID(fn,1,128,ADDR(x),ADDR(x+1024),ADDR(cache),ADDR(y),2,2,1,512,512,fg_float(0.0625f),1);
+    for (int i=0;i<1024;i++)
+        if (close_value(cpu->y[i],i<512 ? 1+1/(1+exp(-1)) : 1.5)) return 1;
+    // 126 empty partitions must not leak the NaN sentinel or change mass.
+    void *merge;
+    if (LOAD_KERNEL(merge,fmerge)) return 1;
+    GRID(fn,64,128,ADDR(x),ADDR(x+1024),ADDR(cache),ADDR(partial),2,2,1,512,512,fg_float(0.0625f),128);
+    GRID(merge,8,128,ADDR(partial),ADDR(x),ADDR(y),128,2,512,512);
     for (int i=0;i<1024;i++)
         if (close_value(cpu->y[i],i<512 ? 1+1/(1+exp(-1)) : 1.5)) return 1;
     return 0;

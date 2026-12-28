@@ -20,7 +20,7 @@ struct FlashGpu {
     FAddr weights,params;
     int (*put)(FAddr,const void *,size_t,void *);
     FlashGrid grid[2048];
-    FlashPlan plan[2];
+    FlashPlan plan[4];
     struct {
         int (*begin)(void *,int);
         int (*end)(void *,void **);
@@ -38,7 +38,7 @@ void fg_close(FlashState *s) {
     struct FlashGpu *g=s->gpu;
     if (!g) return;
     if (g->used || g->pending) check(sync_stream(WORKER_STREAM),"drain Flash");
-    for (int i=0;i<2;i++) if (g->plan[i].exec)
+    for (int i=0;i<4;i++) if (g->plan[i].exec)
         check(g->graph.release(g->plan[i].exec),"release Flash graph");
     if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
     if (g->weights && !g->borrowed) check(free_device(g->weights),"free Flash weights");
@@ -88,6 +88,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             LOAD_KERNEL(g->fn[FSQ6],fsq6) || LOAD_KERNEL(g->fn[FQ8],fq8) ||
             LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
             LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
+            LOAD_KERNEL(g->fn[FMERGE],fmerge) ||
             LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
         if (s->model->shape->family==FLASH_HYBRID &&
             (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
@@ -100,8 +101,15 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
     g->device=(FlashControl *)a;
     if (check(alloc_device(&g->params,sizeof(FlashControl)),"Flash parameters")) return 1;
     s->angles=((FlashControl *)g->params)->angle;
-    if (check(alloc_device(&a,bytes),"Flash workspace")) return 1;
+    long extra=0;
+    if (s->cap>32) {
+        const FlashShape *p=s->model->shape;
+        s->parts=s->cap<128 ? 32 : s->cap<512 ? 64 : 128;
+        extra=4L*p->heads*s->parts*(2+(p->family==FLASH_GLM ? 512 : p->head));
+    }
+    if (check(alloc_device(&a,bytes+extra),"Flash workspace")) return 1;
     s->w=(FlashWork *)a;
+    s->partial=(float *)(a+bytes);
     if (peer) return 0;
     const Flash *m=s->model;
     int device,pageable=0,tables=0;
@@ -196,7 +204,7 @@ int fg_finish(FlashState *s,int *best) {
     FlashControl *h=&g->host[g->pending];
     size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
     if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
-    g->bad=fg_submit(g,d,&g->plan[best!=NULL]);
+    g->bad=fg_submit(g,d,&g->plan[(best!=NULL)+2*(s->pos>32)]);
     g->used=0;
     g->pending++;
     if (!best && !g->bad && g->pending<FLASH_QUEUE) return 0;

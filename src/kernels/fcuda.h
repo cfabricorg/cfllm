@@ -2,7 +2,7 @@
 #define CFLLM_FCUDA_H
 #include "../models/fdecode.h"
 
-enum { FPROJECT,FQ4,FQ6,FNORM,FROPE,FSTORE,FATTEND,FVEC,FROUTE,FPEAKS,FSQ4,FSQ5,FSQ6,FQ8,FCONV,FDELTA,FKERNELS };
+enum { FPROJECT,FQ4,FQ6,FNORM,FROPE,FSTORE,FATTEND,FMERGE,FVEC,FROUTE,FPEAKS,FSQ4,FSQ5,FSQ6,FQ8,FCONV,FDELTA,FKERNELS };
 typedef unsigned long FAddr;
 int fg_open(FlashState *s,long bytes,FlashState *peer);
 int fg_bind(void);

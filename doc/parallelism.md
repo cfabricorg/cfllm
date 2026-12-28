@@ -474,7 +474,10 @@ the kernels and cache writes. Drain before ring reuse, cancellation or
 reading the next token. `fproject` assigns a warp to each packed row
 and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
-`fstore` one lane per cache channel and `fattend` one warp per head.
+`fstore` one lane per cache channel and `fattend` one warp per head
+for the first 32 positions. Longer contexts split each head over 32–128
+warps. `fmerge` rescales partial softmax sums before gating. CUDA graphs
+are private to each worker and keyed by the launch sequence and sizes.
 `froute` uses one warp for deterministic selection across 64 or 128
 experts. `fvec` assigns one lane to each residual, activation or mixture
 channel. Vocabulary slices use `peaks` and a host reduction.

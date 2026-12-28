@@ -17,7 +17,8 @@ typedef struct {
     FlashWork *w;
     int pos,cap;
     float angle[256];
-    float *angles;
+    float *angles,*partial;
+    int parts;
     struct FlashGpu *gpu;
 } FlashState;
 int flash_step(FlashState *s,int token,int *best);
