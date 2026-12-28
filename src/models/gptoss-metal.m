@@ -1,4 +1,5 @@
 #import "../kernels/gptoss-metal.h"
+#include <mach/mach.h>
 #include "../timing.h"
 #include "../speculative.h"
 #include "../vocab.h"
@@ -26,6 +27,7 @@ static int shortlist(NSArray<NSNumber *> *tokens) {
     return vocab_select(hits,VOCAB,199998,vocabRows,vocabPages.contents);
 }
 static int tileWidth=TILE;
+static BOOL traceMetal, noDraft;
 static int context;
 static GptWeights g;
 static Pipeline qkvBatch[TILE+1], outBatch[TILE+1], vocabBatch[TILE+1];
@@ -54,8 +56,8 @@ static Bindings finalRms, head, winnersArgs;
 // Only retain GGUF views. Scratch and growable KV stay outside the set.
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
 static id<MTLResidencySet> modelWeights API_AVAILABLE(macos(15.0));
-static double lastCompute;
 #endif
+static double lastCompute;
 
 static Buffer view(const void *p,size_t size,NSUInteger *offset) {
     size_t mask=getpagesize()-1;
@@ -234,10 +236,33 @@ static void reserve_kv(int pos) {
     }
 }
 
+// Diagnostic only. Sample system-wide VM counters without logging any
+// token IDs, prompts or replies. A missing sample has zero wired pages.
+static void trace_batch(id<MTLCommandBuffer> cmd,int pos,int batch,int predict,
+        double start,double submit,double committed) {
+    static double previous;
+    static mach_port_t host;
+    double begin=cmd.GPUStartTime, end=cmd.GPUEndTime;
+    double done=NSProcessInfo.processInfo.systemUptime;
+    if (!host) host=mach_host_self();
+    vm_statistics64_data_t vm={0};
+    mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
+    host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&vm,&count);
+    fprintf(stderr,"Metal batch pos=%d rows=%d predictions=%d gap_us=%.0f encode_us=%.0f "
+        "commit_us=%.0f queue_us=%.0f gpu_us=%.0f wake_us=%.0f select_us=%.0f total_us=%.0f "
+        "wired_mib=%llu pageins=%llu swapins=%llu swapouts=%llu\n",
+        pos,batch,predict,previous ? (start-previous)*1e6 : 0,(submit-start)*1e6,
+        (committed-submit)*1e6,(begin-submit)*1e6,(end-begin)*1e6,(lastCompute-end)*1e6,
+        (done-lastCompute)*1e6,(done-start)*1e6,(uint64_t)vm.wire_count*getpagesize()>>20,
+        vm.pageins,vm.swapins,vm.swapouts);
+    previous=done;
+}
+
 // Predict either the final prompt row, every verification row, or none.
 static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
     @autoreleasepool {
         if (pos<0 || batch<1 || batch>TILE || pos+batch>context) return 1;
+        double start=traceMetal ? NSProcessInfo.processInfo.systemUptime : 0;
         reserve_kv(pos+batch-1);
         uint32_t *dst=state.contents;
         for (int t=0;t<batch;t++) {
@@ -263,12 +288,12 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         }
         [enc endEncoding];
         enc=nil;
+        double submit=traceMetal ? NSProcessInfo.processInfo.systemUptime : 0;
         [cmd commit];
+        double committed=traceMetal ? NSProcessInfo.processInfo.systemUptime : 0;
         [cmd waitUntilCompleted];
         if (!cmd || cmd.error) { NSLog(@"%@",cmd.error); return 1; }
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
         lastCompute=NSProcessInfo.processInfo.systemUptime;
-#endif
         for (int t=0;t<predict;t++) {
             float *s=(float *)logits.contents+t*vocabRows;
             uint32_t *bestIds=(uint32_t *)candidates.contents+t*(vocabRows/128);
@@ -280,6 +305,7 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
             if (!isfinite(s[best])) return 1;
             out[t]=vocabRows==VOCAB ? best : vocab_token(vocabPages.contents,best);
         }
+        if (traceMetal) trace_batch(cmd,pos,batch,predict,start,submit,committed);
         return 0;
     }
 }
@@ -586,6 +612,8 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity,int budg
         vocabRows=vocab_budget(budget,VOCAB);
         if (!vocabRows) return 1;
         if (getenv("CFLLM_GPT_SERIAL")) tileWidth=1;
+        traceMetal=getenv("CFLLM_METAL_TRACE")!=NULL;
+        noDraft=getenv("CFLLM_GPT_NO_DRAFT")!=NULL;
         send_bytes=send_fn;
         silent=quiet;
         return setup(path) || vocabulary() || shortlist(nil);
@@ -751,7 +779,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             int room=MIN(tileWidth,limit-generated);
             int guesses=0;
             if (cooldown) cooldown--;
-            else if (room>1) guesses=gpt_draft(history,prefix+generated,input+1,room-1);
+            else if (!noDraft && room>1) guesses=gpt_draft(history,prefix+generated,input+1,room-1);
             for (int j=1;j<=guesses;j++) {
                 if (input[j]>=VOCAB && input[j]<VOCAB+1000) input[j]=decimalToken[input[j]-VOCAB];
                 if (input[j]<0 || input[j]>=199998) { guesses=j-1; break; }

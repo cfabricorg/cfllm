@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Time a fresh three-turn conversation using pmai's own request stats."""
+"""Time a fresh conversation using pmai's own request stats."""
 import argparse
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,21 @@ PROMPTS = (
     "Describe how a compiler optimizes loops in about 60 words.",
     "Give one short example in C, using an array of 32 floats.",
     "Explain in 50 words when that optimization could make a program slower.",
+)
+
+CODING = (
+    "Write a C function scale(float *x, size_t n, float k) that multiplies each element in place. Code only.",
+    "Give two short assert-based tests for scale, including n=0. Code only.",
+    "What happens if k is NaN? Answer in one sentence.",
+    "Write a separate scale_into function taking a destination and a const source. Assume disjoint arrays. Code only.",
+    "Explain in 30 words why restricting the pointers could help vectorization.",
+    "Add restrict to the declaration only. Return one line of C.",
+    "If dst == src, which of our two functions should the caller use and why? One sentence.",
+    "Give a short example calling that function to halve an array of four floats.",
+    "Write the equivalent of the original in-place function in Chapel. Code only.",
+    "How would you parallelize that Chapel loop? Show only the changed loop.",
+    "Can two iterations update the same element here? Explain in at most 30 words.",
+    "Return the original C implementation of scale unchanged, followed by one test. Code only.",
 )
 
 
@@ -35,17 +51,17 @@ def run(args, root):
         "--effort", args.effort, "--system", "Give concise and accurate answers.",
     ]
     writer = csv.writer(sys.stdout)
+    coding = args.suite == "coding"
     writer.writerow(["turn", "input", "cached", "output", "reasoning", "first_s",
-                     "wall_s", "wall_tok_s", "pmai_tok_s", "decode_tok_s", "estimated"])
-    for turn, prompt in enumerate(PROMPTS, 1):
+                     "wall_s", "wall_tok_s", "pmai_tok_s", "decode_tok_s", "estimated"]
+                    + (["reply_bytes", "reply_sha256"] if coding else []))
+    for turn, prompt in enumerate(CODING if coding else PROMPTS, 1):
         if turn > 1:
             time.sleep(args.pause)
         resume = ["--resume"] if turn > 1 else []
         result = subprocess.run(command + resume + ["--", prompt], cwd=project, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 check=True, timeout=300)
-        if not result.stdout.strip():
-            raise RuntimeError(f"No reply on turn {turn}")
         stats, = json.loads((home / "stats.json").read_text())
         last = stats["lastRequest"]
         if stats["callCount"] != turn or last["modelID"] != args.model:
@@ -56,8 +72,12 @@ def run(args, root):
                          last.get("firstTokenSeconds"), wall,
                          last["outputTokens"] / wall if wall > 0 else None,
                          stats.get("lastOutputTokensPerSecond"),
-                         last.get("serverDecodeTokensPerSecond"), last["tokensEstimated"]])
+                         last.get("serverDecodeTokensPerSecond"), last["tokensEstimated"]]
+                        + ([len(result.stdout.strip()), hashlib.sha256(result.stdout).hexdigest()]
+                           if coding else []))
         sys.stdout.flush()
+        if not result.stdout.strip():
+            raise RuntimeError(f"No reply on turn {turn}")
 
 
 if __name__ == "__main__":
@@ -65,6 +85,8 @@ if __name__ == "__main__":
     parser.add_argument("port", type=int)
     parser.add_argument("--model", default="gpt-oss:20b")
     parser.add_argument("--effort", default="low")
+    parser.add_argument("--suite", choices=("short", "coding"), default="short",
+                        help="Three short prompts or a twelve-turn C and Chapel chat")
     parser.add_argument("--pause", type=float, default=4, help="Seconds between turns")
     options = parser.parse_args()
     if not 0 < options.port < 65536 or not 0 <= options.pause < float("inf"):
