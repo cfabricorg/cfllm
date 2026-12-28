@@ -306,3 +306,36 @@ the GPU, a separate 24-token mixer comparison measured median decode of
 lengths from the table. The packed E2M1 register unpacker in CFabric was
 tested independently. Its expert kernel variant gave inconsistent results
 so the production expert kernel retains table loads.
+
+## Prompt latency and CUDA worker time
+
+The CPU worker normally polls the CUDA stream to minimize wakeup delays.
+The Exuo profile exposes `[snapshot].cuda_blocking` for machines where
+freeing the CPU core matters more. On Thor, two alternating pairs with a
+160-token prompt and one generated token gave these results. CPU percent
+covers the entire CLI process including startup. Prefill runs from the
+beginning of prompt evaluation through the first token.
+
+| CUDA blocking | CPU, one core | Prefill, tok/s | Time to first token, s |
+|---|---:|---:|---:|
+| false | 99%, 99% | 47.63, 48.40 | 3.36, 3.31 |
+| true | 46%, 45% | 39.97, 40.41 | 4.00, 3.96 |
+
+To repeat, use a copy of the Exuo profile for each value and run this
+command in Bash. Both modes generated identical bytes in this test.
+
+```sh
+/usr/bin/time -f 'real %e user %U sys %S cpu %P' ./cfllm --cuda -n 1 run etc/qwen4-exuo.toml "$(printf ' apple%.0s' {1..160})"
+```
+
+With DFlash2, `./tests/dflash-cache.sh` measured a 211-token chat prompt
+with an eight-token answer. Reusing the 196-token tool template reduced
+fresh work to 15 tokens and time to first token from about 6.51 s to
+0.45 s. The cold and warm messages matched after an intervening different
+user turn. Changing the tool name forced a miss. These are measurements of
+one repeated template. New prompts still require full target evaluation.
+
+The draft projects the last 2,048 prompt positions plus any partial tile
+and preserves a separate live window at a reusable template boundary.
+`make check-dflash-window` compares draft predictions and final projection
+logits with full evaluation on synthetic features across both boundaries.
