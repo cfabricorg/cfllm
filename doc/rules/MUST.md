@@ -254,6 +254,11 @@ Handling a single unit weight directly brought that case to 2.37 µs against
 - Check the draft vocabulary, mask ID, tapped target layers, block size and
   tensor shapes against the selected checkpoint. Keep the target authoritative.
   Compare emitted greedy IDs with target-only decoding on the same backend.
+- Distinguish a draft shortlist from a capped target. Report the effective
+  row counts after page rounding for both heads. Translate compact indices
+  before scoring token transitions. Test a winner excluded by the draft
+  and confirm that the target can still emit it. Rebuild prompt-dependent
+  lists when a cached prefix receives a new suffix.
 - For a sliced vocabulary reduction, reject invalid logits in every slice,
   even on a losing lane. Resolve equal scores by the original token order.
   Skip a slice only when its upper bound cannot change the selected set.

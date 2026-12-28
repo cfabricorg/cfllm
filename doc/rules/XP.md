@@ -1,5 +1,29 @@
 # XP — lessons from inference experiments
 
+## Separate GPU instruction savings from token throughput
+
+On Thor, CFabric's `--gpu-sm=110a` turned 48 static PRMT instructions
+in the NVFP4 gate/up kernel into 16 F2FP unpack instructions. Both
+assemblies used 40 registers per thread with no spills. Four-token
+`bench-qgpu` runs with 32 distinct experts still took about 590 µs
+for gate, up and down together, including the wait. The output files
+matched byte for byte. Interleave both builds and check the whole
+operation before selecting a hardware-specific path.
+
+On 2026-12-28, CFLLM `5fe259f` served Qwen4 Exuo with CUDA, DFlash2
+and `--expert-mass 82`. Each row shows the median of five warm HTTP
+pairs from `tools/bench-qwen4.sh --pairs` after discarding round zero.
+The four-token Fibonacci prompt generated 48 greedy tokens each time.
+
+| Requested cap | Actual target and draft rows | Full tok/s | Capped tok/s |
+| --- | ---: | ---: | ---: |
+| 98,304 | 98,198 | 62.15 | 63.78 |
+| 65,536 | 65,430 | 61.60 | 65.11 |
+
+All ten pairs gave identical text on this prompt. Both caps exclude
+possible target answers from a vocabulary of 142,742. Measure a separate
+draft-only cap against the same target policy and record acceptance.
+
 ## Keep partial prompt batches together
 
 On M1 Max on 2026-12-28, GPT-OSS prefill used to split 14 remaining
