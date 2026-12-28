@@ -1,5 +1,38 @@
 # XP — lessons from inference experiments
 
+## Measure the distance between two reads of a projection
+
+On Thor, one warp handling eight tokens uses 96 registers in `prefill8`.
+The aligned `split8` kernel at `28465ba` handles four tokens per warp
+and uses 63 registers with CFabric `22197a3c0` and 64 with NVCC. Neither
+spilled. One grid writes all eight outputs per channel. Each weight is
+read twice, so test how far apart the two reads can be. The preferred
+order changed between a single resident matrix and a rotating set.
+
+For 2,048 outputs and 4,096 inputs a resident synthetic projection
+took about 119 µs with one warp per output and 92 µs with two successive
+passes over all 2,048 outputs. That second schedule barely helped in a
+real request. Median GPU times below cover three warm Exuo Fibonacci
+decodes. Each decode used 150 eight-token DeltaNet projections and 30
+eight-token DFlash MLP down projections. The latter have 6,144 inputs.
+
+| Output rows between reads | DeltaNet output, µs | Draft down, µs |
+| --- | ---: | ---: |
+| One read, eight tokens | 173.7 | 316.6 |
+| 2,048 | 171.5 | 236.6 |
+| 256 | 126.5 | 184.5 |
+| 128 | 129.6 | 190.1 |
+| 32 | 141.8 | 208.3 |
+| 1 | 142.3 | 212.1 |
+
+Keep the four-byte position counter after the DFlash arrays. At the
+front it shifts the activation pointers by four bytes, disabling paired
+loads and the split grid for its context projection. Check aligned and
+shifted inputs against serial projections, then verify every rejection
+length. Compared with the expert-only change, the new grid and layout
+together won 20/20 warm HTTP pairs at 85.15 versus 80.62 tokens/s with
+matching text. The two experiments have independent controls.
+
 ## Match NVFP4 loop unrolling to the number of active tokens
 
 On Thor the 48-token greedy Exuo Fibonacci request used 13,564 routed
