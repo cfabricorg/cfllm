@@ -255,7 +255,7 @@ static void serve(int client, Story *state) {
     char *chat = NULL;
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
-    if (local || (is_chat && !cfg.gptoss)) {
+    if (local || (is_chat && !cfg.gptoss && !cfg.strata)) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -293,7 +293,7 @@ static void serve(int client, Story *state) {
     int upstream = local_socket(port, 0);
     if (upstream < 0) {
         free(chat);
-        fail(client, 502, cfg.gptoss ? "Ollama upstream unavailable" : "Qwen4 upstream unavailable");
+        fail(client, 502, cfg.gptoss ? "Ollama upstream unavailable" : cfg.strata ? "Strata upstream unavailable" : "Qwen4 upstream unavailable");
         return;
     }
     timeout(upstream);

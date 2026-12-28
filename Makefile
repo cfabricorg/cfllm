@@ -100,6 +100,7 @@ check: cfllm kernels $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test
 	./tests/merge.sh
 	./tests/qcontext.sh
 	./tests/workers.sh
+	python3 tests/strata.py
 	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
 	./$(BUILD)/effort-test

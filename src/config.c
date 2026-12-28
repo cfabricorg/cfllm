@@ -160,6 +160,10 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->count = 1;
         return 0;
     }
+    if (!model) {
+        model=cfpkg_toml_table_get(root,"strata");
+        cfg->strata=model!=NULL;
+    }
     if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;
     CfPkgTomlValue *ports = cfpkg_toml_table_get(model, "upstream_ports");
     if (!ports || ports->kind != CFPKG_TOML_ARRAY || !ports->as.array.count || ports->as.array.count > 16) return 1;
@@ -187,7 +191,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [snapshot] or [server] with [local], [gptoss] or [qwen4]\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [snapshot] or [server] with [local], [gptoss], [strata] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }

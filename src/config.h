@@ -6,7 +6,7 @@ enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
 typedef struct {
     Sampling sampling;
     int port, workers, warmup, max_body, idle, count;
-    int upstream[16], gptoss;
+    int upstream[16], gptoss, strata;
     int max_reasoning_tokens;
     char reasoning_effort[8];
     int snapshot, token, threads, device, context, dflash, draft_vocab, mtp, cuda_blocking, expert_mass;

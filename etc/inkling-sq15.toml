@@ -1,0 +1,9 @@
+# Strata owns its chat template and sampling options.
+[server]
+port = 8181
+workers = 4
+max_body_bytes = 16777216
+idle_seconds = 600
+
+[strata]
+upstream_ports = [8102]
