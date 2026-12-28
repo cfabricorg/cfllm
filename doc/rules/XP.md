@@ -1172,3 +1172,35 @@ The answers changed, and the measurements do not establish equal quality.
 Ollama may stream reasoning before visible text. Compare request time
 separately from decode throughput and keep effort, cap and template in
 the experiment record.
+
+## Keep automatic effort decisions out of the conversation cache
+
+pmai's `--effort auto` uses an extra tool-free call with up to 32 output
+tokens to choose effort. On native GPT-OSS the selector starts in the
+final channel. Its instructions are different from the conversation.
+One shared slot retained only one prompt token on alternating calls.
+CFLLM `66d64f8` gives direct requests that fit in 1,024 positions
+(including the output limit) a separate KV slot. pmai `189a15cb`
+also maps automatic choices onto the three GPT-OSS levels before writing
+guidance, so minimal and low use the same header and instructions.
+
+A four-turn pmai smoke test used `--no-tools --provider cfllm --effort auto
+--thinking-budget 64` with GPT-OSS 20B on a warmed M1 Max. Each turn ran
+as a separate CLI invocation with one second between turns. The first
+three requests asked for the numbers 7, 8 and 9 respectively. The fourth
+asked why two threads incrementing a counter can lose updates. Both runs
+gave the same four visible answers. Times include the selector and CLI.
+
+| Turn | Selector choice | Before, s | After, s | Selector cache hit / input after | Answer cache hit / input after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | minimal | 5.995 | 6.202 | 0 / 203 | 0 / 173 |
+| 2 | low | 6.459 | 1.834 | 168 / 219 | 181 / 191 |
+| 3 | medium | 6.674 | 3.752 | 176 / 219 | 40 / 198 |
+| 4 | medium | 8.703 | 3.491 | 176 / 234 | 206 / 231 |
+
+Turn 3 lost most of the answer prefix when effort changed. Similar
+questions can receive different levels. The selector still has a cold
+prefill and these measurements include concurrent Swift build activity.
+Use fixed effort for kernel comparisons. To measure a separate three-turn
+chat including decision overhead, use `tools/bench-pmai.py 9999 --provider
+cfllm --effort auto --thinking-budget 64` and compare `turn_s`.
