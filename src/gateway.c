@@ -166,11 +166,12 @@ static void serve(int client, Story *state) {
     int local=state || cfg.snapshot;
     if (local && get) {
         char models[384];
-        snprintf(models,sizeof(models),
+        int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
             "\"max_model_len\":%d}]}\n",cfg.snapshot ? "qwen4" : "stories260K",cfg.snapshot ? q_context : 512);
-        send_all(client,models,strlen(models));
+        if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
+        else fail(client,500,"Cannot format model list");
         return;
     }
     if (local && !strcmp(buf,"POST /v1/responses HTTP/1.1")) {
