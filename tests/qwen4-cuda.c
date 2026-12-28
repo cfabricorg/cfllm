@@ -57,6 +57,25 @@ static int dense(void) {
     return 0;
 }
 
+extern void cf_hc_gate_mix(const float *, const float *, float *, int);
+static int hc_mix(void) {
+    static unsigned short w[8192*256];
+    float low[4*256], x[4*8192], gates[8192], ref[2048], out[4*2048+1];
+    for (int i=0; i<8192*256; i++) w[i]=0x3c00+(i%721);
+    for (int i=0; i<4*8192; i++) x[i]=(i%27-13)*0.03125f;
+    for (int i=0; i<4*256; i++) low[i]=(i%37-18)*0.125f;
+    for (int n=1; n<=4; n++) {
+        out[n*2048]=17;
+        if (cuda_hc_mix(n,w,low,x,out) || out[n*2048]!=17) return 1;
+        for (int r=0; r<n; r++) {
+            if (cuda_bf16(w,low+r*256,gates,8192,256)) return 1;
+            cf_hc_gate_mix(x+r*8192,gates,ref,2048);
+            for (int i=0; i<2048; i++) if (different(out[2048*r+i],ref[i])) return 1;
+        }
+    }
+    return 0;
+}
+
 static void copy_matrix(PackedBatch *dst,int to,const PackedBatch *src,int from) {
     dst->weights[to]=src->weights[from];
     dst->scales[to]=src->scales[from];
@@ -146,8 +165,9 @@ static int delta(void) {
 int main(void) {
     if (cuda_start()) return 1;
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
+    if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
     if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }
     if (delta()) { puts("CUDA recurrence mismatch"); return 1; }
-    puts("CUDA BF16, eight NVFP4 experts and four recurrent updates passed");
+    puts("CUDA BF16, hyper-connection mixing, eight NVFP4 experts and four recurrent updates passed");
     return 0;
 }

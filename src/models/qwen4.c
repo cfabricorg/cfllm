@@ -267,6 +267,7 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     Projection ops[]={{xn,w+1,low},{xn,w+3,injection}};
     if (projections(n,ops,block ? 2 : 1)) return 1;
     cf_hc_silu_row(low,activated,n*256,4);
+    if (gpu) return cuda_hc_mix(n,w[2].data,activated,xn,mix);
     if (project_tile(n,activated,w+2,gates)) return 1;
     for (int t=0; t<n; t++)
         cf_hc_gate_mix(xn+t*8192,gates+t*8192,mix+t*2048,2048);

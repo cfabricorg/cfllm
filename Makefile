@@ -145,7 +145,7 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
-PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx experts.ptx delta.ptx replay.ptx gate.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx experts.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
@@ -182,3 +182,10 @@ $(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.
 .PHONY: check-qwen4-verify
 check-qwen4-verify: $(BUILD)/qwen4-verify-test
 	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target"
+
+.PHONY: bench-hc
+bench-hc: $(BUILD)/bench-hc
+	./$<
+
+$(BUILD)/bench-hc: tests/bench-hc.c $(BUILD)/cuda.o $(BUILD)/qwen4.o
+	$(CF) --link -o $@ $^

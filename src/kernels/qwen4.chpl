@@ -120,6 +120,7 @@ export proc cf_hc_add(x: c_ptr(real(32)), block: c_ptrConst(real(32)),
                       injection: c_ptrConst(real(32))) {
     for h in 0..<4 {
         const scale = 2.0:real(32)/(1.0:real(32)+exp(-injection[h]*0.25:real(32)));
-        forall i in 0..<2048 do x[h*2048+i] += scale*block[i];
+        const base = h*2048;
+        forall i in 0..<2048 do x[base+i] += scale*block[i];
     }
 }

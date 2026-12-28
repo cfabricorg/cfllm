@@ -24,6 +24,8 @@ int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
 
 // Four contiguous FP32 input and output rows with shared BF16 weights.
 int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);
+// Gate weights [8192,256], low [n,256], normalized x [n,8192], output [n,2048].
+int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 
 #define EXPERT_ROWS 4

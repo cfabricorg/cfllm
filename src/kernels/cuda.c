@@ -31,7 +31,7 @@ static void *ctx;
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
-static void *prefill;
+static void *prefill, *hcmix;
 static void *dense, *experts, *delta, *replay, *gate, *story;
 
 static int check(int rc,const char *op) {
@@ -135,7 +135,7 @@ int cuda_start(void) {
     return kernel(&prefill,"prefill",ptx_prefill) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
            kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
-           kernel(&gate,"gate",ptx_gate);
+           kernel(&gate,"gate",ptx_gate) || kernel(&hcmix,"hcmix",ptx_hcmix);
 }
 
 static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned threads,void *stream) {
@@ -182,27 +182,42 @@ static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,i
     return run(kernel_fn,args,(rows+3)/4,128);
 }
 
+// A full tile needs one launch. Short tails retain the scalar schedule.
+// The caller owns all argument rows until the final stream wait.
+static int enqueue_projection(int n,const float *x,const CudaOutput *op,
+                              unsigned long args[][5]) {
+    for (int r=0; r<(n==4 ? 1 : n); r++) {
+        unsigned long *a=args[r];
+        a[0]=(unsigned long)op->weights;
+        a[1]=(unsigned long)(x+r*op->cols);
+        a[2]=(unsigned long)(op->out+r*op->rows);
+        a[3]=op->rows;
+        a[4]=op->cols;
+        if (enqueue(n==4 ? prefill : dense,a,(op->rows+3)/4,128,WORKER_STREAM)) return 1;
+    }
+    return 0;
+}
+
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
     if (!x || !ops || n<1 || n>4 || count<1 || count>4) return 1;
     for (int i=0; i<count; i++)
         if (ops[i].cols!=ops[0].cols || !ops[i].out || !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 1;
-    // Three scalar rows times four outputs is the largest tail.
-    unsigned long args[12][5];
-    int used=0;
-    for (int i=0; i<count; i++) {
-        const CudaOutput *op=ops+i;
-        for (int r=0; r<(n==4 ? 1 : n); r++) {
-            unsigned long *a=args[used++];
-            a[0]=(unsigned long)op->weights;
-            a[1]=(unsigned long)(x+r*op->cols);
-            a[2]=(unsigned long)(op->out+r*op->rows);
-            a[3]=op->rows;
-            a[4]=op->cols;
-            if (enqueue(n==4 ? prefill : dense,a,(op->rows+3)/4,128,WORKER_STREAM))
-                return finish(1);
-        }
-    }
+    unsigned long args[4][3][5];
+    for (int i=0; i<count; i++)
+        if (enqueue_projection(n,x,ops+i,args[i])) return finish(1);
     return finish(0);
+}
+
+// The projection and four-way reduction share a stream. Only the 2048
+// reduced outputs per token are consumed by the CPU.
+int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) {
+    if (n<1 || n>4 || !low || !x || !out || !valid_dense(w,8192,256)) return 1;
+    float gates[4*8192];
+    CudaOutput projection={w,gates,8192,256};
+    unsigned long args[3][5];
+    if (enqueue_projection(n,low,&projection,args)) return finish(1);
+    unsigned long b[]={(unsigned long)x,(unsigned long)gates,(unsigned long)out};
+    return run(hcmix,b,n*16,128);
 }
 
 int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
