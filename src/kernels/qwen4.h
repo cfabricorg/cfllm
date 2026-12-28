@@ -16,6 +16,11 @@ int qwen4_linear(Rows x, Rows weights, Rows y, int rows, int depth, int outputs)
 // Caller validates packed [rows,cols/2] and scale [rows,cols/16] spans.
 int qwen4_nvfp4(const unsigned char *src, const unsigned char *scales, float factor,
                 const float *x, float *out, int rows, int cols);
+float cf_energy(const float *x, int n);
+// Caller supplies tokens >= 1 logits and their maximum. Values starts at
+// the selected head of token zero, with 256 floats per head and stride 512.
+void cf_attention_values(const float *scores, const float *values, const float *gate,
+                         float *y, int tokens, float peak);
 void cf_delta_head(const float *, const float *, const float *, const float *,
                    const float *, float *, float *, float, float);
 #endif

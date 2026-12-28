@@ -391,7 +391,7 @@ static int first_layer(TensorFile *file, long vocab, long token) {
     Layer *f=&zero;
     float x[8192], mix[2048], injection[4], out[2048];
     if (embedding(f,vocab,token,x) || mix_streams(f,"attn",x,mix,injection)) return 1;
-    float energy=cf_dot(mix,mix,2048);
+    float energy=cf_energy(mix,2048);
     if (!(energy>0 && energy<1e30f)) return 1;
     printf("token=%ld layer=0 attention_input[0]=%.8g squared_norm=%.8g injection[0]=%.8g\n",
            token,(double)mix[0],(double)energy,(double)injection[0]);
@@ -403,7 +403,7 @@ static int first_layer(TensorFile *file, long vocab, long token) {
     cf_hc_add(x,out,injection);
     if (mix_streams(f,"mlp",x,mix,injection) || moe(f,mix,out)) return 1;
     cf_hc_add(x,out,injection);
-    energy=cf_dot(x,x,8192);
+    energy=cf_energy(x,8192);
     printf("layer_output_squared_norm=%.8g\n",(double)energy);
     return !(energy>0 && energy<1e30f);
 }
@@ -489,7 +489,7 @@ int inspect_qwen4(const char *target, const char *draft, const char *tokenizer, 
 }
 
 typedef struct {
-    float keys[Q_CONTEXT][512], values[Q_CONTEXT][512];
+    float keys[Q_CONTEXT][512], values[Q_CONTEXT*512];
 } KV;
 
 struct QState {
@@ -569,7 +569,7 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
     float query_gate[8192], keys[512], weights[256], y[4096];
     if (project(x,&q,query_gate)) return 1;
     if (project(x,&k,keys)) return 1;
-    if (project(x,&v,kv->values[pos])) return 1;
+    if (project(x,&v,kv->values+pos*512)) return 1;
     widen(weights,kn.data,256);
     for (int h=0; h<512; h+=256)
         rope_norm(kv->keys[pos]+h,keys+h,weights,pos);
@@ -584,16 +584,7 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
             scores[t]=cf_dot(query,kv->keys[t]+base,256)/16;
             if (scores[t]>high) high=scores[t];
         }
-        float mass=0;
-        for (int t=0; t<=pos; t++) {
-            scores[t]=exp(scores[t]-high);
-            mass+=scores[t];
-        }
-        for (int j=0; j<256; j++) {
-            float sum=0;
-            for (int t=0; t<=pos; t++) sum+=scores[t]*kv->values[t][base+j];
-            y[h*256+j]=sum/mass/(1+exp(-gate[j]));
-        }
+        cf_attention_values(scores,kv->values+base,gate,y+h*256,pos+1,high);
     }
     if (project(y,&o,out)) return 1;
     return 0;

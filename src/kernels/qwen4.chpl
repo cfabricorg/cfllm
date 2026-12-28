@@ -25,6 +25,37 @@ export proc cf_dot(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
     return + reduce [i in 0..<n] x[i] * w[i];
 }
 
+export proc cf_energy(x: c_ptrConst(real(32)), n: int(32)): real(32) {
+    return + reduce [i in 0..<n] x[i] * x[i];
+}
+
+// Each token holds two contiguous 256-element KV heads. Accumulate in
+// token order, reusing one softmax weight across the whole selected head.
+export proc cf_attention_values(scores: c_ptrConst(real(32)), values: c_ptrConst(real(32)),
+                                gate: c_ptrConst(real(32)), y: c_ptr(real(32)),
+                                tokens: int(32), peak: real(32)) {
+    const first = exp((scores[0] - peak):real(64)):real(32);
+    if tokens == 1 && first == 1.0:real(32) {
+        for j in 0..<256 {
+            const divisor = 1.0 + exp((-gate[j]):real(64));
+            y[j] = (values[j]:real(64) / divisor):real(32);
+        }
+        return;
+    }
+    var mass = first;
+    for j in 0..<256 do y[j] = first*values[j];
+    for t in 1..<tokens {
+        const weight = exp((scores[t] - peak):real(64)):real(32);
+        mass += weight;
+        const base = t*512;
+        for j in 0..<256 do y[j] += weight*values[base+j];
+    }
+    for j in 0..<256 {
+        const divisor = 1.0 + exp((-gate[j]):real(64));
+        y[j] = ((y[j]/mass):real(64) / divisor):real(32);
+    }
+}
+
 // Layer input is the mean of four independently gated, normalized streams.
 export proc cf_hc_gate_mix(x: c_ptrConst(real(32)), gate: c_ptrConst(real(32)),
                             y: c_ptr(real(32)), width: int(32)) {

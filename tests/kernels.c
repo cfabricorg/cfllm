@@ -74,6 +74,36 @@ static int test_packed(void) {
     return !qwen4_nvfp4(data,scales,1,x,y,127,16);
 }
 
+static int test_values(void) {
+    static float values[512*512];
+    float scores[512], y[258];
+    int lengths[]={1,17,257,512};
+    for (int i=0; i<512*512; i++) values[i]=(i%53-26)*0.043f;
+    for (int i=0; i<512; i++) scores[i]=1000.0f-(i%13)*0.27f;
+    scores[2]=-1000;
+    for (int k=0; k<4; k++) {
+        int n=lengths[k];
+        double mass=0, energy=0;
+        for (int t=0; t<n; t++) {
+            mass+=exp(scores[t]-1000.0);
+            energy+=input[t]*input[t];
+        }
+        if (!close_enough(cf_energy(input,n),energy)) return 1;
+        for (int head=0; head<512; head+=256) {
+            y[0]=y[257]=17;
+            cf_attention_values(scores,values+head,affine,y+1,n,1000);
+            if (y[0]!=17 || y[257]!=17) return 1;
+            for (int j=0; j<256; j++) {
+                double ref=0;
+                for (int t=0; t<n; t++)
+                    ref+=exp(scores[t]-1000.0)*values[t*512+head+j];
+                if (!close_enough(y[j+1],ref/mass/(1+exp(-affine[j])))) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_delta(void) {
     static float state[16384];
     static double ref[16384];
@@ -128,6 +158,7 @@ int main(void) {
     }
     if (test_packed()) { puts("NVFP4 mismatch"); return 10; }
     if (test_delta()) { puts("Gated delta mismatch"); return 11; }
+    if (test_values()) { puts("Attention value or energy mismatch"); return 12; }
     puts("NVFP4 encodings and five recurrent state updates passed");
     printf("Qwen4 FP32 kernels passed 24 cases\n");
     return 0;

@@ -141,3 +141,39 @@ qualification step.
 See `docs/chapel.md` and `src/frontend/chapel/PLAN.md` in the sibling CFabric
 checkout for the implemented subset. Array exports, general slicing, parameter
 specialization and GPU placement were open in the tested build.
+
+## Qwen4 value cache
+
+The [Chapel value scan](../src/kernels/qwen4.chpl) takes the logits, their
+peak and a pointer to one of two KV heads. It reads a contiguous 256-float
+head at a time and reuses one softmax weight across its 256 components.
+The 1 KiB running sum occupies the destination. The first token initializes
+it. A single token with unit weight needs only the gate. The original loop
+visited one component at a time with a 2 KiB stride and reread the entire
+score array for each component.
+
+Reproduce the [paired timings](attention-thor.csv) on Linux with a free CPU
+core. The reference column loop and the row loop both use CFabric. Run
+from the repository root.
+
+```sh
+make kernels
+../cfabric/cfabric --link -o build/bench-memory tests/bench-memory.c build/qwen4.o
+taskset -c 6 build/bench-memory
+```
+
+| Tokens | Column scan, µs | Row scan, µs |
+|---:|---:|---:|
+| 1 | 2.46 | 2.37 |
+| 17 | 3.46 | 2.93 |
+| 257 | 59.01 | 13.88 |
+| 512 | 124.94 | 26.00 |
+
+These are medians for one head on Jetson AGX Thor, Linux ARM64, CFabric
+`d71df207`, with variable clocks. Each length uses one warmup pair and
+nine alternating timed pairs with resident inputs. Both include softmax
+weights, accumulation and gating. Logit computation, score restoration,
+projection, model loading and device transfers are outside the timer.
+[Kernel tests](../tests/kernels.c) check both heads against a double
+precision reference. SIMD can contract a multiply and add. Separate energy
+reductions let CFabric reuse each input vector for both operands.
