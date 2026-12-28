@@ -1,6 +1,6 @@
 #include "models/inkling.h"
 #include "local.h"
-#include "models/gemma4.h"
+#include "models/g4chat.h"
 #include "guide.h"
 #include "timing.h"
 #include "models/qgenerate.h"
@@ -169,7 +169,7 @@ static void finish_reply(Output *o,int prompt,int generated,int reasoning,const 
     send_text(fd,"\n");
 }
 
-static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,int prompt,double start) {
+static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Request *req,int prompt,double start) {
     int gemma=req->model==LOCAL_GEMMA4;
     int qwen=req->model==LOCAL_QWEN;
     int ink=req->model==LOCAL_INK;
@@ -183,7 +183,8 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
     const char *headers = req->stream ?
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" :
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
-    if (send_text(o->fd,headers)) return;
+    int deferred=gemma && !o->stream;
+    if (!deferred && send_text(o->fd,headers)) return;
     char raw[136];
     int generated=0, pending=0, reasoning=0;
     const char *finish="\"length\"";
@@ -193,7 +194,27 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
         char buffer[G4_PIECE];
         const char *piece=buffer;
         int marker=-1;
-        int token=ink ? ink_next(&piece,&marker) : gemma ? g4_next(buffer) : s ? stories_next(s,buffer) : q_next(g,&piece);
+        int token=ink ? ink_next(&piece,&marker) : gemma ? g4_next_id() : s ? stories_next(s,buffer) : q_next(g,&piece);
+        if (gemma) {
+            char *call=NULL;
+            int kind=token>0 ? g4_chat_token(gc,token,1,o->stream,&call) : 0;
+            if (token<0 || kind<0 || (!token && !g4_chat_complete(gc))) {
+                if (deferred) fail(o->fd,500,"Invalid or incomplete Gemma 4 assistant output");
+                else send_text(o->fd,"data: {\"error\":{\"message\":\"Invalid Gemma 4 output\"}}\n\ndata: [DONE]\n\n");
+                return;
+            }
+            if (kind) {
+                generated++;
+                last=seconds();
+                if (call) {
+                    int bad=send_call(o,call);
+                    free(call);
+                    if (bad) return;
+                }
+                continue;
+            }
+            if (token && g4_piece(gc->tokenizer,token,buffer)<0) return;
+        }
         if (token<0) return;
         if (req->sampling.guide) {
             if (!token) break;
@@ -262,6 +283,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
     GenerationTiming timing;
     generation_timing(&timing,prompt,qwen ? g->cached : 0,generated,0,start,
                       qwen ? g->first : first,qwen ? g->last : last);
+    if (deferred && send_text(o->fd,headers)) return;
     finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
 }
 
@@ -278,8 +300,9 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     double start=seconds();
     QGeneration g;
     QChat c={0};
+    G4Chat gc={0};
     int prompt;
-    if (model==LOCAL_GEMMA4) prompt=g4_begin(req.prompt,req.limit);
+    if (model==LOCAL_GEMMA4) prompt=g4_begin_chat(&gc,req.prompt,req.limit);
     else if (s) {
         s->sampling=req.sampling;
         s->limit=req.limit;
@@ -308,7 +331,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     }
     if (prompt==-2) fail(client,500,"Model evaluation failed");
     else if (prompt==-1) fail(client,400,s ? "Invalid prompt or context exceeds 512 tokens" :
-                            model==LOCAL_GEMMA4 ? "Invalid Gemma 4 prompt or context exceeds 1024 tokens" :
+                            model==LOCAL_GEMMA4 ? "Invalid Gemma 4 messages, tools or context exceeds 1024 tokens" :
                             "Empty Qwen4 prompt");
     else if (prompt>0) {
         Output o={0};
@@ -316,13 +339,14 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         o.chat=chat;
         o.stream=req.stream;
         o.thinking=c.thinking;
-        generate(&o,s,&g,&c,&req,prompt,start);
+        generate(&o,s,&g,&c,&gc,&req,prompt,start);
         free(o.text.data);
         free(o.reason.data);
         free(o.calls.data);
         free(o.function.data);
         if (model==LOCAL_QWEN) q_end(&g);
     }
+    if (model==LOCAL_GEMMA4) g4_chat_free(&gc);
     json_free(&c.json);
 }
 
@@ -343,7 +367,7 @@ void ink_reply(int client,char *json,int chat,int context) {
     o.chat=chat;
     o.stream=req.stream;
     if (req.limit>context+1-prompt) req.limit=context+1-prompt;
-    generate(&o,NULL,NULL,NULL,&req,prompt,start);
+    generate(&o,NULL,NULL,NULL,NULL,&req,prompt,start);
     free(o.reason.data);
     free(o.text.data);
 }

@@ -244,12 +244,6 @@ int g4_next_id(void) {
     return worker->best>0 ? worker->best : -1;
 }
 
-int g4_next(char *piece) {
-    int rc=next_token(&model,worker);
-    if (rc<=0) return rc;
-    return g4_piece(model.tokenizer,worker->best,piece);
-}
-
 static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int device) {
     if (prepare(m,s,n+limit-1,device)) return 1;
     double start=seconds();

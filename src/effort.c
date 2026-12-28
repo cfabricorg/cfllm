@@ -208,7 +208,7 @@ int parse_local(char *json, int chat, Request *req) {
         req->prompt=json;
         return 0;
     }
-    if (find_field(json,"\"tools\"",&f)) return -1;
+    if (req->model!=LOCAL_GEMMA4 && find_field(json,"\"tools\"",&f)) return -1;
     has=find_field(json,"\"reasoning_effort\"",&f);
     int direct=req->model==LOCAL_GEMMA4;
     if (has<0 || (has && (!direct ||
@@ -218,7 +218,7 @@ int parse_local(char *json, int chat, Request *req) {
         if (has<0 || (has && !match(f.start,f.end,"0"))) return -1;
     }
     if (req->model==LOCAL_GEMMA4) {
-        if (!chat || req->sampling.temperature!=0 || find_field(json,"\"tool_choice\"",&f) ||
+        if (!chat || req->sampling.temperature!=0 || req->sampling.guide ||
             find_field(json,"\"response_format\"",&f) || find_field(json,"\"messages\"",&f)!=1 ||
             *f.start!='[') return -1;
         req->prompt=json;

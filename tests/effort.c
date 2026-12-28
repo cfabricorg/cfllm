@@ -21,6 +21,14 @@ static int prompt(const char *text,const char *expected) {
     return !expected || strcmp(req.prompt,expected) || req.limit!=1;
 }
 int main(void) {
+    char tools[]="{\"model\":\"gemma4:31b\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],"
+                 "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"ping\"}}],"
+                 "\"tool_choice\":\"required\",\"stream\":true,\"max_completion_tokens\":20}";
+    Request gemma={.model=LOCAL_GEMMA4};
+    if (parse_local(tools,1,&gemma) || gemma.prompt!=tools || !gemma.stream ||
+        gemma.limit!=20 || !strstr(gemma.prompt,"\"ping\"")) return 10;
+    gemma.sampling.temperature=1;
+    if (!parse_local(tools,1,&gemma)) return 11;
     if (prompt("está","está") || prompt("est\\u00e1","está") ||
         prompt("\\ud83d\\ude80\\n\\t\\b\\f","🚀\n\t\b\f") ||
         prompt("\\ud800",NULL) || prompt("\\udfff",NULL) ||
