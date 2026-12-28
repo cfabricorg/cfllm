@@ -85,11 +85,13 @@ def fetch_draft(root):
     part.rename(path)
 
 
-def config(model, home, context, kv="fp8", draft="off"):
+def config(model, home, context, kv="fp8", draft="off", backend="hip"):
     if draft == "dflash2" and not (model.parent/"dflash2.safetensors").is_file():
         raise SystemExit("Missing dflash2.safetensors beside SQ15. Use --fetch-draft")
 
-    return dict(exe="component:strata-inkling", arch="inkling2_loop", backend="hip",
+    binary = home/f"build-{backend}"/"strata-inkling"
+    exe = os.environ.get("STRATA_INKLING", str(binary) if binary.is_file() else "component:strata-inkling")
+    return dict(exe=exe, arch="inkling2_loop", backend=backend,
                 args=["--native", str(model), "--max-context", str(context),
                       "--kv", kv, "--parallel", "1", "--draft", draft] +
                      (["--draft-beam", "1", "--draft-adapt"] if draft == "dflash2" else []),
@@ -111,7 +113,7 @@ def ready(port):
         conn.close()
 
 
-def counters(port):
+def engine_metrics(port):
     """Keep only engine and aggregate counters, never Strata request history."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
@@ -120,13 +122,22 @@ def counters(port):
         if response.status != 200:
             return None
         data = json.load(response)
-        totals = data["totals"]
-        return (data["engine"].get("drafting"), totals["requests"],
-                totals["drafts_offered"], totals["drafts_accepted"])
+        return data["engine"], data["totals"]
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return None
     finally:
         conn.close()
+
+
+def counters(port):
+    metrics = engine_metrics(port)
+    if metrics:
+        engine, totals = metrics
+        try:
+            return (engine.get("drafting"), totals["requests"],
+                    totals["drafts_offered"], totals["drafts_accepted"])
+        except (AttributeError, KeyError, TypeError):
+            return None
 
 
 def benchmark(port, model_id, tokens):
@@ -217,15 +228,43 @@ def tune(trial):
     return winner if gain >= 1.03 else None
 
 
-def serve(home, cfg, bench_tokens, width=None):
+def complete(cfg, prompt, tokens):
+    body = json.dumps(dict(model=cfg["model_name"], max_tokens=tokens, temperature=0,
+                           messages=[dict(role="user", content=prompt)], stream=False,
+                           reasoning_effort="none"))
+    conn = http.client.HTTPConnection(cfg["host"], cfg["port"], timeout=600)
+    try:
+        conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        data = response.read()
+        if response.status != 200:
+            raise SystemExit(f"Inkling HTTP {response.status}: {data[:300]!r}")
+        text = json.loads(data)["choices"][0]["message"]["content"]
+        if not isinstance(text, str):
+            raise ValueError("missing text")
+        print(text)
+    except (ValueError, KeyError, TypeError, IndexError, http.client.HTTPException) as exc:
+        raise SystemExit(f"Invalid Inkling reply: {exc}") from exc
+    finally:
+        conn.close()
+
+
+def serve(home, cfg, bench_tokens, width=None, prompt=None, tokens=64, gateway_port=None):
     terminal = home/"terminal" if (home/"terminal/serve/server.py").is_file() else home
     if not (terminal/"serve/server.py").is_file():
         raise SystemExit("Set STRATA_DIR to the Strata checkout with terminal/serve/server.py")
-    python = os.environ.get("STRATA_PYTHON", sys.executable)
-    if not (ROOT/"cfllm").is_file():
+    venv = home/".venv/bin/python"
+    python = os.environ.get("STRATA_PYTHON", str(venv) if venv.is_file() else sys.executable)
+    if prompt is None and not (ROOT/"cfllm").is_file():
         raise SystemExit("Build cfllm with make first")
     with socket.socket() as probe:
-        if probe.connect_ex((cfg["host"], cfg["port"])) == 0:
+        if prompt is not None:
+            # One-shot requests get an isolated engine. Never reuse an
+            # unrelated server or let it choose the device.
+            probe.bind((cfg["host"], 0))
+            cfg["port"] = probe.getsockname()[1]
+            cfg["conversation_cache_gb"] = 0
+        elif probe.connect_ex((cfg["host"], cfg["port"])) == 0:
             raise SystemExit("Port 8102 is occupied. Use --running-port 8102 to benchmark an existing server")
     env = os.environ.copy()
     if width is not None:
@@ -238,16 +277,26 @@ def serve(home, cfg, bench_tokens, width=None):
         try:
             server = subprocess.Popen([python, "-m", "serve.server", "--engine", "strata",
                                        "--config", str(path), "--host", cfg["host"],
-                                       "--port", str(cfg["port"])], cwd=terminal, env=env)
+                                       "--port", str(cfg["port"])], cwd=terminal, env=env,
+                                      stdout=sys.stderr if prompt is not None else None)
             children.append(server)
             deadline = time.monotonic()+600
             while not ready(cfg["port"]):
                 if server.poll() is not None or time.monotonic()>deadline:
-                    raise SystemExit("Strata failed to serve SQ15 on port 8102. Check build/inkling.log")
+                    raise SystemExit(f"Strata failed to serve SQ15 on port {cfg['port']}. Check build/inkling.log")
                 time.sleep(.25)
+            metrics = engine_metrics(cfg["port"])
+            actual = metrics[0].get("backend") if metrics else None
+            if actual and actual.split("-")[0] != cfg["backend"]:
+                raise SystemExit(f"Requested {cfg['backend']}, but Strata loaded {actual}. Check STRATA_INKLING")
+            if prompt is not None:
+                return complete(cfg, prompt, tokens)
             if bench_tokens:
                 return benchmark(cfg["port"], MODEL_ID, bench_tokens)
-            children.append(subprocess.Popen([ROOT/"cfllm", "etc/inkling-sq15.toml"], cwd=ROOT))
+            gateway = [ROOT/"cfllm"]
+            if gateway_port is not None:
+                gateway.extend(["-p", str(gateway_port)])
+            children.append(subprocess.Popen([*gateway, "etc/inkling-sq15.toml"], cwd=ROOT))
             while all(p.poll() is None for p in children):
                 time.sleep(.5)
             raise SystemExit("Strata or CFLLM stopped")
@@ -270,6 +319,9 @@ def main():
     device.add_argument("--cpu", action="store_true", help="Run the native decoder on CPU")
     device.add_argument("--cuda", action="store_true", help="Run the native decoder on NVIDIA CUDA")
     parser.add_argument("--download-only", action="store_true", help="Verify model files and exit")
+    parser.add_argument("--backend", choices=["hip", "cuda"], help="Select the Strata backend")
+    parser.add_argument("--prompt", help="Run one prompt and stop the local engine")
+    parser.add_argument("--gateway-port", type=int, help="Override the CFLLM server port")
     parser.add_argument("--kv", choices=["fp8", "fp16"], default="fp8")
     parser.add_argument("--draft", choices=["off", "dflash2"], default="off")
     parser.add_argument("--draft-width", type=int, choices=range(1, 8),
@@ -291,7 +343,14 @@ def main():
         parser.error("--tune needs its own engine and controls the draft width")
     if args.draft_width is not None and args.draft != "dflash2":
         parser.error("--draft-width requires --draft dflash2")
-    if args.tokens < 32:
+    if args.gateway_port is not None and (not 1 <= args.gateway_port <= 65535 or args.gateway_port == 8102):
+        parser.error("gateway port must be 1..65535 and different from the engine port 8102")
+    if args.prompt is not None and (args.bench or args.tune or args.running_port is not None or
+                                    args.check or args.gateway_port is not None):
+        parser.error("--prompt requires a single local run")
+    if args.prompt is not None and not 1 <= args.tokens <= args.context:
+        parser.error("tokens must be positive and fit the context")
+    if args.prompt is None and args.tokens < 32:
         parser.error("benchmark requires at least 32 tokens")
     if args.running_port is not None:
         if not 1 <= args.running_port <= 65535:
@@ -312,7 +371,8 @@ def main():
         check_weights(model, args.verify or args.fetch)
     if args.download_only:
         return
-    if not (args.strata or args.tune or args.fetch_draft or args.draft != "off"):
+    if not (args.strata or args.backend or args.prompt is not None or args.gateway_port is not None or
+            args.tune or args.fetch_draft or args.draft != "off"):
         if args.context > 32768:
             parser.error("native context limit is 32768")
         cmd = [str(ROOT/"cfllm"), "inkling", "--cpu" if args.cpu else "--cuda" if args.cuda else "--hip",
@@ -337,12 +397,16 @@ def main():
             proc.wait()
     if args.cpu or args.cuda:
         parser.error("--cpu and --cuda require native inference")
-    home = Path(os.environ.get("STRATA_DIR", ROOT.parent/"Strata")).expanduser().resolve()
+    args.backend = args.backend or "hip"
+    default = ROOT.parent/"Strata"
+    if not default.is_dir() and (ROOT/"build/Strata").is_dir():
+        default = ROOT/"build/Strata"
+    home = Path(os.environ.get("STRATA_DIR", default)).expanduser().resolve()
     if args.fetch_draft:
         fetch_draft(model.parent)
     if args.tune:
-        plain = config(model, home, args.context, args.kv)
-        draft = config(model, home, args.context, args.kv, "dflash2")
+        plain = config(model, home, args.context, args.kv, backend=args.backend)
+        draft = config(model, home, args.context, args.kv, "dflash2", args.backend)
 
         def trial(width):
             label = {None: "off", 0: "adaptive"}.get(width, width)
@@ -356,12 +420,13 @@ def main():
         print(f"Selected --context {args.context} --kv {args.kv} {flags}", flush=True)
         if args.bench:
             return
-        return serve(home, plain if width is None else draft, 0, width)
-    cfg = config(model, home, args.context, args.kv, args.draft)
+        return serve(home, plain if width is None else draft, 0, width, gateway_port=args.gateway_port)
+    cfg = config(model, home, args.context, args.kv, args.draft, args.backend)
     if args.check:
         print(json.dumps(cfg, indent=2))
     else:
-        serve(home, cfg, args.tokens if args.bench else 0, args.draft_width)
+        serve(home, cfg, args.tokens if args.bench else 0, args.draft_width,
+              args.prompt, args.tokens, args.gateway_port)
 
 
 if __name__ == "__main__":

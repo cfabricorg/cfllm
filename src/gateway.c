@@ -36,6 +36,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+extern int inkling_launch(const char *,int,const char *,int,int,int,int,int);
 extern int qwen4_chat(char *, int);
 extern int cf_route(int sequence, int count);
 static Config cfg;
@@ -471,6 +472,7 @@ static void show_usage(void) {
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or model shortcut.\n"
+         "Use --cuda or --hip with inkling:sq15 or a local SQ15 .strata pack (Strata).\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
          "  --adapter FILE           Apply a trained output adapter\n"
@@ -685,9 +687,11 @@ int main(int argc, char **argv) {
         }
     }
     const char *ext = strrchr(path,'.');
+    int packaged=!strcmp(path,"inkling:sq15");
+    int inkling=packaged || (ext && !strcmp(ext,".strata"));
     int gguf=(ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path));
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
-    if (!gguf && !story_file) {
+    if (!inkling && !gguf && !story_file) {
         if (read_config(path,&cfg)) return 1;
         if (g4chat && cfg.profile!=PROFILE_GEMMA4) {
             fprintf(stderr,"Use a Gemma 4 profile with --chat or --chat-stream\n");
@@ -706,6 +710,14 @@ int main(int argc, char **argv) {
         }
     }
     if (g4chat && !gguf) return 1;
+    if (inkling) {
+        if (workers || warmup>=0 || adapter || vocab || draft_vocab || effort ||
+            reasoning_cap>=0 || mtp>=0 || expert_mass>=0 || tensor_cores>=0) {
+            fprintf(stderr,"Inkling supports --cuda or --hip, -c, -n, -p and --dflash\n");
+            return 1;
+        }
+        return inkling_launch(packaged ? NULL : path,device,run ? argv[3] : NULL,limit,context,port,dflash,inspect);
+    }
     if (gguf) {
         if (!run && !inspect && cfg.profile!=PROFILE_GEMMA4) {
             fprintf(stderr,"Use run or inspect with a GGUF file\n");

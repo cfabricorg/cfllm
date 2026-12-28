@@ -94,7 +94,7 @@ SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/
 SERVER += src/train/q3lora.c
 cfllm: src/train/q3lora.h
 SERVER += src/train/split.c
-SERVER += src/kernels/linear.c src/models/gptoss.c src/models/gptrun.c
+SERVER += src/kernels/linear.c src/models/strata.c src/models/gptoss.c src/models/gptrun.c
 cfllm: src/kernels/linear.h src/models/gptrun.h
 $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c

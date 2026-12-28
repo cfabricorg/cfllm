@@ -27,8 +27,11 @@ with HTTPServer(("127.0.0.1", 0), Echo) as upstream, tempfile.TemporaryDirectory
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    profile = Path(tmp)/"test.toml"
+    profile = Path(tmp)/"inkling-sq15.toml"
     profile.write_text((root/"etc/inkling-sq15.toml").read_text().replace("[8102]", f"[{upstream.server_port}]"))
+    # A same-named custom profile still names its own upstream.
+    err = subprocess.run([root/"cfllm", "--hip", profile], capture_output=True, timeout=5)
+    assert err.returncode and b"Device selection requires a local model" in err.stderr
     proc = subprocess.Popen([root/"cfllm", "-p", str(port), profile])
     try:
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -99,10 +102,15 @@ class Handler(BaseHTTPRequestHandler):
             assert self.path == "/metrics"
             n = self.server.count
             offered = 0 if width in (-1, 2) else n*10
-            self.reply(engine=dict(drafting=cfg["drafting"]),
+            self.reply(engine=dict(drafting=cfg["drafting"], backend=cfg.get("actual", cfg["backend"])),
                        totals=dict(requests=n,drafts_offered=offered,drafts_accepted=offered//2))
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if req.get("reasoning_effort") == "none":
+            assert req["messages"] == [dict(role="user",content="--fetch")] and req["max_tokens"] == 2
+            assert not req["stream"]
+            self.reply(choices=[dict(message=dict(content=cfg["backend"]))])
+            return
         self.server.count += 1
         self.reply(usage=dict(completion_tokens=64),
                    timings=dict(predicted_per_second={-1:32, 0:34, 2:59, 4:48, 7:61}[width]),
@@ -135,3 +143,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "accepted 15/30" in log.getvalue()
     assert "changed, excluding" in log.getvalue()
     assert "No draft activity" in log.getvalue()
+
+    for backend in ("cuda", "hip"):
+        cfg = ink["config"](home/"test.strata", home, 8192, backend=backend)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            ink["serve"](home, cfg, 0, prompt="--fetch", tokens=2)
+        assert log.getvalue().strip() == backend
+        assert not ink["ready"](cfg["port"])
+
+    cfg["actual"] = "cpu"
+    try:
+        ink["serve"](home, cfg, 0, prompt="--fetch", tokens=2)
+    except SystemExit as exc:
+        assert "Strata loaded cpu" in str(exc)
+    else:
+        raise AssertionError("Wrong backend accepted")
+    assert not ink["ready"](cfg["port"])
