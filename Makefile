@@ -70,3 +70,9 @@ check-local: $(BUILD)/story-test
 .PHONY: fetch-stories
 fetch-stories:
 	./tools/fetch-stories.sh
+
+.PHONY: clean
+clean:
+	rm -f cfllm cfllm.new $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
+		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
