@@ -8,7 +8,7 @@
 #include "models/gptoss.h"
 #include "local.h"
 #include "guide.h"
-#include "kernels/cuda.h"
+#include "kernels/hip.h"
 #include "models/formats.h"
 #include "models/qgenerate.h"
 #include "models/qtoken.h"
@@ -385,6 +385,7 @@ static void show_usage(void) {
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
          "  --adapter FILE           Apply a trained CPU Stories output adapter\n"
+         "  --hip                    Use HIP for Qwen4 BF16 projections\n"
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
          "  --warmup                 Run inference before the server starts listening\n"
@@ -484,9 +485,10 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Specify --expert-mass with a percentage from 50 to 99\n");
                 return 1;
             }
-        } else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--metal") || !strcmp(argv[i],"--hybrid")) {
+        } else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--hip") || !strcmp(argv[i],"--metal") || !strcmp(argv[i],"--hybrid")) {
             if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
             device=!strcmp(argv[i],"--cpu") ? DEVICE_CPU :
+                   !strcmp(argv[i],"--hip") ? DEVICE_HIP :
                    !strcmp(argv[i],"--metal") ? DEVICE_METAL :
                    !strcmp(argv[i],"--cuda") ? DEVICE_CUDA : DEVICE_HYBRID;
         } else if (!strcmp(argv[i],"-c") || !strcmp(argv[i],"--context")) {
@@ -601,6 +603,10 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Device selection requires a local model\n");
         return 1;
     }
+    if (cfg.device==DEVICE_HIP && !cfg.snapshot) {
+        fprintf(stderr,"--hip requires a Qwen4 profile\n");
+        return 1;
+    }
     if (cfg.device==DEVICE_METAL && !cfg.snapshot && !cfg.gptoss) {
         fprintf(stderr,"--metal requires a native GPT-OSS or Qwen4 profile\n");
         return 1;
@@ -664,6 +670,16 @@ int main(int argc, char **argv) {
             q_threads(cfg.threads);
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else {
+            if (cfg.device==DEVICE_HIP) {
+                void *lib=dlopen("build/project.so",RTLD_NOW);
+                if (!lib) { fprintf(stderr,"Cannot load HIP backend (make hip): %s\n",dlerror()); return 1; }
+                HipProject (*init)(void)=dlsym(lib,"cfllm_hip_init");
+                if (!init || q_hip(init())) {
+                    fprintf(stderr,"Cannot initialize Qwen4 HIP projections\n");
+                    return 1;
+                }
+                if (!quiet) fprintf(stderr,"Qwen4 CPU with HIP BF16 projections on device 0\n");
+            }
             if (cfg.device==DEVICE_METAL) {
                 void *lib=dlopen("build/qscore.dylib",RTLD_NOW);
                 if (!lib) { fprintf(stderr,"Cannot load Qwen4 Metal backend: %s\n",dlerror()); return 1; }

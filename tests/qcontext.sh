@@ -6,7 +6,7 @@ profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
 help=$(./cfllm --help)
 test "$help" = "$(./cfllm -h)"
-for option in -j --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab --expert-mass --no-expert-mass --tensor-cores --no-tensor-cores; do
+for option in -j --cpu --cuda --hip --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab --expert-mass --no-expert-mass --tensor-cores --no-tensor-cores; do
     printf '%s\n' "$help" | grep -q -- "$option"
 done
 write_profile() {
@@ -31,7 +31,14 @@ reject --vocab -1
 reject --vocab 32768 --vocab 65536
 ./cfllm --vocab 32768 inspect "$profile" 2>&1 | grep -q 'requires local generation'
 ./cfllm --vocab 32768 etc/cfllm.toml 2>&1 | grep -q 'requires local generation'
+write_profile 'device = "hip"'
+expect 131072
+expect 131072 --cpu
+reject --hip --cuda
+reject --hip --tensor-cores
+./cfllm --hip etc/gguf.toml 2>&1 | grep -q 'requires a Qwen4 profile'
 write_profile 'device = "metal"'
+expect 131072 --hip
 expect 131072
 expect 131072 --cpu
 reject --metal --cuda

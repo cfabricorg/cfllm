@@ -6,7 +6,7 @@
 #include "dflash.h"
 #include "../speculative.h"
 #include "../vocab.h"
-#include "../kernels/cuda.h"
+#include "../kernels/hip.h"
 #include "../kernels/cuda/replay.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
@@ -109,15 +109,21 @@ static void rows(void *data, int lane, int count) {
 
 static int gpu;
 static const QMetal *metal;
+static HipProject hip;
+int q_hip(HipProject api) {
+    if (!api || gpu || metal) return 1;
+    hip=api;
+    return 0;
+}
 int q_metal(const QMetal *api) {
-    if (!api || gpu) return 1;
+    if (!api || gpu || hip) return 1;
     metal=api;
     return 0;
 }
 int q_on_cuda(void) { return gpu; }
-const char *q_backend(void) { return gpu ? "CUDA" : metal ? "CPU+Metal" : "CPU"; }
+const char *q_backend(void) { return gpu ? "CUDA" : hip ? "CPU+HIP" : metal ? "CPU+Metal" : "CPU"; }
 int q_cuda(void) {
-    if (metal || cuda_start()) return 1;
+    if (hip || metal || cuda_start()) return 1;
     gpu=1;
     return q_worker_start();
 }
@@ -133,6 +139,11 @@ static int project(const float *x, Tensor *w, float *y) {
 // A tile contains consecutive positions of one sequence. Its projections
 // are independent, but each stateful operation consumes rows in time order.
 static int project_tile(int n,const float *x,Tensor *w,float *y) {
+    if (hip && w->shape[0]*w->shape[1]>=500000) {
+        CudaOutput op={w->data,y,w->shape[0],w->shape[1]};
+        int rc=hip(n,x,&op,1);
+        if (rc>=0) return rc;
+    }
     if (n==1) return project(x,w,y);
     if (gpu) {
         CudaOutput op={w->data,y,w->shape[0],w->shape[1]};
@@ -150,7 +161,7 @@ static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
     for (int i=0; i<count; i++) {
         if (ops[i].x!=x) return 1;
         Tensor *w=ops[i].w;
-        if (!gpu) {
+        if (!gpu && !hip) {
             if (project_tile(n,x,w,ops[i].out)) return 1;
             continue;
         }
@@ -158,6 +169,18 @@ static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
         targets[i].out=ops[i].out;
         targets[i].rows=w->shape[0];
         targets[i].cols=w->shape[1];
+    }
+    if (hip) {
+        if (mixer) return 1;
+        long elements=0;
+        for (int i=0;i<count;i++) elements+=(long)targets[i].rows*targets[i].cols;
+        if (elements>=500000) {
+            int rc=hip(n,x,targets,count);
+            if (rc>=0) return rc;
+        }
+        for (int i=0;i<count;i++)
+            if (project_tile(n,x,ops[i].w,ops[i].out)) return 1;
+        return 0;
     }
     if (mixer) return mixer->rows!=x || cuda_hc_project(n,mixer,targets,count);
     return gpu && cuda_project_group(n,x,targets,count);
