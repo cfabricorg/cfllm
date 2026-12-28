@@ -313,6 +313,8 @@ static int run_block(DFlash *d,int layer,int rows) {
                     qwen4_draft_row(d->pos+r,d->q+r*H,kv->keys,kv->values,d->y+r*H);
                 if (project_rows(d->y,&b->o,d->tmp,rows)) return 1;
             }
+        } else if (q_on_cuda()) {
+            if (cuda_draft_mlp(rows,d->tmp,b->gate.data,b->up.data,b->down.data)) return 1;
         } else {
             Projection ops[]={{d->tmp,&b->gate,d->gate},{d->tmp,&b->up,d->up}};
             if (q_projections(rows,ops,2)) return 1;

@@ -357,6 +357,25 @@ static int delta(void) {
     return 0;
 }
 
+static int draft_mlp(void) {
+    static unsigned short w[6144*2048+512];
+    static float x[8*2048+1], a[8*6144], b[8*6144], ref[8*2048];
+    for (int i=0; i<6144*2048+512; i++) w[i]=0x3a00+(i*37)%1021+(i%3 ? 0 : 32768);
+    CudaOutput ops[]={{w,a,6144,2048},{w+256,b,6144,2048}};
+    CudaOutput down={w+512,ref,2048,6144};
+    for (int n=1; n<=8; n++) {
+        for (int i=0; i<n*2048; i++) x[i]=((i*23+i/17)%71-35)*0.0625f;
+        x[n*2048]=42;
+        if (cuda_project_group(n,x,ops,2)) return 1;
+        cf_swiglu(a,b,n*6144);
+        if (cuda_project_group(n,a,&down,1) || cuda_draft_mlp(n,x,w,w+256,w+512) ||
+            x[n*2048]!=42) return 1;
+        for (int i=0; i<n*2048; i++) if (different(x[i],ref[i])) return 1;
+    }
+    return !cuda_draft_mlp(0,x,w,w,w) || !cuda_draft_mlp(9,x,w,w,w) ||
+           !cuda_draft_mlp(4,x,w,w,NULL);
+}
+
 static int draft_attention(void) {
     static float keys[DRAFT_CAPACITY*256], values[DRAFT_CAPACITY*256];
     static float queries[8*2048], out[8*2048+1], ref[2048];
@@ -512,6 +531,7 @@ int main(int argc,char **argv) {
     int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
     if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }
     if (bench) return 0;
+    if (draft_mlp()) { puts("CUDA draft MLP mismatch"); return 1; }
     if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
     if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }

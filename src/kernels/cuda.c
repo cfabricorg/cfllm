@@ -37,7 +37,7 @@ static int (*error_name)(int,const char **);
 static void *prefill, *prefill2, *prefill3, *prefill8, *hcdown, *hcmix;
 static void *dense, *experts, *expertdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *peaks, *mtpbank, *qscore, *attention, *attnmerge, *draft;
+static void *peaks, *mtpbank, *qscore, *attention, *attnmerge, *draft, *swiglu;
 // Qwen4 has one worker. Each chain drains its stream before the next
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
@@ -47,6 +47,7 @@ typedef struct {
         float partial[8*16*MAX_SPLITS*ATTENTION_PARTIAL];
         float routed[EXPERT_ROWS*8*2048];
         float gates[8*8192];
+        float draft[2][8*6144];
     } work;
     float hidden[8*4096];
     float mixed[8*2048];
@@ -161,6 +162,7 @@ int cuda_start(void) {
     return kernel(&peaks,"peaks",ptx_peaks) ||
            kernel(&mtpbank,"mtpbank",ptx_mtpbank) ||
            kernel(&qscore,"qscore",ptx_qscore) ||
+           kernel(&swiglu,"swiglu",ptx_swiglu) ||
            kernel(&draft,"draft",ptx_draft) ||
            kernel(&attention,"attention",ptx_attention) ||
            kernel(&attnmerge,"attnmerge",ptx_attnmerge) ||
@@ -331,6 +333,54 @@ static int valid_group(int n,const float *x,const CudaOutput *ops,int count) {
     return 1;
 }
 
+// A grid concatenates up to four matrices. The caller retains the
+// argument tables for both passes until the last consumer finishes.
+enum { GROUPS=(CUDA_PROJECTIONS+3)/4 };
+typedef struct {
+    unsigned long groups[2][GROUPS][12], params[2][GROUPS][5];
+} ProjectionBatch;
+
+static int enqueue_group(int n,const float *x,const CudaOutput *ops,int count,ProjectionBatch *batch) {
+    for (int first=0; first<count; first+=4) {
+        for (int r=0; r<n; r+=projection_rows(n-r)) {
+            unsigned long *group=batch->groups[r/4][first/4];
+            unsigned long *a=batch->params[r/4][first/4];
+            unsigned long end=0;
+            for (int j=0; j<4; j++) {
+                if (first+j<count) {
+                    const CudaOutput *op=ops+first+j;
+                    end+=op->rows;
+                    group[4+j]=(unsigned long)op->weights;
+                    group[8+j]=(unsigned long)(op->out+(long)r*op->rows);
+                }
+                group[j]=end;
+            }
+            a[0]=(unsigned long)group;
+            a[1]=(unsigned long)(x+(long)r*ops[0].cols);
+            a[2]=0;
+            a[3]=end;
+            a[4]=ops[0].cols;
+            if (enqueue(projection_kernel(n-r),a,(end+3)/4,128,WORKER_STREAM)) return 1;
+        }
+    }
+    return 0;
+}
+
+// Only draft proposals use the PTX exponential. Target scoring and
+// acceptance keep their original arithmetic, including host expf.
+int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down) {
+    if (!scratch || n<1 || n>8 || !x || !valid_dense(gate,6144,2048) ||
+        !valid_dense(up,6144,2048) || !valid_dense(down,2048,6144)) return 1;
+    float *a=scratch->work.draft[0], *b=scratch->work.draft[1];
+    CudaOutput ops[]={{gate,a,6144,2048},{up,b,6144,2048}};
+    CudaOutput projection={down,x,2048,6144};
+    ProjectionBatch batch;
+    unsigned long args[]={(unsigned long)a,(unsigned long)b,n*6144}, tail[2][5];
+    return finish(enqueue_group(n,x,ops,2,&batch) ||
+                  enqueue(swiglu,args,n*48,128,WORKER_STREAM) ||
+                  enqueue_projection(n,a,&projection,tail));
+}
+
 // The caller has validated every destination before enqueuing any work.
 static int project_group(int n,const float *x,const CudaOutput *ops,int count) {
     if (count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
@@ -338,34 +388,9 @@ static int project_group(int n,const float *x,const CudaOutput *ops,int count) {
                            (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n,0};
         return run(hcdown,a,n>4 ? 520 : 260,128);
     }
-    // Concatenate up to four output matrices per grid. Each group has
-    // independent pointers for its second tile, including the short tail.
     if (count>1) {
-        enum { GROUPS=(CUDA_PROJECTIONS+3)/4 };
-        unsigned long groups[2][GROUPS][12], params[2][GROUPS][5];
-        for (int first=0; first<count; first+=4) {
-            for (int r=0; r<n; r+=projection_rows(n-r)) {
-                unsigned long *group=groups[r/4][first/4];
-                unsigned long *a=params[r/4][first/4];
-                unsigned long end=0;
-                for (int j=0; j<4; j++) {
-                    if (first+j<count) {
-                        const CudaOutput *op=ops+first+j;
-                        end+=op->rows;
-                        group[4+j]=(unsigned long)op->weights;
-                        group[8+j]=(unsigned long)(op->out+(long)r*op->rows);
-                    }
-                    group[j]=end;
-                }
-                a[0]=(unsigned long)group;
-                a[1]=(unsigned long)(x+(long)r*ops[0].cols);
-                a[2]=0;
-                a[3]=end;
-                a[4]=ops[0].cols;
-                if (enqueue(projection_kernel(n-r),a,(end+3)/4,128,WORKER_STREAM)) return finish(1);
-            }
-        }
-        return finish(0);
+        ProjectionBatch batch;
+        return finish(enqueue_group(n,x,ops,count,&batch));
     }
     unsigned long args[2][5];
     if (enqueue_projection(n,x,ops,args)) return finish(1);

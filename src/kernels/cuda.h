@@ -43,6 +43,9 @@ typedef struct {
 // Optionally enqueue the BF16 output projection before returning.
 int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
                          const float *values,float *out,const CudaOutput *projection);
+// DFlash only. BF16 gate/up [6144,2048] and down [2048,6144].
+// Replace 1..8 FP32 rows in place after the last input read.
+int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
 // Keep the mixed rows live through their consumers on the single Qwen4
 // stream. The next mixer may reuse this device buffer after the last read.
