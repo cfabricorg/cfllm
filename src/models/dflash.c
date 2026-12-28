@@ -233,21 +233,30 @@ static int project_rows(const float *x,Tensor *w,float *out,int n) {
 // Committed context supplies all five layers from the same input. A draft
 // block supplies one layer and also needs its queries. Split at ring wrap
 // so both spans are contiguous and already committed rows stay untouched.
-static int store(DFlash *d,Block *b,Cache *cache,int pos,const float *x,int count,float *queries) {
+static int store(DFlash *d,Block *b,Cache *cache,int pos,const float *x,int count,float *queries,
+                 const CudaDraftFilter *filter) {
     int slot=pos%N;
     if (slot+count>N) {
+        // A two-tap filter must see the row preceding the wrap.
+        if (filter) return 1;
         int first=N-slot;
-        return store(d,b,cache,pos,x,first,queries) ||
-               store(d,b,cache,pos+first,x+first*H,count-first,queries ? queries+first*H : NULL);
+        return store(d,b,cache,pos,x,first,queries,NULL) ||
+               store(d,b,cache,pos+first,x+first*H,count-first,queries ? queries+first*H : NULL,NULL);
     }
     int depth=queries ? 1 : 5;
-    Projection ops[10];
-    for (int i=0; i<depth; i++) {
-        ops[2*i]=(Projection){x,&b[i].k,cache[i].keys+slot*K};
-        ops[2*i+1]=(Projection){x,&b[i].v,cache[i].values+slot*K};
+    if (filter) {
+        CudaOutput ops[]={{b->k.data,cache->keys+slot*K,K,H},
+                          {b->v.data,cache->values+slot*K,K,H},{b->q.data,queries,H,H}};
+        if (cuda_draft_qkv(count,x,filter,ops)) return 1;
+    } else {
+        Projection ops[10];
+        for (int i=0; i<depth; i++) {
+            ops[2*i]=(Projection){x,&b[i].k,cache[i].keys+slot*K};
+            ops[2*i+1]=(Projection){x,&b[i].v,cache[i].values+slot*K};
+        }
+        if (queries) ops[2]=(Projection){x,&b->q,queries};
+        if (q_projections(count,ops,queries ? 3 : 2*depth)) return 1;
     }
-    if (queries) ops[2]=(Projection){x,&b->q,queries};
-    if (q_projections(count,ops,queries ? 3 : 2*depth)) return 1;
     for (int i=0; i<depth; i++) {
         float *key=cache[i].keys+slot*K;
         for (int r=0; r<count; r++) {
@@ -274,7 +283,7 @@ int dflash_append(DFlash *d,int rows) {
     if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows ||
         project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
     for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
-    if (store(d,model.layer,d->kv,d->pos,d->tmp,rows,NULL)) return 1;
+    if (store(d,model.layer,d->kv,d->pos,d->tmp,rows,NULL,NULL)) return 1;
     d->pos+=rows;
     return 0;
 }
@@ -293,6 +302,10 @@ static void convolve(DFlash *d,Conv *c,int rows,int side) {
     }
 }
 
+#ifdef CFLLM_TEST
+int dflash_host_filters;
+#endif
+
 static int run_block(DFlash *d,int layer,int rows) {
     Block *b=model.layer+layer;
     for (int step=0; step<2; step++) {
@@ -302,31 +315,42 @@ static int run_block(DFlash *d,int layer,int rows) {
             float a=1.0/sqrt(cf_energy(x,H)/H+1e-6);
             for (int j=0; j<H; j++) d->tmp[r*H+j]=x[j]*a*scale[j];
         }
-        if (project_rows(d->tmp,&c->coeff,d->coeff,rows)) return 1;
-        convolve(d,c,rows,0);
+        CudaDraftFilter conv={c->coeff.data,c->base,d->coeff,d->x};
+        // A wrapping KV write splits into two grids. Filter that input
+        // as a whole on the host before splitting it into ring spans.
+        CudaDraftFilter *filter=q_on_cuda() && (step || d->pos%N+rows<=N) ? &conv : NULL;
+#ifdef CFLLM_TEST
+        if (dflash_host_filters) filter=NULL;
+#endif
+        if (!filter) {
+            if (project_rows(d->tmp,&c->coeff,d->coeff,rows)) return 1;
+            convolve(d,c,rows,0);
+        }
         if (!step) {
             Cache *kv=d->kv+layer;
-            if (store(d,b,kv,d->pos,d->tmp,rows,d->q)) return 1;
+            if (store(d,b,kv,d->pos,d->tmp,rows,d->q,filter)) return 1;
             for (int r=0; r<rows; r++)
                 for (int h=0; h<16; h++) rope(d,d->q+r*H+128*h,b->qnorm,d->pos+r);
             if (q_on_cuda()) {
                 CudaOutput op={b->o.data,d->tmp,H,H};
-                if (cuda_draft_attention(rows,d->pos,d->q,kv->keys,kv->values,NULL,&op)) return 1;
+                if (cuda_draft_attention(rows,d->pos,d->q,kv->keys,kv->values,NULL,&op,filter)) return 1;
             } else {
                 for (int r=0; r<rows; r++)
                     qwen4_draft_row(d->pos+r,d->q+r*H,kv->keys,kv->values,d->y+r*H);
                 if (project_rows(d->y,&b->o,d->tmp,rows)) return 1;
             }
         } else if (q_on_cuda()) {
-            if (cuda_draft_mlp(rows,d->tmp,b->gate.data,b->up.data,b->down.data)) return 1;
+            if (cuda_draft_mlp(rows,d->tmp,b->gate.data,b->up.data,b->down.data,filter)) return 1;
         } else {
             Projection ops[]={{d->tmp,&b->gate,d->gate},{d->tmp,&b->up,d->up}};
             if (q_projections(rows,ops,2)) return 1;
             cf_swiglu(d->gate,d->up,rows*6144);
             if (project_rows(d->gate,&b->down,d->tmp,rows)) return 1;
         }
-        convolve(d,c,rows,1);
-        for (int j=0; j<rows*H; j++) d->x[j]+=d->tmp[j];
+        if (!filter) {
+            convolve(d,c,rows,1);
+            for (int j=0; j<rows*H; j++) d->x[j]+=d->tmp[j];
+        }
     }
     return 0;
 }

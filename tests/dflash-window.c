@@ -6,12 +6,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern int dflash_host_filters;
+
 static int compare(DFlash *a,DFlash *b,float *x,float *y) {
     int first[DFLASH_STEPS],second[DFLASH_STEPS],wide_a,wide_b;
-    if (dflash_propose(a,NULL,42,DFLASH_STEPS,first,x,&wide_a) ||
-        dflash_propose(b,NULL,42,DFLASH_STEPS,second,y,&wide_b)) return 1;
-    return wide_a!=wide_b || memcmp(first,second,sizeof(first)) ||
-           memcmp(x,y,Q_TILE*q_vocab()*sizeof(float));
+    for (int n=1; n<=DFLASH_STEPS; n++) {
+        dflash_host_filters=1;
+        if (dflash_propose(a,NULL,42,n,first,x,&wide_a)) return 1;
+        dflash_host_filters=0;
+        if (dflash_propose(b,NULL,42,n,second,y,&wide_b)) return 1;
+        if (wide_a!=wide_b || memcmp(first,second,n*sizeof(int)) ||
+            memcmp(x,y,n*q_vocab()*sizeof(float))) {
+            fprintf(stderr,"DFlash2 host and device filters differ for %d proposals\n",n);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int main(int argc,char **argv) {
@@ -32,6 +42,15 @@ int main(int argc,char **argv) {
             memcpy(live,all,rows*DFLASH_FEATURES*sizeof(float));
             if (dflash_append(b,rows)) return 1;
         }
+        if (i+rows==DRAFT_WINDOW) {
+            // Start the proposals three slots before wrap. The filter
+            // must still use the previous token across the ring boundary.
+            DFlash *left=dflash_clone_prefix(a), *right=dflash_clone_prefix(a);
+            if (!left || !right || dflash_append(left,5) || dflash_append(right,5) ||
+                compare(left,right,x,y)) return 1;
+            dflash_free(left);
+            dflash_free(right);
+        }
         if (i+rows==prefix) {
             DFlash *copy=dflash_clone_prefix(b);
             if (!copy || compare(a,b,x,y)) return 1;
@@ -44,6 +63,6 @@ int main(int argc,char **argv) {
     dflash_free(b);
     free(x);
     free(y);
-    puts("DFlash2 window, prefix clone and draft logits match full evaluation");
+    puts("DFlash2 window, ring wrap, prefix clone and all proposal widths match host filters");
     return 0;
 }

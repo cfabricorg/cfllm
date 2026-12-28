@@ -53,15 +53,28 @@ typedef struct {
     float *out;
     int rows, cols;
 } CudaOutput;
+// DFlash2 two-tap filters. Project [512,2048] BF16 weights into
+// [n,512] FP32 deltas shared by the input and output filters.
+// The four FP32 base rows and [n,2048] residual stay live through
+// attention. For attention, pair QKV and output with the same filter.
+typedef struct {
+    const void *weights;
+    const float *base;
+    float *coeff, *residual;
+} CudaDraftFilter;
+// Project three contiguous spans of K, V and Q after the input filter.
+int cuda_draft_qkv(int n,const float *x,const CudaDraftFilter *filter,const CudaOutput *ops);
 // For draft attention, full attention and DeltaNet, pass NULL for out
 // with a projection to keep the unprojected values in device memory.
 // Causal draft heads [n,16,128], two circular KV heads per position.
 // Optionally enqueue the BF16 output projection before returning.
 int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
-                         const float *values,float *out,const CudaOutput *projection);
+                         const float *values,float *out,const CudaOutput *projection,
+                         const CudaDraftFilter *filter);
 // DFlash only. BF16 gate/up [6144,2048] and down [2048,6144].
-// Replace 1..8 FP32 rows in place after the last input read.
-int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down);
+// With a filter, add to its residual. Otherwise replace x in place.
+int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down,
+                   const CudaDraftFilter *filter);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
 // Retain the packed DeltaNet projection arguments through the next
 // worker stream wait. A joined projection uses only the first slot.

@@ -537,7 +537,10 @@ static int delta(void) {
 static int draft_mlp(void) {
     static unsigned short w[6144*2048+512];
     static float x[8*2048+1], a[8*6144], b[8*6144], ref[8*2048];
+    static float base[4*2048], coeff[8*512+1], residual[8*2048+1], filtered[8*2048];
+    CudaDraftFilter filter={w,base,coeff,residual};
     for (int i=0; i<6144*2048+512; i++) w[i]=0x3a00+(i*37)%1021+(i%3 ? 0 : 32768);
+    for (int i=0; i<4*2048; i++) base[i]=(i%23-11)*0.041f;
     CudaOutput ops[]={{w,a,6144,2048},{w+256,b,6144,2048}};
     CudaOutput down={w+512,ref,2048,6144};
     for (int n=1; n<=8; n++) {
@@ -545,12 +548,34 @@ static int draft_mlp(void) {
         x[n*2048]=42;
         if (cuda_project_group(n,x,ops,2)) return 1;
         cf_swiglu(a,b,n*6144);
-        if (cuda_project_group(n,a,&down,1) || cuda_draft_mlp(n,x,w,w+256,w+512) ||
+        if (cuda_project_group(n,a,&down,1) || cuda_draft_mlp(n,x,w,w+256,w+512,NULL) ||
             x[n*2048]!=42) return 1;
         for (int i=0; i<n*2048; i++) if (different(x[i],ref[i])) return 1;
+        // Use the unfiltered CUDA MLP between two independent host
+        // convolutions so that only the filter schedule changes.
+        for (int i=0; i<n*2048; i++) {
+            filtered[i]=x[i]=((i*23+i/17)%71-35)*0.0625f;
+            ref[i]=residual[i]=(i%13-6)*0.015f;
+        }
+        CudaOutput projection={w,coeff,512,2048};
+        if (cuda_project_group(n,x,&projection,1)) return 1;
+        for (int side=0; side<2; side++) {
+            for (int i=n*2048-1; i>=0; i--) {
+                int j=side*4096+i%2048, k=i/2048*512+side*256+i%2048/16;
+                float v=(base[j]+coeff[k])*filtered[i];
+                if (i>=2048) v+=(base[j+2048]+coeff[k+128])*filtered[i-2048];
+                if (side) ref[i]+=v;
+                else filtered[i]=v;
+            }
+            if (!side && cuda_draft_mlp(n,filtered,w,w+256,w+512,NULL)) return 1;
+        }
+        memset(coeff,0xff,n*512*sizeof(float));
+        coeff[n*512]=residual[n*2048]=42;
+        if (cuda_draft_mlp(n,x,w,w+256,w+512,&filter) ||
+            coeff[n*512]!=42 || residual[n*2048]!=42 || memcmp(ref,residual,n*2048*sizeof(float))) return 1;
     }
-    return !cuda_draft_mlp(0,x,w,w,w) || !cuda_draft_mlp(9,x,w,w,w) ||
-           !cuda_draft_mlp(4,x,w,w,NULL);
+    return !cuda_draft_mlp(0,x,w,w,w,NULL) || !cuda_draft_mlp(9,x,w,w,w,NULL) ||
+           !cuda_draft_mlp(4,x,w,w,NULL,NULL);
 }
 
 static int draft_attention(void) {
@@ -569,11 +594,11 @@ static int draft_attention(void) {
     for (int n=1; n<=8; n++) {
         int pos=starts[n-1];
         out[n*2048]=projected[n*9]=42;
-        if (cuda_draft_attention(n,pos,queries,keys,values,out,&projection) ||
+        if (cuda_draft_attention(n,pos,queries,keys,values,out,&projection,NULL) ||
             out[n*2048]!=42 || projected[n*9]!=42) return 1;
         float device[8*9];
         CudaOutput direct={w,device,9,2048};
-        if (cuda_draft_attention(n,pos,queries,keys,values,NULL,&direct) ||
+        if (cuda_draft_attention(n,pos,queries,keys,values,NULL,&direct,NULL) ||
             memcmp(device,projected,n*9*sizeof(float))) return 1;
         for (int r=0; r<n; r++) {
             qwen4_draft_row(pos+r,queries+r*2048,keys,values,ref);
@@ -587,9 +612,9 @@ static int draft_attention(void) {
                 memcmp(projected+r*9,serial,sizeof(serial))) return 1;
         }
     }
-    return !cuda_draft_attention(1,0,queries,keys,values,NULL,NULL) ||
-           !cuda_draft_attention(9,0,queries,keys,values,out,NULL) ||
-           !cuda_draft_attention(1,-1,queries,keys,values,out,NULL);
+    return !cuda_draft_attention(1,0,queries,keys,values,NULL,NULL,NULL) ||
+           !cuda_draft_attention(9,0,queries,keys,values,out,NULL,NULL) ||
+           !cuda_draft_attention(1,-1,queries,keys,values,out,NULL,NULL);
 }
 
 static double micros(void) {

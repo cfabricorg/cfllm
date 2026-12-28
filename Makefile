@@ -266,7 +266,7 @@ $(BUILD)/peaks.ptx: src/kernels/cuda/peaks.h
 $(BUILD)/draft.ptx: src/kernels/draft.h
 $(BUILD)/draft.ptx $(BUILD)/hcdown.ptx $(BUILD)/hcres.ptx $(BUILD)/stories.ptx: src/kernels/cuda/scratch.h
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
-PTX := $(addprefix $(BUILD)/,pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/mtpbank.ptx: src/kernels/cuda/bf16.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DMTP_BANK --gpu=cuda --gpu-kernel=mtpbank $< -o $@
 $(BUILD)/expertdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
@@ -319,7 +319,7 @@ $(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.
 	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 $(BUILD)/dflash-window-test: tests/dflash-window.c src/kernels/exuo.h src/models/dflash.h $(EXUO) src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-dflash-window
 check-dflash-window: $(BUILD)/dflash-window-test
