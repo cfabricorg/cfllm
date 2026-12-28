@@ -15,7 +15,17 @@ if PATH="" ./cfllm --metal run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit
 grep -q 'supports --cpu' "$tmp/error"
 if PATH="" ./cfllm "$device" -n 1025 run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'context limit' "$tmp/error"
-PATH="" ./cfllm "$device" -q -n 2 run "$tmp/weights" 'What is 2+2? Answer with one digit.' >"$tmp/out"
+if [ "$device" = --cuda ]; then
+    # An explicit CUDA request must never silently run on CPU.
+    if CUDA_VISIBLE_DEVICES="" PATH="" ./cfllm --cuda -n 1 run "$tmp/weights" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+    grep -q 'Gemma 4 CUDA generation failed' "$tmp/error"
+    test ! -s "$tmp/out"
+fi
+PATH="" ./cfllm "$device" -q -n 2 run "$tmp/weights" 'What is 2+2? Answer with one digit.' >"$tmp/out" 2>"$tmp/error" || {
+    cat "$tmp/error" >&2
+    exit 1
+}
+test ! -s "$tmp/error"
 printf '4\n' >"$tmp/want"
 cmp "$tmp/out" "$tmp/want"
 echo "Local Gemma 4 31B greedy prompt and stop token passed ($device)"
