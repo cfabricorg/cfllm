@@ -128,3 +128,19 @@ with an assistant answer after all observations. Call IDs must be unique
 in a conversation. Required arguments are checked for presence and required
 strings must be nonempty. This is a sequential chat reader with limited
 schema checks. Run `tests/merge.sh` for normalization and rejection tests.
+
+## Inspect the Qwen3 reference checkpoint
+
+```sh
+./cfllm inspect qwen3 "$QWEN3"
+./tests/qwen3-load.sh "$QWEN3"
+```
+
+This profile accepts the local two-shard Qwen3-8B ModelOpt NVFP4 export.
+The loader checks the architecture, index, 1,227 named views, shapes,
+dtypes, offsets and scalar factors. Keep both mappings alive for every
+consumer of a borrowed view. Packed projection rows contain two E2M1
+weights per byte, low nibble first, with one E4M3 scale per 16 weights
+and a global FP32 factor. Embeddings, affine parameters and the separate
+output head are BF16. Inspection validates metadata and scalar factors.
+It does not scan every weight for exceptional values.
