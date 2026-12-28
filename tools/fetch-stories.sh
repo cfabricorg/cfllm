@@ -14,5 +14,10 @@ fetch() {
     mv "$tmp" "$path"
     trap - EXIT
 }
+if [ "${1:-}" = gguf ]; then
+    base=https://huggingface.co/ggml-org/models/resolve/main/tinyllamas
+    fetch stories260K.gguf 270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d
+    exit
+fi
 fetch stories260K.bin b0a507e7ad0f626624f17112325e66691f9076d622e1d3274d103d00299f2696
 fetch tok512.bin 037cb335abb25d1fa9e8ecae30ed2a3a8ace9302862ebcdc05d51a6bbb10c312

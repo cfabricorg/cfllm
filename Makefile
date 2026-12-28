@@ -25,9 +25,10 @@ $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
 $(BUILD)/route.o: src/route.v $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-SERVER := src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+FORMATS := src/models/formats.c src/models/gguf.c
+SERVER := $(FORMATS) src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
-cfllm: $(SERVER) src/config.h src/local.h src/models/stories.h $(OBJECTS)
+cfllm: $(SERVER) src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 
@@ -61,8 +62,8 @@ $(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/story-test: tests/stories.c src/models/stories.c src/models/stories.h $(BUILD)/stories.o
-	$(CF) --link -o $@ tests/stories.c src/models/stories.c $(BUILD)/stories.o
+$(BUILD)/story-test: $(FORMATS) src/models/formats.h tests/stories.c src/models/stories.c src/models/stories.h $(BUILD)/stories.o
+	$(CF) --link -o $@ $(FORMATS) tests/stories.c src/models/stories.c $(BUILD)/stories.o
 
 .PHONY: check-local
 check-local: $(BUILD)/story-test cfllm
@@ -84,3 +85,13 @@ $(BUILD)/exuo.o: src/kernels/exuo.chpl $(CF) | $(BUILD)
 
 $(BUILD)/exuo-test: tests/exuo.c src/kernels/exuo.h $(BUILD)/exuo.o
 	$(CF) --link -o $@ tests/exuo.c $(BUILD)/exuo.o
+
+.PHONY: fetch-gguf check-gguf
+fetch-gguf:
+	./tools/fetch-stories.sh gguf
+
+check-gguf: cfllm
+	./cfllm inspect build/models/stories260K.gguf
+	./cfllm run stories.toml 'Once upon a time' >build/expected.txt
+	./cfllm run build/models/stories260K.gguf 'Once upon a time' >build/gguf.txt
+	cmp build/expected.txt build/gguf.txt

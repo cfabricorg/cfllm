@@ -1,6 +1,7 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
 #include "local.h"
+#include "models/formats.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,10 +227,20 @@ static void *worker(void *unused) {
 
 int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
-    if (!run && argc > 2) { printf("Usage: cfllm [config.toml] | cfllm run stories.toml PROMPT\n"); return 1; }
-    if (read_config(run ? argv[2] : argc == 2 ? argv[1] : "cfllm.toml", &cfg)) return 1;
+    int inspect = argc == 3 && !strcmp(argv[1],"inspect");
+    if (!run && !inspect && argc > 2) {
+        puts("Usage: cfllm [config.toml] | cfllm run MODEL PROMPT | cfllm inspect MODEL");
+        return 1;
+    }
+    const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "cfllm.toml";
+    const char *ext = strrchr(path,'.');
+    if (ext && !strcmp(ext,".gguf")) {
+        if (inspect) return gguf(path,NULL);
+        if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
+        strcpy(cfg.weights,path);
+    } else if (inspect || read_config(path,&cfg)) return 1;
     if (!cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
-        printf("Invalid or missing local model. Run make fetch-stories\n");
+        printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
     }
     if (run) {

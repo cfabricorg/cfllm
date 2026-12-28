@@ -1,4 +1,6 @@
 #include "stories.h"
+#include "formats.h"
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -25,6 +27,15 @@ static int read_vocab(FILE *file) {
 }
 
 int stories_load(const char *path, const char *tokenizer) {
+    const char *ext=strrchr(path,'.');
+    if (ext && !strcmp(ext,".gguf")) {
+        StoryPack *pack=calloc(1,sizeof(StoryPack));
+        if (!pack || gguf(path,pack)) { free(pack); return -1; }
+        memcpy(vocab,pack->vocab,sizeof(vocab));
+        memcpy(scores,pack->scores,sizeof(scores));
+        weights=pack->data;
+        return 0;
+    }
     FILE *f = fopen(tokenizer,"rb");
     if (!f) return -1;
     int bad = read_vocab(f);

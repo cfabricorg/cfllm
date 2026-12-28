@@ -32,6 +32,11 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
     if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     if (local) {
+        if (local->kind == CFPKG_TOML_TABLE && local->as.table.count == 1) {
+            if (file_path(local,"weights",cfg->weights,config)) return 1;
+            const char *ext=strrchr(cfg->weights,'.');
+            return !ext || strcmp(ext,".gguf");
+        }
         if (local->kind != CFPKG_TOML_TABLE || local->as.table.count != 2) return 1;
         return file_path(local,"weights",cfg->weights,config) || file_path(local,"tokenizer",cfg->tokenizer,config);
     }
