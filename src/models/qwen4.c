@@ -421,6 +421,40 @@ static void select_experts(int count,const float *scores,int *top,float *weights
     for (int k=0; k<8; k++) weights[k]=exp(scores[top[k]]-scores[top[0]])/sum;
 }
 
+// One dispatcher owns these borrowed views. Resolve only selected experts
+// and publish a slot after all three matrices pass checkpoint validation.
+typedef struct {
+    const unsigned char *weights[3], *scales[3];
+    float factors[3];
+} ExpertView;
+
+static ExpertView experts_by_layer[40][256];
+static float cosine[Q_CONTEXT][32], sine[Q_CONTEXT][32];
+
+static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down) {
+    ExpertView *view=&experts_by_layer[f->number][id];
+    PackedBatch *batch[3]={first,first,down};
+    int index[3]={2*slot,2*slot+1,slot};
+    if (f->file || !view->weights[0]) {
+        if (packed_weights(f,id,"gate",512,2048,first,index[0]) ||
+            packed_weights(f,id,"up",512,2048,first,index[1]) ||
+            packed_weights(f,id,"down",2048,512,down,index[2])) return 1;
+        if (f->file) return 0;
+        for (int j=0; j<3; j++) {
+            view->weights[j]=batch[j]->weights[index[j]];
+            view->scales[j]=batch[j]->scales[index[j]];
+            view->factors[j]=batch[j]->factors[index[j]];
+        }
+    } else {
+        for (int j=0; j<3; j++) {
+            batch[j]->weights[index[j]]=view->weights[j];
+            batch[j]->scales[index[j]]=view->scales[j];
+            batch[j]->factors[index[j]]=view->factors[j];
+        }
+    }
+    return 0;
+}
+
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out) {
     PackedBatch first, down;
     float weights[Q_TILE*8], output[Q_TILE*8*2048];
@@ -430,12 +464,8 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         select_experts(count,scores+t*count,top,weights+t*8);
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
         if (gpu) {
-            for (int k=0; k<8; k++) {
-                int slot=t*8+k;
-                if (packed_weights(f,top[k],"gate",512,2048,&first,2*slot) ||
-                    packed_weights(f,top[k],"up",512,2048,&first,2*slot+1) ||
-                    packed_weights(f,top[k],"down",2048,512,&down,slot)) return 1;
-            }
+            for (int k=0; k<8; k++)
+                if (bind_expert(f,top[k],t*8+k,&first,&down)) return 1;
         } else {
             Experts experts;
             experts.layer=f;
@@ -542,6 +572,7 @@ static int target_check(const char *dir, long vocab, long token) {
         tensor_close(&shard);
     }
     if (token<0 && !bad && bytes==total && tensors==idx.tensors) {
+        memset(experts_by_layer,0,sizeof(experts_by_layer));
         model=idx;
         return 0;
     }
@@ -644,14 +675,21 @@ int q_load(const char *dir) {
         tensor_close(&f);
         if (n!=vocab) return 1;
     }
+    for (int i=0; i<32; i++) {
+        double frequency=pow(10000000.0,-i/32.0);
+        for (int pos=0; pos<Q_CONTEXT; pos++) {
+            double angle=pos*frequency;
+            cosine[pos][i]=cos(angle);
+            sine[pos][i]=sin(angle);
+        }
+    }
     return target_check(dir,vocab,-1);
 }
 
 static void rope_norm(float *dst, float *src, float *weight, int pos) {
     cf_gemma_group(src,weight,dst,256,1e-6f);
     for (int i=0; i<32; i++) {
-        double angle=pos*pow(10000000.0,-i/32.0);
-        float c=cos(angle), s=sin(angle);
+        float c=cosine[pos][i], s=sine[pos][i];
         float a=dst[i], b=dst[i+32];
         dst[i]=a*c-b*s;
         dst[i+32]=a*s+b*c;
