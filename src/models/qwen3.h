@@ -29,9 +29,18 @@ int q3_inspect(const char *dir);
 int q3_run(int argc,char **argv);
 
 enum { Q3_TILE=32 };
+// The last (36-first) blocks, each with Q then V in [A, B] order.
+// Borrowed FP32 weights must stay constant until the sequence is reset.
+enum { Q3_MAX_RANK=128, Q3_PAIR=3*Q3_D+Q3_KV };
+typedef struct {
+    const float *weights;
+    int rank,first;
+    float scale;
+} Q3Lora;
 typedef struct Q3State Q3State;
 Q3State *q3_state(const Q3Model *m,int capacity);
 void q3_free(Q3State *s);
+int q3_attach(Q3State *s,const Q3Lora *lora);
 int q3_rewind(Q3State *s,int length);
 void q3_reset(Q3State *s);
 // Return n contiguous final-normalized rows [n,Q3_D], borrowed until the

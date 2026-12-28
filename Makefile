@@ -569,7 +569,7 @@ check-ink-cuda-host: cfllm $(BUILD)/ink-cuda-host
 	./$(BUILD)/ink-cuda-host inkling --cuda --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-cuda.txt
 	cmp $(BUILD)/ink-cpu.txt $(BUILD)/ink-cuda.txt
 
-$(BUILD)/q3decode-test: tests/q3decode.c src/models/q3ops.h src/models/q3decode.c src/models/qwen3.c src/models/qwen3.h src/models/qwen4.c src/models/qwen4.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN3_OPS) $(QWEN4) $(SHORTLIST) $(VERIFY)
+$(BUILD)/q3decode-test: tests/q3decode.c src/models/q3ops.h src/models/q3decode.c src/models/qwen3.c src/models/qwen3.h src/models/qwen4.c src/models/qwen4.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN3_OPS) $(QWEN4) $(SHORTLIST) $(VERIFY) $(LORA) src/train/lora.h
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/q3decode.c,$^)
 
 .PHONY: check-qwen3

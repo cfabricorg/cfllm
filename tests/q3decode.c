@@ -11,6 +11,11 @@ static int projection(int width) {
     for (int i=0;i<3*width/2;i++) w[i]=i*23+1;
     for (int i=0;i<3*width/16;i++) scale[i]=i%127;
     if (project(&a,x,y+1,2) || y[0]!=0 || y[7]!=0) return 1;
+    float dy[]={1,0.5,-1,0.0625,-0.5,0.25};
+    float dx[2*Q3_FF+2]={0};
+    for (int j=1;j<=2*width;j++) dx[j]=0.5f;
+    if (transpose(&a,NULL,dy,dx+1,2) || dx[0] || dx[2*width+1]) return 1;
+    double expected[2*Q3_FF]={0};
     for (int i=0;i<6;i++) {
         double sum=0;
         for (int j=0;j<width;j++) {
@@ -19,11 +24,38 @@ static int projection(int width) {
             int s=scale[k/16],e=s>>3;
             double f=e ? (1+(s&7)/8.0)*pow(2,e-7) : s/512.0;
             sum+=x[(i/3)*width+j]*(bits&8 ? -1 : 1)*mag[bits&7]*f*0.0625;
+            expected[(i/3)*width+j]+=dy[i]*(bits&8 ? -1 : 1)*mag[bits&7]*f*0.0625;
         }
         if (fabs(sum-y[i+1])>0.001+fabs(sum)*0.00001) return 1;
     }
+    for (int j=0;j<2*width;j++) if (!(fabs(dx[j+1]-0.5-expected[j])<1e-5)) return 1;
     scale[3*width/16-1]=127;
-    return !project(&a,x,y+1,2);
+    return !project(&a,x,y+1,2) || !transpose(&a,NULL,dy,dx+1,2);
+}
+
+static int adapter_check(void) {
+    float *weights=calloc(Q3_PAIR*2,sizeof(float));
+    Q3Model model={0};
+    Q3State *s=q3_state(&model,2);
+    Q3Lora a={weights,2,Q3_LAYERS-1,1.5f};
+    if (!weights || !s || q3_attach(s,&a)) return 1;
+    weights[1]=0.5f;
+    weights[2*Q3_D+2]=2;
+    weights[4*Q3_D+1]=1;
+    weights[6*Q3_D]=-2;
+    float x[Q3_D]={0,2},q[Q3_D]={0},v[Q3_KV]={0};
+    adapters(s,Q3_LAYERS-2,x,q,v,1);
+    if (q[1] || v[0]) return 1;
+    adapters(s,Q3_LAYERS-1,x,q,v,1);
+    if (q[1]!=3 || v[0]!=-6) return 1;
+    s->pos=1;
+    if (!q3_attach(s,NULL)) return 1;
+    q3_reset(s);
+    a.rank=0;
+    if (!q3_attach(s,&a) || q3_attach(s,NULL)) return 1;
+    q3_free(s);
+    free(weights);
+    return 0;
 }
 
 static int attention_check(void) {
@@ -125,7 +157,7 @@ int main(int argc,char **argv) {
     int rc=derivatives();
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");
-    if (projection(16) || projection(Q3_D) || projection(Q3_FF) || attention_check()) return 1;
+    if (projection(16) || projection(Q3_D) || projection(Q3_FF) || attention_check() || adapter_check()) return 1;
     puts("Qwen3 packed rows, invalid scales and causal attention passed");
     if (argc>1) {
         if (snapshot(argv[1])) return 1;
