@@ -3,11 +3,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 port=$((20000 + $$ % 20000))
-cfg=$(mktemp ./test-local.XXXXXX)
-sed "s/^port = .*/port = $port/" stories.toml > "$cfg"
-./cfllm "$cfg" &
+./cfllm -p "$port" etc/stories.toml &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -f "$cfg"' EXIT
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 base="http://127.0.0.1:$port/v1"
 request() { curl --noproxy '*' -fsS --max-time 5 "$@"; }
 for attempt in 1 2 3 4 5; do

@@ -226,19 +226,39 @@ static void *worker(void *unused) {
 }
 
 int main(int argc, char **argv) {
+    int port = 0;
+    if (argc>1 && strcmp(argv[1],"run") && strcmp(argv[1],"inspect")) {
+        int flag = !strcmp(argv[1],"-p") ? 1 : 2;
+        if (flag<argc && !strcmp(argv[flag],"-p")) {
+            const char *s = argv[flag+1];
+            if (!s || !*s || strlen(s)>5 || strspn(s,"0123456789")!=strlen(s) ||
+                (port=atoi(s))<1 || port>65535 || argc>4) {
+                puts("Specify -p once with a port from 1 to 65535");
+                return 1;
+            }
+            if (flag==1) argv[1]=argv[3];
+            argc-=2;
+        }
+    }
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
-    if (!run && !inspect && argc > 2) {
-        puts("Usage: cfllm [config.toml] | cfllm run MODEL PROMPT | cfllm inspect MODEL");
+    if ((port && (run || inspect)) || (!run && !inspect && argc > 2)) {
+        puts("Usage: cfllm [-p PORT] [config.toml] | cfllm run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
-    const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "cfllm.toml";
+    const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     const char *ext = strrchr(path,'.');
     if (ext && !strcmp(ext,".gguf")) {
         if (inspect) return gguf(path,NULL);
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
     } else if (inspect || read_config(path,&cfg)) return 1;
+    if (port) {
+        for (int i=0; i<cfg.count; i++) {
+            if (cfg.upstream[i]==port) { puts("Listener would route to itself"); return 1; }
+        }
+        cfg.port=port;
+    }
     if (!cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;

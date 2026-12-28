@@ -92,6 +92,6 @@ fetch-gguf:
 
 check-gguf: cfllm
 	./cfllm inspect build/models/stories260K.gguf
-	./cfllm run stories.toml 'Once upon a time' >build/expected.txt
+	./cfllm run etc/stories.toml 'Once upon a time' >build/expected.txt
 	./cfllm run build/models/stories260K.gguf 'Once upon a time' >build/gguf.txt
 	cmp build/expected.txt build/gguf.txt

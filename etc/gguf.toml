@@ -6,4 +6,4 @@ max_body_bytes = 65536
 idle_seconds = 30
 
 [local]
-weights = "build/models/stories260K.gguf"
+weights = "../build/models/stories260K.gguf"
