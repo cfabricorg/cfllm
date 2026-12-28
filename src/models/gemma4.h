@@ -31,5 +31,5 @@ int g4_prompt(const G4Tokenizer *t,const char *user,int *ids);
 int g4_write(const G4Tokenizer *t,int id,FILE *out);
 int g4_open(G4Model *m,const char *path);
 void g4_close(G4Model *m);
-int g4_run(const char *path,const char *prompt,int limit);
+int g4_run(const char *path,const char *prompt,int limit,int device);
 #endif

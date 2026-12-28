@@ -589,12 +589,12 @@ int main(int argc, char **argv) {
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
         if (!strcmp(info.arch,"gemma4")) {
-            if (device>DEVICE_CPU || adapter || context || vocab || draft_vocab || effort ||
+            if (device>DEVICE_CUDA || adapter || context || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
-                fprintf(stderr,"Gemma 4 31B supports --cpu, -q and -n for greedy text generation\n");
+                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, -q and -n for greedy text generation\n");
                 return 1;
             }
-            return g4_run(path,argv[3],limit ? limit : 64);
+            return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);
         }
         if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
             fprintf(stderr,"Unsupported GGUF for run (architecture=%s, tensors=%ld)\n",

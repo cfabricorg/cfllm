@@ -2,6 +2,7 @@
 # Optional end-to-end check with the real dense 31B instruction checkpoint.
 set -eu
 model=${1:?pass the path to the Gemma 4 31B Q4_K_M GGUF}
+device=${2:---cpu}
 tmp=$(mktemp -d build/gemma4.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 case "$model" in
@@ -10,11 +11,11 @@ case "$model" in
 esac
 ln -s "$path" "$tmp/weights"
 PATH="" ./cfllm inspect "$tmp/weights" | grep -q '^architecture=gemma4 '
-if PATH="" ./cfllm --cuda run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+if PATH="" ./cfllm --metal run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'supports --cpu' "$tmp/error"
-if PATH="" ./cfllm -n 1025 run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+if PATH="" ./cfllm "$device" -n 1025 run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'context limit' "$tmp/error"
-PATH="" ./cfllm --cpu -q -n 2 run "$tmp/weights" 'What is 2+2? Answer with one digit.' >"$tmp/out"
+PATH="" ./cfllm "$device" -q -n 2 run "$tmp/weights" 'What is 2+2? Answer with one digit.' >"$tmp/out"
 printf '4\n' >"$tmp/want"
 cmp "$tmp/out" "$tmp/want"
-echo "Local Gemma 4 31B greedy prompt and stop token passed"
+echo "Local Gemma 4 31B greedy prompt and stop token passed ($device)"
