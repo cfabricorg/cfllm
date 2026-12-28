@@ -67,6 +67,7 @@ On Apple silicon with the GPT-OSS GGUF installed, from the repository root run
 ```sh
 make build/profile-waits
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-experts
+./build/profile-waits build/models/gpt-oss-20b.gguf --compare-widths
 for i in 1 2 3; do
     ./build/profile-waits build/models/gpt-oss-20b.gguf > "build/lookup-waits-$i.csv" || exit 1
 done
@@ -80,6 +81,8 @@ python3 tests/check-parallelism.py
 The optional `--compare-experts` run alternates independent and paired
 gate/up projections over the same fresh 309-token lookup. Discard trial
 zero for both paths. Each pass must reproduce every vocabulary logit.
+The `--compare-widths` variant rotates maximum prompt widths of 4, 8
+and 16 with expert pairing enabled and checks the same logits.
 The timestamp profile uses `gate` for whichever gate pipeline runs.
 
 Each ordinary forward uses one command buffer. The host clock covers
@@ -127,7 +130,7 @@ interior tiles skip the head, and verification predicts every live row.
 |---|---|---|
 | `rms` and final RMS | One group per live row. Partial sums, group barrier, final scale, then broadcasts over 2,880 channels. Very few groups. | Fold loads into the next consumer only if normalization is computed once per row. |
 | `qkv`, `linear`, Chapel `gpt_linear` | Four output rows per SIMD group, one token. Q, K and V share a grid. Output projection depends on attention. Weight traffic and reduction chains dominate the candidate work. | Measure BF16 reads, register occupancy and lane tails before changing the four-row tile. |
-| `qkv_batch`, `out_batch`, `gpt_batch` | Aligned BF16 weights reused across 2–4 live inputs. More rows increase accumulator storage. Sliced unaligned weights use the vector path. | Compare active widths and fallback separately. Test tiled matrix operations with FP32 accumulation and exact selection checks. |
+| `qkv_batch`, `out_batch`, `gpt_batch` | Aligned BF16 weights reused across up to four inputs per block. Prefill submits up to 16 inputs per command, verification up to four. Sliced unaligned weights use the vector path. | Compare active widths and fallback separately. Test tiled matrix operations with FP32 accumulation and exact selection checks. |
 | `qkv_bias`, `out_bias` | Separate elementwise passes after the generated matrix store. Output also adds the residual. | Test a CFabric epilogue for the owning lane. Bound savings by the two measured passes. |
 | `rope` | Independent head pairs write rotated Q/K and plain V. Consumers need those KV stores. | Preserve global position, local bank offset and causal rows across 128-token boundaries. |
 | `attention_heads` as `attention`, `attention2`, `attention8`, `window_attention` | One, two or eight query heads per group share KV. Local queries use two banks and a 128-position window. Global KV traffic grows with context. Softmax peaks, weights and value reductions have group barriers. | Retune at 128/129 and 512/513, and separately at 2K, 16K and 128K. A wider group cuts loads but may leave too few runnable groups. |

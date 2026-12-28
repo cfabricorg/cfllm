@@ -797,3 +797,25 @@ first events measure different content. Retain the slow requests in
 the totals. The last CFLLM reply took 6.60 s despite only 210 ms of
 prefill and brought turn three alone to 21.10 tok/s versus Ollama's
 21.09. Idle residency cannot prevent a stall during generation.
+
+## Separate prompt width from verification width
+
+Known prompt tokens can share one command buffer across 16 rows while
+the Chapel vector projection processes four inputs per block. Only the
+last prompt row needs a vocabulary prediction. Keep the four-row bound
+for draft verification, its logits and speculative KV writes. Stop each
+prompt tile at the next checkpoint. Split RoPE and causal attention at
+128-position bank boundaries even when the projection spans the boundary.
+
+On the M1 Max, a rotating 309-token lookup with a 65,536 context limit
+and the full GPT-OSS vocabulary took median times of 5.219, 5.003 and
+4.835 seconds at maximum widths 4, 8 and 16. The four measured rounds
+followed one warmup at each width. Width 16 won all four rounds and all
+201,088 final logits matched bit for bit. Reproduce the comparison with
+[`--compare-widths`](../parallelism.md#how-to-measure). These timings
+measure fresh prefill through the first prediction.
+
+The native SIMD-group matrix experiment changed hidden states on a
+96-token sequence despite choosing the same final token. Keep the
+vector reduction order for exact inference. Compare every hidden row
+and the final logits at both bank boundaries before changing it.

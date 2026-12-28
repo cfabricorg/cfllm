@@ -5,8 +5,8 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 
 ## Run locally
 
-Use a sibling CFabric checkout with short Chapel matrix tiles
-(`4767bd579` or later). On Apple silicon, build `cfabric` and `libcfabric.dylib`
+Use a sibling CFabric checkout with batched Chapel matrix tiles
+(`0c064a7a8` or later). On Apple silicon, build `cfabric` and `libcfabric.dylib`
 from the same checkout. The build uses the library's Chapel frontend to
 generate C for CFabric's source-only Mach-O linker.
 
@@ -146,8 +146,9 @@ one server is idle.
 CFabric compiles the BF16 attention projections and vocabulary head from
 Chapel to Metal. For one token, `src/kernels/gptoss.chpl` and
 `src/kernels/gpt_vocab.chpl` share one activation vector across four
-weight rows. For two to four tokens, `src/kernels/gpt_batch.chpl`
-shares activations and weights across four rows and the live token states.
+weight rows. For multiple tokens, `src/kernels/gpt_batch.chpl`
+shares activations and weights across four rows and up to four input
+states at a time. Wider prompts use consecutive blocks of four.
 Only live rows update the KV cache or participate in winner selection.
 The Metal tests retain `gpt_head.chpl` as a four-token reference.
 CFabric also compiles `src/kernels/gpt_draft.chpl` to an ARM64 object.
@@ -173,7 +174,9 @@ For a single prompt, use `./cfllm -n 256 run etc/gptoss.toml 'What is 2+2?'`.
 Both paths use greedy text generation with a 131072-token context.
 Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
 of KV storage, with 128 rolling positions on sliding-window layers.
-Prefill batches up to four tokens. A Chapel predictor looks for recurring
+Prefill processes 16 or 8 known tokens at a time, then up to four for
+the tail. Verification stays at up to four tokens per pass.
+A Chapel predictor looks for recurring
 suffixes and periodic patterns. A match of four to seven tokens proposes
 only one continuation token. Longer matches and arithmetic patterns
 can propose up to three. The model checks each against greedy decoding.

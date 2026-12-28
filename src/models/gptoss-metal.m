@@ -5,6 +5,7 @@
 #include "../vocab.h"
 
 enum { VOCAB=GPT_VOCAB, TILE=4, LOCAL_SLOTS=256 };
+enum { PREFILL=16 };
 extern int gpt_draft(const int *,int,int *,int);
 static int vocabRows=VOCAB;
 static Buffer vocabPages;
@@ -26,11 +27,11 @@ static int shortlist(NSArray<NSNumber *> *tokens) {
     }
     return vocab_select(hits,VOCAB,199998,vocabRows,vocabPages.contents);
 }
-static int tileWidth=TILE;
+static int tileWidth=TILE, promptWidth=PREFILL;
 static BOOL traceMetal, noDraft;
 static int context;
 static GptWeights g;
-static Pipeline qkvBatch[TILE+1], outBatch[TILE+1], vocabBatch[TILE+1];
+static Pipeline qkvBatch[PREFILL+1], outBatch[PREFILL+1], vocabBatch[TILE+1];
 static Pipeline qkvBias, outBias, gateBatch;
 static Pipeline qkv, linear, vocab, winners, rope, merge, windowAttention;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
@@ -261,7 +262,8 @@ static void trace_batch(id<MTLCommandBuffer> cmd,int pos,int batch,int predict,
 // Predict either the final prompt row, every verification row, or none.
 static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
     @autoreleasepool {
-        if (pos<0 || batch<1 || batch>TILE || pos+batch>context) return 1;
+        if (pos<0 || batch<1 || (batch>TILE && batch!=8 && batch!=PREFILL) ||
+            predict<0 || predict>MIN(batch,TILE) || pos+batch>context) return 1;
         double start=traceMetal ? NSProcessInfo.processInfo.systemUptime : 0;
         reserve_kv(pos+batch-1);
         uint32_t *dst=state.contents;
@@ -448,8 +450,11 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
             if (prefixKV.length!=split) save_checkpoint(&prefixKV,pos,written);
             split=0;
         }
-        int input[TILE], n=MIN(tileWidth,tokens.count-pos);
-        if (split) n=MIN(n,split-pos);
+        // Wider tiles only consume known prompt tokens. Keep speculative
+        // writes and vocabulary projection bounded by TILE.
+        int input[PREFILL], left=(split ? split : (int)tokens.count)-pos;
+        int n=MIN(tileWidth,left);
+        if (tileWidth>1 && left>=8 && promptWidth>=8) n=left>=promptWidth ? promptWidth : 8;
         for (int i=0;i<n;i++) input[i]=tokens[pos+i].intValue;
         if (forward(input,pos,n,pos+n==tokens.count,&next)) return -1;
         pos+=n;
@@ -474,10 +479,11 @@ static int setup(const char *path) {
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
-    for (unsigned b=2;b<=TILE;b++) {
+    for (unsigned b=2;b<=PREFILL;b++) {
+        if (b>TILE && b!=8 && b!=PREFILL) continue;
         qkvBatch[b]=make_pipeline(lib,@"qkv_batch",b);
         outBatch[b]=make_pipeline(lib,@"out_batch",b);
-        vocabBatch[b]=make_pipeline(lib,@"vocab_batch",b);
+        if (b<=TILE) vocabBatch[b]=make_pipeline(lib,@"vocab_batch",b);
     }
     qkvBias=pipeline(lib,@"qkv_bias");
     outBias=pipeline(lib,@"out_bias");
@@ -496,9 +502,9 @@ static int setup(const char *path) {
     windowAttention=pipeline(lib,@"window_attention");
     merge=pipeline(lib,@"merge_attention");
     partials=alloc_buffer(((context+127)/128)*64*66*4);
-    state=alloc_buffer(TILE*2880*4); residual=alloc_buffer(TILE*2880*4); norm=alloc_buffer(TILE*2880*4);
-    q=alloc_buffer(TILE*4096*4); k=alloc_buffer(TILE*512*4); v=alloc_buffer(TILE*512*4); mix=alloc_buffer(TILE*4096*4);
-    ids=alloc_buffer(TILE*16); scores=alloc_buffer(TILE*16); hidden=alloc_buffer(TILE*4*2880*4);
+    state=alloc_buffer(PREFILL*2880*4); residual=alloc_buffer(PREFILL*2880*4); norm=alloc_buffer(PREFILL*2880*4);
+    q=alloc_buffer(PREFILL*4096*4); k=alloc_buffer(PREFILL*512*4); v=alloc_buffer(PREFILL*512*4); mix=alloc_buffer(PREFILL*4096*4);
+    ids=alloc_buffer(PREFILL*16); scores=alloc_buffer(PREFILL*16); hidden=alloc_buffer(PREFILL*4*2880*4);
     logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(4096*4);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
     if (@available(macOS 15.0,*)) {

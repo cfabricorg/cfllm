@@ -73,6 +73,31 @@ static int check_shortlist(void) {
     return 0;
 }
 
+// Cross a bank boundary with both prefill widths. Check every state
+// and every final logit against the original four-token schedule.
+static int check_prefill_widths(int start) {
+    int input[PREFILL], next;
+    for (int i=0;i<PREFILL;i++) input[i]=42+137*i;
+    float reference[PREFILL][GPT_WIDTH];
+    local_snapshot(promptKV->data,NO,start);
+    for (int i=0;i<PREFILL;i+=TILE) {
+        if (forward(input+i,start+i,TILE,i+TILE==PREFILL,&next)) return 1;
+        memcpy(reference[i],state.contents,TILE*sizeof(reference[0]));
+    }
+    NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
+    for (int n=8;n<=PREFILL;n*=2) {
+        local_snapshot(promptKV->data,YES,start);
+        for (int i=0;i<PREFILL;i+=n) {
+            if (forward(input+i,start+i,n,i+n==PREFILL,&next) ||
+                memcmp(reference[i],state.contents,n*sizeof(reference[0]))) return 1;
+        }
+        if (memcmp(expected.bytes,logits.contents,expected.length)) return 1;
+    }
+    local_snapshot(promptKV->data,YES,start);
+    printf("Wide prompt states and logits match at %d\n",start);
+    return 0;
+}
+
 static int check_tile(int start) {
     int expected[TILE+1], actual[TILE], input[TILE];
     expected[0]=42;
@@ -216,12 +241,12 @@ int main(int argc,char **argv) {
         int prefix[TILE]={17,81,39,103};
         for (int pos=0;pos<127;pos+=TILE)
             if (forward(prefix,pos,MIN(TILE,127-pos),0,NULL)) return 1;
-        if (check_tile(127)) return 1;
+        if (check_prefill_widths(127) || check_tile(127)) return 1;
         // Cross the second bank, then test a full tile that overwrites
         // bank zero. Each row still needs a different tail of bank one.
         for (int pos=127;pos<255;pos+=TILE)
             if (forward(prefix,pos,TILE,0,NULL)) return 1;
-        if (check_tile(255) || check_tile(256)) return 1;
+        if (check_prefill_widths(255) || check_tile(255) || check_tile(256)) return 1;
         // A batch can cross the global cache's growth boundary in one launch.
         if (forward(prefix,1022,TILE,0,NULL) || keys[1].length<1026*512*4) return 1;
         // The last global layer must have written the final value to the

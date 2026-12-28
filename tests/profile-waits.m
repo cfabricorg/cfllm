@@ -165,7 +165,7 @@ static NSString *lookup(int count) {
 
 // Compare entire prompt passes, including routing and the final full head.
 // Run the original kernel over exactly the same batch, not serial prefill.
-static int compare_experts(void) {
+static int compare_prefill(BOOL widths) {
     NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
     if (vocabulary() || encode(@"system",tokens)) return 1;
     [tokens addObject:@200008];
@@ -178,9 +178,12 @@ static int compare_experts(void) {
     if (encode(@"assistant",tokens)) return 1;
     Pipeline paired=gateBatch;
     NSData *reference=nil;
-    puts("trial,paired,tokens,seconds");
-    for (int r=0;r<RUNS;r++) for (int k=0;k<2;k++) @autoreleasepool {
-        int usePair=(r+k)%2, cached;
+    int choices=widths ? 3 : 2;
+    puts(widths ? "trial,width,tokens,seconds" : "trial,paired,tokens,seconds");
+    for (int r=0;r<RUNS;r++) for (int k=0;k<choices;k++) @autoreleasepool {
+        int choice=(r+k)%choices, cached;
+        int usePair=widths || choice;
+        promptWidth=widths ? TILE<<choice : PREFILL;
         gateBatch=usePair ? paired : gate;
         cachedPrompt=nil;
         double start=now();
@@ -188,10 +191,10 @@ static int compare_experts(void) {
         double elapsed=now()-start;
         if (!reference) reference=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
         if (memcmp(reference.bytes,logits.contents,reference.length)) {
-            fprintf(stderr,"Paired expert logits changed in trial %d\n",r);
+            fprintf(stderr,"Prefill logits changed in trial %d\n",r);
             return 1;
         }
-        printf("%d,%d,%lu,%.6f\n",r,usePair,(unsigned long)tokens.count,elapsed);
+        printf("%d,%d,%lu,%.6f\n",r,widths ? promptWidth : usePair,(unsigned long)tokens.count,elapsed);
         fflush(stdout);
     }
     return 0;
@@ -199,10 +202,11 @@ static int compare_experts(void) {
 
 int main(int argc,char **argv) {
     @autoreleasepool {
-        BOOL compare=argc==3 && !strcmp(argv[2],"--compare-experts");
+        BOOL widths=argc==3 && !strcmp(argv[2],"--compare-widths");
+        BOOL compare=widths || (argc==3 && !strcmp(argv[2],"--compare-experts"));
         context=compare ? 65536 : 1024;
         if ((!compare && argc!=2) || setup(argv[1])) return 1;
-        if (compare) return compare_experts();
+        if (compare) return compare_prefill(widths);
         Trace *trace=[Trace new];
         if (![trace prepare]) { fprintf(stderr,"Metal stage timestamps unavailable\n"); return 1; }
         fprintf(stderr,"%s, full vocabulary, four-token tile\n",gpu.name.UTF8String);
