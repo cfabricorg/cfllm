@@ -753,17 +753,16 @@ static int expert_router(Layer *f, Tensor *router) {
 // Warm target experts in batches before any request can read the views.
 // Each CPU lane owns whole layers. Pruned checkpoints have different
 // expert counts per layer, so take each count from the validated router.
-static void warm_layers(void *data,int lane,int count) {
-    int *bad=data;
+static int warm_layers(int lane,int count) {
     PackedBatch first,down;
     ExpertReads reads;
     for (int i=lane; i<40; i+=count) {
         Layer f={NULL,i};
         Tensor router;
-        if (expert_router(&f,&router)) { bad[i]=1; return; }
+        if (expert_router(&f,&router)) return 1;
         reads.count=0;
         for (int id=0; id<router.shape[0]; id++) {
-            if (bind_expert(&f,id,0,&first,&down,&reads)) { bad[i]=1; return; }
+            if (bind_expert(&f,id,0,&first,&down,&reads)) return 1;
             if (reads.count==EXPERT_VIEWS) {
                 warm_experts(&reads,0,1);
                 reads.count=0;
@@ -771,14 +770,25 @@ static void warm_layers(void *data,int lane,int count) {
         }
         warm_experts(&reads,0,1);
     }
+    return 0;
+}
+
+static void *warm_odd_layers(void *result) {
+    *(int *)result=warm_layers(1,2);
+    return NULL;
 }
 
 int q_warm_experts(void) {
     if (!gpu) return 0;
-    int bad[40]={0};
-    parallel(warm_layers,bad);
-    for (int i=0; i<40; i++) if (bad[i]) return 1;
-    return 0;
+    // Two readers keep NVMe busy without putting every CPU lane into
+    // page reclaim. The extra reader has no work once the views are bound.
+    pthread_t helper;
+    int odd=0;
+    if (pool.requested<2 || pthread_create(&helper,NULL,warm_odd_layers,&odd))
+        return warm_layers(0,1);
+    int even=warm_layers(0,2);
+    pthread_join(helper,NULL);
+    return even || odd;
 }
 
 static int moe(int n, Layer *f, float *x, float *out) {
