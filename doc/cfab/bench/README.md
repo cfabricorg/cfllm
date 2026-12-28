@@ -44,7 +44,9 @@ rounding, nonfinite values and real weights separately.
 process medians. We alternated baseline and patched executables. We used
 CFLLM harness `ca2fbab`, CFabric `0aa5108d` and the same compiler sources with
 just `bb161099` and `8b95baaf` applied. All three frontend objects and the
-driver linked with CFabric with an empty tool search path.
+driver linked with CFabric with an empty tool search path. The
+[per-run medians](thor-projection.csv) include both builds and all eight
+paths. Each `run` pairs one `baseline` invocation with one `after` invocation.
 
 | M × K × N | Frontend | Direct, patched | Indexed, before | Indexed, patched | Indexed speedup |
 |---|---|---:|---:|---:|---:|

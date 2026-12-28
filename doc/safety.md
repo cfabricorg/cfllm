@@ -91,6 +91,15 @@ preserved unsigned wraparound. It could not be combined with `--checked`.
 A runtime trap can terminate the service, so input validation needs a
 recoverable error path even where traps are available.
 
+Test the loop transformations with boundary values too. In CFabric,
+`8b95baaf` keeps a bound near `INT64_MIN` from wrapping when computing
+the last vector or unrolled iteration. `6264af28` checks the stride before
+multiplying it by four. A loop starting at zero with bound 7 and stride
+6,148,914,691,236,517,206 must run exactly once. Both regressions matched
+Clang with normal compilation, `--no-simd` and `--overflow-checks`. See
+`indexed_axpy` and `wide_unroll_stride` in the sibling compiler's
+`tests/core/test_correctness_fixes.py`.
+
 A temporary Rust validator using `checked_mul` and `checked_add` passed the
 six range cases above, both standalone and from C with explicit panic
 runtime support. Repeat them in V and the C ABI before accepting those
