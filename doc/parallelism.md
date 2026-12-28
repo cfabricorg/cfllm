@@ -423,3 +423,20 @@ one query against a strided visible KV prefix. Each query owns its output,
 and concurrent lanes need private score rows. The caller must finish
 appending keys and values before dispatch. Run `make kernels` for packed
 group order, rotation, normalization, gating and masked-tail checks.
+
+## Backpropagation for attention adapters
+
+In [lora.chpl](../src/train/lora.chpl), `cf_lora_project` adds a scaled
+low-rank projection to the base result. `cf_lora_pullback` accumulates
+both factors and the input gradient in FP32. Rank iterations share the
+input gradient and run in order. Separate rows accumulate in sample order.
+
+The [Qwen3 kernels](../src/models/qwen3.chpl) use contiguous FP32 rows.
+`cf_q3_rms_grad` finishes both reductions before reusing its incoming
+gradient. `cf_q3_rope_grad` owns one pair of channels per iteration.
+`cf_q3_swiglu_grad` replaces both pre-activation rows with gradients.
+`cf_q3_axpy` adds a scaled row to one private column range. During
+`cf_q3_attend_grad`, one worker owns all queries sharing a KV head.
+It recomputes probabilities on the visible prefix, writes a fresh query
+gradient and accumulates key and value gradients across those queries.
+The two probability scratch rows are private to the worker.

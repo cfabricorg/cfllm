@@ -1,6 +1,7 @@
 // Qwen3-8B CPU reference. Model views are immutable. Each sequence owns
 // its KV prefix, rotation table, attention scores and bounded tile scratch.
 #include "qwen3.h"
+#include "q3ops.h"
 #include "qwen4.h"
 #include "../kernels/qwen4.h"
 #include <math.h>
@@ -8,9 +9,6 @@
 #include <string.h>
 
 extern float cf_dot(const float *,const float *,int);
-extern void cf_q3_rms(const float *,const unsigned short *,float *,int);
-extern void cf_q3_rope(float *,const float *);
-extern void cf_q3_attend(const float *,const float *,const float *,float *,float *,int);
 
 struct Q3State {
     const Q3Model *model;

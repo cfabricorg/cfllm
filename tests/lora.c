@@ -24,7 +24,43 @@ static double reference(const float *w) {
     return log(sum)-selected;
 }
 
+static double linear(const float *w,const float *dy) {
+    double sum=0;
+    for (int j=0;j<Rows;j++)
+        for (int i=0;i<Cols;i++)
+            for (int k=0;k<Rank;k++)
+                sum+=1.75*(double)w[Rank*Cols+j*Rank+k]*w[k*Cols+i]*x[i]*dy[j];
+    return sum;
+}
+
+static int projection(void) {
+    float w[Count],grad[Count]={0},dx[Cols],dy[Rows],z[Rank],y[Rows];
+    for (int i=0;i<Count;i++) w[i]=(i%13-6)*0.07f;
+    for (int i=0;i<Cols;i++) dx[i]=0.5;
+    for (int i=0;i<Rows;i++) { dy[i]=(i-4)*0.15f; y[i]=1; }
+    cf_lora_project(x,w,z,y,Rows,Cols,Rank,1.75f);
+    double value=0;
+    for (int i=0;i<Rows;i++) value+=(y[i]-1)*dy[i];
+    if (!(fabs(value-linear(w,dy))<1e-6)) return 1;
+    for (int i=0;i<2;i++) cf_lora_pullback(x,w,dy,grad,dx,Rows,Cols,Rank,1.75f);
+    for (int i=0;i<Count+Cols;i++) {
+        float *p=i<Count ? w+i : x+(i-Count);
+        float saved=*p;
+        *p=saved+0.001f;
+        double plus=linear(w,dy);
+        *p=saved-0.001f;
+        double minus=linear(w,dy);
+        *p=saved;
+        double actual;
+        if (i<Count) actual=grad[i];
+        else actual=dx[i-Count]-0.5;
+        if (!(fabs(actual-(plus-minus)/0.001)<0.00015)) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
+    if (projection()) return 5;
     float w[Count],grad[Count]={0},m[Count]={0},v[Count]={0},z[Rank],y[Rows];
     for (int i=0;i<Count;i++) w[i]=(i%13-6)*0.07f;
     memcpy(y,base,sizeof(y));

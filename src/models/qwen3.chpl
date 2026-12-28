@@ -40,3 +40,73 @@ export proc cf_q3_attend(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
     }
     forall j in 0..<128 do y[j] /= mass;
 }
+
+// Backward operations on FP32 activation rows. Compute the reductions
+// before overwriting dy, which may alias dx.
+export proc cf_q3_rms_grad(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
+                           dy: c_ptrConst(real(32)), dx: c_ptr(real(32)), n: int(32)) {
+    const ss = + reduce [i in 0..<n] x[i]*x[i];
+    const inv = 1.0:real(32) / sqrt(ss/n:real(32) + 1e-6:real(32));
+    const dot = + reduce [i in 0..<n] x[i]*dy[i]*__builtin_cfabric_bf16(w[i]);
+    const d = (dot/n:real(32))*inv*inv;
+    forall i in 0..<n do dx[i] = inv*(dy[i]*__builtin_cfabric_bf16(w[i])-x[i]*d);
+}
+
+export proc cf_q3_rope_grad(x: c_ptr(real(32)), angle: c_ptrConst(real(32))) {
+    forall j in 0..<64 {
+        const a = x[j];
+        const b = x[j+64];
+        x[j] = a*angle[j] + b*angle[j+64];
+        x[j+64] = b*angle[j] - a*angle[j+64];
+    }
+}
+
+// Replace pre-activation gate and up rows with their respective adjoints.
+export proc cf_q3_swiglu_grad(gate: c_ptr(real(32)), up: c_ptr(real(32)),
+                              dy: c_ptrConst(real(32)), n: int(32)) {
+    forall i in 0..<n {
+        const x = gate[i];
+        const s = 1.0:real(32)/(1.0:real(32)+exp(-x));
+        gate[i] = dy[i]*up[i]*s*(1.0:real(32)+x*(1.0:real(32)-s));
+        up[i] = dy[i]*x*s;
+    }
+}
+
+// Accumulate one scaled, decoded weight row into a disjoint column stripe.
+export proc cf_q3_axpy(y: c_ptr(real(32)), x: c_ptrConst(real(32)), a: real(32), n: int(32)) {
+    forall i in 0..<n do y[i] += a*x[i];
+}
+
+// Recompute softmax for one query. Each lane owns its entire KV head,
+// including all four grouped queries. Only visible prefix slots receive
+// gradients. Two private score rows hold probabilities and dP.
+export proc cf_q3_attend_grad(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
+                              v: c_ptrConst(real(32)), dy: c_ptrConst(real(32)),
+                              dq: c_ptr(real(32)), dk: c_ptr(real(32)), dv: c_ptr(real(32)),
+                              p: c_ptr(real(32)), dp: c_ptr(real(32)), visible: int(32)) {
+    var peak = -1e30:real(32);
+    for t in 0..<visible {
+        const dot = + reduce [j in 0..<128] q[j]*k[t*1024+j];
+        p[t] = dot * 0.08838834764831845:real(32);
+        peak = max(peak,p[t]);
+        dp[t] = + reduce [j in 0..<128] dy[j]*v[t*1024+j];
+    }
+    var mass: real(32);
+    var mean: real(32);
+    for t in 0..<visible {
+        p[t] = exp(p[t]-peak);
+        mass += p[t];
+        mean += p[t]*dp[t];
+    }
+    mean /= mass;
+    for j in 0..<128 do dq[j] = 0.0:real(32);
+    for t in 0..<visible {
+        const prob = p[t]/mass;
+        const ds = prob*(dp[t]-mean)*0.08838834764831845:real(32);
+        forall j in 0..<128 {
+            dq[j] += ds*k[t*1024+j];
+            dk[t*1024+j] += ds*q[j];
+            dv[t*1024+j] += prob*dy[j];
+        }
+    }
+}

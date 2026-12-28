@@ -42,6 +42,51 @@ static int attention_check(void) {
     return scores[2]!=0;
 }
 
+static int derivatives(void) {
+    float q[128],k[3072]={0},v[3072]={0},dy[128],dq[128],dk[3072]={0},dv[3072]={0};
+    float p[3]={0},dp[3]={0},x[128],angles[128],g[128],u[128],y[128];
+    unsigned short w[128];
+    double ss=0,dot=0;
+    for (int j=0;j<128;j++) {
+        x[j]=q[j]=g[j]=(j%19-9)*0.2f;
+        w[j]=j%2 ? 0x4000 : 0x3f80;
+        y[j]=dy[j]=u[j]=(j%7-3)*0.125f;
+        ss+=(double)x[j]*x[j];
+        dot+=(double)x[j]*dy[j]*(1+j%2);
+        angles[j]=j<64 ? 0.6f : 0.8f;
+        k[j]=1;
+        k[1024+j]=0.5;
+        v[j]=dy[j];
+        v[1024+j]=-dy[j];
+    }
+    cf_q3_rms_grad(x,w,y,y,128);
+    cf_q3_swiglu_grad(g,u,dy,128);
+    double inv=1/sqrt(ss/128+1e-6);
+    for (int j=0;j<128;j++) {
+        double s=1/(1+exp(-x[j]));
+        if (!(fabs(y[j]-inv*(dy[j]*(1+j%2)-x[j]*dot*inv*inv/128))<1e-6 &&
+              fabs(g[j]-dy[j]*dy[j]*s*(1+x[j]*(1-s)))<1e-6 &&
+              fabs(u[j]-dy[j]*x[j]*s)<1e-6)) return 1;
+    }
+    cf_q3_rope(x,angles);
+    cf_q3_rope_grad(x,angles);
+    cf_q3_axpy(x,q,-1,127);
+    for (int j=0;j<127;j++) if (!(fabs(x[j])<1e-6)) return 2;
+    if (!(fabs(x[127]-q[127])<1e-6)) return 2;
+    double diff=0,norm=0;
+    for (int j=0;j<128;j++) { diff+=0.5*q[j]; norm+=dy[j]*dy[j]; }
+    double a=1/(1+exp(-diff/sqrt(128.0)));
+    double ds=a*(1-a)*2*norm/sqrt(128.0);
+    for (int r=0;r<2;r++) cf_q3_attend_grad(q,k,v,dy,dq,dk,dv,p,dp,2);
+    for (int j=0;j<128;j++) {
+        if (!(fabs(dq[j]-ds*0.5)<1e-5 && fabs(dk[j]-2*q[j]*ds)<1e-5 &&
+              fabs(dk[1024+j]+2*q[j]*ds)<1e-5 && fabs(dv[j]-2*a*dy[j])<1e-5 &&
+              fabs(dv[1024+j]-2*(1-a)*dy[j])<1e-5)) return 3;
+    }
+    for (int j=0;j<3072;j++) if ((j>=2048 || j%1024>=128) && (dk[j] || dv[j])) return 4;
+    return p[2]!=0 || dp[2]!=0;
+}
+
 static int snapshot(const char *dir) {
     Q3Model m;
     if (q3_open(&m,dir)) return 1;
@@ -77,6 +122,9 @@ done:
 
 int main(int argc,char **argv) {
     q_threads(12);
+    int rc=derivatives();
+    if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
+    puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");
     if (projection(16) || projection(Q3_D) || projection(Q3_FF) || attention_check()) return 1;
     puts("Qwen3 packed rows, invalid scales and causal attention passed");
     if (argc>1) {

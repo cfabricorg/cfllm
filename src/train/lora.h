@@ -16,4 +16,11 @@ void cf_lora_backward(const float *x,const float *weights,const float *z,
                       const float *dy,float *grad,int rows,int cols,int rank);
 void cf_adamw(float *w,float *m,float *v,const float *grad,int n,float scale,
               float lr,float corr1,float corr2,float decay);
+
+// All buffers disjoint, same A/B layout as above. z has rank elements.
+// y, dw and dx are accumulators. scale is alpha/rank.
+void cf_lora_project(const float *x,const float *w,float *z,float *y,
+                     int rows,int cols,int rank,float scale);
+void cf_lora_pullback(const float *x,const float *w,const float *dy,float *dw,
+                      float *dx,int rows,int cols,int rank,float scale);
 #endif

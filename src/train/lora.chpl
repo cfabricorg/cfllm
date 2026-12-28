@@ -58,3 +58,37 @@ export proc cf_adamw(w: c_ptr(real(32)), m: c_ptr(real(32)), v: c_ptr(real(32)),
         w[i] -= lr * (update + decay*w[i]);
     }
 }
+
+// A projection adapter contributes scale * B(Ax), with scale = alpha/rank.
+// z holds rank scratch elements. The base projection has already written y.
+export proc cf_lora_project(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                            z: c_ptr(real(32)), y: c_ptr(real(32)),
+                            rows: int(32), cols: int(32), r: int(32), scale: real(32)) {
+    forall k in 0..<r {
+        z[k] = + reduce [i in 0..<cols] w[k*cols+i] * x[i];
+    }
+    const base = r*cols;
+    forall j in 0..<rows {
+        const d = + reduce [k in 0..<r] w[base+j*r+k] * z[k];
+        y[j] += scale*d;
+    }
+}
+
+// One row. Recompute the rank activations and accumulate into all three
+// destinations. dx also carries contributions from the frozen projections.
+export proc cf_lora_pullback(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                             dy: c_ptrConst(real(32)), dw: c_ptr(real(32)),
+                             dx: c_ptr(real(32)), rows: int(32), cols: int(32),
+                             r: int(32), scale: real(32)) {
+    const base = r*cols;
+    for k in 0..<r {
+        const z = + reduce [i in 0..<cols] w[k*cols+i] * x[i];
+        const dz = + reduce [j in 0..<rows] w[base+j*r+k] * dy[j];
+        const g = scale*dz;
+        forall i in 0..<cols {
+            dw[k*cols+i] += g*x[i];
+            dx[i] += g*w[k*cols+i];
+        }
+        forall j in 0..<rows do dw[base+j*r+k] += (scale*z)*dy[j];
+    }
+}
