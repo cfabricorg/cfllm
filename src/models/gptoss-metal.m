@@ -36,6 +36,7 @@ static int context;
 static GptWeights g;
 static Pipeline qkvBatch[PREFILL+1], outBatch[PREFILL+1], vocabBatch[TILE+1];
 static Pipeline qkvBias, outBias, gateBatch;
+static Pipeline downBatch, downReduce;
 static Pipeline qkv, linear, vocab, winners, rope, merge, windowAttention;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
@@ -84,6 +85,7 @@ static void bind_args(const Bindings *args,int count) {
 }
 
 static void prepare_bindings(void) {
+    Buffer parts=alloc_buffer(hidden.length);
     for (int l=0;l<GPT_LAYERS;l++) {
         LayerBindings *b=&layers[l];
         const GptAttention *a=&g.attn[l];
@@ -134,6 +136,7 @@ static void prepare_bindings(void) {
         b->down.buf[4]=scores;
         b->down.buf[5]=residual;
         b->down.buf[6]=state;
+        b->down.buf[7]=parts;
     }
     finalRms.buf[0]=state;
     tensor(&finalRms,1,g.norm,2880*4);
@@ -221,8 +224,14 @@ static void block(int l,unsigned pos,int batch) {
     single_group(route,batch);
     bind_args(&b->gate,7);
     grid(batch>1 ? gateBatch : gate,GPT_EXPERT_TILES*32,128,batch);
-    bind_args(&b->down,7);
-    grid(down,GPT_EXPERT_TILES*32,128,batch);
+    if (batch>=4 && downBatch) {
+        bind_args(&b->down,8);
+        grid(downBatch,GPT_EXPERT_TILES*32,128,batch);
+        grid(downReduce,720,128,batch);
+    } else {
+        bind_args(&b->down,7);
+        grid(down,GPT_EXPERT_TILES*32,128,batch);
+    }
 }
 
 // Grow global KV only when a request reaches a new high-water mark.
@@ -479,6 +488,8 @@ static int setup(const char *path) {
     gate=pipeline(lib,@"gate_up");
     gateBatch=pipeline(lib,@"gate_batch");
     down=pipeline(lib,@"down_mix");
+    downBatch=pipeline(lib,@"down_batch");
+    downReduce=pipeline(lib,@"down_reduce");
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");

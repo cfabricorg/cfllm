@@ -8,6 +8,9 @@ static int check_gate_batch(void) {
     memcpy(ids.contents,routes,sizeof(routes));
     for (int i=0;i<TILE*2880;i++) ((float *)norm.contents)[i]=sinf(i*.031f);
     Buffer ref=alloc_buffer(hidden.length);
+    Buffer mixed=alloc_buffer(state.length);
+    for (int i=0;i<TILE*2880;i++) ((float *)residual.contents)[i]=cosf(i*.073f);
+    for (int i=0;i<TILE*4;i++) ((float *)scores.contents)[i]=(i%4+1)*.1f;
     for (int n=2;n<=TILE;n++) {
         memset(hidden.contents,0xff,hidden.length);
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
@@ -17,16 +20,23 @@ static int check_gate_batch(void) {
         grid(gate,GPT_EXPERT_TILES*32,128,n);
         [enc setBuffer:hidden offset:0 atIndex:6];
         grid(gateBatch,GPT_EXPERT_TILES*32,128,n);
+        bind_args(&layers[0].down,8);
+        [enc setBuffer:mixed offset:0 atIndex:6];
+        grid(down,GPT_EXPERT_TILES*32,128,n);
+        [enc setBuffer:state offset:0 atIndex:6];
+        grid(downBatch,GPT_EXPERT_TILES*32,128,n);
+        grid(downReduce,720,128,n);
         [enc endEncoding];
         enc=nil;
         [cmd commit];
         [cmd waitUntilCompleted];
         size_t bytes=n*11520*sizeof(float);
         if (cmd.error || memcmp(ref.contents,hidden.contents,bytes)) return 1;
+        if (memcmp(mixed.contents,state.contents,n*GPT_WIDTH*sizeof(float))) return 1;
         for (size_t j=bytes;j<hidden.length;j++)
             if (((unsigned char *)hidden.contents)[j]!=0xff) return 1;
     }
-    puts("Paired expert activations match separate projections at all batch widths");
+    puts("Paired expert activations and rank-ordered down projections match");
     return 0;
 }
 

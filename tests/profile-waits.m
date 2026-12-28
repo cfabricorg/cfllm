@@ -11,6 +11,7 @@ static NSString *kernel_name(Pipeline p) {
     NAME(rms); NAME(qkv); NAME(qkvBias); NAME(rope); NAME(attention);
     NAME(attention2); NAME(attention8); NAME(windowAttention); NAME(merge);
     NAME(linear); NAME(outBias); NAME(route); NAME(gate); NAME(down);
+    if (p==downBatch || p==downReduce) return @"down";
     NAME(vocab); NAME(winners);
 #undef NAME
     for (int b=2;b<=TILE;b++) {
@@ -165,7 +166,7 @@ static NSString *lookup(int count) {
 
 // Compare entire prompt passes, including routing and the final full head.
 // Run the original kernel over exactly the same batch, not serial prefill.
-static int compare_prefill(BOOL widths) {
+static int compare_prefill(BOOL widths,BOOL compareDown) {
     NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
     if (vocabulary() || encode(@"system",tokens)) return 1;
     [tokens addObject:@200008];
@@ -176,7 +177,7 @@ static int compare_prefill(BOOL widths) {
     if (encode(lookup(40),tokens)) return 1;
     [tokens addObjectsFromArray:@[@200007,@200006]];
     if (encode(@"assistant",tokens)) return 1;
-    Pipeline paired=gateBatch;
+    Pipeline paired=gateBatch, pairedDown=downBatch;
     NSData *reference=nil;
     int choices=widths ? 3 : 2;
     puts(widths ? "trial,width,tokens,seconds" : "trial,paired,tokens,seconds");
@@ -184,7 +185,8 @@ static int compare_prefill(BOOL widths) {
         int choice=(r+k)%choices, cached;
         int usePair=widths || choice;
         promptWidth=widths ? TILE<<choice : PREFILL;
-        gateBatch=usePair ? paired : gate;
+        gateBatch=usePair || compareDown ? paired : gate;
+        downBatch=usePair || !compareDown ? pairedDown : nil;
         cachedPrompt=nil;
         double start=now();
         if (prefill(tokens,0,&cached)<0 || cached) return 1;
@@ -203,10 +205,11 @@ static int compare_prefill(BOOL widths) {
 int main(int argc,char **argv) {
     @autoreleasepool {
         BOOL widths=argc==3 && !strcmp(argv[2],"--compare-widths");
-        BOOL compare=widths || (argc==3 && !strcmp(argv[2],"--compare-experts"));
+        BOOL compareDown=argc==3 && !strcmp(argv[2],"--compare-down");
+        BOOL compare=widths || compareDown || (argc==3 && !strcmp(argv[2],"--compare-experts"));
         context=compare ? 65536 : 1024;
         if ((!compare && argc!=2) || setup(argv[1])) return 1;
-        if (compare) return compare_prefill(widths);
+        if (compare) return compare_prefill(widths,compareDown);
         Trace *trace=[Trace new];
         if (![trace prepare]) { fprintf(stderr,"Metal stage timestamps unavailable\n"); return 1; }
         fprintf(stderr,"%s, full vocabulary, four-token tile\n",gpu.name.UTF8String);

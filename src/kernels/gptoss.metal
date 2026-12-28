@@ -59,33 +59,42 @@ kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *
     if (!lane) *(device float4 *)(hidden+i)=activate(g,u,gb+r,ub+r);
 }
 
-// Pair consecutive occurrences of each expert within the tile. An expert
-// can have a different rank in each row. Its first and third occurrences
-// own the stores for their partners, preserving the original rank layout.
+// Consecutive occurrences of each expert form a pair, even when the
+// rank changes. Return -1 for a partner whose output is already owned,
+// the current token for a singleton, or the next token for a pair.
+inline int expert_peer(device const uint *ids,uint expert,uint row,uint rows) {
+    uint mask=0;
+    for (uint t=0;t<rows;t++) {
+        if (any(((device const uint4 *)ids)[t]==expert)) mask|=1u<<t;
+    }
+    if (popcount(mask&((1u<<row)-1))&1) return -1;
+    uint next=mask&(~0u<<(row+1));
+    return next ? ctz(next) : row;
+}
+
+inline uint expert_rank(device const uint *ids,uint expert) {
+    for (uint k=1;k<4;k++) if (ids[k]==expert) return k;
+    return 0;
+}
+
 kernel void gate_batch(device const uchar *gate [[buffer(0)]],device const uchar *up [[buffer(1)]],
     device const float *gb [[buffer(2)]],device const float *ub [[buffer(3)]],
     device const float *x [[buffer(4)]],device const uint *ids [[buffer(5)]],
     device float *hidden [[buffer(6)]],uint3 gid [[thread_position_in_grid]],
     uint3 grid [[threads_per_grid]]) {
     uint i=gid.x/32*4, lane=gid.x%32, expert=ids[gid.y*4+i/2880];
-    uint mask=0;
-    for (uint t=0;t<grid.y;t++) {
-        uint4 row=((device const uint4 *)ids)[t];
-        if (any(row==expert)) mask|=1u<<t;
-    }
-    if (popcount(mask&((1u<<gid.y)-1))&1) return;
-    uint next=mask&(~0u<<(gid.y+1));
+    int peer=expert_peer(ids,expert,gid.y,grid.y);
+    if (peer<0) return;
     uint r=expert*2880+i%2880;
     x+=gid.y*2880;
     float4 g,u;
-    if (next) {
-        uint peer=ctz(next), stride=(peer-gid.y)*720;
+    if (peer!=gid.y) {
+        uint stride=(peer-gid.y)*720;
         float4 ga,ua;
         g=project_rows<true>(gate+r*1530,x,lane,stride,ga);
         u=project_rows<true>(up+r*1530,x,lane,stride,ua);
         if (!lane) {
-            uint slot=0;
-            for (uint k=1;k<4;k++) if (ids[peer*4+k]==expert) slot=k;
+            uint slot=expert_rank(ids+peer*4,expert);
             uint offset=peer*11520+slot*2880+i%2880;
             *(device float4 *)(hidden+offset)=activate(ga,ua,gb+r,ub+r);
         }
@@ -94,6 +103,35 @@ kernel void gate_batch(device const uchar *gate [[buffer(0)]],device const uchar
         u=project(up+r*1530,x,lane);
     }
     if (!lane) *(device float4 *)(hidden+gid.y*11520+i)=activate(g,u,gb+r,ub+r);
+}
+
+// Project the matching hidden rows together. Different threadgroups
+// own the four ranks, so mix them only after all peer stores complete.
+kernel void down_batch(device const uchar *down [[buffer(0)]],device const float *bias [[buffer(1)]],
+    device const float *hidden [[buffer(2)]],device const uint *ids [[buffer(3)]],
+    device float4 *parts [[buffer(7)]],uint3 gid [[thread_position_in_grid]],
+    uint3 grid [[threads_per_grid]]) {
+    uint tile=gid.x/32, lane=gid.x%32, slot=gid.y*4+tile/720, expert=ids[slot];
+    int peer=expert_peer(ids,expert,gid.y,grid.y);
+    if (peer<0) return;
+    uint i=tile%720, r=expert*2880+i*4;
+    float4 d;
+    if (peer!=gid.y) {
+        uint other=peer*4+expert_rank(ids+peer*4,expert);
+        float4 second;
+        d=project_rows<true>(down+r*1530,hidden+slot*2880,lane,(other-slot)*720,second);
+        if (!lane) parts[other*720+i]=second+float4(*(device const packed_float4 *)(bias+r));
+    } else d=project(down+r*1530,hidden+slot*2880,lane);
+    if (!lane) parts[slot*720+i]=d+float4(*(device const packed_float4 *)(bias+r));
+}
+
+kernel void down_reduce(device const float *scores [[buffer(4)]],
+    device const float4 *x [[buffer(5)]],device float4 *out [[buffer(6)]],
+    device const float4 *parts [[buffer(7)]],uint3 gid [[thread_position_in_grid]]) {
+    uint i=gid.y*720+gid.x;
+    float4 sum=x[i];
+    for (uint j=0;j<4;j++) sum+=scores[gid.y*4+j]*parts[(gid.y*4+j)*720+gid.x];
+    out[i]=sum;
 }
 
 kernel void down_mix(device const uchar *down [[buffer(0)]], device const float *bias [[buffer(1)]],
