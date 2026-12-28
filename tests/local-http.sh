@@ -3,16 +3,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 port=$((20000 + $$ % 20000))
-./cfllm -p "$port" etc/stories.toml &
+./cfllm "$@" -p "$port" etc/stories.toml &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 base="http://127.0.0.1:$port/v1"
 request() { curl --noproxy '*' -fsS --max-time 5 "$@"; }
-for attempt in 1 2 3 4 5; do
-    if request "$base/models" 2>/dev/null | grep -q '"stories260K"'; then break; fi
+attempt=0
+until request "$base/models" 2>/dev/null | grep -q '"stories260K"'; do
+    kill -0 "$pid"
+    attempt=$((attempt+1))
+    test "$attempt" -lt 50
     sleep 0.1
 done
-kill -0 "$pid"
 request "$base/completions" -d '{"model":"stories260K","prompt":"Once upon a time","max_tokens":12}' |
     grep -Fq '"text":", there was a little girl named Lily. She"'
 events=$(request "$base/chat/completions" -d '{"model":"stories260K","messages":[{"role":"user","content":"Once upon a time"}],"max_tokens":4,"stream":true}')
@@ -32,3 +34,13 @@ test "$first" != "$(sample 43)"
 code=$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$base/completions" -d '{"model":"stories260K","prompt":"hi","top_p":1.1}')
 test "$code" = 400
 echo "Seeded sampling and invalid top_p checks passed"
+if [ "$#" -gt 0 ]; then
+    # Keep several workers busy. Compare text across streams and devices.
+    jobs=""
+    for i in 1 2 3 4 5 6 7 8; do
+        (test "$(sample 42)" = "$first") &
+        jobs="$jobs $!"
+    done
+    for job in $jobs; do wait "$job"; done
+    echo "Concurrent $1 requests passed"
+fi

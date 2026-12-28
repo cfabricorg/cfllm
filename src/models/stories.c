@@ -1,5 +1,6 @@
 #include "stories.h"
 #include "formats.h"
+#include "../kernels/cuda.h"
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
@@ -14,6 +15,28 @@ extern long long cf_stories_step(const float *, float *, float *, float *,
 static const float *weights;
 static char vocab[512][8];
 static float scores[512];
+static int words[512];
+
+int stories_enable_cuda(void) {
+    return cuda_story_start(weights,sizeof(((StoryPack *)0)->data));
+}
+
+// Keep the first ID for duplicate pieces, as in the original linear search.
+static int *word_slot(const char *word) {
+    unsigned h=0;
+    for (int i=0; word[i]; i++) h=h*31+(unsigned char)word[i];
+    h&=511;
+    while (words[h] && strcmp(vocab[words[h]],word)) h=(h+1)&511;
+    return words+h;
+}
+
+static void index_vocab(void) {
+    memset(words,0,sizeof(words));
+    for (int i=259; i<512; i++) {
+        int *slot=word_slot(vocab[i]);
+        if (!*slot) *slot=i;
+    }
+}
 
 static int read_vocab(FILE *file) {
     int longest;
@@ -35,6 +58,7 @@ int stories_load(const char *path, const char *tokenizer) {
         if (!pack || gguf(path,pack)) { free(pack); return -1; }
         memcpy(vocab,pack->vocab,sizeof(vocab));
         memcpy(scores,pack->scores,sizeof(scores));
+        index_vocab();
         weights=pack->data;
         return 0;
     }
@@ -43,6 +67,7 @@ int stories_load(const char *path, const char *tokenizer) {
     int bad = read_vocab(f);
     fclose(f);
     if (bad) return -1;
+    index_vocab();
     if (ext && !strcmp(ext,".safetensors")) {
         StoryPack *pack=calloc(1,sizeof(StoryPack));
         if (!pack || safetensors(path,pack)) { free(pack); return -1; }
@@ -65,9 +90,14 @@ int stories_load(const char *path, const char *tokenizer) {
     return 0;
 }
 
-static int lookup(const char *word) {
-    for (int i = 259; i < 512; i++) if (!strcmp(word,vocab[i])) return i;
-    return -1;
+static int merged(int left, int right) {
+    if (left<259 || right<259) return 0;
+    const char *a=vocab[left], *b=vocab[right];
+    if (strlen(a)+strlen(b)>7) return 0;
+    char pair[8];
+    strcpy(pair,a);
+    strcat(pair,b);
+    return *word_slot(pair);
 }
 
 static int encode(int *ids, const char *prompt) {
@@ -75,8 +105,8 @@ static int encode(int *ids, const char *prompt) {
     ids[0] = 1;
     if (!*prompt) return n;
     if (strlen(prompt) > 3584) return -1;
-    ids[n++] = lookup(" ");
-    if (ids[1] < 0) return -1;
+    ids[n++] = *word_slot(" ");
+    if (!ids[1]) return -1;
     while (*prompt) {
         char word[8];
         int len = 0;
@@ -84,22 +114,19 @@ static int encode(int *ids, const char *prompt) {
             word[len++] = *prompt++;
         } while (len < 4 && (*prompt & 192) == 128);
         word[len] = 0;
-        int id = lookup(word);
-        if (id >= 0) ids[n++] = id;
+        int id = *word_slot(word);
+        if (id) ids[n++] = id;
         else for (int j = 0; j < len; j++) ids[n++] = (unsigned char)word[j]+3;
     }
-    // Merge the highest-scoring pair, preferring the first occurrence.
+    // Only the two neighbors of a merge need fresh vocabulary lookups.
+    // Scan left to right to preserve the first occurrence on equal scores.
+    int pairs[3586];
+    for (int i=1; i+1<n; i++) pairs[i]=merged(ids[i],ids[i+1]);
     for (;;) {
         int best = -1, index = -1;
         for (int i = 1; i+1 < n; i++) {
-            if (ids[i] < 259 || ids[i+1] < 259) continue;
-            const char *a = vocab[ids[i]], *b = vocab[ids[i+1]];
-            if (strlen(a)+strlen(b) > 7) continue;
-            char pair[8];
-            strcpy(pair,a);
-            strcat(pair,b);
-            int id = lookup(pair);
-            if (id >= 0 && (best < 0 || scores[id] > scores[best])) {
+            int id = pairs[i];
+            if (id && (best < 0 || scores[id] > scores[best])) {
                 best = id;
                 index = i;
             }
@@ -108,6 +135,11 @@ static int encode(int *ids, const char *prompt) {
         ids[index] = best;
         n--;
         memmove(ids+index+1,ids+index+2,(n-index-1)*sizeof(int));
+        if (index>1) pairs[index-1]=merged(ids[index-1],best);
+        if (index+1<n) {
+            pairs[index]=merged(best,ids[index+1]);
+            memmove(pairs+index+1,pairs+index+2,(n-index-2)*sizeof(int));
+        }
     }
     return n;
 }
@@ -120,20 +152,35 @@ static int descending(const void *left, const void *right) {
     return a->score>b->score ? -1 : 1;
 }
 
-static int predict(Story *s, int pos, int last) {
-    int sample=last && s->sampling.temperature>0 && s->sampling.top_k!=1;
-    int best=cf_stories_step(weights,s->keys,s->values,s->scratch,
-                             s->tokens[pos],pos,sample ? 2 : last);
-    if (!sample) return best;
-    Candidate choices[512];
-    double cumulative[512];
-    for (int i=0; i<512; i++) {
-        choices[i].score=s->scratch[600+i];
-        choices[i].id=i;
-    }
-    qsort(choices,512,sizeof(Candidate),descending);
+static int sample_token(Story *s, const float *logits) {
     int n=s->sampling.top_k;
     if (!n) n=512;
+    Candidate choices[512];
+    double cumulative[512];
+    if (n<=64) {
+        // Keep only the best K. Insert after equal scores (IDs arrive in order).
+        int used=0;
+        for (int i=0; i<512; i++) {
+            float score=logits[i];
+            if (used==n && score<=choices[n-1].score) continue;
+            int lo=0, hi=used<n ? used : n-1;
+            while (lo<hi) {
+                int mid=(lo+hi)/2;
+                if (score>choices[mid].score) hi=mid;
+                else lo=mid+1;
+            }
+            if (used<n) used++;
+            memmove(choices+lo+1,choices+lo,(used-lo-1)*sizeof(Candidate));
+            choices[lo].score=score;
+            choices[lo].id=i;
+        }
+    } else {
+        for (int i=0; i<512; i++) {
+            choices[i].score=logits[i];
+            choices[i].id=i;
+        }
+        qsort(choices,512,sizeof(Candidate),descending);
+    }
     double mass=0;
     for (int i=0; i<n; i++) {
         mass+=exp((choices[i].score-choices[0].score)/s->sampling.temperature);
@@ -148,7 +195,49 @@ static int predict(Story *s, int pos, int last) {
     return choices[n-1].id;
 }
 
+// The GPU consumes positions [start,end), producing IDs [prompt,end].
+// With sampling it returns only the final logits to the shared CPU sampler.
+static int submit(Story *s, int start, int prompt, int sample) {
+    // Send the first streaming token as soon as prefill completes.
+    int end=sample || (!start && s->stream) ? prompt : prompt+7;
+    if (end>s->last) end=s->last;
+    if (!start || sample)
+        memcpy(s->cuda->tokens+start,s->tokens+start,(prompt-start)*sizeof(int));
+    if (cuda_story_launch(s->cuda,start,prompt,end,sample)) return 1;
+    s->pending=end;
+    return 0;
+}
+
+static int predict(Story *s, int start, int prompt) {
+    int sample=s->sampling.temperature>0 && s->sampling.top_k!=1;
+    if (!s->cuda) {
+        for (int i=start; i<prompt-1; i++)
+            cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[i],i,0);
+        int best=cf_stories_step(weights,s->keys,s->values,s->scratch,
+                                 s->tokens[prompt-1],prompt-1,sample ? 2 : 1);
+        return sample ? sample_token(s,s->scratch+600) : best;
+    }
+    if (prompt<=s->ready) return s->tokens[prompt];
+    if (!s->pending && submit(s,start,prompt,sample)) return -1;
+    if (cuda_story_wait()) return -1;
+    s->ready=s->pending;
+    s->pending=0;
+    if (sample) return sample_token(s,s->cuda->logits);
+
+    // Overlap decoding the next chunk with CPU detokenization and I/O.
+    // An early stop leaves the remainder of this chunk uninitialized.
+    for (int i=prompt; i<=s->ready; i++) {
+        s->tokens[i]=s->cuda->tokens[i];
+        if (s->tokens[i]<3 || s->tokens[i]>=512) return s->tokens[prompt];
+    }
+    if (s->ready<s->last && submit(s,s->ready,s->ready+1,0)) return -1;
+    return s->tokens[prompt];
+}
+
 int stories_begin(Story *s, const char *prompt) {
+    // A disconnected streaming client may have left a launch in flight.
+    if (s->pending && cuda_story_wait()) return -2;
+    s->pending=s->ready=0;
     int count = encode(s->tokens,prompt);
     if (count < 1 || count > 512) return -1;
     if (s->sampling.seed<0) {
@@ -156,18 +245,21 @@ int stories_begin(Story *s, const char *prompt) {
         clock_gettime(CLOCK_MONOTONIC,&now);
         s->rng=(unsigned)now.tv_nsec ^ (unsigned)now.tv_sec;
     } else s->rng=(unsigned)s->sampling.seed;
-    for (int pos = 0; pos < count; pos++) s->next=predict(s,pos,pos+1==count);
+    s->last=512;
+    if (s->limit>0 && s->limit<513-count) s->last=count+s->limit-1;
+    s->next=predict(s,0,count);
+    if (s->next<0) return -2;
     s->position = count;
     return count;
 }
 
-// Produce one token. Compute its successor only when requested.
 int stories_next(Story *s, char *piece) {
     int pos = s->position;
-    if (pos > 512) return 0;
+    if (pos > s->last) return 0;
     int token = s->next;
     if (token < 0) {
-        token=predict(s,pos-1,1);
+        token=predict(s,pos-1,pos);
+        if (token<0) return -1;
     }
     if (token < 3 || token >= 512) return 0;
     if (token < 259) {

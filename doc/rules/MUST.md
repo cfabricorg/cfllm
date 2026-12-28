@@ -55,6 +55,42 @@ why both ends matter. Streaming rows cut the median for 512 tokens from
 Handling a single unit weight directly brought that case to 2.37 µs against
 2.46 µs for the column scan. Recheck these choices on each target.
 
+### Follow the cost through a whole request
+
+- Time tokenization, prompt processing, generation and output separately
+  when choosing where to optimize. In byte-pair encoding a merge changes
+  only its two neighbors. Cache unchanged candidates and preserve leftmost
+  tie breaking. For small top K, measure bounded selection against sorting
+  the entire vocabulary. Verify tied scores and seeded draws at the cutoff.
+- Choose layout for the readers. The [Stories CPU loop](../../src/models/stories.chpl)
+  visits contiguous value channels for one time step. The [CUDA warp](../../src/kernels/cuda/stories.c)
+  reads adjacent time steps for one channel. Both append once per position.
+  Include append cost and test a partly filled final tile.
+- Measure model setup, driver initialization and JIT, the first request,
+  and repeated requests in one process. Record clock scaling and compare
+  the same prompt and output length. Use `make bench-stories` and
+  `make bench-stories-cuda` for the decoder, then time the actual CLI or
+  HTTP workload. Compare latency per request and total delivered tokens
+  per second at fixed concurrency before choosing CPU, GPU or both.
+
+## Keep GPU execution optional
+
+- Generate and embed device code with CFabric. Resolve the driver with
+  `dlopen` and check each required symbol only when the user selects that
+  backend. Verify CPU startup without a driver. On Linux inspect
+  `readelf -d ./cfllm` for accidental vendor dependencies. Fail clearly if
+  an explicitly requested device cannot run the model.
+- Upload immutable weights once. Keep KV storage and a stream per active
+  sequence. Check which pointers the device can access. A mapped host
+  allocation can have a different device address. Require coherent host
+  page tables only for paths that dereference ordinary host pointers.
+- When a greedy decoder can produce several IDs per launch, bound the
+  chunk by the output budget and remaining context. Stop at EOS. Overlap
+  the next chunk with CPU output and wait for its stream before reading
+  results or reusing storage. Measure first-token latency as well as rate.
+  Test disconnect followed by worker reuse, and limits just below, at and
+  above one chunk. Run `make check-stories-cuda` on NVIDIA hardware.
+
 ## Keep optimization reusable
 
 - Use [Chapel](../chapel.md) for portable math and kernel definitions. Keep

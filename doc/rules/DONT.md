@@ -24,6 +24,9 @@ Use these checks during review with the [required practices](MUST.md).
   access type and intervening writes. Preserve volatile and atomic accesses.
 - Don't assume an optimized inner loop wins at length one. A zero-fill,
   extra pass or launch can cost more than the work it replaces.
+- Don't synchronize the entire GPU to collect one worker's output. A
+  device-wide wait can make a short request wait for another sequence.
+  Use the owning stream or a completion event.
 
 ## Safety and numerical behavior
 
@@ -39,6 +42,9 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't assume two slices are disjoint because they have different pointers.
   Don't turn a recurrence into a parallel loop or let a partial workgroup
   skip a required collective.
+- Don't let masked lanes read beyond the initialized KV prefix. Load a
+  valid slot and give the extra lanes zero weight. When a later tile raises
+  the softmax maximum, rescale both the accumulated mass and weighted values.
 - Don't free, reuse or unmap buffers on submission or cancellation while a
   worker or device can still access them. Discard stale completions before
   they can publish results into a reused slot.
@@ -47,6 +53,8 @@ Use these checks during review with the [required practices](MUST.md).
 
 - Don't put a warp width, CPU thread count or device selection in a portable
   model expression. Don't assume CUDA launch geometry also fits HIP or Metal.
+- Don't require a vendor SDK, compiler or link library to build the CPU
+  executable. Embedding PTX still requires a driver JIT for GPU execution.
 - Don't duplicate an optimization in each frontend or teach the compiler
   to recognize a particular model name. Match the operation and prove the
   conditions under which the transformation is legal.

@@ -1,11 +1,12 @@
 #ifndef CFLLM_CONFIG_H
 #define CFLLM_CONFIG_H
 #include "sampling.h"
+enum { DEVICE_CPU, DEVICE_CUDA, DEVICE_HYBRID };
 typedef struct {
     Sampling sampling;
     int port, workers, max_body, idle, count;
     int upstream[16];
-    int snapshot, token, threads, cuda;
+    int snapshot, token, threads, device;
     char draft[1024];
     char weights[1024], tokenizer[1024];
 } Config;

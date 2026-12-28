@@ -19,14 +19,17 @@ proc rms(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)), y: c_ptr(real(32))) {
 }
 
 proc rotate(x: c_ptr(real(32)), cosines: c_ptrConst(real(32)),
-            sines: c_ptrConst(real(32)), pairs: int) {
-    for j in 0..<pairs {
-        const c = cosines[j%4];
-        const s = sines[j%4];
-        const a = x[2*j];
-        const b = x[2*j+1];
-        x[2*j] = a*c - b*s;
-        x[2*j+1] = a*s + b*c;
+            sines: c_ptrConst(real(32)), heads: int) {
+    for h in 0..<heads {
+        for j in 0..<4 {
+            const i = h*8 + j*2;
+            const c = cosines[j];
+            const s = sines[j];
+            const a = x[i];
+            const b = x[i+1];
+            x[i] = a*c - b*s;
+            x[i+1] = a*s + b*c;
+        }
     }
 }
 
@@ -41,17 +44,17 @@ proc attend(q: c_ptrConst(real(32)), keys: c_ptrConst(real(32)),
         scores[t] = score;
         peak = max(peak,score);
     }
+    // Visit each value row once. The eight contiguous channels vectorize
+    // independently and each channel still accumulates in prefix order.
+    for j in 0..<8 do outHead[j] = 0.0:real(32);
     var mass: real(32);
     for t in 0..<length {
         const z = exp(scores[t] - peak);
-        scores[t] = z;
         mass += z;
+        const base = t*32;
+        for j in 0..<8 do outHead[j] += z * values[base+j];
     }
-    for j in 0..<8 {
-        var sum: real(32);
-        for t in 0..<length do sum += scores[t] * values[32*t+j];
-        outHead[j] = sum / mass;
-    }
+    for j in 0..<8 do outHead[j] = outHead[j] / mass;
 }
 
 proc residual(x: c_ptr(real(32)), update: c_ptrConst(real(32))) {
@@ -83,8 +86,8 @@ export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
         project(buf + 64,w + wq+4096*layer,buf + 128,64,64);
         project(buf + 64,w + wk+2048*layer,keys + slot,32,64);
         project(buf + 64,w + wv+2048*layer,values + slot,32,64);
-        rotate(buf + 128,w + cosines,w + sines,32);
-        rotate(keys + slot,w + cosines,w + sines,16);
+        rotate(buf + 128,w + cosines,w + sines,8);
+        rotate(keys + slot,w + cosines,w + sines,4);
         for h in 0..<8 {
             const kv = cache + (h/2)*8;
             attend(buf + 128+8*h,keys + kv,values + kv,buf + 600,buf + 192+8*h,pos+1);

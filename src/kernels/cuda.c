@@ -1,6 +1,7 @@
-// Thor unified memory backend. The NVIDIA driver JITs CFabric-generated PTX.
-// Require coherent host page tables before passing any file or stack address.
+// The NVIDIA driver JITs CFabric-generated PTX on explicit request.
+// Qwen4 also requires access to ordinary mapped files and stack addresses.
 #include "cuda.h"
+#include <stddef.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,9 +18,21 @@ static int (*load)(void **,const void *);
 static int (*function)(void **,void *,const char *);
 static int (*launch)(void *,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,void *,void **,void **);
 static int (*sync_gpu)(void);
+static int (*sync_stream)(void *);
+static int (*alloc_device)(unsigned long *,size_t);
+static int (*free_device)(unsigned long);
+static int (*upload)(unsigned long,const void *,size_t);
+static int (*alloc_host)(void **,size_t,unsigned);
+static int (*free_host)(void *);
+static int (*map_host)(unsigned long *,void *,unsigned);
+static unsigned long story_weights;
+static void *ctx;
+// CU_STREAM_PER_THREAD lets each HTTP worker synchronize just its sequence.
+#define STORY_STREAM ((void *)2)
+#define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *prefill;
-static void *dense, *experts, *delta, *gate;
+static void *dense, *experts, *delta, *gate, *story;
 
 static int check(int rc,const char *op) {
     if (!rc) return 0;
@@ -38,12 +51,11 @@ static const float fp4[]={0,0.5,1,1.5,2,3,4,6,0,-0.5,-1,-1.5,-2,-3,-4,-6};
 static float fp8[256];
 
 #define BIND(target,sym) if (!(target=dlsym(lib,sym))) { fprintf(stderr,"Missing %s\n",sym); return 1; }
-static int open_device(void) {
+static int open_device(int host_weights) {
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot open NVIDIA driver\n"); return 1; }
     BIND(init,"cuInit")
     BIND(device_get,"cuDeviceGet")
-    BIND(attribute,"cuDeviceGetAttribute")
     BIND(retain,"cuDevicePrimaryCtxRetain")
     BIND(current,"cuCtxSetCurrent")
     BIND(load,"cuModuleLoadData")
@@ -51,25 +63,69 @@ static int open_device(void) {
     BIND(launch,"cuLaunchKernel")
     BIND(sync_gpu,"cuCtxSynchronize")
     BIND(error_name,"cuGetErrorName")
-    int device, pageable, tables;
-    if (check(init(0),"init") || check(device_get(&device,0),"device") ||
-        check(attribute(&pageable,88,device),"pageable access") ||
-        check(attribute(&tables,100,device),"host page tables")) return 1;
-    if (!pageable || !tables) {
-        fprintf(stderr,"CUDA backend needs coherent pageable memory with host page tables\n");
-        return 1;
+    int device;
+    if (check(init(0),"init") || check(device_get(&device,0),"device")) return 1;
+    if (host_weights) {
+        BIND(attribute,"cuDeviceGetAttribute")
+        int pageable, tables;
+        if (check(attribute(&pageable,88,device),"pageable access") ||
+            check(attribute(&tables,100,device),"host page tables")) return 1;
+        if (!pageable || !tables) {
+            fprintf(stderr,"CUDA backend needs coherent pageable memory with host page tables\n");
+            return 1;
+        }
+    } else {
+        BIND(sync_stream,"cuStreamSynchronize")
+        BIND(alloc_device,"cuMemAlloc_v2")
+        BIND(free_device,"cuMemFree_v2")
+        BIND(upload,"cuMemcpyHtoD_v2")
+        BIND(alloc_host,"cuMemHostAlloc")
+        BIND(free_host,"cuMemFreeHost")
+        BIND(map_host,"cuMemHostGetDevicePointer_v2")
     }
-    void *ctx;
     // Minimize wakeup latency for short synchronous decode kernels. A
     // previously active primary context keeps its existing scheduling mode.
     int (*schedule)(int,unsigned)=dlsym(lib,"cuDevicePrimaryCtxSetFlags_v2");
-    if (schedule) schedule(device,1);
+    if (host_weights && schedule) schedule(device,1);
     return check(retain(&ctx,device),"context") || check(current(ctx),"activate");
 }
 
+int cuda_story_start(const float *weights, unsigned long bytes) {
+    if (open_device(0) || kernel(&story,"stories",ptx_stories) ||
+        check(alloc_device(&story_weights,bytes),"allocate weights")) return 1;
+    // Publish the model to all worker streams only after the upload finishes.
+    if (!check(upload(story_weights,weights,bytes),"upload weights") &&
+        !check(sync_gpu(),"finish weight upload")) return 0;
+    free_device(story_weights);
+    return 1;
+}
+
+StoryCuda *cuda_story_open(void) {
+    void *host;
+    if (check(current(ctx),"activate worker") ||
+        check(alloc_host(&host,sizeof(StoryCuda),CU_MEMHOSTALLOC_DEVICEMAP),"allocate mapped arguments")) return NULL;
+    StoryCuda *gpu=host;
+    size_t span=5*512*32*sizeof(float);
+    if (check(map_host(&gpu->address,host,0),"map arguments") ||
+        check(alloc_device(&gpu->args[1],2*span),"allocate KV cache")) {
+        free_host(host);
+        return NULL;
+    }
+    gpu->args[0]=story_weights;
+    gpu->args[2]=gpu->args[1]+span;
+    gpu->args[3]=gpu->address+offsetof(StoryCuda,logits);
+    gpu->args[4]=gpu->address+offsetof(StoryCuda,tokens);
+    return gpu;
+}
+
+void cuda_story_close(StoryCuda *gpu) {
+    if (!gpu || cuda_story_wait()) return;
+    check(free_device(gpu->args[1]),"free KV cache");
+    check(free_host(gpu),"free arguments");
+}
 
 int cuda_start(void) {
-    if (open_device()) return 1;
+    if (open_device(1)) return 1;
     for (int i=0; i<127; i++) {
         int e=i/8;
         fp8[i]=ldexp((i%8)+(e ? 8 : 0),e ? e-10 : -9);
@@ -81,16 +137,26 @@ int cuda_start(void) {
            kernel(&delta,"delta",ptx_delta) || kernel(&gate,"gate",ptx_gate);
 }
 
-static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned threads) {
+static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned threads,void *stream) {
     unsigned long globals=0;
     void *params[]={&args,&globals};
-    return check(launch(fn,blocks,1,1,threads,1,1,0,NULL,params,NULL),"launch");
+    return check(launch(fn,blocks,1,1,threads,1,1,0,stream,params,NULL),"launch");
 }
 
+int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample) {
+    gpu->args[5]=start;
+    gpu->args[6]=prompt;
+    gpu->args[7]=end;
+    gpu->args[8]=sample;
+    return enqueue(story,(unsigned long *)gpu->address,1,512,STORY_STREAM);
+}
 
+int cuda_story_wait(void) {
+    return check(sync_stream(STORY_STREAM),"synchronize Stories");
+}
 
 static int run(void *fn, unsigned long *args,unsigned blocks,unsigned threads) {
-    return enqueue(fn,args,blocks,threads) || check(sync_gpu(),"synchronize");
+    return enqueue(fn,args,blocks,threads,NULL) || check(sync_gpu(),"synchronize");
 }
 
 static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,int cols) {

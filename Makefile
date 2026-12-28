@@ -65,12 +65,29 @@ $(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/story-test: $(BUILD)/json.o $(FORMATS) src/models/formats.h tests/stories.c src/models/stories.c src/models/stories.h $(BUILD)/stories.o
-	$(CF) -I$(LSP) --link -o $@ $(BUILD)/json.o $(FORMATS) tests/stories.c src/models/stories.c $(BUILD)/stories.o
+STORIES := $(BUILD)/json.o $(FORMATS) src/models/stories.c $(BUILD)/stories.o $(BUILD)/cuda.o
+$(BUILD)/story-test: tests/stories.c $(STORIES) src/models/formats.h src/models/stories.h
+	$(CF) -I$(LSP) --link -o $@ $< $(STORIES)
+
+$(BUILD)/bench-stories: tests/bench-stories.c $(STORIES) src/models/formats.h src/models/stories.h
+	$(CF) -I$(LSP) --link -o $@ $< $(STORIES)
+
+.PHONY: bench-stories bench-stories-cuda check-stories-cuda
+bench-stories: $(BUILD)/bench-stories
+	./$<
+
+bench-stories-cuda: $(BUILD)/bench-stories
+	./$< --cuda
+
+check-stories-cuda: $(BUILD)/story-test cfllm
+	./$< --cuda
+	./tests/local-http.sh --cuda
+	./tests/local-http.sh --hybrid
 
 .PHONY: check-local
 check-local: $(BUILD)/story-test cfllm
 	./$<
+	./tests/stories-device.sh
 	./tests/local-http.sh
 
 .PHONY: fetch-stories
@@ -80,7 +97,7 @@ fetch-stories:
 .PHONY: clean
 clean:
 	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
-		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
+		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
 $(BUILD)/exuo.o: src/kernels/exuo.chpl $(CF) | $(BUILD)
@@ -127,7 +144,7 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
-PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx experts.ptx delta.ptx gate.ptx)
+PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx experts.ptx delta.ptx gate.ptx stories.ptx)
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
 

@@ -28,6 +28,32 @@ message. The decoder has a 512-token context. Local profiles never forward
 a prompt. Running `./cfllm` alone loads [the gateway](etc/cfllm.toml) on
 port 8181 and forwards requests to a separately running server on port 8000.
 
+## Choosing a device for TinyStories
+
+```sh
+make fetch-stories
+./cfllm --cpu run etc/stories.toml hi
+./cfllm --cuda run etc/stories.toml hi
+./cfllm --hybrid -p 9000 etc/stories.toml
+```
+
+CPU is the default. The flags override `device = "cpu"`, `"cuda"` or
+`"hybrid"` in `[local]`. CUDA uses device 0 with one stream per worker.
+The hybrid server assigns one worker to CUDA and the rest to CPU, so it
+needs at least two workers. Each worker handles a whole request.
+
+CFabric embeds PTX in the executable. The build needs no CUDA toolkit or
+NVIDIA link libraries. Selecting CUDA loads `libcuda.so.1` with `dlopen`
+and the driver compiles the PTX. An unavailable device fails explicitly.
+For a short one-off prompt CPU can be faster, especially with a cold GPU.
+
+The GPU holds the FP32 weights and KV cache. Greedy generation runs in chunks
+of up to eight tokens while the CPU emits the previous chunk. Sampling uses
+the same CPU sampler on both paths. GPU reductions and hardware exponential
+and reciprocal square root instructions can change rounding near a tie.
+Use `make bench-stories` and `make bench-stories-cuda` to compare setup,
+the first request and repeated requests on your machine.
+
 ## Sampling and timing
 
 Edit the existing section of [etc/gguf.toml](etc/gguf.toml) or
@@ -124,6 +150,7 @@ vLLM. DFlash2 draft generation is pending.
 make check
 make fetch-stories fetch-gguf
 make check-local check-gguf check-safe
+make check-stories-cuda  # requires a working NVIDIA driver and GPU
 make check-qwen4 check-qwen4-inference  # requires both cached snapshots above
 make check-qwen4-cuda  # numerical checks on Thor
 ```

@@ -76,6 +76,8 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     if (req.qwen) prompt=q_begin(&g,req.prompt,chat,&req.sampling);
     else {
         s->sampling=req.sampling;
+        s->limit=req.limit;
+        s->stream=req.stream;
         prompt=stories_begin(s,req.prompt);
     }
     if (prompt==-2) { fail(client,500,"Model evaluation failed"); return; }
@@ -97,7 +99,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         char story_piece[8];
         const char *piece=story_piece;
         int token=req.qwen ? q_next(&g,&piece) : stories_next(s,story_piece);
-        if (token<0) { q_end(&g); return; }
+        if (token<0) { if (req.qwen) q_end(&g); return; }
         if (!token) finish="\"stop\"";
         else {
             if (!req.qwen && token<259 && (token==3 || (unsigned char)piece[0]>=128))
@@ -127,6 +129,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         if (!token) break;
     }
     const char *label=chat ? "chat" : "completion";
+    if (s && s->cuda) label=chat ? "chat (CUDA)" : "completion (CUDA)";
     if (req.qwen) {
         q_report(&g,label);
         q_end(&g);

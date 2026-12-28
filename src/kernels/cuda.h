@@ -1,6 +1,18 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
 int cuda_start(void);
+// Only this control block is mapped into both address spaces. The weights
+// and both KV spans stay in device allocations throughout generation.
+typedef struct StoryCuda {
+    unsigned long args[256], address;
+    int tokens[513];
+    float logits[512];
+} StoryCuda;
+int cuda_story_start(const float *weights, unsigned long bytes);
+StoryCuda *cuda_story_open(void);
+int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample);
+int cuda_story_wait(void);
+void cuda_story_close(StoryCuda *gpu);
 // Four contiguous FP32 input and output rows with shared BF16 weights.
 int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);

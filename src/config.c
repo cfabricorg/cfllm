@@ -63,19 +63,22 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     }
+    CfPkgTomlValue *source=snapshot ? snapshot : local;
+    if (source && source->kind!=CFPKG_TOML_TABLE) return 1;
+    int device=source && cfpkg_toml_table_get(source,"device")!=NULL;
+    if (device) {
+        size_t len;
+        const char *name=cfpkg_toml_table_get_string(source,"device",&len);
+        if (!name || len!=strlen(name)) return 1;
+        if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
+        else if (local && !strcmp(name,"hybrid")) cfg->device=DEVICE_HYBRID;
+        else if (strcmp(name,"cpu")) return 1;
+    }
     if (snapshot) {
-        if (snapshot->kind!=CFPKG_TOML_TABLE) return 1;
-        CfPkgTomlValue *device=cfpkg_toml_table_get(snapshot,"device");
-        if (device) {
-            size_t len;
-            const char *name=cfpkg_toml_table_get_string(snapshot,"device",&len);
-            if (!name || len!=strlen(name) || (strcmp(name,"cuda") && strcmp(name,"cpu"))) return 1;
-            cfg->cuda=!strcmp(name,"cuda");
-        }
         CfPkgTomlValue *threads=cfpkg_toml_table_get(snapshot,"threads");
         cfg->threads=threads ? number(threads,16) : 8;
         if (!cfg->threads || cfg->workers!=1) return 1;
-        if (snapshot->as.table.count!=4+(threads!=NULL)+(device!=NULL)) return 1;
+        if (snapshot->as.table.count!=4+(threads!=NULL)+device) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
         if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
             token->as.integer>=248320) return 1;
@@ -86,12 +89,12 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
                file_path(snapshot,"tokenizer",cfg->tokenizer,config);
     }
     if (local) {
-        if (local->kind == CFPKG_TOML_TABLE && local->as.table.count == 1) {
+        if (local->as.table.count == 1+device) {
             if (file_path(local,"weights",cfg->weights,config)) return 1;
             const char *ext=strrchr(cfg->weights,'.');
             return !ext || strcmp(ext,".gguf");
         }
-        if (local->kind != CFPKG_TOML_TABLE || local->as.table.count != 2) return 1;
+        if (local->as.table.count != 2+device) return 1;
         return file_path(local,"weights",cfg->weights,config) || file_path(local,"tokenizer",cfg->tokenizer,config);
     }
     if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;

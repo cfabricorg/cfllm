@@ -2,6 +2,7 @@
 #include "config.h"
 #include "timing.h"
 #include "local.h"
+#include "kernels/cuda.h"
 #include "models/formats.h"
 #include "models/qgenerate.h"
 #include "models/qtoken.h"
@@ -232,9 +233,13 @@ static void serve(int client, Story *state) {
     close(upstream);
 }
 
-static void *worker(void *unused) {
+static void *worker(void *gpu) {
     Story *state = cfg.count || cfg.snapshot ? NULL : calloc(1,sizeof(Story));
     if (!cfg.count && !cfg.snapshot && !state) exit(1);
+    if (state && gpu) {
+        state->cuda=cuda_story_open();
+        if (!state->cuda) exit(1);
+    }
     for (;;) {
         int client = accept(listener, NULL, NULL);
         if (client < 0) { sleep(1); continue; }
@@ -247,12 +252,15 @@ static void *worker(void *unused) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0, limit=0, cuda=0;
+    int port = 0, limit=0, device=-1;
     int args=1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"--cuda")) cuda=1;
-        else if (!strcmp(argv[i],"-n")) {
+        else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--hybrid")) {
+            if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
+            device=!strcmp(argv[i],"--cpu") ? DEVICE_CPU :
+                   !strcmp(argv[i],"--cuda") ? DEVICE_CUDA : DEVICE_HYBRID;
+        } else if (!strcmp(argv[i],"-n")) {
             const char *s=argv[++i];
             if (limit || !s || !*s || strlen(s)>3 || strspn(s,"0123456789")!=strlen(s) ||
                 (limit=atoi(s))<1 || limit>512) {
@@ -276,9 +284,10 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cuda] [-q] [-p PORT] [config.toml] | cfllm [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
+    if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     const char *ext = strrchr(path,'.');
     if (ext && !strcmp(ext,".safetensors")) {
@@ -294,8 +303,13 @@ int main(int argc, char **argv) {
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
-    if (cuda && (!cfg.snapshot || inspect)) {
-        fprintf(stderr,"--cuda requires a Qwen4 generation profile\n");
+    if (device>=0) cfg.device=device;
+    if (device>=0 && cfg.count) {
+        fprintf(stderr,"Device selection requires a local model\n");
+        return 1;
+    }
+    if (cfg.device==DEVICE_HYBRID && (run || cfg.snapshot || cfg.workers<2)) {
+        fprintf(stderr,"Hybrid mode requires a Stories server with at least two workers\n");
         return 1;
     }
     if (cfg.snapshot) {
@@ -305,7 +319,7 @@ int main(int argc, char **argv) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
             return 1;
         }
-        if (cuda || cfg.cuda) {
+        if (cfg.device==DEVICE_CUDA) {
             if (q_cuda()) return 1;
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else q_threads(cfg.threads);
@@ -322,33 +336,50 @@ int main(int argc, char **argv) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
     }
+    int story_gpu=!cfg.snapshot && cfg.device!=DEVICE_CPU;
+    if (story_gpu) {
+        if (stories_enable_cuda()) return 1;
+        if (!quiet) fprintf(stderr,"TinyStories FP32 on CUDA device 0 (driver JIT)%s\n",
+            cfg.device==DEVICE_HYBRID ? " with CPU workers" : "");
+    }
     if (run) {
         if (cfg.count) { printf("run requires a local model\n"); return 1; }
         Story *state = calloc(1,sizeof(Story));
-        double start=seconds();
         if (!state) return 1;
+        if (story_gpu && !(state->cuda=cuda_story_open())) { free(state); return 1; }
         state->sampling=cfg.sampling;
-        if (stories_begin(state,argv[3]) < 0) { free(state); return 1; }
+        state->limit=limit ? limit : 64;
+        double start=seconds();
+        int rc=1;
+        if (stories_begin(state,argv[3]) < 0) goto done;
         printf("%s",argv[3]);
         char piece[8];
         int generated=0;
-        while (generated<(limit ? limit : 64) && stories_next(state,piece)) {
+        for (;;) {
+            int token=stories_next(state,piece);
+            if (token<0) goto done;
+            if (!token) break;
             printf("%s",piece);
             generated++;
         }
         report_rate("prompt",start,generated);
         printf("\n");
+        rc=0;
+done:
+        cuda_story_close(state->cuda);
         free(state);
-        return 0;
+        return rc;
     }
     listener = local_socket(cfg.port, 1);
     if (listener < 0) { perror("listen"); return 1; }
+    // In hybrid mode the main thread owns the GPU and its peers run on CPU.
+    void *gpu=story_gpu ? &cfg : NULL;
     for (int i = 1; i < cfg.workers; i++) {
         pthread_t id;
-        if (pthread_create(&id, NULL, worker, NULL)) return 1;
+        if (pthread_create(&id, NULL, worker, cfg.device==DEVICE_CUDA ? gpu : NULL)) return 1;
     }
     if (!quiet) printf("CFLLM listening on http://127.0.0.1:%d/v1 (%d workers)\n", cfg.port, cfg.workers);
     fflush(stdout);
-    worker(NULL);
+    worker(gpu);
     return 0;
 }
