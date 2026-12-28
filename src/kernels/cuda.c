@@ -66,7 +66,6 @@ static int kernel(void **fn,const char *name,const char *ptx) {
     return check(load(&module,ptx),name) || check(function(fn,module,"cf_k_0"),name);
 }
 
-static const float fp4[]={0,0.5,1,1.5,2,3,4,6,0,-0.5,-1,-1.5,-2,-3,-4,-6};
 static float fp8[256];
 
 #define BIND(target,sym) if (!(target=dlsym(lib,sym))) { fprintf(stderr,"Missing %s\n",sym); return 1; }
@@ -448,10 +447,10 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     }
     float *intermediate=scratch->hidden;
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
-        (unsigned long)first->factors,(unsigned long)fp4,(unsigned long)fp8,
+        (unsigned long)first->factors,(unsigned long)fp8,
         (unsigned long)x,(unsigned long)intermediate,widths};
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
-        (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
+        (unsigned long)down->factors,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,widths};
     if (!mix) return pair(experts,a,rows*1024,expertdown,b,rows*4096);
     if (!mix->hidden || !mix->weights || !mix->gate || !mix->out ||

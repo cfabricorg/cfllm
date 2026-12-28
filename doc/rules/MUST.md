@@ -319,3 +319,11 @@ reduction order. Check every output, time through completion and inspect
 registers and spills alongside static instruction counts. Test launch ABI
 changes with a helper whose arity differs from the entry point. See the
 [Thor measurements](../thor-layers.md).
+
+Choose prompt and verification tile widths independently. Count rejected
+rows when benchmarking speculation. Test the first row beyond each former
+limit, including split attention, routing masks and rollback.
+
+When replacing a table lookup with register unpacking, inspect which
+product the compiler contracts into an FMA. Check a cancellation case
+whose sign depends on the rounded product and compare full outputs.

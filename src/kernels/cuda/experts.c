@@ -1,5 +1,10 @@
 #include "cf_cuda.h"
 
+// Expand signed E2M1 nibbles in registers. Round the odd product
+// first so CFabric fuses the even product as in the lookup kernel.
+#define DOT4(V) ((cf_cuda_from_f16((V)>>16)*x1+cf_cuda_from_f16(V)*x0)+\
+                 (cf_cuda_from_f16((V)>>48)*x3+cf_cuda_from_f16((V)>>32)*x2))
+
 // A warp consumes 128 columns per stripe. Four stripes cover the entire
 // down row or a quarter of a gate/up row. Keep the original accumulation
 // order while exposing independent packed weight and scale loads.
@@ -13,20 +18,20 @@
         x0=cf_cuda_uint_as_float(l); x1=cf_cuda_uint_as_float(l>>32); \
         x2=cf_cuda_uint_as_float(h); x3=cf_cuda_uint_as_float(h>>32); \
     } \
-    unsigned u=wa[j]; \
+    unsigned long long u=cf_cuda_unpack_e2m1x4(wa[j]); \
     float s=fp8[sa[j/4]]; \
-    a+=s*((fp4[u&15]*x0+fp4[(u>>4)&15]*x1)+(fp4[(u>>8)&15]*x2+fp4[u>>12]*x3)); \
+    a+=s*DOT4(u); \
     if (!down) { \
-        unsigned v=wb[j]; \
+        unsigned long long v=cf_cuda_unpack_e2m1x4(wb[j]); \
         float t=fp8[sb[j/4]]; \
-        b+=t*((fp4[v&15]*x0+fp4[(v>>4)&15]*x1)+(fp4[(v>>8)&15]*x2+fp4[v>>12]*x3)); \
+        b+=t*DOT4(v); \
     } \
 } while (0)
 
 // One warp computes one activation. Gate and up reuse the same four inputs.
 // Down reads the 512 activated values once per output row.
 void experts(const unsigned short **weights, const unsigned char **scales,
-             const float *factors, const float *fp4, const float *fp8,
+             const float *factors, const float *fp8,
              const float *x, float *out, unsigned widths) {
 #ifdef EXPERT_DOWN
     const unsigned down=1;

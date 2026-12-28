@@ -178,6 +178,24 @@ static int experts(void) {
         if (qwen4_nvfp4(down.weights[i],down.scales[i],down.factors[i],hidden,ref,2048,512)) return 1;
         for (int j=0; j<2048; j++) if (different(out[2048*i+j],ref[j])) return 1;
     }
+    // Opposite 6*x products cancel except for the odd product's rounding.
+    // Fusing the other term reverses the sign. Use a single live channel
+    // through up, SiLU and down so the sign survives the entire kernel.
+    unsigned char *probe=calloc(3,524288), *one=malloc(65536);
+    if (!probe || !one) return 1;
+    memset(one,0x38,65536);
+    probe[0]=0x7f;
+    probe[524288+1]=probe[2*524288]=2;
+    PackedBatch test=first, last=down;
+    test.weights[0]=probe;
+    test.weights[1]=probe+524288;
+    last.weights[0]=probe+2*524288;
+    test.scales[0]=test.scales[1]=last.scales[0]=one;
+    test.factors[0]=test.factors[1]=last.factors[0]=1;
+    float cancel[2048]={1.00000011920928955078125f,1.00000011920928955078125f,1};
+    if (cuda_experts(1,&test,&last,cancel,out) || !(out[0]>1.19e-7f && out[0]<1.20e-7f)) return 1;
+    free(probe);
+    free(one);
     // Rotate the experts and vary the activation for every token.
     float inputs[8*2048], batch[8*8*2048+1], serial[8*8*2048];
     for (int t=0; t<8; t++) {

@@ -15,6 +15,15 @@ SOURCE = ROOT / "src/kernels/cuda"
 # body in the original file. Each generated translation unit has one entry.
 HEADER = """
 #pragma once
+#include <cuda_fp16.h>
+#define cf_cuda_from_f16(x) __half2float(__ushort_as_half((unsigned short)(x)))
+__device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned short codes) {
+    unsigned mag=__byte_perm(0xbebcb880,0xc6c4c2c0,codes&0x7777);
+    unsigned flip;
+    asm("prmt.b32 %0,0x01010101,0x01010101,%1;" : "=r"(flip) : "r"((unsigned)codes));
+    mag^=flip<<7;
+    return __byte_perm(mag,0,0x1404) | ((unsigned long long)__byte_perm(mag,0,0x3424)<<32);
+}
 #define cf_cuda_lane() (threadIdx.x & 31u)
 #define __cf_tid() ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x)
 #define cf_cuda_uint_as_float __uint_as_float
@@ -33,7 +42,7 @@ __device__ __forceinline__ float cf_cuda_warp_sum(float v) {
 """
 DENSE = ["const unsigned *", "const float *", "float *", "unsigned", "unsigned"]
 EXPERT = ["const unsigned short **", "const unsigned char **", "const float *",
-          "const float *", "const float *", "const float *", "float *", "unsigned"]
+          "const float *", "const float *", "float *", "unsigned"]
 CASES = {
     "bf16": ("bf16", "", DENSE),
     "mtpbank": ("bf16", "MTP_BANK", DENSE[:3]+["const unsigned *", "unsigned"]),
