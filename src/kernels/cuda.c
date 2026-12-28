@@ -38,7 +38,19 @@ static void *prefill, *prefill2, *prefill3, *hcdown, *hcmix;
 static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static void *qscore, *attention, *attnmerge, *draft;
-static unsigned long attn_scratch;
+// Qwen4 has one worker. Each chain drains its stream before the next
+// reuses these buffers. The split reduction and the expert batch never
+// overlap. Keep their intermediates off the host stack.
+#define MAX_SPLITS ((ATTENTION_STRIDE-2+ATTENTION_SPLIT)/ATTENTION_SPLIT)
+typedef struct {
+    union {
+        float partial[4*16*MAX_SPLITS*ATTENTION_PARTIAL];
+        float routed[EXPERT_ROWS*8*2048];
+        float gates[4*8192];
+    } work;
+    float hidden[4*4096];
+} CudaScratch;
+static CudaScratch *scratch;
 
 static int check(int rc,const char *op) {
     if (!rc) return 0;
@@ -135,6 +147,11 @@ void cuda_story_close(StoryCuda *gpu) {
 
 int cuda_start(void) {
     if (open_device(1)) return 1;
+    if (!scratch) {
+        unsigned long addr;
+        if (check(alloc_device(&addr,sizeof(CudaScratch)),"Qwen4 workspace")) return 1;
+        scratch=(CudaScratch *)addr;
+    }
     for (int i=0; i<127; i++) {
         int e=i/8;
         fp8[i]=ldexp((i%8)+(e ? 8 : 0),e ? e-10 : -9);
@@ -233,9 +250,10 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,
 
 int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
                          const float *values,float *out,const CudaOutput *projection) {
-    if (n<1 || n>8 || pos<0 || !queries || !keys || !values || !out) return 1;
+    if (n<1 || n>8 || pos<0 || !queries || !keys || !values || (!out && !projection)) return 1;
     if (projection && (!projection->out || projection->cols!=2048 ||
         !valid_dense(projection->weights,projection->rows,2048))) return 1;
+    if (!out) out=scratch->hidden;
     unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
                        (unsigned long)out,pos};
     if (enqueue(draft,a,n*16,128,WORKER_STREAM)) return finish(1);
@@ -296,7 +314,7 @@ int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
 // reduced outputs per token are consumed by the CPU.
 int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) {
     if (n<1 || n>4 || !low || !x || !out || !valid_dense(w,8192,256)) return 1;
-    float gates[4*8192];
+    float *gates=scratch->work.gates;
     CudaOutput projection={w,gates,8192,256};
     unsigned long args[1][5];
     if (enqueue_projection(n,low,&projection,args)) return finish(1);
@@ -310,7 +328,7 @@ int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
                   const float *x,float *out,float *scales) {
     if (n<1 || n>4 || !x || !out || !scales || !valid_dense(down,256,8192) ||
         !valid_dense(inject,4,8192) || !valid_dense(up,8192,256)) return 1;
-    float low[4*256];
+    float *low=scratch->hidden;
     unsigned long args[]={(unsigned long)down,(unsigned long)inject,(unsigned long)x,
                           (unsigned long)low,(unsigned long)scales,n,1};
     if (enqueue(hcdown,args,260,128,WORKER_STREAM)) return finish(1);
@@ -331,7 +349,8 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *out,const ExpertMix *mix) {
-    if (rows<1 || rows>EXPERT_ROWS) return 1;
+    if (rows<1 || rows>EXPERT_ROWS || (!out && !mix)) return 1;
+    if (!out) out=scratch->work.routed;
     // One byte per row. Inactive warps must not touch unbound pointers.
     unsigned widths=0x08080808u;
     if (mix && mix->widths) {
@@ -342,7 +361,7 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
             widths|=(unsigned)k<<(i*8);
         }
     }
-    float intermediate[EXPERT_ROWS*4096];
+    float *intermediate=scratch->hidden;
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
         (unsigned long)first->factors,(unsigned long)fp4,(unsigned long)fp8,
         (unsigned long)x,(unsigned long)intermediate,0,widths};
@@ -370,6 +389,8 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
                float *steps, const CudaOutput *projection) {
     if (n<1 || n>4 || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
     if (projection && !valid_projection(projection)) return 1;
+    if (!out && !projection) return 1;
+    if (!out) out=scratch->hidden;
     unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,(unsigned long)steps};
     if (filter && enqueue(deltaconv,conv,64,128,WORKER_STREAM)) return finish(1);
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
@@ -391,7 +412,7 @@ int cuda_replay(float *layers,const float *steps,int count,int stride,int depth)
 // context and launches reuse the same stream and bounded split storage.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection) {
-    if (n<1 || n>4 || !queries || !keys || !values || !indices || !out || length<n || length>1048576) return 1;
+    if (n<1 || n>4 || !queries || !keys || !values || !indices || (!out && !projection) || length<n || length>1048576) return 1;
     if (projection && !valid_projection(projection)) return 1;
     int parts=0;
     for (int i=0; i<n; i++) {
@@ -401,9 +422,8 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
         int blocks=(list[0]+ATTENTION_SPLIT-1)/ATTENTION_SPLIT;
         if (blocks>parts) parts=blocks;
     }
-    int capacity=(ATTENTION_STRIDE-2+ATTENTION_SPLIT)/ATTENTION_SPLIT;
-    if (!attn_scratch && check(alloc_device(&attn_scratch,
-        4*16*capacity*ATTENTION_PARTIAL*sizeof(float)),"attention scratch")) return 1;
+    unsigned long attn_scratch=(unsigned long)scratch->work.partial;
+    if (!out) out=scratch->hidden;
     unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
                        (unsigned long)indices,attn_scratch,parts};
     unsigned long b[]={attn_scratch,(unsigned long)indices,(unsigned long)queries,

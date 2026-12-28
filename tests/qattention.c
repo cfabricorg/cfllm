@@ -57,6 +57,10 @@ static int projected(int n,int bench) {
         memcmp(separate,queued,n*2048*sizeof(float))) return 1;
     if (bench) printf("projection rows=%d separate=%.1f us queued=%.1f us\n",
                       n,1e6*elapsed[0]/trials,1e6*elapsed[1]/trials);
+    memset(queued,0,n*2048*sizeof(float));
+    if (cuda_attention(n,query,keys,values,LEN,indices,NULL,&b) ||
+        memcmp(separate,queued,n*2048*sizeof(float)) ||
+        !cuda_attention(n,query,keys,values,LEN,indices,NULL,NULL)) return 1;
     b.cols=2048;
     return !cuda_attention(n,query,keys,values,LEN,indices,merged,&b);
 }

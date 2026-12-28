@@ -27,6 +27,8 @@ typedef struct {
     float *out;
     int rows, cols;
 } CudaOutput;
+// For draft attention, full attention and DeltaNet, pass NULL for out
+// with a projection to keep the unprojected values in device memory.
 // Causal draft heads [n,16,128], two circular KV heads per position.
 // Optionally enqueue the BF16 output projection before returning.
 int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
@@ -62,6 +64,7 @@ typedef struct {
     const void *shared_weights;
     const int *widths; // One of 4, 6, 8 per row. NULL keeps all eight.
 } ExpertMix;
+// With a mix, NULL scratch keeps the routed outputs on device.
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *scratch,const ExpertMix *mix);
 // A non-null [8192,4] BF16 filter convolves packed in place using

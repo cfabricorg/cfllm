@@ -217,6 +217,11 @@ static int experts(void) {
             if (different(out_mix[t*2048+i],expected)) return 1;
         }
     }
+    float device_mix[4*2048];
+    mix.out=device_mix;
+    if (cuda_expert_mix(4,&first,&down,inputs,NULL,&mix) ||
+        memcmp(device_mix,out_mix,sizeof(device_mix)) ||
+        !cuda_expert_mix(4,&first,&down,inputs,NULL,NULL)) return 1;
     free(s);
     free(w);
     return 0;
@@ -229,7 +234,9 @@ static int convolution(void) {
     static float packed[4*8192], ref[4*8192], filter[8192*4];
     static float gate[4*4096], out[4*4096], alpha[4*32], beta[4*32], norm[128];
     static unsigned short w[8192*4];
-    float result[4*8+1], expected[8];
+    static float device_state[524288];
+    float result[4*8+1], expected[8], device[4*8];
+    CudaOutput direct={w,device,8,4096};
     CudaOutput proj={w,result,8,4096};
     for (int i=0; i<128; i++) {
         alpha[i]=0.5f+(i%32)*0.01f;
@@ -249,6 +256,9 @@ static int convolution(void) {
             result[n*8]!=123 ||
             memcmp(history,cpu,sizeof(cpu))) return 1;
         for (int i=0; i<n*8192; i++) if (different(packed[i],ref[i])) return 1;
+        if (cuda_delta(n,packed,NULL,NULL,device_state,alpha,beta,gate,norm,NULL,NULL,&direct) ||
+            memcmp(device,result,n*8*sizeof(float)) || memcmp(device_state,state,sizeof(state)) ||
+            !cuda_delta(n,packed,NULL,NULL,device_state,alpha,beta,gate,norm,NULL,NULL,NULL)) return 1;
         for (int t=0; t<n; t++)
             if (cuda_bf16(w,out+t*4096,expected,8,4096) ||
                 memcmp(result+t*8,expected,sizeof(expected))) return 1;
@@ -300,6 +310,10 @@ static int draft_attention(void) {
         out[n*2048]=projected[n*9]=42;
         if (cuda_draft_attention(n,pos,queries,keys,values,out,&projection) ||
             out[n*2048]!=42 || projected[n*9]!=42) return 1;
+        float device[8*9];
+        CudaOutput direct={w,device,9,2048};
+        if (cuda_draft_attention(n,pos,queries,keys,values,NULL,&direct) ||
+            memcmp(device,projected,n*9*sizeof(float))) return 1;
         for (int r=0; r<n; r++) {
             qwen4_draft_row(pos+r,queries+r*2048,keys,values,ref);
             for (int j=0; j<2048; j++)
@@ -312,7 +326,8 @@ static int draft_attention(void) {
                 memcmp(projected+r*9,serial,sizeof(serial))) return 1;
         }
     }
-    return !cuda_draft_attention(9,0,queries,keys,values,out,NULL) ||
+    return !cuda_draft_attention(1,0,queries,keys,values,NULL,NULL) ||
+           !cuda_draft_attention(9,0,queries,keys,values,out,NULL) ||
            !cuda_draft_attention(1,-1,queries,keys,values,out,NULL);
 }
 

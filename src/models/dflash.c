@@ -293,7 +293,7 @@ static int run_block(DFlash *d,int layer,int rows) {
                 for (int h=0; h<16; h++) rope(d->q+r*H+128*h,b->qnorm,d->pos+r);
             if (q_on_cuda()) {
                 CudaOutput op={b->o.data,d->tmp,H,H};
-                if (cuda_draft_attention(rows,d->pos,d->q,kv->keys,kv->values,d->y,&op)) return 1;
+                if (cuda_draft_attention(rows,d->pos,d->q,kv->keys,kv->values,NULL,&op)) return 1;
             } else {
                 for (int r=0; r<rows; r++)
                     qwen4_draft_row(d->pos+r,d->q+r*H,kv->keys,kv->values,d->y+r*H);

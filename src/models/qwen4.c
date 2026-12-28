@@ -353,7 +353,7 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     if (gpu) {
         CudaOutput projection={proj.data,out,2048,4096};
         return cuda_delta(n,qkv_rows,conv.data,state->history,state->memory,
-                          alphas,betas,gates,w,outputs,
+                          alphas,betas,gates,w,NULL,
                           record ? record->step[0] : NULL,&projection);
     }
     return project_tile(n,outputs,&proj,out);
@@ -479,7 +479,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     }
     if (gpu) {
         ExpertMix mix={weights,hidden,gate,out,shared,widths};
-        return cuda_expert_mix(n,&first,&down,x,output,&mix);
+        return cuda_expert_mix(n,&first,&down,x,NULL,&mix);
     }
     memset(out,0,n*2048*sizeof(float));
     for (int t=0; t<n; t++) {
@@ -910,7 +910,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (!out) return 0;
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
-        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,y,&projection);
+        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,NULL,&projection);
     }
     return project_tile(n,y,&o,out);
 }
