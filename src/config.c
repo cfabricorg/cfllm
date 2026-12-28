@@ -113,13 +113,15 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     }
     CfPkgTomlValue *gptoss = cfpkg_toml_table_get(root, "gptoss");
     if (gptoss) {
-        if (gptoss->kind != CFPKG_TOML_TABLE || gptoss->as.table.count != 2 ||
+        if (gptoss->kind != CFPKG_TOML_TABLE ||
             file_path(gptoss,"weights",cfg->weights,config)) return 1;
+        cfg->gptoss = 1;
+        if (gptoss->as.table.count==1) return 0;
+        if (gptoss->as.table.count!=2) return 1;
         int port = number(cfpkg_toml_table_get(gptoss,"ollama_port"),65535);
         if (!port || port == cfg->port) return 1;
         cfg->upstream[0] = port;
         cfg->count = 1;
-        cfg->gptoss = 1;
         return 0;
     }
     if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;

@@ -385,6 +385,7 @@ int main(int argc, char **argv) {
     }
     if (cfg.gptoss) {
         if (inspect) return inspect_gptoss(cfg.weights);
+        if (!cfg.count) { fprintf(stderr,"GPT-OSS weights only. Use inspect or make check-gpt-oss-metal\n"); return 1; }
         if (run) { fprintf(stderr,"GPT-OSS supports inspection and the Ollama reference server only\n"); return 1; }
         if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);
     }
