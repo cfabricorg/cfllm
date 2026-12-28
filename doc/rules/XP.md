@@ -600,3 +600,20 @@ took 4.827 seconds outside the timed requests. Answers and chat templates
 can differ, so use repeated trials before drawing a throughput conclusion.
 Compare interrupted preparation with a fresh prefill and check all logits
 after a history edit. Never carry hidden reasoning into a visible turn.
+
+## Check expert scheduling on real token sequences
+
+Interleaving the Metal gate and down threadgroups across tokens lets
+nearby groups read the same weight rows when the router picks the same
+expert. On the M1 Max, repeating IDs `42, 17, 81, 39` for 64 positions
+favored interleaving in four warm rounds. Median prefill throughput rose
+from 55.41 to 58.86 tokens/s. Repeated inputs can favor expert reuse.
+
+We then alternated the schedules on the 309-token lookup from
+`tools/bench-gpt-chat.py`, clearing the prompt cache before every pass.
+All 201,088 logits matched byte for byte. The first two warm pairs
+took 5.551 vs 5.591 seconds and 5.476 vs 5.467 seconds (original first).
+During the remaining pairs wired memory grew from about 16 to 27 GiB
+and baseline times almost doubled. Exclude those pairs from performance
+claims. Keep the original schedule until representative prompts show
+a repeatable gain with stable memory use.
