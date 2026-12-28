@@ -1,5 +1,31 @@
 # XP — lessons from inference experiments
 
+## Separate GPU execution from CPU wake time
+
+On 2026-12-28 on M1 Max, the [fixed C prompt](../parallelism.md#measure-full-decode)
+gave 44.35 tokens/s for mapped CFLLM and 27.38 for Ollama GPT-OSS 20B.
+These are medians over six warm trials per engine, run separately with
+the Metal reservation. Both used the same local weights, 30 prompt tokens
+and a 65,536-token context limit. CFLLM timed 32 greedy forwards after
+the first prediction. Ollama used raw `/api/generate` with the same
+Harmony prompt ending in the final channel, temperature zero and
+`num_predict=33`. Its rate uses reported eval count over eval duration.
+The timing boundaries differ and generated sequences were not compared.
+This short test cannot predict complete chat latency.
+
+In a separate trace of 192 warm single-token forwards, GPU execution
+accounted for 96.4% of summed forward time. Mean times in milliseconds
+were 0.215 encoding, 0.398 from submission to GPU start, 22.840 on GPU,
+0.218 waking the CPU and 0.016 selecting the winner. Removing wake time
+alone could save less than 1% here.
+
+The four active experts per layer account for 1.269 GB of weights per
+token, attention projections 1.274 GB and the BF16 head 1.158 GB.
+Together that is 3.701 GB or about 162 GB/s at the mean GPU time,
+assuming one read per weight. This estimate excludes KV, intermediate
+buffers and cache effects. It does not measure physical bandwidth.
+Test weight reuse across verified tokens in the dense projections too.
+
 ## Measure expert packing through full decode
 
 On 2026-12-28 on M1 Max, packing GPT-OSS MXFP4 weights by lane let
