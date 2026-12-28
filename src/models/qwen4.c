@@ -341,9 +341,12 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
             memcpy(step+DECAY_OFFSET,alpha,32*sizeof(float));
         }
     }
-    if (gpu && cuda_delta(n,qkv_rows,conv.data,state->history,state->memory,
+    if (gpu) {
+        CudaOutput projection={proj.data,out,2048,4096};
+        return cuda_delta(n,qkv_rows,conv.data,state->history,state->memory,
                           alphas,betas,gates,w,outputs,
-                          record ? record->step[0] : NULL)) return 1;
+                          record ? record->step[0] : NULL,&projection);
+    }
     return project_tile(n,outputs,&proj,out);
 }
 

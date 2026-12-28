@@ -264,14 +264,19 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
 
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
-               float *steps) {
+               float *steps, const CudaOutput *projection) {
     if (n<1 || n>4 || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
+    if (projection && (!projection->out || projection->cols!=4096 ||
+        !valid_dense(projection->weights,projection->rows,projection->cols))) return 1;
     unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,(unsigned long)steps};
     if (filter && enqueue(deltaconv,conv,64,128,WORKER_STREAM)) return finish(1);
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
                        (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
-    return pair(delta,a,1024,gate,b,8*n);
+    if (enqueue(delta,a,1024,128,WORKER_STREAM) ||
+        enqueue(gate,b,8*n,128,WORKER_STREAM)) return finish(1);
+    unsigned long args[3][5];
+    return finish(projection && enqueue_projection(n,out,projection,args));
 }
 
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {

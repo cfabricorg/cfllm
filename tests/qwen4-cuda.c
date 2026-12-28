@@ -183,6 +183,13 @@ static int convolution(void) {
     static float packed[4*8192], ref[4*8192], filter[8192*4];
     static float gate[4*4096], out[4*4096], alpha[4*32], beta[4*32], norm[128];
     static unsigned short w[8192*4];
+    float result[4*8+1], expected[8];
+    CudaOutput proj={w,result,8,4096};
+    for (int i=0; i<128; i++) {
+        alpha[i]=0.5f+(i%32)*0.01f;
+        beta[i]=0.25f+(i%11)*0.05f;
+        norm[i]=1.0f;
+    }
     for (int i=0; i<8192*4; i++) {
         w[i]=(i%2 ? 0x3e00 : 0xbe00)+i%421;
         unsigned bits=(unsigned)w[i]<<16;
@@ -191,9 +198,14 @@ static int convolution(void) {
     for (int n=1; n<=4; n++) {
         for (int i=0; i<n*8192; i++) packed[i]=ref[i]=((i+13*n)%59-29)*0.03125f;
         for (int t=0; t<n; t++) cf_delta_conv(ref+t*8192,filter,cpu);
-        if (cuda_delta(n,packed,w,history,state,alpha,beta,gate,norm,out,NULL) ||
+        result[n*8]=123;
+        if (cuda_delta(n,packed,w,history,state,alpha,beta,gate,norm,out,NULL,&proj) ||
+            result[n*8]!=123 ||
             memcmp(history,cpu,sizeof(cpu))) return 1;
         for (int i=0; i<n*8192; i++) if (different(packed[i],ref[i])) return 1;
+        for (int t=0; t<n; t++)
+            if (cuda_bf16(w,out+t*4096,expected,8,4096) ||
+                memcmp(result+t*8,expected,sizeof(expected))) return 1;
     }
     return 0;
 }
@@ -210,7 +222,7 @@ static int delta(void) {
     for (int t=0; t<4; t++) {
         for (int i=0; i<8192; i++) packed[i]=((i+13*t)%59-29)*0.03125f;
         for (int i=0; i<4096; i++) gate[i]=((i+7*t)%17-8)*0.125f;
-        if (cuda_delta(1,packed,NULL,NULL,state,decay,beta,gate,norm,y,NULL)) return 1;
+        if (cuda_delta(1,packed,NULL,NULL,state,decay,beta,gate,norm,y,NULL,NULL)) return 1;
         for (int h=0; h<32; h++) {
             float *q=packed+(h/2)*128;
             cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,norm,

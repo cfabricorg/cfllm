@@ -49,9 +49,10 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
 // Update 1..4 consecutive rows. Non-null steps commits only row zero and
 // receives update coefficients for the remaining rows in replay.h layout.
+// Optionally project the gated rows before the worker stream waits.
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
-               float *steps);
+               float *steps, const CudaOutput *projection);
 // Commit a prefix across contiguous DeltaState layers. Stride is in floats.
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth);
 #endif
