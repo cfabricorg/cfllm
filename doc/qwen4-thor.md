@@ -36,6 +36,17 @@ It checks each response against the first server's corresponding text
 and token count. Round zero warms the servers. The measured rounds
 alternate server order. Only one server receives traffic at a time.
 
+To locate a slow completion, add `--timings` and redirect stderr to
+a TSV file. The request timer starts on a client thread and includes
+server queueing. It excludes time waiting for a client to become free.
+
+```sh
+python3 tools/bench-qwen4-workers.py --clients 4 --rounds 3 --timings 19971 19974 2>requests.tsv
+```
+
+The warm total divides all measured output tokens by total round time.
+Report it alongside the median so that a stalled round remains visible.
+
 | Workers | Round 1, tok/s | Round 2, tok/s | Warm median, tok/s |
 | ---: | ---: | ---: | ---: |
 | 1 | 48.65 | 51.34 | 50.00 |
