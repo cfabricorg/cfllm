@@ -2,7 +2,7 @@
 
 Use the [TinyStories files](getting-started.md) and a CFabric build.
 This small model tests the training loop and adapter lifecycle. The current
-trainer accepts a local CPU Stories profile and one text pair per JSONL row.
+trainer accepts a local CPU Stories profile and JSONL chat data.
 The base weights stay read-only. Running the same command without the adapter
 restores the original behavior.
 
@@ -21,10 +21,19 @@ questions to measure transfer. Serve the result with
 ## Data and checkpoints
 
 - Use `-` as the training path to read stdin. Each line must fit in 65,535
-  bytes and contain a user message followed by an assistant message.
-  System prompts, tool calls and longer histories need a model-specific
-  renderer. Unsupported conversations and long examples fail with a line
-  number. Empty lines are skipped.
+  bytes. Use plain user and assistant pairs or the same sequential
+  conversations as Qwen3 below. Empty lines are skipped. Overlength
+  examples fail with a line number.
+- `./cfllm prepare stories train.jsonl` shows every prompt and target as
+  a text pair without loading weights or checking token length. For chat
+  rows the prompt includes the advertised function name (`F:`), system
+  (`S:`), user (`U:`), assistant (`A:`) and tool (`T:`) lines. It ends at
+  the new `A:`. A call target is the assistant text followed on a new line
+  by compact JSON with `name` and `arguments`. Only the JSON appears for
+  empty text. The next prompt includes the observed result. The tiny
+  model uses this compact format for experiments, with only the function
+  name from the schema. Serve the exact prompt through `run`. Plain
+  two-message text pairs retain their original format.
 - The user span uses the serving tokenizer, including BOS and its initial
   space. The answer starts a fresh BPE span without either prefix. Only
   answer tokens and EOS contribute to next-token loss. At most 512 input

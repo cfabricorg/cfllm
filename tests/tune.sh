@@ -42,4 +42,23 @@ done
 printf '{"messages":[{"role":"user","content":"%0512d"},{"role":"assistant","content":"hello"}]}\n' 0 >"$tmp/invalid"
 fail_if_accepted ./cfllm tune "$profile" "$tmp/invalid" "$tmp/bad"
 test ! -e "$tmp/bad"
+# Direct chat tuning must match explicit assistant-only targets, including EOS.
+tail -1 tests/data/qwen3.jsonl >"$tmp/chat"
+PATH="" ./cfllm prepare stories "$tmp/chat" >"$tmp/rendered"
+test "$(wc -l <"$tmp/rendered")" -eq 2
+head -1 "$tmp/rendered" | grep -q 'p8 2'
+if head -1 "$tmp/rendered" | grep -q ff00; then exit 1; fi
+tail -1 "$tmp/rendered" | grep -Fq 'T:ff00\u000aA:'
+PATH="" ./cfllm tune "$profile" "$tmp/chat" "$tmp/direct" --eval "$tmp/chat" >"$tmp/report"
+grep -q '"turns":2,"calls":1,"results":1,"eval_targets":' "$tmp/report"
+./cfllm tune "$profile" "$tmp/rendered" "$tmp/expanded"
+cmp "$tmp/direct" "$tmp/expanded"
+sed 's/"content":"ff00"}/"content":"different observation"}/1' "$tmp/chat" >"$tmp/changed"
+fail_if_accepted ./cfllm tune "$profile" "$tmp/changed" "$tmp/bad" --resume "$tmp/direct"
+./cfllm tune "$profile" "$tmp/changed" "$tmp/new" >"$tmp/report2"
+for path in report report2; do
+    cut -d, -f2 "$tmp/$path" >"$tmp/$path.count"
+done
+cmp "$tmp/report.count" "$tmp/report2.count"
+if cmp -s "$tmp/direct" "$tmp/new"; then exit 1; fi
 echo "Stories target masking, adapter replay, deterministic resume and rejection tests passed"

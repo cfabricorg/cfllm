@@ -5,7 +5,7 @@
 #include "lora.h"
 #include "../config.h"
 #include "../models/stories.h"
-#include "json.h"
+#include "chat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +18,7 @@ typedef struct {
 
 typedef struct {
     Example *items;
-    size_t count,capacity,rows;
+    size_t count,capacity,rows,turns,calls,results;
     unsigned long long identity;
 } Dataset;
 
@@ -66,40 +66,19 @@ static int save(const char *path,const Checkpoint *c) {
     return 0;
 }
 
-static int empty_list(Json *j,size_t object,const char *name) {
-    size_t key=json_get(j,object,name);
-    return !key || (json_is(j,key,'[') && !json_first(j,key));
-}
-
-static char *message(Json *j,size_t index,const char *role) {
-    char *name=json_string(j,json_get(j,index,"role"));
-    int ok=name && !strcmp(name,role) && empty_list(j,index,"tool_calls");
-    free(name);
-    if (!ok) return NULL;
-    char *s=json_string(j,json_get(j,index,"content"));
-    if (s && !s[strspn(s," \r\n\t")]) { free(s); return NULL; }
-    return s;
-}
-
-static int pair_tokens(Story *s,const char *line,int *first) {
-    Json j;
-    if (!json_parse(&j,line)) return -1;
-    size_t msgs=json_get(&j,1,"messages");
-    size_t u=json_first(&j,msgs), a=u ? json_next(&j,msgs,u) : 0;
-    int n=-1;
-    if (a && !json_next(&j,msgs,a) && empty_list(&j,1,"tools")) {
-        char *user=message(&j,u,"user"), *answer=message(&j,a,"assistant");
-        if (user && answer) n=stories_pair(s,user,answer,first);
-        free(user);
-        free(answer);
+// The tiny reference model has no native chat template. Keep plain pairs
+// byte-compatible and expose exactly the same prompts used by the trainer.
+static int append_turn(Dataset *d,Story *s,const char *prompt,const char *target) {
+    if (!d) {
+        fputs("{\"messages\":[{\"role\":\"user\",\"content\":",stdout);
+        json_quote(stdout,prompt);
+        fputs("},{\"role\":\"assistant\",\"content\":",stdout);
+        json_quote(stdout,target);
+        puts("}]}");
+        return ferror(stdout);
     }
-    json_free(&j);
-    return n;
-}
-
-static int append(Dataset *d,Story *s,const char *line) {
     int first=0;
-    int n=pair_tokens(s,line,&first);
+    int n=stories_pair(s,prompt,target,&first);
     if (n<0) return 1;
     if (d->count+n-first>d->capacity) {
         size_t cap=d->capacity ? 2*d->capacity : 512;
@@ -109,7 +88,7 @@ static int append(Dataset *d,Story *s,const char *line) {
         d->items=p;
         d->capacity=cap;
     }
-    d->rows++;
+    d->turns++;
     d->identity=(d->identity^first)*1099511628211ULL;
     for (int i=0;i<n;i++) d->identity=(d->identity^s->tokens[i])*1099511628211ULL;
     for (int pos=0;pos+1<n;pos++) {
@@ -124,26 +103,86 @@ static int append(Dataset *d,Story *s,const char *line) {
     return 0;
 }
 
+static int render(Dataset *d,Story *s,TrainChat *c) {
+    if (c->count==2 && !c->tool)
+        return append_turn(d,s,c->items[0].content,c->items[1].content);
+    char *text=NULL;
+    size_t len=0;
+    FILE *f=open_memstream(&text,&len);
+    if (!f) return 1;
+    int bad=0;
+    if (c->name) fprintf(f,"F:%s\n",c->name);
+    for (int i=0;i<c->count && !bad;i++) {
+        TrainMessage *m=c->items+i;
+        fputc("SUAT"[m->role],f);
+        fputc(':',f);
+        if (m->role!=TrainAssistant) {
+            fprintf(f,"%s\n",m->content);
+            continue;
+        }
+        if (fflush(f)) { bad=1; break; }
+        size_t start=len;
+        fputs(m->content,f);
+        if (m->fn) {
+            if (*m->content) fputc('\n',f);
+            fputs("{\"name\":",f);
+            json_quote(f,c->name);
+            fputs(",\"arguments\":",f);
+            if (!json_sorted(f,&c->j,json_get(&c->j,m->fn,"arguments"))) { bad=1; break; }
+            fputc('}',f);
+        }
+        if (fflush(f) || ferror(f) || !text || len<=start) { bad=1; break; }
+        // open_memstream can move on a write. Borrow only until the next write.
+        char *prompt=malloc(start+1);
+        if (!prompt) { bad=1; break; }
+        memcpy(prompt,text,start);
+        prompt[start]=0;
+        bad=append_turn(d,s,prompt,text+start);
+        free(prompt);
+        fputc('\n',f);
+    }
+    if (fclose(f)) bad=1;
+    free(text);
+    return bad;
+}
+
+static int append(Dataset *d,Story *s,const char *line) {
+    TrainChat c={0};
+    int bad=train_chat(&c,line) || render(d,s,&c);
+    if (!bad && d) {
+        d->rows++;
+        d->calls+=c.calls;
+        d->results+=c.results;
+    }
+    train_chat_free(&c);
+    return bad;
+}
+
 static int dataset(Dataset *d,const char *path) {
     FILE *f=!strcmp(path,"-") ? stdin : fopen(path,"rb");
     if (!f) { perror(path); return 1; }
-    Story *s=calloc(1,sizeof(Story));
-    int bad=!s;
+    Story *s=d ? calloc(1,sizeof(Story)) : NULL;
+    int bad=d && !s,any=0;
     char line[65536];
     long number=0;
-    d->identity=14695981039346656037ULL;
+    if (d) d->identity=14695981039346656037ULL;
     while (!bad) {
         int rc=training_line(f,line,sizeof(line),&number);
         if (!rc) break;
         if (rc<0 || append(d,s,line)) {
-            fprintf(stderr,"%s:%ld: expected a user/assistant text pair fitting 512 tokens\n",path,number);
+            fprintf(stderr,"%s:%ld: invalid conversation or turn exceeds 512 prediction positions\n",path,number);
             bad=1;
         }
+        any=1;
     }
-    if (ferror(f) || !d->count) { fprintf(stderr,"Empty or unreadable dataset: %s\n",path); bad=1; }
+    if (ferror(f) || !any) { fprintf(stderr,"Empty or unreadable dataset: %s\n",path); bad=1; }
     if (f!=stdin) fclose(f);
     free(s);
     return bad;
+}
+
+int prepare_stories(const char *path) {
+    return dataset(NULL,path) || fflush(stdout) || ferror(stdout);
 }
 
 static void update(Checkpoint *c,float *grad,int n) {
@@ -211,6 +250,7 @@ static int fit(Checkpoint *c,Dataset *train,Dataset *eval,const char *resume,int
     if (save(out,c)) return 1;
     printf("{\"rows\":%zu,\"targets\":%zu,\"epochs\":%llu,\"steps\":%llu,"
            "\"initial_loss\":%.8f,\"train_loss\":%.8f",train->rows,train->count,c->epochs,c->steps,initial,final);
+    printf(",\"turns\":%zu,\"calls\":%zu,\"results\":%zu",train->turns,train->calls,train->results);
     if (eval->count) printf(",\"eval_targets\":%zu,\"eval_loss\":%.8f",eval->count,held);
     puts("}");
     return 0;
