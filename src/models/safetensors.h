@@ -16,6 +16,8 @@ typedef struct {
     char dtype[16];
 } Tensor;
 
+void tensor_sparse(const Tensor *t);
+void tensor_warm(const Tensor *t);
 int tensor_open(TensorFile *file, const char *path, int index);
 void tensor_close(TensorFile *file);
 int tensor_at(TensorFile *file, size_t object, Tensor *view);

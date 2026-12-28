@@ -6,6 +6,31 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+// CFabric's libc headers omit these Linux and Darwin declarations.
+extern int getpagesize(void);
+#ifndef MADV_RANDOM
+#define MADV_RANDOM 1
+extern int madvise(void *, size_t, int);
+#endif
+
+// Sparse CPU lookups borrow rows from the shard. Only change readahead
+// for pages entirely inside this view, leaving shared boundaries alone.
+void tensor_sparse(const Tensor *t) {
+    unsigned long page=getpagesize();
+    unsigned long start=(unsigned long)t->data;
+    unsigned long end=(start+t->bytes)/page*page;
+    start=(start+page-1)/page*page;
+    if (end>start) (void)madvise((void *)start,end-start,MADV_RANDOM);
+}
+
+// Resolve file faults on the CPU before the first dense GPU read on Thor.
+void tensor_warm(const Tensor *t) {
+    const volatile char *data=t->data;
+    long page=getpagesize();
+    for (long i=0; i<t->bytes; i+=page) (void)data[i];
+    if (t->bytes) (void)data[t->bytes-1];
+}
+
 long json_integer(Json *j, size_t key) {
     if (!key || key>=j->count) return -1;
     long n=0;

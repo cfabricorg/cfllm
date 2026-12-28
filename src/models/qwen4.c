@@ -135,7 +135,7 @@ int q_projections(int n,Projection *ops,int count) {
 }
 
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
-typedef struct { char *key; int shard, seen, resident; Tensor tensor; } Entry;
+typedef struct { char *key; int shard, seen, prepared; Tensor tensor; } Entry;
 typedef struct {
     Entry *slots;
     unsigned mask;
@@ -217,15 +217,11 @@ static int get(Layer *layer, const char *name, Tensor *t) {
     if (layer->file) return tensor_get(layer->file,name,t);
     Entry *e=find(&model,name);
     if (!e->seen) { fprintf(stderr,"Missing tensor %s\n",name); return 1; }
-    // A CPU read resolves file faults much faster than a GPU fault on Thor.
-    // Touch only selected weights and never sweep the multi-GB n-gram tables.
-    // The CUDA profile has a single dispatcher and retains no second copy.
-    if (gpu && !e->resident && e->tensor.bytes>=4096 &&
+    // Only the single CUDA dispatcher prepares dense tensors on first use.
+    if (gpu && !e->prepared && e->tensor.bytes>=4096 &&
         (strncmp(e->tensor.dtype,"F8_",3) || e->tensor.bytes<=65536)) {
-        const volatile char *data=e->tensor.data;
-        for (long i=0; i<e->tensor.bytes; i+=4096) (void)data[i];
-        (void)data[e->tensor.bytes-1];
-        e->resident=1;
+        tensor_warm(&e->tensor);
+        e->prepared=1;
     }
     *t=e->tensor;
     return 0;
@@ -581,6 +577,10 @@ static int check_shard(Index *idx, int shard, TensorFile *f, long vocab, long to
         free(name);
         if (meta) continue;
         if (!e->key || e->seen || e->shard!=shard || (token<0 && tensor_at(f,i+1,&e->tensor))) return 1;
+        if (token<0 && (!strcmp(e->key,EMBED) || strstr(e->key,".ngram_embedding.shard_"))) {
+            tensor_sparse(&e->tensor);
+            e->prepared=1;
+        }
         e->seen=1;
     }
     Entry *emb=find(idx,EMBED);

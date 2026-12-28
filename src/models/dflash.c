@@ -152,9 +152,23 @@ int dflash_load(const char *dir) {
     snprintf(path,sizeof(path),"%s/model.safetensors",dir);
     if (tensor_open(&model.file,path,0)) return 1;
     if (load_weights()) { tensor_close(&model.file); return 1; }
-    // Resolve mapped pages once on the CPU before the first GPU read.
-    const volatile char *data=model.file.data;
-    for (long i=0; i<model.file.size; i+=4096) (void)data[i];
+    // The CPU selector reads one predecessor and 16 successor rows.
+    tensor_sparse(&model.predecessor);
+    tensor_sparse(&model.successor);
+    tensor_warm(&model.fc);
+    tensor_warm(&model.hidden);
+    for (int i=0; i<5; i++) {
+        Block *b=model.layer+i;
+        tensor_warm(&b->attention.coeff);
+        tensor_warm(&b->mlp.coeff);
+        tensor_warm(&b->q);
+        tensor_warm(&b->k);
+        tensor_warm(&b->v);
+        tensor_warm(&b->o);
+        tensor_warm(&b->gate);
+        tensor_warm(&b->up);
+        tensor_warm(&b->down);
+    }
     for (int i=0; i<64; i++) model.inverse[i]=pow(10000000.0,-i/64.0);
     for (int i=0; i<N; i++) model.position[i]=-1;
     model.ready=1;
