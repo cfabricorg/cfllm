@@ -72,6 +72,12 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't count asynchronous submission as execution time, logical byte
   savings as measured bandwidth, or a hot microbenchmark as tokens per
   second. Identify exactly what the timer includes.
+- Don't add host wait time to GPU execution time. They overlap. Separate
+  CPU work between calls, launch-to-start delay and kernel duration on
+  the timeline. A gap in one process can include another client's GPU work.
+- Don't attribute a speedup to a lower launch count alone. Check useful
+  work per launch, the remaining waits and the complete request. Report
+  the range across runs on shared hardware alongside the median.
 - Don't claim hardware support from generated PTX, HIP or Metal source.
   Distinguish emission, compilation, device execution and numerical agreement.
   Report skipped targets and tests explicitly.

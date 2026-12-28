@@ -48,6 +48,8 @@ passes. These are logical bytes. Use hardware counters to report DRAM traffic.
 | Attention | Keep one head's 1 KiB accumulator hot. Initialize it from the first value row and reuse each softmax weight across all 256 components. Time one token as well as a full context. |
 | GPU reduction | Map adjacent lanes to adjacent weights. Use a whole warp for a shuffle reduction only if every required lane participates. Test undersized grids, short rows, odd widths and partial blocks on the fallback. |
 | Kernel setup | Size argument and scratch storage from actual use. Check generated device code for per-thread copies of a host argument table and unused private arrays. |
+| Address arithmetic | Hoist row bases and scale pointers. Inspect the assembled inner loop for repeated wide multiplies. Recheck spills and timings on both the large projection and the narrow injection matrix. |
+| Recurrent tiles | Give each lane ownership of the same state elements across consecutive rows. Keep time ordered, write only the committed state, and test the rank-one replay against serial steps. |
 
 The [Thor attention measurements](../chapel.md#qwen4-value-cache) illustrate
 why both ends matter. Streaming rows cut the median for 512 tokens from
@@ -84,6 +86,11 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   sequence. Check which pointers the device can access. A mapped host
   allocation can have a different device address. Require coherent host
   page tables only for paths that dereference ordinary host pointers.
+- Queue dependent kernels on the same stream until the CPU needs a result.
+  CFabric kernels read the argument array on device. Keep a distinct array
+  for each outstanding launch. Validate the entire chain before changing
+  state and drain submitted work even when a later launch fails. Check
+  one to four rows, including tails with multiple scalar launches.
 - When a greedy decoder can produce several IDs per launch, bound the
   chunk by the output budget and remaining context. Stop at EOS. Overlap
   the next chunk with CPU output and wait for its stream before reading
@@ -168,6 +175,11 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   each token has 5 ms. A verification tile that commits three tokens has
   15 ms for its share of drafting, verification, replay and delivery.
   Use the observed commit length when deciding which cost to tackle.
+- Compare servers with [alternating requests](../../tools/bench-qwen4.sh)
+  using `--pairs` and two loopback ports. Record the warmup separately,
+  actual output counts, elapsed time and text equality. When outputs
+  differ, check identical input IDs and intermediate logits before drawing
+  conclusions about the implementation of a single kernel.
 
 ## Verify and commit
 
