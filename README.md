@@ -5,7 +5,7 @@ Run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-th
 
 ## Run locally
 
-Use a sibling CFabric checkout at `a17eba43` or later for the Chapel SIMD
+Use a sibling CFabric checkout at `e039f0cc` or later for the Chapel SIMD
 and CUDA reductions. Run these commands from the CFLLM root.
 
 ```sh
@@ -89,7 +89,7 @@ the server profile's listening port.
 | GGUF | Inspect v2/v3 metadata. Run the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) with embedded vocabulary and tied output. |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Use `etc/stories.toml`. |
-| Qwen4 NVFP4 | Generate text through all 40 layers on CPU or NVIDIA Thor. Optional greedy DFlash2 decoding with a matching draft. |
+| Qwen4 NVFP4 | Generate text through all 40 layers on CPU or NVIDIA Thor. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
 
 Paths inside profiles resolve relative to the TOML file. A leading `~/`
 uses the current home directory. The package manifest stays at the root.
@@ -139,11 +139,8 @@ Follow-up questions keep the chat history. Use `/new` to clear it.
 Normal mode can send thousands of tokens of tool definitions and project
 instructions before the first question. The target worker caches one
 matching tool template of up to 8,192 tokens. It keeps user messages out
-of this cache. Greedy DFlash2 requests can reuse both models’ cached
-tool prefixes. CUDA skips drafting when fewer than four decode positions
-remain after the first token. If four consecutive verification tiles commit
-ten or fewer tokens, generation finishes on the target alone. This heuristic
-applies per request and leaves the target in charge of every token.
+of this cache. DFlash2 reuses both models’ tool prefixes. MTP reuses its KV
+rows and recomputes its last tile using the new request’s first uncached ID.
 
 The chat endpoint supports function definitions with `tool_choice` set to
 `auto` or `none`. CFLLM returns calls to the client for execution. Send the
@@ -199,16 +196,30 @@ For lower CPU use, set `cuda_blocking = true` under `[snapshot]` before
 starting the CUDA server. By default the worker polls for GPU completion to
 minimize latency. Blocking lets the worker sleep, which can reduce throughput.
 
-The Exuo profile enables DFlash2 with `dflash = true` under `[snapshot]`.
-It loads the matching five-layer checkpoint from `draft` for greedy decoding.
-Other Qwen4 profiles default to target-only generation when the key is absent.
-Use `--no-dflash` or `--dflash` to override the profile for a CLI or server run.
-For example, run
-`./cfllm --cuda -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'`.
-The CUDA path verifies up to four positions together. CPU verification is
-serial. Sampled requests with more than one candidate stay on the ordinary
-target path. Draft overhead and rejected proposals can make short or
-unpredictable completions slower. See the [verification results](doc/qwen4-thor.md#dflash2-verification).
+### Greedy speculative decoding
+
+| Profile | Setting under `[snapshot]` | CLI or server override |
+|---|---|---|
+| Exuo | `dflash = true` by default, using the five-layer checkpoint at `draft` | `--dflash` or `--no-dflash` |
+| Full Qwen4 | `mtp = true` to enable the built-in BF16 prediction layer, off by default | `--mtp` or `--no-mtp` |
+
+The full profile also has a matching DFlash2 checkpoint. Exuo has no MTP
+layer. Enable just one method at a time. An explicit enable flag overrides
+the other method in the profile. Both keys default to false when omitted.
+
+```sh
+./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+./cfllm --cuda --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'
+./cfllm --cuda --mtp -p 9999 etc/qwen4.toml
+```
+
+CUDA verifies up to four rows for DFlash2 and two for MTP. CPU verification
+is serial. The target decides every token. Sampled requests with multiple
+candidates and short requests skip speculation. After each four CUDA tiles,
+generation switches to target-only if those tiles committed at most ten
+tokens for DFlash2 or five for MTP. The next request starts fresh.
+Check the [paired timings and verification tests](doc/speculation-thor.md)
+before choosing a mode for a workload.
 
 The default router uses eight experts per token. To try the approximate
 policy used by the local Exuo fast profile, add `--expert-mass 82` to a
@@ -229,6 +240,7 @@ make check-qwen4 check-qwen4-inference  # requires both cached snapshots above
 make check-qwen4-cuda  # numerical checks on Thor
 make check-qwen4-verify  # forced rejections, with the Exuo snapshot on Thor
 ./tests/dflash.sh --cuda  # greedy text parity
+./tests/mtp.sh --cuda  # full snapshot, greedy text and rejection checks
 ```
 
 See the [implementation plan](doc/PLAN.md) and [documentation](doc/README.md).

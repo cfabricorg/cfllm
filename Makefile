@@ -242,3 +242,5 @@ $(BUILD)/attention-test: tests/qattention.c src/timing.c $(BUILD)/json.o $(BUILD
 
 bench-attention: $(BUILD)/attention-test
 	./$< --bench
+run:
+	./cfllm --dflash  -p 9999 --cuda etc/qwen4-exuo.toml
