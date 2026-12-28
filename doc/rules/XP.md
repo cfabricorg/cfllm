@@ -876,3 +876,119 @@ time including comparisons was 29.380 ms per token originally, 29.160
 for attention projections alone and 29.145 with the vocabulary change
 too. The combined change won 14 of 24 rounds. Treat the whole-model
 gain as small and variable. This run excludes prefill and chat delivery.
+
+## Separate Metal scheduling stalls from prompt work
+
+On a 32 GiB M1 Max, a three-token prompt tail at position 707 waited
+1.344 s between submission and GPU start, then ran for 110 ms. In a
+separate reproduction with two processes mapping GPT-OSS, a one-token
+command waited 775.5 ms, including 0.51 ms in commit, then ran for
+29.8 ms. The machine had 28,196 MiB wired. These observations implicate
+contention. They do not identify the exact cause of the earlier stall.
+
+Run one model at a time. Metal tests and servers launched with
+`CFLLM_METAL_BENCH=1` take an exclusive advisory lock before mapping
+weights. Ordinary servers take a shared lock. Check other processes
+separately. Use `CFLLM_METAL_TRACE=1` to distinguish encoding, queue,
+GPU, wakeup and readback. Exclude the two warmup commands and measure
+the gap before a command separately because it can contain user time.
+
+In the 12-turn adaptive run below, 2,092 post-warmup commands had a
+median queue wait of 0.312 ms and a maximum of 21.37 ms. Peak sampled
+wired memory was 17,160 MiB and the system swapout counter stayed flat.
+The run without drafts had a 0.323 ms median and 25.32 ms maximum.
+A warm model can still take seconds to produce visible text.
+
+## Keep the projection order exact
+
+The eight-row experiment in `make profile-tiles` checks the same eight
+tokens at position 256 against serial decoding. On the initial M1 Max
+run, medians over six warm rounds were as follows, in milliseconds.
+
+| Operation | Two four-row calls | Eight-row vector | Eight-row matrix |
+| --- | ---: | ---: | ---: |
+| Prefill without head | 130.23 | 120.92 | 123.37 |
+| Predict all eight | 157.58 | 161.01 | 136.08 |
+
+The vector kernels reproduced every state and logit. Matrix accumulation
+changed all eight state rows and 1,570,360 of 1,608,704 logits. Maximum
+absolute error was 0.00005627. All winners agreed on this sample. Keep
+the matrix path in the profiler because a different sum tree can change
+a later decision. These measurements preceded sixteen-row prefill and
+paired down projection.
+
+On a fresh 309-token service lookup with sixteen-row prefill, alternating
+the original down kernel and the paired projection gave warm medians of
+4.307 and 3.904 seconds respectively. Paired won three of four rounds
+after discarding the cold pair. Every final logit matched. Run
+`build/profile-waits build/models/gpt-oss-20b.gguf --compare-down` to
+include intermediate writes, ordered reduction and dispatch cost. A
+separate unpacking trial using ushort4 took 395.7 ms for twelve decode
+steps versus 350.9 ms for the original variant, so we discarded it.
+
+## Time a twelve-turn coding conversation
+
+Use `python3 tools/bench-pmai.py PORT --suite coding` with pmai
+`e8005f45`, low effort, no tools, four seconds between turns and a
+fresh client home. The [per-turn CSV](../pmai-coding-m1-max.csv) covers
+one run per configuration on GPT-OSS 20B. CFLLM used the full 201,088
+rows with `--metal --warmup`, exclusive benchmarking and tracing.
+The two CFLLM runs used the same build through the adaptive draft change
+`8c7e658`, before expanding the projection grid. Disable proposals with
+`CFLLM_GPT_NO_DRAFT=1` to retain the same prompt batching and caching.
+
+| Turns 2 through 12 | Output tokens | Request seconds | Output / wall s | Median decode tok/s | Median first stream event with text, s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CFLLM | 2662 | 65.79 | 40.46 | 39.47 | 0.798 |
+| CFLLM without drafts | 2662 | 78.95 | 33.72 | 33.56 | 0.750 |
+| Ollama | 1003 | 48.01 | 20.89 | 25.13 | 0.706 |
+
+Exclude the first request because Ollama loaded its weights on demand.
+Request seconds exclude the four-second pauses. CFLLM generated 1,808
+reasoning tokens on the follow-ups. Ollama did not report a separate
+reasoning count. The two servers use different formatted prompts and
+generated different answers. Ollama completed this conversation sooner
+even though CFLLM processed more output tokens per second. A first
+streamed token may be reasoning on Ollama. CFLLM waits for final text.
+
+Across all twelve turns, CFLLM accepted 793 of 930 proposed tokens and
+skipped 64 proposals based on observed cost. The two CFLLM runs matched
+on every reply hash, prompt count, cache count, reasoning count and
+output count. Total request time was 68.55 s with drafts and 81.55 s
+without. Much of the gain came from the final repeated code request
+(24.40 versus 35.09 s). Timing changes which guesses run, while the
+target decides which tokens to emit. Check all verification lengths,
+logits and wrap boundaries with `make check-gpt-oss-verify`.
+
+In an earlier 512-token run the fifth answer was cut short and the
+last turn spent its entire budget without showing text. The benchmark
+now rejects empty replies. The default for an explicit reasoning level
+allows up to 1,536 tokens when the client omits the cap. On the final
+turn the model used 945 reasoning tokens and 209 visible tokens.
+Generating 48.19 tokens/s still meant waiting 20.53 s for visible text.
+Keep the explicit client budget when comparing latency policies.
+
+## Launch whole input blocks from the Chapel caller
+
+CFabric supports more than one group of four inputs for batched
+projections. Pass the true grid size and the block offset separately
+for Q, K, V and the attention output. This keeps the same arithmetic
+per row without repacking weights. In a rotating 24-layer projection
+test at batch 16, four concurrent input blocks beat a single block
+in 20 of 20 warm pairs (median GPU time 27.52 versus 31.72 ms).
+A two-row, eight-input variant lost 19 of those pairs after winning
+an earlier run. Retain four rows and four inputs per SIMD group.
+
+With the previous grid, a five-trial stage trace at position 256 put
+71.89% of sampled sixteen-row prefill time in the experts and 22.87%
+in dense projections including bias. The median ordinary command took
+176.53 ms with 175.84 ms on the GPU. Use the same context capacity as
+the server for this trace. Smaller attention scratch buffers split wide
+tiles into extra dispatches.
+
+Run `build/profile-waits build/models/gpt-oss-20b.gguf --compare-grids`
+to alternate one and four input blocks over the same 309-token prompt.
+The full run won three of four warm pairs, with median wall time 3.691 s
+versus 3.939 s and every logit unchanged. The two ranges overlap. These
+are fresh prompts with warm weights and no prefix hits. Reuse beats
+recomputing a shared prefix on follow-ups.
