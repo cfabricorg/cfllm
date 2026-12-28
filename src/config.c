@@ -25,7 +25,22 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
     if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
-    if (root->as.table.count != 2 || server->as.table.count != 4) return 1;
+    CfPkgTomlValue *sampling=cfpkg_toml_table_get(root,"sampling");
+    if (sampling) {
+        if (!local || sampling->kind!=CFPKG_TOML_TABLE) return 1;
+        const char *names[]={"temperature","top_p","top_k","seed"};
+        int count=0;
+        for (int i=0; i<4; i++) {
+            CfPkgTomlValue *v=cfpkg_toml_table_get(sampling,names[i]);
+            if (!v) continue;
+            if (v->kind!=CFPKG_TOML_INTEGER && v->kind!=CFPKG_TOML_FLOAT) return 1;
+            double x=v->kind==CFPKG_TOML_FLOAT ? v->as.real : (double)v->as.integer;
+            if (set_sampling(&cfg->sampling,i,x)) return 1;
+            count++;
+        }
+        if (count!=sampling->as.table.count) return 1;
+    }
+    if (root->as.table.count != 2+(sampling!=NULL) || server->as.table.count != 4) return 1;
     cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
     cfg->workers = number(cfpkg_toml_table_get(server, "workers"), 64);
     cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
@@ -62,7 +77,7 @@ int read_config(const char *file, Config *cfg) {
     if (bad) { printf("Cannot read configuration or file exceeds 16383 bytes\n"); return 1; }
     CfPkgTomlValue *root;
     CfPkgTomlError error;
-    if (cfpkg_toml_parse(text, n, &root, &error)) {
+    if (cfpkg_toml_parse_config(text, n, &root, &error)) {
         printf("%s line %d: %s\n", file, error.line, error.message);
         return 1;
     }

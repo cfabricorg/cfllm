@@ -21,3 +21,14 @@ printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
 code=$(curl --noproxy '*' -sS --max-time 5 -o /dev/null -w '%{http_code}' "$base/completions" -d '{"model":"qwen4","prompt":"hello"}')
 test "$code" = 400
 echo "Local HTTP generation, streaming and model isolation passed"
+sample() {
+    request "$base/completions" -d "{\"model\":\"stories260K\",\"prompt\":\"Once upon a time\",\"max_tokens\":64,\"temperature\":0.9,\"top_k\":40,\"top_p\":0.95,\"seed\":$1}" |
+        sed 's/^.*"text":"//;s/","finish_reason".*$//'
+}
+first=$(sample 42)
+test -n "$first"
+test "$first" = "$(sample 42)"
+test "$first" != "$(sample 43)"
+code=$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$base/completions" -d '{"model":"stories260K","prompt":"hi","top_p":1.1}')
+test "$code" = 400
+echo "Seeded sampling and invalid top_p checks passed"

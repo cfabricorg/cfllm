@@ -104,6 +104,11 @@ export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
     }
     if sample == 0 then return 0;
     rms(buf,w + finalNorm,buf + 64);
+    // After attention the 512 score slots can hold sampling logits.
+    if sample == 2 {
+        forall id in 0..<512 do buf[600+id] = dot(buf + 64,w + id*64,64);
+        return 0;
+    }
     var best = 0;
     var high = dot(buf + 64,w,64);
     for id in 1..<512 {

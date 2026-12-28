@@ -143,6 +143,7 @@ int qwen4_chat(char *body, int length) {
 }
 
 #include "local.h"
+#include <stdlib.h>
 
 // The first local model is a continuation model. The chat adapter accepts
 // exactly one plain user message, without silently discarding prior turns.
@@ -168,8 +169,16 @@ int parse_local(char *json, int chat, Request *req) {
         if (!n) return -1;
         req->limit = n;
     }
-    has = find_field(json,"\"temperature\"",&f);
-    if (has < 0 || (has && !match(f.start,f.end,"0") && !match(f.start,f.end,"0.0"))) return -1;
+    const char *keys[]={"\"temperature\"","\"top_p\"","\"top_k\"","\"seed\""};
+    for (int i=0; i<4; i++) {
+        has=find_field(json,keys[i],&f);
+        if (has<0) return -1;
+        if (!has) continue;
+        char *tail;
+        double x=strtod(f.start,&tail);
+        if (*f.start<'0' || *f.start>'9' || tail!=f.end ||
+            set_sampling(&req->sampling,i,x)) return -1;
+    }
     if (find_field(json,"\"tools\"",&f) || find_field(json,"\"stop\"",&f) ||
         find_field(json,"\"reasoning_effort\"",&f)) return -1;
     if (chat) {

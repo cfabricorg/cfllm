@@ -1,6 +1,8 @@
 #include "stories.h"
 #include "formats.h"
 #include <stdlib.h>
+#include <math.h>
+#include <time.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -104,12 +106,51 @@ static int encode(int *ids, const char *prompt) {
     return n;
 }
 
+typedef struct { float score; int id; } Candidate;
+
+static int descending(const void *left, const void *right) {
+    const Candidate *a=left, *b=right;
+    if (a->score==b->score) return a->id-b->id;
+    return a->score>b->score ? -1 : 1;
+}
+
+static int predict(Story *s, int pos, int last) {
+    int sample=last && s->sampling.temperature>0 && s->sampling.top_k!=1;
+    int best=cf_stories_step(weights,s->keys,s->values,s->scratch,
+                             s->tokens[pos],pos,sample ? 2 : last);
+    if (!sample) return best;
+    Candidate choices[512];
+    double cumulative[512];
+    for (int i=0; i<512; i++) {
+        choices[i].score=s->scratch[600+i];
+        choices[i].id=i;
+    }
+    qsort(choices,512,sizeof(Candidate),descending);
+    int n=s->sampling.top_k;
+    if (!n) n=512;
+    double mass=0;
+    for (int i=0; i<n; i++) {
+        mass+=exp((choices[i].score-choices[0].score)/s->sampling.temperature);
+        cumulative[i]=mass;
+    }
+    double cutoff=mass*s->sampling.top_p;
+    while (n>1 && cumulative[n-2]>=cutoff) n--;
+    // Per-sequence generator, including seed zero. Never share state between workers.
+    s->rng=s->rng*1664525u+1013904223u;
+    double draw=(double)s->rng*(1.0/4294967296.0)*cumulative[n-1];
+    for (int i=0; i<n; i++) if (draw<cumulative[i]) return choices[i].id;
+    return choices[n-1].id;
+}
+
 int stories_begin(Story *s, const char *prompt) {
     int count = encode(s->tokens,prompt);
     if (count < 1 || count > 512) return -1;
-    for (int pos = 0; pos < count; pos++)
-        s->next = cf_stories_step(weights,s->keys,s->values,s->scratch,
-                                  s->tokens[pos],pos,pos+1 == count);
+    if (s->sampling.seed<0) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC,&now);
+        s->rng=(unsigned)now.tv_nsec ^ (unsigned)now.tv_sec;
+    } else s->rng=(unsigned)s->sampling.seed;
+    for (int pos = 0; pos < count; pos++) s->next=predict(s,pos,pos+1==count);
     s->position = count;
     return count;
 }
@@ -120,8 +161,7 @@ int stories_next(Story *s, char *piece) {
     if (pos > 512) return 0;
     int token = s->next;
     if (token < 0) {
-        token = cf_stories_step(weights,s->keys,s->values,s->scratch,
-                                s->tokens[pos-1],pos-1,1);
+        token=predict(s,pos-1,1);
     }
     if (token < 3 || token >= 512) return 0;
     if (token < 259) {

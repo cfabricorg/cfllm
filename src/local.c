@@ -34,12 +34,14 @@ static int chunk(int fd, int chat, long id, const char *text, const char *finish
     return send_all(fd,data,n);
 }
 
-void local_reply(int client, Story *s, char *json, int chat) {
+void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults) {
     Request req;
+    req.sampling=*defaults;
     if (parse_local(json,chat,&req)) {
-        fail(client,400,"Expected stories260K, a prompt or one user message, and greedy decoding");
+        fail(client,400,"Expected stories260K, a prompt or one user message, and valid sampling options");
         return;
     }
+    s->sampling=req.sampling;
     double start=seconds();
     int prompt = stories_begin(s,req.prompt);
     if (prompt < 0) { fail(client,400,"Prompt exceeds 512 tokens"); return; }

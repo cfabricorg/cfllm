@@ -183,7 +183,7 @@ static void serve(int client, Story *state) {
         }
         chat[length] = 0;
         if (state) {
-            local_reply(client,state,chat,is_chat);
+            local_reply(client,state,chat,is_chat,&cfg.sampling);
             free(chat);
             return;
         }
@@ -239,6 +239,8 @@ static void *worker(void *unused) {
 }
 
 int main(int argc, char **argv) {
+    cfg.sampling.top_p=1;
+    cfg.sampling.seed=-1;
     int port = 0;
     int args=1;
     for (int i=1; i<argc; i++) {
@@ -284,7 +286,9 @@ int main(int argc, char **argv) {
         if (cfg.count) { printf("run requires a local model\n"); return 1; }
         Story *state = calloc(1,sizeof(Story));
         double start=seconds();
-        if (!state || stories_begin(state,argv[3]) < 0) { free(state); return 1; }
+        if (!state) return 1;
+        state->sampling=cfg.sampling;
+        if (stories_begin(state,argv[3]) < 0) { free(state); return 1; }
         printf("%s",argv[3]);
         char piece[8];
         int generated=0;

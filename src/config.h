@@ -1,6 +1,8 @@
 #ifndef CFLLM_CONFIG_H
 #define CFLLM_CONFIG_H
+#include "sampling.h"
 typedef struct {
+    Sampling sampling;
     int port, workers, max_body, idle, count;
     int upstream[16];
     char weights[1024], tokenizer[1024];

@@ -8,3 +8,9 @@ idle_seconds = 30
 [local]
 weights = "../build/models/stories260K.bin"
 tokenizer = "../build/models/tok512.bin"
+
+[sampling]
+temperature = 0.0 # Set to 0.8 for varied output.
+top_k = 40        # 0 keeps all candidates.
+top_p = 0.95
+# seed = 42       # Uncomment for repeatable sampling.
