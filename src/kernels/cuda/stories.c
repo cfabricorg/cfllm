@@ -1,7 +1,7 @@
 // CFabric CUDA intrinsics for block barriers, shared storage and shuffles.
 // One 512-thread block owns a sequence. Eight adjacent threads reduce a row.
 // Every warp participates in its shuffles, including the padded FFN rows.
-#include "cf_cuda.h"
+#include "scratch.h"
 
 static float reduce8(float z) {
     z+=cf_cuda_shuffle_xor(z,4);
@@ -122,7 +122,7 @@ void stories(const float *w, float *keys, float *values, float *logits,
     const int wo=wv+5*2048, ffnNorm=wo+5*4096, gate=ffnNorm+5*64;
     const int down=gate+5*11008, up=down+5*11008, finalNorm=up+5*11008;
     int i=cf_cuda_thread(), row=i/8, col=i%8;
-    float *x=cf_cuda_shared();
+    float *x=SHARED_FLOATS(64+64+96+64+172);
     float *y=x+64, *q=y+64, *ctx=q+96, *hidden=ctx+64;
     int next=0;
     for(int pos=start;pos<end;pos++) {

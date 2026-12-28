@@ -1,4 +1,4 @@
-#include "cf_cuda.h"
+#include "scratch.h"
 #include "../draft.h"
 
 // A 128-thread block owns one 128-channel query head. Each of four warps
@@ -33,7 +33,7 @@ void draft(const float *queries,const float *keys,const float *values,
         if (slot>=DRAFT_CAPACITY) slot-=DRAFT_CAPACITY;
     }
     // Even empty warps publish zero mass and reach the barrier.
-    float *buf=cf_cuda_shared();
+    float *buf=SHARED_FLOATS(4*128+4+4);
     float *row=buf+warp*128+lane;
     row[0]=v0; row[32]=v1; row[64]=v2; row[96]=v3;
     if (!lane) { buf[512+warp]=peak; buf[516+warp]=mass; }

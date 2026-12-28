@@ -1,4 +1,4 @@
-#include "cf_cuda.h"
+#include "scratch.h"
 
 // One block per output of the 256x8192 down and 4x8192 injection matrices.
 // Each warp takes one pair from the original eight BF16 accumulators.
@@ -40,7 +40,7 @@ void hcdown(const unsigned *down,const unsigned *inject,const float *x,
         scales+=4*4;
     }
     unsigned tid=cf_cuda_thread();
-    float *s=cf_cuda_shared();
+    float *s=SHARED_FLOATS(4*128);
     const unsigned *w=down;
     float *out=low;
     unsigned width=256;

@@ -1,4 +1,4 @@
-#include "cf_cuda.h"
+#include "scratch.h"
 #include <math.h>
 
 // One block updates one of the four 2048-channel residual streams.
@@ -8,7 +8,7 @@ void hcres(float *x,const float *block,const float *scales,
            const unsigned short *norm,float *normalized) {
     unsigned row=cf_cuda_block();
     unsigned lane=cf_cuda_thread();
-    float *s=cf_cuda_shared();
+    float *s=SHARED_FLOATS(2048+8);
     float scale=scales[row];
     block+=(row/4)*2048;
     norm+=(row%4)*2048;
