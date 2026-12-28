@@ -9,6 +9,10 @@ static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
 static Pipeline gate, down, rms, route;
 
+// Each SIMD group projects four rows of one selected expert. The down
+// pass groups four SIMD groups together to mix the selected experts.
+enum { GPT_EXPERT_TILES = GPT_WIDTH / 4 * GPT_TOP };
+
 static id<MTLLibrary> gpt_library(NSError **error) {
     NSString *linear=[NSString stringWithContentsOfFile:@"build/gpt-linear.metal"
         encoding:NSUTF8StringEncoding error:error];

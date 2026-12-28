@@ -183,9 +183,9 @@ static void block(int l,unsigned pos,int batch) {
     bind_args(&b->route,7);
     single_group(route,batch);
     bind_args(&b->gate,7);
-    grid(gate,2880*4/2*32,128,batch);
+    grid(gate,GPT_EXPERT_TILES*32,128,batch);
     bind_args(&b->down,7);
-    grid(down,2880/2*128,128,batch);
+    grid(down,GPT_EXPERT_TILES*32,128,batch);
 }
 
 // Grow global KV only when a request reaches a new high-water mark.

@@ -208,7 +208,7 @@ static int check(const GptMoe *m,int layer) {
         [enc setBuffer:norm offset:0 atIndex:4];
         [enc setBuffer:ids offset:0 atIndex:5];
         [enc setBuffer:hidden offset:0 atIndex:6];
-        for (int i=0;i<repeats;i++) launch(enc,gate,GPT_WIDTH*4/2);
+        for (int i=0;i<repeats;i++) launch(enc,gate,GPT_EXPERT_TILES);
         weights(enc,m->down,matrix,0);
         weights(enc,m->down_bias,vec*32,1);
         [enc setBuffer:hidden offset:0 atIndex:2];
@@ -216,7 +216,7 @@ static int check(const GptMoe *m,int layer) {
         [enc setBuffer:scores offset:0 atIndex:4];
         [enc setBuffer:x offset:0 atIndex:5];
         [enc setBuffer:out offset:0 atIndex:6];
-        for (int i=0;i<repeats;i++) launch(enc,down,GPT_WIDTH/2*4);
+        for (int i=0;i<repeats;i++) launch(enc,down,GPT_EXPERT_TILES);
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];

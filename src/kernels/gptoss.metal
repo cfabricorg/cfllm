@@ -1,16 +1,16 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Two adjacent rows share each pair of activation loads. Each lane
+// Four adjacent rows share each pair of activation loads. Each lane
 // expands four split E2M1 pairs with parallel 16-bit masks. The two
 // halves of each uint hold bytes 0 and 2, then 1 and 3.
-inline float2 project(device const uchar *w, device const float *x, uint lane) {
+inline float4 project(device const uchar *w, device const float *x, uint lane) {
     device const float4 *input=(device const float4 *)x;
-    float2 sum=0;
+    float4 sum=0;
     uint j=lane%4;
     for (uint b=lane/4;b<90;b+=8) {
         float4 x0=input[b*8+j], x1=input[b*8+j+4];
-        for (uint r=0;r<2;r++) {
+        for (uint r=0;r<4;r++) {
             device const uchar *p=w+r*1530+17*b;
             uint v=as_type<uint>(uchar4(*(device const packed_uchar4 *)(p+1+4*j)));
             uint2 m=uint2(v,v>>8);
@@ -23,7 +23,7 @@ inline float2 project(device const uchar *w, device const float *x, uint lane) {
             sum[r]+=partial*as_type<float>((uint(p[0])+14)<<23);
         }
     }
-    return float2(simd_sum(sum.x),simd_sum(sum.y));
+    return simd_sum(sum);
 }
 
 kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *up [[buffer(1)]],
@@ -32,13 +32,13 @@ kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *
     device float *hidden [[buffer(6)]], uint3 gid [[thread_position_in_grid]]) {
     uint tid=gid.x;
     x+=gid.y*2880; ids+=gid.y*4; hidden+=gid.y*11520;
-    uint i=tid/32*2, lane=tid%32, r=ids[i/2880]*2880+i%2880;
-    float2 g=project(gate+r*1530,x,lane);
-    float2 u=project(up+r*1530,x,lane);
+    uint i=tid/32*4, lane=tid%32, r=ids[i/2880]*2880+i%2880;
+    float4 g=project(gate+r*1530,x,lane);
+    float4 u=project(up+r*1530,x,lane);
     if (!lane) {
-        g=min(7.f,g+*(device const float2 *)(gb+r));
-        u=clamp(u+*(device const float2 *)(ub+r),-7.f,7.f);
-        *(device float2 *)(hidden+i)=(u+1)*g/(1+exp(-1.702f*g));
+        g=min(7.f,g+float4(*(device const packed_float4 *)(gb+r)));
+        u=clamp(u+float4(*(device const packed_float4 *)(ub+r)),-7.f,7.f);
+        *(device float4 *)(hidden+i)=(u+1)*g/(1+exp(-1.702f*g));
     }
 }
 
@@ -47,20 +47,20 @@ kernel void down_mix(device const uchar *down [[buffer(0)]], device const float 
     device const float *scores [[buffer(4)]], device const float *x [[buffer(5)]],
     device float *out [[buffer(6)]], uint tid [[thread_index_in_threadgroup]],
     uint3 group [[threadgroup_position_in_grid]]) {
-    uint pair=group.x;
+    uint tile=group.x;
     hidden+=group.y*11520; ids+=group.y*4; scores+=group.y*4;
     x+=group.y*2880; out+=group.y*2880;
-    // All four selected experts contribute to the same pair of output rows.
-    threadgroup float2 partial[4];
-    uint i=pair*2, lane=tid%32, k=tid/32;
+    // All four selected experts contribute to the same tile of output rows.
+    threadgroup float4 partial[4];
+    uint i=tile*4, lane=tid%32, k=tid/32;
     uint r=ids[k]*2880+i;
-    float2 d=project(down+r*1530,hidden+k*2880,lane);
-    if (!lane) partial[k]=d+*(device const float2 *)(bias+r);
+    float4 d=project(down+r*1530,hidden+k*2880,lane);
+    if (!lane) partial[k]=d+float4(*(device const packed_float4 *)(bias+r));
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (!tid) {
-        float2 sum=*(device const float2 *)(x+i);
+        float4 sum=*(device const float4 *)(x+i);
         for (uint j=0;j<4;j++) sum+=scores[j]*partial[j];
-        *(device float2 *)(out+i)=sum;
+        *(device float4 *)(out+i)=sum;
     }
 }
 
