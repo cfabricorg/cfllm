@@ -68,21 +68,22 @@ row count and the full size.
 
 ```sh
 ./cfllm --metal --warmup --vocab 32768 -p 9999 etc/gptoss.toml
-./cfllm --cuda --vocab 65536 -p 9999 etc/qwen4-exuo.toml
+./cfllm --vocab 65536 etc/qwen4-exuo.toml
 ```
 
 **Smaller budgets are approximate.** Omitting one winning token can
 change the rest of the answer, including code, tool calls and reasoning.
 In a [five-prompt test](doc/rules/XP.md#profile-vocabulary-and-expert-reuse)
-32,768 rows changed 59 of 320 next-token choices. Omit the flag for
-full accuracy.
+32,768 rows changed 59 of 320 next-token choices. Omit the flag to
+keep every target token eligible.
 
 - GPT-OSS on Metal and Qwen4 on CPU or CUDA accept budgets from 4,096.
   The shared Chapel selector drops whole 128-row pages until the head
   fits, retaining the final control pages. Half the budget normally goes
   to low merge ranks. The rest favors pages frequent in the prompt.
-  The original weights stay in place. Target, MTP and DFlash2 normally score the
-  same pages. With Qwen4 Metal index scoring the output head runs on CPU.
+  The original weights stay in place. MTP uses the target pages. DFlash2
+  can use a smaller draft budget. With Qwen4 Metal index scoring the
+  output head runs on CPU.
 - TinyStories on CPU or CUDA scores the first N rows. It needs at least
   259 to keep its control and byte tokens. Values above 512 use all rows.
 - Forwarding profiles and `inspect` reject this local generation option.
@@ -90,17 +91,19 @@ full accuracy.
 ### Limit DFlash2 proposals independently
 
 ```sh
-./cfllm --cuda --dflash --draft-vocab 65536 -p 9999 etc/qwen4-exuo.toml
+./cfllm etc/qwen4-exuo.toml
 ```
 
-Set `draft_vocab = 65536` under `[snapshot]` for the same limit. The CLI
-overrides the profile. The minimum request is 4,096 rows. The draft uses
+Both Qwen4 profiles ship with `draft_vocab = 65536` under `[snapshot]`.
+Override it with `--draft-vocab N` (minimum 4,096). The draft uses
 the same page selection rule as `--vocab`, rebuilding its list from the
 whole prompt on each request. The target still checks proposals against
 its full vocabulary unless you also set `--vocab`. In that case the draft
-budget cannot exceed the target budget. By default both use the same list.
+budget cannot exceed the target budget. Omit the key and flag to share
+the target list.
 
-The Exuo example scores 65,430 draft rows and 142,742 target rows.
+Exuo scores 65,430 draft rows and 142,742 target rows after page rounding.
+Full Qwen4 scores 65,536 draft rows and 248,320 target rows.
 A smaller draft saves projection work but can cause more rejections.
 Measure accepted tokens and total output time on representative prompts.
 A profile's `draft_vocab` has no effect with DFlash2 disabled.
@@ -436,26 +439,34 @@ with GPU access to compare scores, selected rows and scan times through
 ## Qwen4 on Thor
 
 Use the existing weights and PCRE2 8-bit runtime. CFabric emits and embeds
-PTX during the build. With `--cuda` the NVIDIA driver JITs it at startup.
+PTX during the build. On CUDA the NVIDIA driver JITs it at startup.
 This path requires coherent access to host page tables and was tested on
 Jetson AGX Thor. Device initialization errors stop the request.
 
 ```sh
 ../cfabric/cfpkg build
-./cfllm --cuda -n 12 run etc/qwen4-exuo.toml 'The capital of France is'
-./cfllm --cuda -p 8184 etc/qwen4-exuo.toml
+./cfllm etc/qwen4-exuo.toml
 ```
 
-Omit `--cuda` for the CPU defaults or set `device = "cuda"` under
-`[snapshot]` in either Qwen4 TOML file. The default profile port is 8183.
-A single request worker owns the decoder and CUDA context. The CPU profile
+Use `./cfllm etc/qwen4.toml` for the full checkpoint. Both profiles
+serve on `127.0.0.1:9999` with CUDA, DFlash2 and a 65,536-row draft
+budget. **Adaptive expert routing at 82% can change answers.** Pass
+`--no-expert-mass` to use all eight experts. CLI options override TOML.
+Use `-p PORT` to run a second server or `--cpu` for CPU inference.
+
+```sh
+./cfllm -n 12 run etc/qwen4-exuo.toml 'The capital of France is'
+./cfllm --cpu --no-dflash --no-expert-mass -p 8184 etc/qwen4.toml
+```
+
+A single request worker owns the decoder and CUDA context. CPU inference
 uses `threads` for parallel projections and expert evaluation. With CUDA,
 `threads` controls CPU page preparation on first use of newly routed
 experts. Warm routes skip the CPU worker pool. Set it to 1 to disable
 parallel page preparation.
 
 ```sh
-curl -sS -N http://127.0.0.1:8184/v1/chat/completions \
+curl -sS -N http://127.0.0.1:9999/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":12,"stream":true}'
 ```
@@ -471,7 +482,7 @@ See the [Thor benchmark and performance plan](doc/qwen4-thor.md) and
 Start the server and run the client in another terminal.
 
 ```sh
-./cfllm --cuda -p 9999 etc/qwen4-exuo.toml
+./cfllm etc/qwen4-exuo.toml
 pmai -q --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off 'What is 2+2? Answer with one digit.'
 ```
 
@@ -499,7 +510,7 @@ value for either the server or a single `run`. Use a decimal token count up
 to the checkpoint limit of 1,048,576.
 
 ```sh
-./cfllm --cuda --context 1048576 -p 9999 etc/qwen4-exuo.toml
+./cfllm --context 1048576 etc/qwen4-exuo.toml
 ./cfllm -c 8192 -n 32 run etc/qwen4.toml 'The capital of France is'
 ```
 
@@ -545,19 +556,17 @@ minimize latency. Blocking lets the worker sleep, which can reduce throughput.
 
 ### Greedy speculative decoding
 
-| Profile | Setting under `[snapshot]` | CLI or server override |
-|---|---|---|
-| Exuo | `dflash = true` by default, using the five-layer checkpoint at `draft` | `--dflash` or `--no-dflash` |
-| Full Qwen4 | `mtp = true` to enable the built-in BF16 prediction layer, off by default | `--mtp` or `--no-mtp` |
-
-The full profile also has a matching DFlash2 checkpoint. Exuo has no MTP
+Both profiles set `dflash = true` under `[snapshot]`. Pass `--no-dflash`
+for target-only generation. The full checkpoint also supports its built-in
+BF16 prediction layer. Use `--mtp` to switch to it, or replace
+`dflash = true` with `mtp = true` in the full profile. Exuo has no MTP
 layer. Enable just one method at a time. An explicit enable flag overrides
 the other method in the profile. Both keys default to false when omitted.
 
 ```sh
-./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
-./cfllm --cuda --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'
-./cfllm --cuda --mtp -p 9999 etc/qwen4.toml
+./cfllm -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+./cfllm --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'
+./cfllm --mtp etc/qwen4.toml
 ```
 
 CUDA normally checks four DFlash2 rows at a time. When the draft scores
@@ -570,13 +579,13 @@ tokens for DFlash2 or five for MTP. The next request starts fresh.
 Check the [paired timings and verification tests](doc/speculation-thor.md)
 before choosing a mode for a workload.
 
-The default router uses eight experts per token. To try the approximate
-policy used by the local Exuo fast profile, add `--expert-mass 82` to a
-Qwen4 CPU or CUDA command. The router keeps the first four, six or eight
-experts covering at least 82% of the top-eight probability mass, then
-renormalizes their weights. The allowed range is 50 to 99. **This changes
-model behavior and can change answers**, including with greedy decoding.
-Omit the flag for the original routing policy.
+Both shipped profiles set `expert_mass = 82` under `[snapshot]`. The
+router keeps the shortest prefix of four, six or eight experts covering
+at least 82% of the top-eight probability mass, then renormalizes their
+weights. **This can change answers**, including with greedy decoding.
+Use `--expert-mass P` to override the percentage (50 to 99) or
+`--no-expert-mass` for the original eight-expert policy. A custom profile
+without the key keeps all eight experts unless overridden.
 
 ## Tests
 

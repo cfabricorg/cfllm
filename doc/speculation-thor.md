@@ -98,19 +98,22 @@ for the shared attention and scoring kernels.
 ## Reproduce
 
 Run the two Exuo servers in separate terminals. Wait for both to listen
-before invoking the benchmark from the third terminal.
+before invoking the benchmark from the third terminal. These commands
+restore the eight-expert policy and full draft vocabulary used here.
+Both shipped profiles now enable DFlash2, so the full model baseline
+also needs `--no-dflash`.
 
 ```sh
-./cfllm --cuda --no-dflash -p 19901 etc/qwen4-exuo.toml
-./cfllm --cuda --dflash -p 19902 etc/qwen4-exuo.toml
+./cfllm --no-expert-mass --no-dflash -p 19901 etc/qwen4-exuo.toml
+./cfllm --no-expert-mass --draft-vocab 142742 -p 19902 etc/qwen4-exuo.toml
 ./tools/bench-qwen4.sh --pairs 19901 19902
 ```
 
 Stop those two processes and repeat with the full model.
 
 ```sh
-./cfllm --cuda --no-mtp -p 19901 etc/qwen4.toml
-./cfllm --cuda --mtp -p 19902 etc/qwen4.toml
+./cfllm --no-expert-mass --no-dflash -p 19901 etc/qwen4.toml
+./cfllm --no-expert-mass --mtp -p 19902 etc/qwen4.toml
 ./tools/bench-qwen4.sh --pairs 19901 19902
 ```
 

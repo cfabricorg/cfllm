@@ -16,8 +16,12 @@ it. Apply the checks that cover the changed behavior.
 - Preserve visible behavior across a refactor. Cover the existing behavior
   with a test first, including errors and cleanup. Isolate intentional API,
   layout or precision changes so callers and fixtures can migrate together.
-- Keep approximate routing opt-in. Specify the mass denominator, tie order,
-  allowed widths and renormalization. Test thresholds on both sides and
+- Keep all eight experts when the profile and CLI omit the routing budget.
+  Profiles that enable adaptive routing must document the possible answer
+  change and support `--no-expert-mass`. For target-only comparisons disable
+  both speculation methods and match the expert policy on both sides.
+  Specify the mass denominator, tie order, allowed widths and
+  renormalization. Test thresholds on both sides and
   exactly at equality. Mix different widths in one tile and poison skipped
   expert pointers so an accidental read fails the test.
 - Count repeated expert IDs within each layer and tile before sharing weight

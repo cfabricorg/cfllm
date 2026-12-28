@@ -4,17 +4,18 @@ The [native decoder](../src/models/qwen4.c) executes all 40 target layers.
 Its current fast path is one sequence using the Exuo snapshot, coherent
 host mappings, CFabric-generated CUDA kernels and CPU control flow.
 The live vLLM reference uses its own serving stack and DFlash2. CFLLM
-enables DFlash2 in the Exuo profile. Pass `--no-dflash` for target-only
-measurements. The greedy DFlash2 path can
-commit up to four positions per CUDA verification pass.
+ships both Qwen4 profiles with CUDA, DFlash2, a 65,536-row draft budget
+and 82% expert mass. Pass `--no-dflash` for target-only measurements.
+The greedy DFlash2 path can verify up to eight rows per CUDA pass.
 
 ## Where the 100 tokens/s budget goes
 
 On 2026-12-28 the live Qwen4 vLLM container and CFLLM used the same
 Exuo target and draft directories. The reference ran the fast coding
 profile with aligned routing, adaptive expert mass 82%, alternate projection
-tiles and a verification cost setting of 4. CFLLM defaults to all eight
-experts. Its optional `--expert-mass 82` uses the same mass threshold.
+tiles and a verification cost setting of 4. CFLLM used all eight experts
+in the baseline measurements. The shipped profiles now use the same
+82% threshold as the adaptive runs. Use `--no-expert-mass` for all eight.
 Neither the arithmetic nor the verification schedule is identical.
 
 These are **HTTP output tokens/s** for one client, the four-token prompt
@@ -109,11 +110,11 @@ loopback ports and leaves servers and caches running.
 ../cfabric/cfpkg build
 make check-qwen4-cuda check-qwen4-prefill check-qwen4-verify
 ./tests/dflash.sh --cuda
-./cfllm --cuda -p 8184 etc/qwen4-exuo.toml
+./cfllm --no-expert-mass --draft-vocab 142742 -p 8184 etc/qwen4-exuo.toml
 # In another terminal, with an existing vLLM Qwen4 reference on 8000
 ./tools/bench-qwen4.sh 8184 8000
 # For the adaptive comparison above, launch this server on a free port
-./cfllm --cuda --dflash --expert-mass 82 -p 8185 etc/qwen4-exuo.toml
+./cfllm --draft-vocab 142742 -p 8185 etc/qwen4-exuo.toml
 # In another terminal
 ./tools/bench-qwen4.sh --pairs 8185 8000
 ```
