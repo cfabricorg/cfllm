@@ -5,8 +5,8 @@ Run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-th
 
 ## Run locally
 
-Build with a sibling CFabric checkout that includes Chapel and the decimal
-TOML parser. Run these commands from the CFLLM root.
+Use a sibling CFabric checkout at `a17eba43` or later for the Chapel SIMD
+and CUDA reductions. Run these commands from the CFLLM root.
 
 ```sh
 ../cfabric/cfpkg build
@@ -121,7 +121,8 @@ curl -sS -N http://127.0.0.1:8184/v1/chat/completions \
 `run` and `/v1/completions` take a raw continuation prompt. Chat accepts
 text conversations with system, developer, user, assistant and tool roles.
 The CLI and server print prefill, decode and total output tok/s on stderr.
-See the [Thor benchmark and performance plan](doc/qwen4-thor.md).
+See the [Thor benchmark and performance plan](doc/qwen4-thor.md) and
+[ARM64 and CUDA disassembly with attention timings](doc/attention-cuda-thor.md).
 
 ### Chat with pmai
 
@@ -184,7 +185,9 @@ and checks the draft projection shape. It leaves the running server alone.
 The [decoder](src/models/qwen4.c) maps validated target shards and uses
 the [local tokenizer](src/models/qtoken.c). CUDA handles BF16 projections,
 the selected NVFP4 experts, attention, mixing and recurrent state updates.
-The CPU handles tokenization, expert selection and sampling.
+The CPU handles tokenization, expert selection and sampling. The same
+Chapel kernel scores compressed keys on the CPU and GPU. CUDA runs this
+scan from 65,536 positions onward. The CPU selects the top 512 groups.
 The target path uses FP32 activations and can choose different tokens from
 vLLM.
 

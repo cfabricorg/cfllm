@@ -54,6 +54,8 @@ passes. These are logical bytes. Use hardware counters to report DRAM traffic.
 | Kernel setup | Size argument and scratch storage from actual use. Check generated device code for per-thread copies of a host argument table and unused private arrays. |
 | Address arithmetic | Hoist row bases and scale pointers. Inspect the assembled inner loop for repeated wide multiplies. Recheck spills and timings on both the large projection and the narrow injection matrix. |
 | Recurrent tiles | Give each lane ownership of the same state elements across consecutive rows. Keep time ordered, write only the committed state, and test the rank-one replay against serial steps. |
+| Compressed keys | Measure index scoring separately from top-k selection and attention. A longer history grows the scan even when the visible set is bounded. Verify tied group IDs, incomplete tails and launch overhead near each dispatch threshold. |
+| Parallel reductions | Check every slice in the generated loop. Reuse shared read-only inputs across independent sums with equal bounds. Preserve dependencies, per-lane accumulation order and the fallback for partial warps. |
 
 The [Thor attention measurements](../chapel.md#qwen4-value-cache) illustrate
 why both ends matter. Streaming rows cut the median for 512 tokens from
@@ -95,6 +97,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   for each outstanding launch. Validate the entire chain before changing
   state and drain submitted work even when a later launch fails. Check
   one to four rows, including tails with multiple scalar launches.
+- Inspect [CPU objects, PTX and assembled GPU instructions](../attention-cuda-thor.md).
+  Check address calculations, physical registers and spills. Label offline
+  assembly separately from driver JIT results. Test the actual driver before
+  adopting instructions that require a particular GPU architecture.
 - When a greedy decoder can produce several IDs per launch, bound the
   chunk by the output budget and remaining context. Stop at EOS. Overlap
   the next chunk with CPU output and wait for its stream before reading
@@ -111,6 +117,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   [shared CFabric lowering](../cfabric.md#shared-vector-lowering) when possible.
   Test equivalent inputs from the affected frontends. Keep model constants,
   quantization formats and dispatch policy in CFLLM.
+- When folding instructions after register allocation, verify that every
+  operand survives up to the consumer. Include a call with multiple computed
+  arguments and intervening loads in the native regression. A correct
+  expression in the netlist can still use a clobbered physical register.
 - Express iteration independence and reductions in the model. Select the
   [schedule](../chapel.md#target-dependent-parallelism) for the actual shape
   and hardware. Check CPU SIMD tails and worker budgets, NVIDIA PTX warp
