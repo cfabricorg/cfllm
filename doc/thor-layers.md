@@ -75,6 +75,12 @@ projections that can run between mixing and QKV. It also distinguishes
 `split8` projections after DeltaNet, attention, the draft MLP and verifier
 replay. An unrecognized launch retains the grid size.
 
+The target QKV interval runs from the end of the grouped projection
+to the start of attention. It includes `qrope` and any index scoring
+kernels, with their device time shown separately. Compare the total
+when moving work between CPU and GPU. Partial intervals at the edges
+of a trace window are omitted.
+
 Add `--waits` to match each `cuStreamSynchronize` to the last direct
 launch on the same host thread. This needs CUDA API events in the
 Nsight Systems runtime table. The tool uses correlation IDs because

@@ -30,6 +30,24 @@ def stream_waits(db):
     return waits
 
 
+def attention_intervals(rows):
+    """Include any rotary and index kernels between target QKV and attention."""
+    # Four outputs per block. The indexer can add just its pooled keys
+    # (128 rows) or both the queries and keys (640 rows).
+    grids = {(8192 + 512 + 512 + extra) // 4 for extra in (0, 128, 640)}
+    start = None
+    for a, b, name, grid in rows:
+        if (name == "cf_bf16" or name.startswith("cf_prefill")) and grid in grids:
+            start, busy = b, 0
+        elif start is not None:
+            if name in ("cf_qrope", "cf_qscore", "cf_qscore16", "cf_qscoretile"):
+                busy += b - a
+                continue
+            if name == "cf_attention":
+                yield a - start, busy
+            start = None
+
+
 def report(rows, limit, waits=None):
     busy = collections.Counter()
     gaps = collections.Counter()
@@ -76,6 +94,12 @@ def report(rows, limit, waits=None):
         last, end = name, b
     print(f"{len(rows)} kernels, {(end-start)/1e6:.3f} ms span, "
           f"{sum(busy.values())/1e6:.3f} ms running, {sum(gaps.values())/1e6:.3f} ms between kernels")
+    intervals = list(attention_intervals(rows))
+    if intervals:
+        elapsed = sum(total for total, _ in intervals)
+        active = sum(work for _, work in intervals)
+        print(f"{len(intervals)} target QKV to attention intervals, {elapsed/1e6:.3f} ms total, "
+              f"{active/1e6:.3f} ms running, {(elapsed-active)/1e6:.3f} ms between kernels")
     for name, ns in busy.most_common(limit):
         print(f"{ns/1e6:9.3f} ms  {name}")
     print("Gaps include host work, faults, scheduling and any non-kernel device activity.")

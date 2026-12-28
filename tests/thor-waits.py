@@ -3,7 +3,21 @@ from pathlib import Path
 import runpy
 import sqlite3
 
-stream_waits = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/thor-waits.py"))["stream_waits"]
+tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/thor-waits.py"))
+stream_waits = tools["stream_waits"]
+rows = [
+    (0, 4, "cf_attention", 4),
+    (5, 10, "cf_bf16", 2304), (25, 30, "cf_attention", 4),
+    (33, 40, "cf_prefill8", 2336), (43, 48, "cf_qrope", 144),
+    (50, 60, "cf_attention", 32),
+    (62, 70, "cf_prefill", 2464), (72, 75, "cf_qscore16", 1),
+    (76, 80, "cf_qscoretile", 2), (81, 85, "cf_qrope", 72),
+    (90, 95, "cf_attention", 128),
+    # Unrelated work and partial trace windows break the chain.
+    (96, 97, "cf_prefill", 2336), (98, 99, "cf_hcdown", 260),
+    (101, 102, "cf_attention", 16), (103, 105, "cf_prefill", 2336),
+]
+assert list(tools["attention_intervals"](rows)) == [(15, 0), (10, 5), (20, 11)]
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
         CREATE TABLE StringIds(id, value);
