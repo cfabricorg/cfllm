@@ -8,3 +8,6 @@ idle_seconds = 120
 [gptoss]
 weights = "../build/models/gpt-oss-20b.gguf"
 context = 131072
+# Defaults for native requests that omit these fields. Zero skips reasoning.
+# reasoning_effort = "low"
+# max_reasoning_tokens = 128

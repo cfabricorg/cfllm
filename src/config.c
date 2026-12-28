@@ -29,6 +29,13 @@ static int file_path(CfPkgTomlValue *local, const char *name, char *path, const 
     return 0;
 }
 
+int set_gpt_effort(Config *cfg,const char *level) {
+    if (strcmp(level,"low") && strcmp(level,"medium") && strcmp(level,"high") &&
+        strcmp(level,"off") && strcmp(level,"none")) return 1;
+    strcpy(cfg->reasoning_effort,level);
+    return 0;
+}
+
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
@@ -120,8 +127,19 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         CfPkgTomlValue *ctx=cfpkg_toml_table_get(gptoss,"context");
         cfg->context=ctx ? number(ctx,131072) : 131072;
         if (!cfg->context) return 1;
-        if (!cfpkg_toml_table_get(gptoss,"ollama_port"))
-            return gptoss->as.table.count!=1+(ctx!=NULL);
+        cfg->max_reasoning_tokens=-1;
+        if (!cfpkg_toml_table_get(gptoss,"ollama_port")) {
+            CfPkgTomlValue *cap=cfpkg_toml_table_get(gptoss,"max_reasoning_tokens");
+            if (cap) {
+                if (cap->kind!=CFPKG_TOML_INTEGER || cap->as.integer<0 ||
+                    cap->as.integer>cfg->context) return 1;
+                cfg->max_reasoning_tokens=(int)cap->as.integer;
+            }
+            size_t len=0;
+            const char *level=cfpkg_toml_table_get_string(gptoss,"reasoning_effort",&len);
+            if (level && (strlen(level)!=len || set_gpt_effort(cfg,level))) return 1;
+            return gptoss->as.table.count!=1+(ctx!=NULL)+(cap!=NULL)+(level!=NULL);
+        }
         if (ctx || gptoss->as.table.count!=2) return 1;
         int port = number(cfpkg_toml_table_get(gptoss,"ollama_port"),65535);
         if (!port || port == cfg->port) return 1;

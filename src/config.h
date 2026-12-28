@@ -6,9 +6,12 @@ typedef struct {
     Sampling sampling;
     int port, workers, max_body, idle, count;
     int upstream[16], gptoss;
+    int max_reasoning_tokens;
+    char reasoning_effort[8];
     int snapshot, token, threads, device, context, dflash, mtp, cuda_blocking;
     char draft[1024];
     char weights[1024], tokenizer[1024];
 } Config;
 int read_config(const char *file, Config *cfg);
+int set_gpt_effort(Config *cfg, const char *level);
 #endif

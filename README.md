@@ -222,11 +222,21 @@ can run out before the model produces any visible text.
 The server uses one worker and supports chat completions with optional
 SSE streaming. Tool calls and nonzero temperature are unsupported.
 
-For lower latency on simple HTTP requests, set `"reasoning_effort":"none"`
-(or `"off"`). This CFLLM option starts the Harmony final message directly
-and can reduce answer quality. Omit it for normal reasoning. The server
-reports prefill time, generated tokens/s and visible tokens/s separately.
-The visible rate includes time spent on the prompt and reasoning.
+Choose how much reasoning to request with `--effort low|medium|high`.
+The model decides when to answer. For a hard ceiling, add
+`--max-reasoning-tokens 128` to `run` or to the server command.
+The HTTP fields `reasoning_effort` and `max_reasoning_tokens` override
+the corresponding CLI defaults, which override the same keys in
+`[gptoss]`. There is no separate reasoning cap by default.
+
+At the ceiling CFLLM closes analysis and starts the final answer. Allow
+space in the total limit for six Harmony control tokens and the answer.
+Zero, `--effort none` and `--effort off` start directly in the final
+channel. Cutting reasoning short can reduce answer quality.
+`usage.completion_tokens_details` reports `reasoning_tokens`,
+`reasoning_budget_reached` and the number of newly inserted `forced_tokens`.
+Decode throughput excludes these known tokens and replayed tokens.
+Visible throughput includes time spent on the prompt and reasoning.
 
 Run `make profile-decode VOCAB=32768` to measure
 how often the shortlist misses the full winner in five workloads. This

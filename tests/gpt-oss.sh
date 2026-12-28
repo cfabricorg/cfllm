@@ -5,9 +5,13 @@ cd "$(dirname "$0")/.."
 ./cfllm inspect etc/gptoss.toml | grep -q "MXFP4 tensors=72"
 port=$((20000 + $$ % 20000))
 base=http://127.0.0.1:$port/v1
-CFLLM_METAL_BENCH=1 ./cfllm --metal --warmup -q -p "$port" etc/gptoss.toml &
+profile=$(mktemp build/gptoss.XXXXXX)
+trap 'rm -f "$profile"' EXIT
+cat etc/gptoss.toml >"$profile"
+printf '\nreasoning_effort = "medium"\nmax_reasoning_tokens = 1\n' >>"$profile"
+CFLLM_METAL_BENCH=1 ./cfllm --metal --warmup -q -p "$port" "$profile" &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; rm -f "$profile"' EXIT
 request() {
     curl --noproxy '*' -fsS --max-time 150 "$@"
 }
@@ -23,7 +27,7 @@ if failure=$(env -u CFLLM_METAL_BENCH ./cfllm --metal -n 1 run etc/gptoss.toml h
     exit 1
 fi
 printf '%s\n' "$failure" | grep -Fq 'A CFLLM Metal benchmark is running'
-body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_tokens":256}'
+body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_reasoning_tokens":256,"max_tokens":256}'
 request "$base/chat/completions" -d "$body" | jq -e '
     .choices[0].message.content == "7" and .usage.completion_tokens > 0 and
     .timings.prompt_n == .usage.prompt_tokens and
@@ -45,6 +49,30 @@ request "$base/chat/completions" -d "$(echo "$body" | jq -c 'del(.max_tokens)')"
     .choices[0].message.content == "7" and .choices[0].finish_reason == "stop"' >/dev/null
 request "$base/chat/completions" -d "$(echo "$body" | jq -c '.max_completion_tokens=1')" | jq -e '
     .choices[0].finish_reason == "length" and .usage.completion_tokens == 1' >/dev/null
+# The profile cap changes the continuation, even on the same prompt.
+# Stop in the forced final header and resume it without exposing analysis.
+capped=$(echo "$body" | jq -c 'del(.reasoning_effort,.max_reasoning_tokens)')
+request "$base/chat/completions" -d "$(echo "$capped" | jq -c '.max_tokens=6')" | jq -e '
+    .choices[0].finish_reason == "length" and .choices[0].message.content == "" and
+    .usage.prompt_tokens_details.cached_tokens == .usage.prompt_tokens and
+    .usage.completion_tokens == 6 and
+    (.usage.completion_tokens_details | .cached_tokens == 0 and .reasoning_tokens == 1 and
+        .reasoning_budget_reached == true and .forced_tokens == 2)' >/dev/null
+events=$(request "$base/chat/completions" -d "$(echo "$capped" | jq -c '.stream=true | .stream_options={include_usage:true}')")
+printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
+    ([.[].choices[].delta.content // empty] | join("")) == "7" and
+    (last.usage.completion_tokens_details | .cached_tokens == 6 and
+        .reasoning_tokens == 1 and .reasoning_budget_reached == true and .forced_tokens == 4) and
+    last.timings.predicted_n == last.usage.completion_tokens-10' >/dev/null
+request "$base/chat/completions" -d "$body" | jq -e '
+    .choices[0].message.content == "7" and
+    (.usage.completion_tokens_details | .cached_tokens == 0 and .forced_tokens == 0 and
+        .reasoning_budget_reached == false)' >/dev/null
+for bad in -1 1.5 null true '"10"' 131073; do
+    status=$(curl --noproxy '*' -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+        "$base/chat/completions" -d "$(echo "$body" | jq -c --argjson n "$bad" '.max_reasoning_tokens=$n')")
+    test "$status" = 400
+done
 for bad in 0 null; do
     status=$(curl --noproxy '*' -sS --max-time 10 -o /dev/null -w '%{http_code}' \
         "$base/chat/completions" -d "$(echo "$body" | jq -c --argjson n "$bad" '.max_tokens=$n')")
@@ -55,6 +83,9 @@ request "$base/chat/completions" -d "$direct" | jq -e '
     .choices[0].message.content == "7" and .choices[0].finish_reason == "stop" and
     .usage.completion_tokens_details.reasoning_tokens == 0 and
     .usage.prompt_tokens_details.cached_tokens == 1' >/dev/null
+request "$base/chat/completions" -d "$(echo "$body" | jq -c '.max_reasoning_tokens=0')" | jq -e '
+    .choices[0].message.content == "7" and .usage.completion_tokens_details.reasoning_tokens == 0 and
+    .usage.completion_tokens_details.cached_tokens == .usage.completion_tokens' >/dev/null
 # Replaying a shorter budget must preserve a resumable longer prefix.
 resume=$(echo "$direct" | jq -c '.messages[0].content="List the first ten positive integers separated by commas."')
 for count in 4 2 32; do

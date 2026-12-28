@@ -45,6 +45,13 @@ static int metal_open(int warmup,int rows) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
     }
+    if (*cfg.reasoning_effort || cfg.max_reasoning_tokens>=0) {
+        int (*configure)(const char *,int)=dlsym(lib,"gpt_metal_reasoning");
+        if (!configure || configure(cfg.reasoning_effort,cfg.max_reasoning_tokens)) {
+            fprintf(stderr,"Cannot configure GPT-OSS reasoning for this context\n");
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -350,6 +357,10 @@ static void show_usage(void) {
          "  -q                       Silence timing reports\n"
          "  -h, --help               Show this help\n"
          "\n"
+         "Native GPT-OSS defaults (requests may override these)\n"
+         "  --effort LEVEL           low, medium, high, none or off\n"
+         "  --max-reasoning-tokens N Limit reasoning before the answer (0 skips it)\n"
+         "\n"
          "Qwen4 generation options\n"
          "  --dflash, --no-dflash    Use or disable the matching DFlash2 checkpoint\n"
          "  --mtp, --no-mtp          Use or disable MTP on the full target\n"
@@ -364,6 +375,8 @@ int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port = 0, limit=0, device=-1, context=0, vocab=0;
+    const char *effort=NULL;
+    int reasoning_cap=-1;
     int args=1, dflash=-1, mtp=-1, warmup=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
@@ -372,6 +385,20 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
         else if (!strcmp(argv[i],"--warmup")) warmup=1;
+        else if (!strcmp(argv[i],"--effort")) {
+            if (effort || !argv[++i]) {
+                fprintf(stderr,"Specify --effort once with a reasoning level\n");
+                return 1;
+            }
+            effort=argv[i];
+        } else if (!strcmp(argv[i],"--max-reasoning-tokens")) {
+            const char *s=argv[++i];
+            if (reasoning_cap>=0 || !s || !*s || strlen(s)>6 || strspn(s,"0123456789")!=strlen(s) ||
+                (reasoning_cap=atoi(s))>131072) {
+                fprintf(stderr,"Specify --max-reasoning-tokens once with 0 to 131072 tokens\n");
+                return 1;
+            }
+        }
         else if (!strcmp(argv[i],"--vocab")) {
             const char *s=argv[++i];
             long n=s ? strtol(s,NULL,10) : 0;
@@ -470,6 +497,19 @@ int main(int argc, char **argv) {
         cfg.context=context;
     } else if (context && !cfg.snapshot) { fprintf(stderr,"--context requires a Qwen4 profile\n"); return 1; }
     if (cfg.snapshot) q_context=context ? context : cfg.context;
+    if ((effort || reasoning_cap>=0) && (!cfg.gptoss || inspect || (cfg.count && !run))) {
+        fprintf(stderr,"Reasoning options require native GPT-OSS generation\n");
+        return 1;
+    }
+    if (effort && set_gpt_effort(&cfg,effort)) {
+        fprintf(stderr,"Expected --effort low, medium, high, none or off\n");
+        return 1;
+    }
+    if (reasoning_cap>=0) cfg.max_reasoning_tokens=reasoning_cap;
+    if (cfg.gptoss && cfg.max_reasoning_tokens>cfg.context) {
+        fprintf(stderr,"Reasoning token limit exceeds the configured context\n");
+        return 1;
+    }
     if (limit>(cfg.gptoss ? cfg.context : cfg.snapshot ? q_context : 512)) {
         fprintf(stderr,"-n exceeds the configured context\n");
         return 1;

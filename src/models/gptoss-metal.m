@@ -370,9 +370,14 @@ static int verify(const int *input,int pos,int count,int *output) {
 static NSArray<NSNumber *> *cachedPrompt;
 static int cachedNext;
 static NSData *cachedOutput;
+static int cachedReasoningLimit;
 static BOOL cachedStop;
 static int replyStart, prepared;
 static int userHeader[]={200007,200006,-1,200008};
+// Close analysis and open a fresh assistant final message. Resolve the
+// ordinary BPE pieces from the loaded tokenizer, never from client text.
+static int finalTransition[]={200007,200006,-1,200005,-1,200008};
+enum { TRANSITION_COUNT=sizeof(finalTransition)/sizeof(finalTransition[0]) };
 typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
 typedef struct {
     LocalKV data;
@@ -621,6 +626,11 @@ static int vocabulary(void) {
     }
     NSNumber *user=ranks[[@"user" dataUsingEncoding:NSUTF8StringEncoding]];
     userHeader[2]=user ? user.intValue : -1;
+    NSNumber *assistant=ranks[[@"assistant" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSNumber *final=ranks[[@"final" dataUsingEncoding:NSUTF8StringEncoding]];
+    if (!assistant || !final) return 1;
+    finalTransition[2]=assistant.intValue;
+    finalTransition[4]=final.intValue;
     NSString *re=@"[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         @"[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         @"\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
@@ -712,10 +722,22 @@ static int emit(int fd,NSDictionary *event,BOOL stream) {
         send_bytes(fd,"\n\n",2);
 }
 
-static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort) {
+static NSString *defaultEffort;
+static int defaultReasoningLimit=-1;
+
+int gpt_metal_reasoning(const char *level,int cap) {
+    if (cap < -1 || cap>context) return 1;
+    defaultEffort=*level ? [NSString stringWithUTF8String:level] : nil;
+    defaultReasoningLimit=cap;
+    return 0;
+}
+
+static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort,
+        int reasoningLimit) {
     double start=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *tokens=[NSMutableArray array];
-    BOOL direct=[effort isEqual:@"none"] || [effort isEqual:@"off"];
+    BOOL direct=!reasoningLimit || [effort isEqual:@"none"] || [effort isEqual:@"off"];
+    if (direct) reasoningLimit=0;
     if (effort && !direct) {
         [tokens addObject:@200006];
         if (encode(@"system",tokens)) return 400;
@@ -760,7 +782,14 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     int pos=(int)tokens.count, cached=0;
     // An exact hit leaves the live KV untouched. If a length-limited
     // request resumes, its last emitted token becomes the next input.
-    NSData *prior=cachedOutput && [cachedPrompt isEqualToArray:tokens] ? cachedOutput : nil;
+    // A changed reasoning cap can change the continuation even when the
+    // prompt is identical. Restore prompt KV and drop the stale response.
+    BOOL same=cachedOutput && [cachedPrompt isEqualToArray:tokens];
+    if (same && cachedReasoningLimit!=reasoningLimit) {
+        cachedOutput=nil;
+        replyStart=prepared=0;
+    }
+    NSData *prior=same ? cachedOutput : nil;
     int replay=MIN(limit,prior.length/sizeof(int));
     int next=0;
     if (replay) {
@@ -782,6 +811,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     double first=0;
     enum { OTHER, CHANNEL, FINAL_HEADER, FINAL_TEXT, ANALYSIS_HEADER, ANALYSIS_TEXT };
     int generated=0, visible=0, reasoning=0, finalHeader=0;
+    int transitionAt=0, forced=0;
     int phase=direct ? FINAL_TEXT : OTHER;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
@@ -818,7 +848,10 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         } else if (phase==ANALYSIS_HEADER) {
             phase=next==200008 ? ANALYSIS_TEXT : OTHER;
         } else if (phase==ANALYSIS_TEXT) {
-            if (next<199998) reasoning++;
+            if (next<199998) {
+                reasoning++;
+                if (reasoning==reasoningLimit) transitionAt=generated;
+            }
             else phase=OTHER;
         } else if (phase==FINAL_TEXT && next<199998) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
@@ -837,6 +870,23 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (cursor==count) {
             int input[TILE]={next};
             int room=MIN(tileWidth,limit-generated);
+            // A length-limited replay can end partway through this header.
+            // Advance KV in batches without scoring known control tokens.
+            int offset=generated-transitionAt;
+            if (transitionAt && offset<TRANSITION_COUNT) {
+                count=MIN(room,TRANSITION_COUNT-offset);
+                memcpy(ready,finalTransition+offset,count*sizeof(int));
+                memcpy(input+1,ready,(count-1)*sizeof(int));
+                if (forward(input,pos,count,0,NULL)) return stream ? 0 : 500;
+                pos+=count;
+                forced+=count;
+                cursor=1;
+                next=ready[0];
+                continue;
+            }
+            // Never stage a speculative prediction past the cap.
+            if (phase==ANALYSIS_TEXT && reasoningLimit>reasoning)
+                room=MIN(room,reasoningLimit-reasoning);
             double draftStart=NSProcessInfo.processInfo.systemUptime;
             int guesses=!noDraft && room>1 ? gpt_draft(history,prefix+generated,input+1,room-1) : 0;
             for (int j=1;j<=guesses;j++) {
@@ -868,13 +918,14 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (completion) {
         completion.length=generated*sizeof(int);
         cachedOutput=completion;
+        cachedReasoningLimit=reasoningLimit;
         cachedStop=stopped;
         // Never overwrite the continuation of an unfinished generation.
         replyStart=stopped && !direct && visible ? finalHeader : 0;
         prepared=0;
     }
     GenerationTiming timing;
-    generation_timing(&timing,(int)tokens.count,cached,generated,replay,start,decode,end);
+    generation_timing(&timing,(int)tokens.count,cached,generated-forced,replay,start,decode,end);
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
     if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);
     if (traceMetal) fprintf(stderr,"Metal draft skipped=%d baseline_us=%d\n",skipped,cost[1]);
@@ -891,6 +942,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     NSString *finish=stopped ? @"stop" : @"length";
     NSDictionary *counts=@{@"prompt_tokens":@(tokens.count),@"completion_tokens":@(generated),
         @"completion_tokens_details":@{@"cached_tokens":@(replay),@"reasoning_tokens":@(reasoning),
+            @"reasoning_budget_reached":(transitionAt ? @YES : @NO),@"forced_tokens":@(forced),
             @"accepted_prediction_tokens":@(accepted),@"rejected_prediction_tokens":@(proposed-accepted)},
         @"prompt_tokens_details":@{@"cached_tokens":@(cached)},
         @"total_tokens":@(tokens.count+generated)};
@@ -922,7 +974,8 @@ int gpt_metal_chat(int fd,const char *body,int limit) {
     @autoreleasepool {
         if (fd<0) {
             NSString *text=[NSString stringWithUTF8String:body];
-            return text ? generate(fd,@[@{@"role":@"user",@"content":text}],limit,NO,NO,nil) : 400;
+            return text ? generate(fd,@[@{@"role":@"user",@"content":text}],limit,NO,NO,
+                defaultEffort,defaultReasoningLimit) : 400;
         }
         NSData *data=[NSData dataWithBytesNoCopy:(void *)body length:strlen(body) freeWhenDone:NO];
         id req=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -935,9 +988,13 @@ int gpt_metal_chat(int fd,const char *body,int limit) {
         if ((n && (![n isKindOfClass:NSNumber.class] || [n doubleValue]!=[n intValue] ||
             [n intValue]<1 || [n intValue]>context)) || ![stream isKindOfClass:NSNumber.class] ||
             ![options isKindOfClass:NSDictionary.class]) return 400;
-        id effort=req[@"reasoning_effort"];
+        id effort=req[@"reasoning_effort"] ?: defaultEffort;
         if (effort && ![@[@"low",@"medium",@"high",@"none",@"off"] containsObject:effort]) return 400;
+        id cap=req[@"max_reasoning_tokens"];
+        if (cap && (![cap isKindOfClass:NSNumber.class] ||
+            CFGetTypeID((__bridge CFTypeRef)cap)==CFBooleanGetTypeID() ||
+            [cap doubleValue]!=[cap intValue] || [cap intValue]<0 || [cap intValue]>context)) return 400;
         return generate(fd,req[@"messages"],[n intValue],[stream boolValue],
-            [options[@"include_usage"] isEqual:@YES],effort);
+            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit);
     }
 }
