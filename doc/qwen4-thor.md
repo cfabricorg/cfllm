@@ -12,6 +12,40 @@ Use `--no-tensor-cores` to reproduce the earlier FP32 input measurements.
 The [paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
 explain why the full checkpoint still uses FP32 inputs by default.
 
+## Concurrent request workers
+
+CFLLM `a94c3cd` uses four request workers by default. Each worker owns
+one CUDA stream and private decoder state. All workers share the primary
+context, the packed weight allocation and [validated expert views](rules/XP.md#publish-a-validated-expert-once-per-checkpoint).
+The `-j` option overrides `workers` in the TOML `[server]` section.
+Use `-j 1` for single-worker traces and for comparisons with older builds.
+
+Start these servers in separate terminals. The last command runs the
+[concurrent benchmark](../tools/bench-qwen4-workers.py) from a third terminal.
+
+```sh
+./cfllm --warmup -j 1 -p 19971 etc/qwen4-exuo.toml
+./cfllm --warmup -p 19974 etc/qwen4-exuo.toml
+python3 tools/bench-qwen4-workers.py --clients 4 --rounds 2 19971 19974
+```
+
+Four clients submit twelve greedy prompts covering code and prose,
+requesting 48 tokens each. The benchmark divides actual output tokens
+by the entire round's elapsed time, including prefill and queueing.
+It checks each response against the first server's corresponding text
+and token count. Round zero warms the servers. The measured rounds
+alternate server order. Only one server receives traffic at a time.
+
+| Workers | Round 1, tok/s | Round 2, tok/s | Warm median, tok/s |
+| ---: | ---: | ---: | ---: |
+| 1 | 48.65 | 51.34 | 50.00 |
+| 4 | 60.61 | 60.57 | 60.59 |
+
+On Thor at `a94c3cd`, the four-worker default delivered 21% more
+aggregate throughput. Each round returned 576 tokens per server.
+All 24 measured prompt pairs matched. The rates below for individual
+Fibonacci completions use one client and a different prompt mix.
+
 ## Grouped experts and eight-token projections
 
 CFLLM `28465ba` changes the [NVFP4 loop sizes](rules/XP.md#match-nvfp4-loop-unrolling-to-the-number-of-active-tokens),

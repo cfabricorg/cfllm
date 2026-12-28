@@ -48,6 +48,8 @@ TinyStories hybrid mode needs at least two workers.
 
 Use the first command for concurrent requests or the second to keep
 one worker's prefix cache hot and limit memory for simultaneous sequences.
+The [Thor worker benchmark](doc/qwen4-thor.md#concurrent-request-workers)
+compares aggregate throughput and checks the text for every prompt.
 
 ### Warm up a local server
 

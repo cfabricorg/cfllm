@@ -58,6 +58,9 @@ launch storage, replay and score buffers and CPU queue.
 Keep rotary positions and the target and draft prefix caches local to
 the owning decoder. Compare concurrent requests of different lengths
 and contents against one serial target. Test a stalled HTTP reader too.
+The [reproduction commands](../qwen4-thor.md#concurrent-request-workers)
+include a later comparison with shared expert views and paired down
+channels.
 
 ## Share accepted DeltaNet coefficients across a warp
 
