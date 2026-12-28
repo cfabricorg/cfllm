@@ -272,17 +272,36 @@ static int embedding(Layer *f, long vocab, long token, float *x) {
     return 0;
 }
 
-static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix, float *injection) {
+// The single snapshot worker can reuse validated views for the lifetime
+// of the mapped checkpoint. Inspection shards have independent lifetimes.
+typedef struct {
+    Tensor w[4];
+    int ready;
+} MixerWeights;
+
+// Slot zero holds MTP, slots 1..40 hold the target layers.
+static MixerWeights mixers[41][3];
+
+static int prepare_mixer(Layer *f,const char *block,MixerWeights *m) {
     const char *names[]={"hc_norm","input_mix_weight_down","input_mix_weight_up","block_inject_weight"};
     int rows[]={8192,256,8192,4}, cols[]={0,8192,256,8192};
-    Tensor w[4];
     for (int i=0; i<(block ? 4 : 3); i++) {
         char name[160];
         if (!block) snprintf(name,sizeof(name),"%s.hyper_connection_mixer.%s.weight",
                              f->number==MTP_LAYER ? "mtp" : "model.language_model",names[i]);
         else snprintf(name,sizeof(name),LAYER "%s_hyper_connection.%s.weight",block,names[i]);
-        if (bf16(f,name,w+i,rows[i],cols[i])) return 1;
+        if (bf16(f,name,m->w+i,rows[i],cols[i])) return 1;
     }
+    m->ready=1;
+    return 0;
+}
+
+static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix, float *injection) {
+    int slot=!block ? 2 : !strcmp(block,"mlp");
+    MixerWeights temp;
+    MixerWeights *m=f->file ? &temp : &mixers[f->number+1][slot];
+    if ((f->file || !m->ready) && prepare_mixer(f,block,m)) return 1;
+    Tensor *w=m->w;
     float local[Q_TILE*8192], gates[Q_TILE*8192];
     float *xn=block && f->mixer ? f->normalized : local;
     float low[Q_TILE*256], activated[Q_TILE*256];
@@ -335,40 +354,60 @@ typedef struct {
     float ple[Q_TILE-1][8192];
 } Verification;
 
-static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
-                            DeltaReplay *record) {
-    Tensor qkv,z,a,b,conv,log_a,bias,norm,proj;
-    if (bf16(f,LINEAR "in_proj_qkv.weight",&qkv,8192,2048) ||
-        bf16(f,LINEAR "in_proj_z.weight",&z,4096,2048) ||
-        bf16(f,LINEAR "in_proj_a.weight",&a,32,2048) ||
-        bf16(f,LINEAR "in_proj_b.weight",&b,32,2048) ||
+typedef struct {
+    Tensor qkv,z,a,b,conv,proj;
+    float norm[128], dt[32];
+    double slope[32];
+    int ready;
+} DeltaWeights;
+
+static DeltaWeights recurrent[40];
+
+static int prepare_delta(Layer *f,DeltaWeights *p) {
+    Tensor log_a,bias,norm;
+    if (bf16(f,LINEAR "in_proj_qkv.weight",&p->qkv,8192,2048) ||
+        bf16(f,LINEAR "in_proj_z.weight",&p->z,4096,2048) ||
+        bf16(f,LINEAR "in_proj_a.weight",&p->a,32,2048) ||
+        bf16(f,LINEAR "in_proj_b.weight",&p->b,32,2048) ||
         bf16(f,LINEAR "A_log",&log_a,32,0) ||
         bf16(f,LINEAR "dt_bias",&bias,32,0) ||
         bf16(f,LINEAR "norm.weight",&norm,128,0) ||
-        bf16(f,LINEAR "out_proj.weight",&proj,2048,4096) ||
-        get(f,LINEAR "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
-        conv.rank!=3 || conv.shape[0]!=8192 || conv.shape[1]!=1 || conv.shape[2]!=4) return 1;
-    float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768], w[128];
-    float alphas[Q_TILE*32], betas[Q_TILE*32], log_decay[32], dt[32];
-    Projection ops[]={{x,&qkv,qkv_rows},{x,&z,gates},{x,&a,alphas},{x,&b,betas}};
-    if (projections(n,ops,4,f->mixer)) return 1;
-    if (!gpu) widen(filter,conv.data,32768);
-    widen(w,norm.data,128);
+        bf16(f,LINEAR "out_proj.weight",&p->proj,2048,4096) ||
+        get(f,LINEAR "conv1d.weight",&p->conv) || strcmp(p->conv.dtype,"BF16") ||
+        p->conv.rank!=3 || p->conv.shape[0]!=8192 || p->conv.shape[1]!=1 || p->conv.shape[2]!=4) return 1;
+    float log_decay[32];
+    widen(p->norm,norm.data,128);
     widen(log_decay,log_a.data,32);
-    widen(dt,bias.data,32);
+    widen(p->dt,bias.data,32);
+    // Keep the original double precision until the final decay rounding.
+    for (int h=0; h<32; h++) p->slope[h]=-exp(log_decay[h]);
+    p->ready=1;
+    return 0;
+}
+
+static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
+                            DeltaReplay *record) {
+    DeltaWeights temp;
+    DeltaWeights *p=f->file ? &temp : recurrent+f->number;
+    if ((f->file || !p->ready) && prepare_delta(f,p)) return 1;
+    float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768];
+    float alphas[Q_TILE*32], betas[Q_TILE*32];
+    Projection ops[]={{x,&p->qkv,qkv_rows},{x,&p->z,gates},{x,&p->a,alphas},{x,&p->b,betas}};
+    if (projections(n,ops,4,f->mixer)) return 1;
+    if (!gpu) widen(filter,p->conv.data,32768);
     for (int t=0; t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
         float *alpha=alphas+t*32, *beta=betas+t*32;
         if (!gpu) cf_delta_conv(packed,filter,state->history);
         for (int h=0; h<32; h++) {
             float *q=packed+h/2*128;
-            double u=alpha[h]+dt[h];
+            double u=alpha[h]+p->dt[h];
             double step=u>20 ? u : log1p(exp(u));
-            float decay=exp(-exp(log_decay[h])*step);
+            float decay=exp(p->slope[h]*step);
             float rate=1.0/(1.0+exp(-beta[h]));
             alpha[h]=decay;
             beta[h]=rate;
-            if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
+            if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,p->norm,
                           state->memory+h*16384,y+h*128,decay,rate);
         }
         if (record && t) {
@@ -377,12 +416,12 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
         }
     }
     if (gpu) {
-        CudaOutput projection={proj.data,out,2048,4096};
-        return cuda_delta(n,qkv_rows,conv.data,state->history,state->memory,
-                          alphas,betas,gates,w,NULL,
+        CudaOutput projection={p->proj.data,out,2048,4096};
+        return cuda_delta(n,qkv_rows,p->conv.data,state->history,state->memory,
+                          alphas,betas,gates,p->norm,NULL,
                           record ? record->step[0] : NULL,&projection);
     }
-    return project_tile(n,outputs,&proj,out);
+    return project_tile(n,outputs,&p->proj,out);
 }
 
 // One tile selects up to eight experts per row. Each expert contributes
@@ -693,6 +732,8 @@ static int target_check(const char *dir, long vocab, long token) {
     if (token<0 && !bad && bytes==total && tensors==idx.tensors) {
         memset(experts_by_layer,0,sizeof(experts_by_layer));
         memset(&ple_weights,0,sizeof(ple_weights));
+        memset(mixers,0,sizeof(mixers));
+        memset(recurrent,0,sizeof(recurrent));
         model=idx;
         return 0;
     }
