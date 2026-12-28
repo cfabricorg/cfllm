@@ -10,6 +10,21 @@ make check
 This builds the server and checks kernels, routing, worker options,
 context limits, guided output and speculative decoding.
 
+## CUDA generation across local models
+
+On Thor, run the following check with the three TinyStories fixtures,
+both Qwen4 profiles, the linked GPT-OSS 20B weights and the two paths
+below. Set `QWEN3_DIR` to the NVFP4 snapshot and `GEMMA4` to the 31B GGUF.
+
+```sh
+make cfllm
+./tests/cuda-models.sh "$QWEN3_DIR" "$GEMMA4"
+```
+
+The script loads one model at a time, verifies the CUDA startup message
+and checks the generated text. It runs offline. An optional third argument
+selects another local GPT-OSS 20B GGUF or profile.
+
 ## TinyStories
 
 Check offline generation and HTTP, then compare GGUF and SafeTensors
