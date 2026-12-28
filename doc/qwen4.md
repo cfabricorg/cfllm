@@ -116,13 +116,13 @@ KV and recurrent state grow with the number of active sequences.
 The `threads` setting under `[snapshot]` controls CPU lanes **per worker**
 for parallel projections and expert evaluation. With CUDA,
 `threads` controls CPU page preparation on first use of newly routed
-experts. Warm routes skip the CPU worker pool. Set it to 1 to disable
-parallel page preparation.
+experts. Each decoder starts its CPU helpers on first parallel work.
+Warm routes skip the CPU pool. Set `threads = 1` for one reader.
 
 Both profiles enable [warmup](serving.md#warm-up-a-local-server). On CUDA,
-warmup also uses the configured CPU threads to read
-the target's routed experts in parallel. This reads about 16 GiB on
-Exuo before the server starts listening. The workers share the same
+the calling thread reads the target's routed experts with one temporary
+helper when `threads` exceeds one. The helper exits before the server
+starts listening. This reads about 16 GiB on Exuo. The workers share the same
 read-only mappings. Sparse embedding tables and the MTP expert banks
 still load on demand.
 
