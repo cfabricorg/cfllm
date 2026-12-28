@@ -1,5 +1,46 @@
 # XP — lessons from inference experiments
 
+## Count idle helpers and kernel CPU time at a checkpoint switch
+
+CFLLM `880cc20` starts a decoder's CPU helpers on first parallel work.
+Warm CUDA routes need no pool after the expert views have been bound.
+`a9b8408` prepares even and odd layers concurrently, joining the second
+reader before listening. With one configured CPU thread or if creating
+the helper fails, the caller prepares every layer. This limit applies
+only to CUDA warmup. CPU inference and on-demand routes still use the
+configured lane count.
+
+On Thor the warmed four-worker Exuo process went from 35 threads to
+14 with deferred pools and seven with the temporary reader. Thread
+counts include CUDA driver threads. With `--no-warmup` the process
+started with seven threads and reached 35 during the first twelve
+requests. Keep the four HTTP workers independent of helper counts.
+
+We switched from Exuo to `--mtp etc/qwen4.toml`, waited for the server
+to listen, stopped it and launched `etc/qwen4-exuo.toml`. One process
+ran at a time. We tested the two-reader build first, then repeated the
+sequence on `20f1cf3`. These are single samples on the original files
+with a shared Linux page cache. Ready time starts at process launch.
+Kernel CPU seconds sum system time over all threads from launch until
+readiness, measured with `/proc/PID/stat`. Read volume comes from
+`/proc/PID/io`.
+
+| Model | Readers | Ready, s | Kernel CPU, s | Read, MiB | First 12 requests, s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full MTP | 8 | 21.39 | 85.01 | 12,228 | — |
+| Full MTP | 2 | 17.83 | 27.63 | 15,785 | — |
+| Exuo | 8 | 19.58 | 93.36 | 13,508 | 11.01 |
+| Exuo | 2 | 21.07 | 32.84 | 14,274 | 11.43 |
+
+Two readers cut combined kernel CPU time by 66%. Wall time varied.
+The Exuo launch through the first batch took 32.50 versus 30.59 s,
+with identical outputs. During Exuo warmup the system-wide direct
+reclaim counter rose by 1.81 million pages with two readers and 3.02
+million with eight. Track reclaim, disk activity and per-process CPU
+time separately. One reader took 28.11 s to start full MTP. Sorting
+all validated views by address and touching them in order took 25.78 s
+with two readers and 26.23 s with four, so we kept batched prefetch.
+
 ## Prepare sparse descriptors once and measure page advice separately
 
 CFLLM `dc8a4d1` resolves all 128 PLE shard descriptors before sharing
