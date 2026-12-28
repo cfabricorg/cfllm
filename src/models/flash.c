@@ -33,7 +33,9 @@ typedef struct {
 typedef struct {
     Field field[128];
     int count;
-    char pre[64],model[64];
+    char pre[64],model[64],projector[64];
+    FlashVision *vision;
+    int stats;
     GgufTensor t[1536];
     int used[1536];
     long base;
@@ -41,6 +43,19 @@ typedef struct {
 
 static int meta(FILE *f,const char *key,unsigned type,void *arg) {
     Directory *d=arg;
+    if (d->vision && !strcmp(key,"clip.projector_type"))
+        return type!=8 || *d->projector || gguf_string(f,d->projector,64) ? -1 : 1;
+    if (d->vision && (!strcmp(key,"clip.vision.image_mean") || !strcmp(key,"clip.vision.image_std"))) {
+        int which=!strcmp(key,"clip.vision.image_mean") ? 1 : 2;
+        float *p=which==1 ? d->vision->mean : d->vision->std;
+        unsigned kind;
+        long count;
+        if ((d->stats&which) || type!=9 || fread(&kind,4,1,f)!=1 || kind!=6 ||
+            fread(&count,8,1,f)!=1 || count!=3 || fread(p,4,3,f)!=3) return -1;
+        for (int i=0;i<3;i++) if (!(p[i]>0 && p[i]<1)) return -1;
+        d->stats|=which;
+        return 1;
+    }
     if (!strcmp(key,"tokenizer.ggml.pre") || !strcmp(key,"tokenizer.ggml.model")) {
         char *p=!strcmp(key,"tokenizer.ggml.pre") ? d->pre : d->model;
         return type!=8 || *p || gguf_string(f,p,64) ? -1 : 1;
@@ -213,14 +228,68 @@ void flash_close(Flash *m) {
     memset(m,0,sizeof(*m));
 }
 
-int flash_open(Flash *m,const char *path) {
+static int vision_view(Directory *d,const void **out,const char *name,int layer,
+                       int type,int x,int y,int z,int w) {
+    char key[128];
+    if (layer<0) strcpy(key,name);
+    else snprintf(key,sizeof(key),"v.blk.%d.%s.weight",layer,name);
+    for (int i=0;i<182;i++) {
+        const GgufTensor *t=d->t+i;
+        if (strcmp(t->name,key)) continue;
+        if (d->used[i] || t->rank!=(w ? 4 : y ? 2 : 1) || t->type!=type ||
+            t->dim[0]!=x || (y && t->dim[1]!=y) || (w && (t->dim[2]!=z || t->dim[3]!=w))) break;
+        *out=(const char *)d->vision->file.map+d->base+t->offset;
+        d->used[i]=1;
+        return 0;
+    }
+    fprintf(stderr,"Missing or incompatible projector tensor %s\n",key);
+    return 1;
+}
+
+static int bind_vision(FlashVision *v,Directory *d) {
+    if (v->file.info.tensors!=182 || strcmp(v->file.info.arch,"clip") ||
+        strcmp(d->projector,"glm4v") || d->stats!=3 ||
+        field(d,"clip","has_vision_encoder")!=1 || field(d,"clip","use_silu")!=1 ||
+        field(d,"clip.vision","image_size")!=FV_SIDE || field(d,"clip.vision","patch_size")!=14 ||
+        field(d,"clip.vision","block_count")!=24 || field(d,"clip.vision","attention.head_count")!=12 ||
+        field(d,"clip.vision","projection_dim")!=4096 || field(d,"clip.vision","embedding_length")!=1536 ||
+        field(d,"clip.vision","attention.layer_norm_epsilon")!=1e-5f) return 1;
+#define V(dst,key,type,x,y,z,w) if (vision_view(d,&v->dst,key,-1,type,x,y,z,w)) return 1
+    V(patch,"v.patch_embd.weight",GG_F16,14,14,3,1536);
+    V(temporal,"v.patch_embd.weight.1",GG_F16,14,14,3,1536);
+    V(bias,"v.patch_embd.bias",GG_F32,1536,0,0,0);
+    V(norm,"v.norm_embd.weight",GG_F32,1536,0,0,0);
+    V(positions,"v.position_embd.weight",GG_F32,1536,576,0,0);
+    V(post,"v.post_ln.weight",GG_F32,1536,0,0,0);
+    V(merge,"mm.patch_merger.weight",GG_F16,2,2,1536,4096);
+    V(offset,"mm.patch_merger.bias",GG_F32,4096,0,0,0);
+    V(fc,"mm.model.fc.weight",GG_F16,4096,4096,0,0);
+    V(scale,"mm.post_norm.weight",GG_F32,4096,0,0,0);
+    V(shift,"mm.post_norm.bias",GG_F32,4096,0,0,0);
+    V(up,"mm.up.weight",GG_F16,4096,13696,0,0);
+    V(gate,"mm.gate.weight",GG_F16,4096,13696,0,0);
+    V(down,"mm.down.weight",GG_F16,13696,4096,0,0);
+#undef V
+    for (int i=0;i<24;i++) {
+        VisionLayer *b=v->layer+i;
+#define L(dst,key,x,y) if (vision_view(d,&b->dst,key,i,y ? GG_F16 : GG_F32,x,y,0,0)) return 1
+        L(norm,"ln1",1536,0); L(ffn,"ln2",1536,0);
+        L(qkv,"attn_qkv",1536,4608); L(out,"attn_out",1536,1536);
+        L(gate,"ffn_gate",1536,4096); L(up,"ffn_up",1536,4096); L(down,"ffn_down",4096,1536);
+#undef L
+    }
+    return 0;
+}
+
+static int open_file(Flash *m,const char *path,FlashVision *vision) {
     memset(m,0,sizeof(*m));
     FILE *f=fopen(path,"rb");
     Directory *d=calloc(1,sizeof(Directory));
+    if (d) d->vision=vision;
     GgufInfo *g=&m->info;
     int bad=1;
     if (!f || !d || gguf_header(f,g,meta,d) || g->alignment<4 ||
-        g->tensors<1 || g->tensors>1536 || identify(m,d)) goto done;
+        g->tensors<1 || g->tensors>1536 || (!vision && identify(m,d))) goto done;
     for (int i=0;i<g->tensors;i++) {
         GgufTensor *t=d->t+i;
         if (gguf_tensor(f,g->alignment,t)) goto done;
@@ -249,7 +318,7 @@ int flash_open(Flash *m,const char *path) {
     void *map=mmap(NULL,m->size,PROT_READ,MAP_PRIVATE,fileno(f),0);
     if (map==MAP_FAILED) goto done;
     m->map=map;
-    bad=bind_model(m,d);
+    bad=vision ? bind_vision(vision,d) : bind_model(m,d);
 done:
     if (f) fclose(f);
     free(d);
@@ -258,6 +327,13 @@ done:
         flash_close(m);
     }
     return bad;
+}
+
+int flash_open(Flash *m,const char *path) { return open_file(m,path,NULL); }
+
+int flash_vision_open(FlashVision *v,const char *path) {
+    memset(v,0,sizeof(*v));
+    return open_file(&v->file,path,v);
 }
 
 long flash_cache(const FlashShape *s,int context) {

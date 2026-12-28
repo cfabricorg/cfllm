@@ -30,6 +30,19 @@ typedef struct {
     FlashMatrix embed,final,out;
     FlashLayer layer[64];
 } Flash;
+// GLM-4.6V native grid. Patch groups contain four contiguous patches.
+enum { FV_SIDE=336, FV_PATCHES=576, FV_TOKENS=144, FV_WIDTH=4096 };
+typedef struct {
+    const void *norm,*qkv,*out,*ffn,*up,*gate,*down;
+} VisionLayer;
+typedef struct {
+    Flash file;
+    float mean[3],std[3];
+    const void *patch,*temporal,*bias,*norm,*positions,*post;
+    const void *merge,*offset,*fc,*scale,*shift,*up,*gate,*down;
+    VisionLayer layer[24];
+} FlashVision;
+int flash_vision_open(FlashVision *v,const char *path);
 int flash_candidate(const GgufInfo *info);
 int flash_open(Flash *m,const char *path);
 void flash_close(Flash *m);
