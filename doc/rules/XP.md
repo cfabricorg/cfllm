@@ -1019,3 +1019,56 @@ Keep the separate bias passes for the native matrix comparison.
 SIMD-group stores write entire fragments directly and bypass the lane
 that adds the bias in the vector implementation. The vector tests match
 the independent projections at widths 1, 2, 3, 4, 8 and 16.
+
+## Keep input blocks close to their weights
+
+CFabric `8e2df7eca` schedules neighboring input blocks on the same
+16 weight rows in a batched Chapel Metal projection. Four SIMD groups
+compute four rows each. Successive sets of four groups reuse those
+weights for different input blocks. The inputs, weights and result
+stay in their original order. This changes neither the per-lane dot
+products nor the order of the FP32 reductions. Irregular row counts
+and grids retain the original mapping. The schedule also applies to
+the fused bias and residual kernels.
+
+In a rotating 24-layer QKV and output projection test on M1 Max, the
+16-row schedule beat the previous whole-grid order in all 20 warm
+rounds. Median GPU time fell from 33.65 to 28.59 ms for 16 input tokens.
+A four-row strip won only one round. The MLX tests covered widths with
+a partial final block, row counts that need the fallback, and grids
+that need multiple trips through the input loop.
+
+The full-model comparison used CFLLM `3895942` and the fused Chapel
+projections with four input blocks. We compiled both pipeline sets from
+one source, disabling the strip branch in the control, and alternated
+the two on one mapping. Each pass started from an empty prompt cache
+and compared all 201,088 final logits on the same 309-token lookup.
+After the cold pair the new order won four of four rounds. Warm
+medians were 4.274 and 4.005 seconds (6.3% less), or 72.3 and 77.2
+prompt tokens/s. Absolute times varied across sessions. Compare each
+candidate against its own interleaved control.
+
+## Recheck chat after changing the grid
+
+The [same CSV](../pmai-coding-m1-max.csv) includes two more full-vocabulary
+runs without tracing. Both used the same pmai client and four-second
+pauses. The `cfllm-strip` run used the compiler schedule above and low
+effort. All 12 reply hashes, prompt counts, cache counts and generated
+token counts matched the earlier adaptive run. The separate `cfllm-off`
+run used `--effort off` on CFLLM `e202cd6`, before strip scheduling and
+bias fusion. It generated different text. Skipping reasoning can affect
+quality and should be a client decision.
+
+| Follow-ups 2 through 12 | Tokens | Request seconds | Output / wall s | Median first text, s |
+| --- | ---: | ---: | ---: | ---: |
+| CFLLM strip, low | 2662 | 70.10 | 37.97 | 0.924 |
+| CFLLM direct, off | 641 | 19.53 | 32.82 | 0.328 |
+
+The strip run took 73.05 seconds across all 12 turns, slower than the
+earlier 68.55-second chat despite winning the paired prefill trials.
+The follow-ups reused most of the prompt. Turn 12 reused 1,007 of
+1,031 prompt tokens and took 0.358 s to finish prefill. Generating
+945 reasoning tokens pushed first visible text to 20.32 s on the client.
+Use the paired measurements for kernel decisions and the wall times
+for the actual conversation. A faster prefill alone cannot remove that
+reasoning delay.
