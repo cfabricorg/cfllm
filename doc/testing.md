@@ -48,6 +48,7 @@ compare fixed prompt tokens and run a complete offline generation.
 ```sh
 model=$(./cfllm pull gemma4:31b)
 make check-gemma4-load GEMMA4="$model"
+make check-gemma4-chat GEMMA4="$model"
 ./tests/gemma4.sh "$model"
 ```
 
@@ -59,6 +60,11 @@ prompt and stop-token check with the same checkpoint.
 With `gemma4:31b` cached, `python3 tests/gemma4-server.py` tests CUDA warmup,
 model discovery, chat history, streaming and request validation on a
 temporary loopback port.
+
+Run `python3 tests/gemma4-tools.py` for the CUDA [tool calling example](api.md#gemma-4-tool-calls).
+It checks the CLI and HTTP call, supplies a fixed weather result and checks
+Gemma's reply. It also checks named tool selection, streaming and truncated
+calls. Pass `cli` or `server` to test just one interface.
 
 ## GPT-OSS
 
