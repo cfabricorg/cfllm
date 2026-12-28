@@ -52,8 +52,8 @@ static int dense(void) {
                 if (count<10 && outputs[count][0]!=0) return 1;
             }
         }
-        // Force four-byte alignment only. Compare every tile width
-        // and the second tile with the aligned and serial projections.
+        // Force four-byte alignment only
+        // and compare all widths with the aligned and serial projections.
         memcpy(odd,x,8*cols*sizeof(float));
         for (int n=2; n<=8; n++) {
             if (cuda_project_group(n,odd,group,1) ||
@@ -497,8 +497,8 @@ static int mtp_bank(int down,int bench) {
 static int head(int vocab,int n,int bench) {
     unsigned short *w=calloc((long)vocab*2048,2);
     float *scores=malloc((long)vocab*n*sizeof(float));
-    float x[4*2048]={0}, peaks[4*HEAD_PARTS];
-    int best[4], ref[4];
+    float x[HEAD_ROWS*2048]={0}, peaks[HEAD_ROWS*HEAD_PARTS];
+    int best[HEAD_ROWS], ref[HEAD_ROWS];
     if (!w || !scores) return 1;
     for (int i=0; i<vocab; i++) w[i*2048]=0xbf80;
     // Both signs and equal maxima in different lanes and slices.
@@ -563,8 +563,8 @@ static int head(int vocab,int n,int bench) {
 int main(int argc,char **argv) {
     if (cuda_start()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-head"))
-        return head(142742,1,1) || head(142742,4,1) || head(248320,1,1) || head(248320,2,1);
-    for (int n=1; n<=4; n++)
+        return head(142742,1,1) || head(142742,4,1) || head(142742,7,1) || head(248320,1,1) || head(248320,2,1);
+    for (int n=1; n<=HEAD_ROWS; n++)
         if (head(1023+n,n,0)) { puts("CUDA vocabulary peak mismatch"); return 1; }
     int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
     if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }

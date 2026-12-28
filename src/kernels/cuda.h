@@ -70,7 +70,7 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // Its slots and all GPU inputs/outputs must live to the next synchronous
 // worker call. Explicitly drain on validation failure before that call.
 typedef struct {
-    unsigned long conv[5], first[7], second[6], projection[2][5];
+    unsigned long conv[5], first[7], second[6], projection[5];
 } AttentionLaunch;
 int cuda_worker_wait(void);
 // 1..8 consecutive positions, 16 query/gate heads each at stride 512.
@@ -98,7 +98,7 @@ typedef struct {
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
 // Host slots read by the four grids of an in-flight expert layer.
 typedef struct {
-    unsigned long first[7], down[7], shared[2][5], mix[5];
+    unsigned long first[7], down[7], shared[5], mix[5];
 } ExpertLaunch;
 // The shared branch maps [rows,512] to [rows,2048] with BF16 weights.
 // Its output becomes the mixture destination after the last routed read.
