@@ -49,7 +49,7 @@ static int sample(int pos,const char *name,int width,int predict,int trial,BOOL 
                 float error=fabsf(row[k]-reference[t+j][k]);
                 if (!isfinite(error)) return 1;
                 maxError=fmaxf(maxError,error);
-                changed+=row[k]!=reference[t+j][k];
+                changed+=memcmp(row+k,reference[t+j]+k,sizeof(float))!=0;
             }
         }
     }

@@ -14,10 +14,10 @@ static NSString *kernel_name(Pipeline p) {
     if (p==downBatch || p==downReduce) return @"down";
     NAME(vocab); NAME(winners);
 #undef NAME
-    for (int b=2;b<=TILE;b++) {
+    for (int b=2;b<=PREFILL;b++) {
         if (p==qkvBatch[b]) return @"qkvBatch";
         if (p==outBatch[b]) return @"outBatch";
-        if (p==vocabBatch[b]) return @"vocabBatch";
+        if (b<=TILE && p==vocabBatch[b]) return @"vocabBatch";
     }
     abort();
 }
@@ -166,7 +166,8 @@ static NSString *lookup(int count) {
 
 // Compare entire prompt passes, including routing and the final full head.
 // Run the original kernel over exactly the same batch, not serial prefill.
-static int compare_prefill(BOOL widths,BOOL compareDown) {
+typedef enum { WIDTHS, GATE, DOWN, GRIDS } Comparison;
+static int compare_prefill(Comparison mode) {
     NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
     if (vocabulary() || encode(@"system",tokens)) return 1;
     [tokens addObject:@200008];
@@ -179,14 +180,15 @@ static int compare_prefill(BOOL widths,BOOL compareDown) {
     if (encode(@"assistant",tokens)) return 1;
     Pipeline paired=gateBatch, pairedDown=downBatch;
     NSData *reference=nil;
-    int choices=widths ? 3 : 2;
-    puts(widths ? "trial,width,tokens,seconds" : "trial,paired,tokens,seconds");
+    int choices=mode==WIDTHS ? 3 : 2;
+    const char *label=mode==WIDTHS ? "width" : mode==GRIDS ? "blocks" : "paired";
+    printf("trial,%s,tokens,seconds\n",label);
     for (int r=0;r<RUNS;r++) for (int k=0;k<choices;k++) @autoreleasepool {
         int choice=(r+k)%choices, cached;
-        int usePair=widths || choice;
-        promptWidth=widths ? TILE<<choice : PREFILL;
-        gateBatch=usePair || compareDown ? paired : gate;
-        downBatch=usePair || !compareDown ? pairedDown : nil;
+        promptWidth=mode==WIDTHS ? TILE<<choice : PREFILL;
+        gateBatch=mode==GATE && !choice ? gate : paired;
+        downBatch=mode==DOWN && !choice ? nil : pairedDown;
+        projectionLimit=mode==GRIDS && !choice ? 1 : PREFILL/4;
         cachedPrompt=nil;
         double start=now();
         if (prefill(tokens,0,&cached)<0 || cached) return 1;
@@ -196,7 +198,8 @@ static int compare_prefill(BOOL widths,BOOL compareDown) {
             fprintf(stderr,"Prefill logits changed in trial %d\n",r);
             return 1;
         }
-        printf("%d,%d,%lu,%.6f\n",r,widths ? promptWidth : usePair,(unsigned long)tokens.count,elapsed);
+        int value=mode==WIDTHS ? promptWidth : mode==GRIDS ? projectionLimit : choice;
+        printf("%d,%d,%lu,%.6f\n",r,value,(unsigned long)tokens.count,elapsed);
         fflush(stdout);
     }
     return 0;
@@ -204,15 +207,21 @@ static int compare_prefill(BOOL widths,BOOL compareDown) {
 
 int main(int argc,char **argv) {
     @autoreleasepool {
-        BOOL widths=argc==3 && !strcmp(argv[2],"--compare-widths");
-        BOOL compareDown=argc==3 && !strcmp(argv[2],"--compare-down");
-        BOOL compare=widths || compareDown || (argc==3 && !strcmp(argv[2],"--compare-experts"));
-        context=compare ? 65536 : 1024;
-        if ((!compare && argc!=2) || setup(argv[1])) return 1;
-        if (compare) return compare_prefill(widths,compareDown);
+        Comparison mode=GATE;
+        if (argc==3) {
+            if (!strcmp(argv[2],"--compare-widths")) mode=WIDTHS;
+            else if (!strcmp(argv[2],"--compare-down")) mode=DOWN;
+            else if (!strcmp(argv[2],"--compare-grids")) mode=GRIDS;
+            else if (strcmp(argv[2],"--compare-experts")) return 1;
+        } else if (argc!=2) return 1;
+        // Match the server's attention scratch capacity. A tiny context
+        // splits wide tiles into many extra RoPE, attention and merge passes.
+        context=131072;
+        if (setup(argv[1])) return 1;
+        if (argc==3) return compare_prefill(mode);
         Trace *trace=[Trace new];
         if (![trace prepare]) { fprintf(stderr,"Metal stage timestamps unavailable\n"); return 1; }
-        fprintf(stderr,"%s, full vocabulary, four-token tile\n",gpu.name.UTF8String);
+        fprintf(stderr,"%s, full vocabulary, up to %d prefill rows\n",gpu.name.UTF8String,PREFILL);
         if (gpt_metal_warmup()) return 1;
         queue=(id)trace;
         puts("mode,trial,scope,name,calls,total_us");
@@ -227,11 +236,13 @@ int main(int argc,char **argv) {
                     if (profile(trace,pos==64 ? "short" : "longer",pos,1,1,tokens+pos,r)) return 1;
             }
             if (pos==256) {
-                const char *names[]={"prefill","decode","verify2","verify3","verify"};
+                const char *names[]={"prefill","decode","verify2","verify3","verify","prefill8","prefill16"};
+                const int widths[]={TILE,1,2,3,4,8,PREFILL};
+                int modes=sizeof(widths)/sizeof(widths[0]);
                 // Rotate order to avoid assigning a cold first pass to one width.
-                for (int r=0;r<RUNS;r++) for (int i=0;i<5;i++) {
-                    int n=(i+r)%5;
-                    if (profile(trace,names[n],pos,n ? n : TILE,n,tokens+pos,r)) return 1;
+                for (int r=0;r<RUNS;r++) for (int i=0;i<modes;i++) {
+                    int n=(i+r)%modes;
+                    if (profile(trace,names[n],pos,widths[n],n<=TILE ? n : 0,tokens+pos,r)) return 1;
                 }
             }
             if (pos<516 && forward(tokens+pos,pos,4,0,NULL)) return 1;

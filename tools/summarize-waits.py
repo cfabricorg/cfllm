@@ -7,7 +7,7 @@ import statistics
 import sys
 from collections import defaultdict
 
-MODES = ("short", "prefill", "decode", "verify2", "verify3", "verify", "longer")
+MODES = ("short", "prefill", "prefill8", "prefill16", "decode", "verify2", "verify3", "verify", "longer")
 NORMAL = {"prepare_encode", "commit", "host_wait", "readback", "gpu", "wall"}
 GROUPS = {
     "experts": {"gate", "down"},
@@ -28,13 +28,17 @@ def load(path):
             if key in trial or not math.isfinite(us) or us < 0 or count < 1:
                 raise ValueError(f"{path}: invalid or duplicate measurement {row}")
             trial[key] = (us, count)
-    if set(trials) != {(mode, n) for mode in MODES for n in range(5)}:
+    # Older captures predate the eight- and sixteen-token prompt passes.
+    modes = set(MODES)
+    if not any(mode in ("prefill8", "prefill16") for mode, _ in trials):
+        modes -= {"prefill8", "prefill16"}
+    if set(trials) != {(mode, n) for mode in modes for n in range(5)}:
         raise ValueError(f"{path}: incomplete or unexpected trial set")
     for (mode, _), trial in trials.items():
         normal = {name for scope, name in trial if scope == "normal"}
         stages = {name for scope, name in trial if scope == "stage"}
         expected = {"gate", "down", "rms", "route", "rope"}
-        if mode != "prefill":
+        if not mode.startswith("prefill"):
             expected.add("winners")
         if (normal != NORMAL or ("split", "gpu") not in trial or not expected <= stages
                 or stages - set.union(*GROUPS.values()) or trial["stage", "gate"][1] != 24):
@@ -53,6 +57,8 @@ def main():
     out.writerow(["mode", "scope", "name", "calls", "samples", "median_us", "min_us",
                   "max_us", "stage_pct", "modeled_2x"])
     for mode in MODES:
+        if mode not in groups:
+            continue
         trials = groups[mode]
         keys = set(trials[0])
         if any(set(t) != keys for t in trials):

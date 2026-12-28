@@ -164,11 +164,17 @@ static BOOL matrix_tile(int batch,const unsigned short *w) {
     return batch>=2 && !((uintptr_t)w & 7);
 }
 
+// Each full four-row grid can work on a separate block of four inputs.
+static int projectionLimit=PREFILL/4;
+static int projection_blocks(int batch) {
+    return MIN(projectionLimit,(batch+3)/4);
+}
+
 static void project_output(int l,int batch) {
     unsigned cols=4096;
     bind_args(&layers[l].out,5);
     if (matrix_tile(batch,g.attn[l].out)) {
-        launch(enc,outBatch[batch],2880/4);
+        grid(outBatch[batch],2880*8,128,projection_blocks(batch));
         grid(outBias,2880,128,batch);
     } else {
         [enc setBytes:&cols length:4 atIndex:5];
@@ -183,7 +189,7 @@ static void block(int l,unsigned pos,int batch) {
     single_group(rms,batch);
     bind_args(&b->qkv,11);
     if (matrix_tile(batch,a->q) && matrix_tile(batch,a->k) && matrix_tile(batch,a->v)) {
-        launch(enc,qkvBatch[batch],5120/4);
+        grid(qkvBatch[batch],5120*8,128,projection_blocks(batch));
         grid(qkvBias,5120,128,batch);
     } else grid(qkv,5120*8,128,batch);
     // Two banks keep the previous window readable while the tile writes

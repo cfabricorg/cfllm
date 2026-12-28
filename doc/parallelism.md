@@ -67,7 +67,10 @@ On Apple silicon with the GPT-OSS GGUF installed, from the repository root run
 ```sh
 make build/profile-waits
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-experts
+./build/profile-waits build/models/gpt-oss-20b.gguf --compare-down
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-widths
+./build/profile-waits build/models/gpt-oss-20b.gguf --compare-grids
+make profile-tiles
 for i in 1 2 3; do
     ./build/profile-waits build/models/gpt-oss-20b.gguf > "build/lookup-waits-$i.csv" || exit 1
 done
@@ -83,6 +86,17 @@ gate/up projections over the same fresh 309-token lookup. Discard trial
 zero for both paths. Each pass must reproduce every vocabulary logit.
 The `--compare-widths` variant rotates maximum prompt widths of 4, 8
 and 16 with expert pairing enabled and checks the same logits.
+Use `--compare-down` to hold gate/up pairing fixed while alternating
+the down projection. The stage trace includes `prefill8` and `prefill16`
+without a vocabulary pass, as well as the original four-row `prefill`.
+Use `--compare-grids` to alternate between one and up to four concurrent
+input blocks for the same sixteen-row Chapel projection.
+
+`make profile-tiles` compares two four-row calls, one eight-row call
+and an experimental SIMD-group matrix implementation on the same eight
+tokens. It checks every state row and, during verification, every
+logit against serial decoding. Only the diagnostic enables the matrix
+path. It records rounding changes even when every greedy winner agrees.
 The timestamp profile uses `gate` for whichever gate pipeline runs.
 
 Each ordinary forward uses one command buffer. The host clock covers

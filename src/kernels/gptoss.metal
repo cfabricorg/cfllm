@@ -88,7 +88,7 @@ kernel void gate_batch(device const uchar *gate [[buffer(0)]],device const uchar
     uint r=expert*2880+i%2880;
     x+=gid.y*2880;
     float4 g,u;
-    if (peer!=gid.y) {
+    if (uint(peer)!=gid.y) {
         uint stride=(peer-gid.y)*720;
         float4 ga,ua;
         g=project_rows<true>(gate+r*1530,x,lane,stride,ga);
@@ -116,7 +116,7 @@ kernel void down_batch(device const uchar *down [[buffer(0)]],device const float
     if (peer<0) return;
     uint i=tile%720, r=expert*2880+i*4;
     float4 d;
-    if (peer!=gid.y) {
+    if (uint(peer)!=gid.y) {
         uint other=peer*4+expert_rank(ids+peer*4,expert);
         float4 second;
         d=project_rows<true>(down+r*1530,hidden+slot*2880,lane,(other-slot)*720,second);
@@ -271,12 +271,16 @@ kernel void qkv_batch(device const float *x [[buffer(0)]],
     device const ushort *qw [[buffer(2)]],device const ushort *kw [[buffer(3)]],
     device const ushort *vw [[buffer(4)]],device float *q [[buffer(8)]],
     device float *k [[buffer(9)]],device float *v [[buffer(10)]],
-    uint tid [[thread_position_in_grid]]) {
+    uint3 gid [[thread_position_in_grid]],uint3 grid [[threads_per_grid]]) {
+    // Keep each projection's row range contiguous within a token block.
+    // CFabric partitions the inputs when given several complete row grids.
+    uint tid=gid.x;
     bool query=tid<4096*8, key=tid<4608*8;
     uint rows=query ? 4096 : 512;
     uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),
         uint64_t(query?q:key?k:v),rows,2880,batchWidth};
-    cf_batch(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
+    uint rowTid=tid-(query?0:key?4096:4608)*8;
+    cf_batch(args,rowTid+gid.y*rows*8,grid.y*rows*8,128,32);
 }
 
 kernel void qkv_bias(device const float *qb [[buffer(5)]],device const float *kb [[buffer(6)]],
@@ -290,9 +294,10 @@ kernel void qkv_bias(device const float *qb [[buffer(5)]],device const float *kb
 }
 
 kernel void out_batch(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
-    device float *y [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
+    device float *y [[buffer(2)]],uint3 gid [[thread_position_in_grid]],
+    uint3 grid [[threads_per_grid]]) {
     uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(y),2880,4096,batchWidth};
-    cf_batch(args,tid,2880*8,128,32);
+    cf_batch(args,gid.x+gid.y*2880*8,grid.y*2880*8,128,32);
 }
 
 kernel void out_bias(device float *y [[buffer(2)]],device const float *bias [[buffer(3)]],

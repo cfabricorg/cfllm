@@ -62,7 +62,7 @@ static int check_linear(id<MTLLibrary> lib) {
 
 static int unused_rows_are_zero(Buffer result,int rows,int batch) {
     const uint32_t *bits=result.contents;
-    for (int i=batch*rows;i<4*rows;i++) if (bits[i]) return 0;
+    for (int i=batch*rows;i<result.length/sizeof(*bits);i++) if (bits[i]) return 0;
     return 1;
 }
 
@@ -72,18 +72,19 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
     unsigned rows[]={4096,512,512,2880};
     const unsigned short *w[]={a->q,a->k,a->v,a->out};
     const float *bias[]={a->qb,a->kb,a->vb,a->ob};
-    Buffer x=alloc_buffer(4*2880*4), mix=alloc_buffer(4*4096*4), zero=alloc_buffer(4096*4);
+    enum { capacity=16 };
+    Buffer x=alloc_buffer(capacity*2880*4), mix=alloc_buffer(capacity*4096*4), zero=alloc_buffer(4096*4);
     Buffer ref[4], result[4];
-    for (int i=0;i<4*2880;i++) ((float *)x.contents)[i]=i<batch*2880 ? sinf(i*.031f) : NAN;
-    for (int i=0;i<4*4096;i++) ((float *)mix.contents)[i]=i<batch*4096 ? cosf(i*.011f) : NAN;
+    for (int i=0;i<capacity*2880;i++) ((float *)x.contents)[i]=i<batch*2880 ? sinf(i*.031f) : NAN;
+    for (int i=0;i<capacity*4096;i++) ((float *)mix.contents)[i]=i<batch*4096 ? cosf(i*.011f) : NAN;
     int count=batch>=2 ? 4 : 3;
     id<MTLCommandBuffer> cmd=[queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     for (int i=0;i<count;i++) {
         unsigned cols=i==3 ? 4096 : GPT_WIDTH;
         ref[i]=alloc_buffer(batch*rows[i]*4);
-        result[i]=alloc_buffer(4*rows[i]*4);
-        memset(result[i].contents,0,4*rows[i]*4);
+        result[i]=alloc_buffer(capacity*rows[i]*4);
+        memset(result[i].contents,0,capacity*rows[i]*4);
         weights(enc,w[i],rows[i]*cols*2,0);
         [enc setBuffer:i==3 ? mix : x offset:0 atIndex:1];
         [enc setBuffer:ref[i] offset:0 atIndex:2];
@@ -95,10 +96,12 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
             threadsPerThreadgroup:MTLSizeMake(128,1,1)];
     }
     MTLSize group=MTLSizeMake(128,1,1);
+    unsigned blocks=(batch+3)/4;
     if (batch>=2) {
         // The last reference above leaves all output projection inputs bound.
         [enc setBuffer:result[3] offset:0 atIndex:2];
-        launch(enc,make_pipeline(lib,@"out_batch",batch),2880/4);
+        [enc setComputePipelineState:make_pipeline(lib,@"out_batch",batch)];
+        [enc dispatchThreads:MTLSizeMake(2880*8,blocks,1) threadsPerThreadgroup:group];
         [enc setComputePipelineState:pipeline(lib,@"out_bias")];
         [enc dispatchThreads:MTLSizeMake(2880,batch,1) threadsPerThreadgroup:group];
     }
@@ -109,7 +112,8 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
         [enc setBuffer:result[i] offset:0 atIndex:8+i];
     }
     if (batch>=2) {
-        launch(enc,make_pipeline(lib,@"qkv_batch",batch),5120/4);
+        [enc setComputePipelineState:make_pipeline(lib,@"qkv_batch",batch)];
+        [enc dispatchThreads:MTLSizeMake(5120*8,blocks,1) threadsPerThreadgroup:group];
         [enc setComputePipelineState:pipeline(lib,@"qkv_bias")];
         [enc dispatchThreads:MTLSizeMake(5120,batch,1) threadsPerThreadgroup:group];
     } else {
@@ -385,7 +389,7 @@ int main(int argc,char **argv) {
         NSError *error=nil;
         id<MTLLibrary> lib=gpt_library(&error);
         if (!lib) { NSLog(@"%@",error); return 1; }
-        for (int batch=1;batch<=4;batch++)
+        for (int batch=1;batch<=16;batch=batch<4 ? batch+1 : batch*2)
             if (check_projections(lib,&g.attn[0],batch)) return 1;
         if (check_vocab(lib,g.output) ||
             check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
