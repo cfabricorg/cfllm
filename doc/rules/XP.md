@@ -43,6 +43,30 @@ through eight rows. Eight took 46.02 / 45.76 µs with CFabric and
 54.30 / 54.70 µs with NVCC. Keep assembly inspection and GPU timings
 together. The toolkit is only needed for the offline comparison.
 
+## Retime paired channels on the complete Exuo path
+
+Compare `5d88d5e` with both `4e820da` and `851f850` kernels enabled.
+A test-only selector switched PTX at request boundaries in ABBA order
+without reloading weights. Use the same greedy 48-token Fibonacci
+completion with 142,742 target rows, 32,662 draft rows and 40 accepted
+proposals out of 45. All 58 completions matched the reference.
+
+In the [four-worker server](../thor-paired-server.csv), both versions
+won seven of 14 adjacent pairs after eight warmups. Median decode was
+22.88 / 22.83 tok/s. Median HTTP throughput was 19.14 / 19.01 tok/s.
+This was a shared system with other active inference jobs.
+
+The [single-worker retry](../thor-paired-decode.csv) with periodic CUDA
+buffer flushing captured 17 complete 5,859-kernel windows from 22
+requests. Drop four warmups and the last unpaired window. Count the
+same 811 projections and 400 mixer calls in each window, excluding
+unchanged grids. In six pairs the median projection sum fell from
+104.59 to 97.20 ms and the mixer sum rose from 18.76 to 19.90 ms.
+The median combined time fell from 122.76 to 117.10 ms, winning four
+pairs. Gaps between kernels took 2,839 / 2,867 ms. This run cannot
+establish an end-to-end speedup. Repeat on an idle device before
+using the kernel results to estimate throughput.
+
 ## Share FP32 loads across two BF16 output channels
 
 For eight tokens on Thor, give each warp four tokens and two adjacent
