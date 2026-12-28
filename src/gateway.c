@@ -37,7 +37,7 @@ static int (*keep_warm)(int);
 
 static int metal_open(int warmup,int rows) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
-    if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend: %s\n",dlerror()); return 1; }
+    if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend (make metal): %s\n",dlerror()); return 1; }
     int (*init)(const char *,int (*)(int,const char *,int),int,int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_request");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
@@ -679,7 +679,7 @@ int main(int argc, char **argv) {
             }
             if (cfg.device==DEVICE_METAL) {
                 void *lib=dlopen("build/qscore.dylib",RTLD_NOW);
-                if (!lib) { fprintf(stderr,"Cannot load Qwen4 Metal backend: %s\n",dlerror()); return 1; }
+                if (!lib) { fprintf(stderr,"Cannot load Qwen4 Metal backend (make metal): %s\n",dlerror()); return 1; }
                 const QMetal *(*init)(void)=dlsym(lib,"qscore_metal_init");
                 if (!init || q_metal(init())) {
                     fprintf(stderr,"Cannot initialize Qwen4 Metal scoring\n");

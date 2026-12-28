@@ -11,7 +11,7 @@ Run these commands from the CFLLM repository root.
 
 ```sh
 make -C ../cfabric cfabric libcfabric.dylib
-make cfllm
+make metal
 make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
 ```

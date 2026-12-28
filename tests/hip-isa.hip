@@ -15,13 +15,26 @@ static __device__ float __shfl_down(float x,int delta,int width) {
     return __builtin_bit_cast(float,__builtin_amdgcn_ds_bpermute(src*4,__builtin_bit_cast(int,x)));
 }
 
-#include "hip.h"
-#include "hip-group.h"
+#include "hip-abi.h"
+#include "batch.hip.inc"
 
-extern "C" __global__ void decode(HipGroup group,const float *x,float *out,int cols) {
-    grouped_grid<true>(group,x,out,cols,1);
+// Use the same by-value group ABI and block partition as the native code.
+template<bool single>
+static __device__ void grouped_grid(const HipGroup &group) {
+    using Slot=unsigned long long;
+    unsigned block=blockIdx.x;
+    for (unsigned i=0;i<group.count;i++) {
+        const auto &m=group.matrix[i];
+        unsigned blocks=(m.rows+3)/4;
+        if (block<blocks) {
+            Slot args[]={(Slot)group.x,(Slot)m.weights,(Slot)(group.out+m.offset),
+                         m.rows,group.cols,single ? 1u : group.batch};
+            cf_chapel_grid_at(args,block);
+            return;
+        }
+        block-=blocks;
+    }
 }
 
-extern "C" __global__ void prefill(HipGroup group,const float *x,float *out,int cols,int n) {
-    grouped_grid<false>(group,x,out,cols,n);
-}
+extern "C" __global__ void decode(HipGroup group) { grouped_grid<true>(group); }
+extern "C" __global__ void prefill(HipGroup group) { grouped_grid<false>(group); }

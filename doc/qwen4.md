@@ -236,7 +236,7 @@ See the [Thor benchmark and performance plan](qwen4-thor.md) and
 
 ## Index scoring on Apple silicon
 
-Run `make` and use `./cfllm --metal -n 12 run etc/qwen4.toml 'Hello'`
+Run `make metal` and use `./cfllm --metal -n 12 run etc/qwen4.toml 'Hello'`
 or set `device = "metal"` under `[snapshot]` for the CLI or server.
 This keeps the CPU decoder and offloads compressed key scoring from 65,536
 tokens onward. Shorter scans stay on the CPU to avoid dispatch overhead.

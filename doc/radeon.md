@@ -4,8 +4,7 @@
 
 CFLLM can serve the [SC117 abliterated SQ15 pack](https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata)
 through a local Strata engine. Strata handles all Inkling inference. CFLLM
-passes the JSON body and streamed replies through unchanged. This path
-does not use the Qwen4 plugin.
+passes the JSON body and streamed replies through unchanged. The native CFabric kernels below apply to Qwen4.
 
 If Strata already serves that model on loopback port 8102, run
 `./cfllm etc/inkling-sq15.toml`. Change `upstream_ports` for another port.
@@ -94,8 +93,14 @@ No RX 6800 results have been measured here.
 
 ## Qwen4 on HIP
 
-With sibling CFabric `dd83d5265` or later, Linux and a ROCm toolchain
-targeting gfx1030, run the following from the CFLLM root.
+With sibling CFabric `44fe73f84` or later, run `make hip check-hip-wave`
+from the CFLLM root. Only CFabric compiles the service, code object and
+tests. The build translates `src/kernels/gpt_batch.chpl` directly to
+`build/gfx1030.hsaco` and embeds it in CFLLM. The runtime loads this object
+without hipcc, HIPRTC, a separate plugin or a kernel source file.
+
+On Linux with a gfx1030 device and the HIP runtime (`libamdhip64.so`),
+test the actual module loader and execution before running a checkpoint.
 
 ```sh
 make hip check-hip
@@ -103,26 +108,31 @@ make bench-hip
 ./cfllm --hip -n 12 run etc/qwen4-exuo.toml 'The capital of France is'
 ```
 
-The optional plugin uses hipcc to compile CFabric's Chapel output.
 Set `device = "hip"` in the snapshot table to select it in a profile.
 Large dense BF16 projections and the full output head can run on HIP.
 Attention, routed experts, compact vocabulary selection and sampling stay
 on CPU. Use `make check-hip-wave` for a CPU simulation of the emitted
-grid without ROCm. The device benchmark reports the average of 100 warm
+machine instructions and staging calls without ROCm. The device benchmark reports the average of 100 warm
 projection groups per batch size, including staging, transfers and wait.
 
 ### Inspect RX 6800 code generation without a GPU
 
-Run `make inspect-gfx1030 HIP_CLANG=/path/to/clang++` with an AMDGPU-enabled
-LLVM build. The probe compiles the grouped Chapel kernels to
-`build/gfx1030.s` using device builtins for the grid and wave operations.
-The runtime's shuffle implementation and host launch code are outside this
-probe. The load count is a static count between VM waits in assembly.
+The optional comparison requires LLVM with the AMDGPU target.
 
-| Clang 23.1.8 on gfx1030 | Peak decode global loads between waits | Decode VGPRs | Prefill VGPRs | Private bytes |
-|---|---:|---:|---:|---:|
-| Original loop | 2 | 22 | 30 | 0 |
-| Four-way unroll | 8 | 34 | 36 | 0 |
+```sh
+make inspect-gfx1030 HIP_CLANG=/path/to/clang++ HIP_OBJDUMP=/path/to/llvm-objdump
+```
 
-More loads can overlap at the cost of higher register use. Compare
-`make bench-hip` on hardware before drawing throughput conclusions.
+Compare CFabric’s disassembled `build/gfx1030-native.s` with the LLVM
+reference in `build/gfx1030.s`. Both use the same group layout. The
+reference uses device builtins for the grid and wave operations and
+specializes the single-token entry separately. It is never linked or run.
+
+| gfx1030 assembly | Decode global loads before first loop wait | VGPRs used by kernel | Private bytes |
+|---|---:|---:|---:|
+| CFabric grouped kernel, all batch sizes | 8 | 20 | 0 |
+| Clang 23.1.8 decode | 8 | 37 | 0 |
+
+These are static counts. CFabric reserves 24 registers per lane after
+hardware allocation rounding. Compare `make bench-hip` on hardware before
+drawing throughput conclusions.

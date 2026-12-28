@@ -7,8 +7,7 @@ download is about 1.2 MB. Once you have the weights you can run it offline.
 
 Run the commands below from the CFLLM repository root. You need a C99
 compiler and Make to build [CFabric](https://github.com/lasarux/cfabric).
-Use CFabric `5021dcea1` or later for packed Chapel Tensor Core projections,
-BF16 mixer SIMD on ARM64 and CUDA E2M1 unpacking. On Apple silicon,
+Use CFabric `44fe73f84` or later for the native Chapel gfx1030 backend. On Apple silicon,
 install the Xcode command line tools. The TinyStories download uses
 `curl` and `sha256sum`.
 
@@ -31,7 +30,8 @@ uses Make to order the build. With CFabric built, `make` also builds CFLLM.
 
 On Apple silicon, build `cfabric` and `libcfabric.dylib` from the same
 checkout. The build uses the library's Chapel frontend to generate C
-for CFabric's source-only Mach-O linker.
+for CFabric's source-only Mach-O linker. Run `make metal` separately to
+build the optional Apple Metal libraries using Xcode.
 
 ## Generate a story
 

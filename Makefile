@@ -96,7 +96,7 @@ $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
 
-check: cfllm kernels $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+check: cfllm kernels check-hip-wave $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
 	./$(BUILD)/lora-test
 	./$(BUILD)/guide-test
 	./tests/merge.sh
@@ -206,7 +206,7 @@ fetch-gpt-oss:
 	./tools/fetch-gpt-oss.sh
 
 .PHONY: check-gpt-oss
-check-gpt-oss: cfllm
+check-gpt-oss: cfllm $(BUILD)/gptoss.dylib
 	./tests/gpt-oss.sh
 
 .PHONY: fetch-stories
@@ -215,7 +215,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s
+	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
@@ -482,8 +482,10 @@ $(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 
 # Standalone Clang with the AMDGPU target, no ROCm SDK needed.
 HIP_CLANG ?= clang++
+HIP_OBJDUMP ?= llvm-objdump
 .PHONY: inspect-gfx1030
-inspect-gfx1030: $(BUILD)/batch.hip.inc
+inspect-gfx1030: $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.hsaco
+	$(HIP_OBJDUMP) -d $(BUILD)/gfx1030.hsaco > $(BUILD)/gfx1030-native.s
 	$(HIP_CLANG) -O3 -std=c++17 -x hip -nogpuinc -nogpulib --offload-arch=gfx1030 --cuda-device-only \
 		-I$(BUILD) -Isrc/kernels -S tests/hip-isa.hip -o $(BUILD)/gfx1030.s
 	grep -E '[.](name|private_segment_fixed_size|vgpr_count|wavefront_size):' $(BUILD)/gfx1030.s

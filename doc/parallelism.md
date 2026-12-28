@@ -336,7 +336,7 @@ showed no gain. Inspect exponential lowering before tuning its loop width.
 
 ## Radeon HIP projections
 
-The optional Qwen4 plugin uses Chapel `gpt_batch` for row-major BF16
+The native Qwen4 Radeon backend uses Chapel `gpt_batch` for row-major BF16
 weights and FP32 input and output, with FP32 accumulators. It groups up
 to ten disjoint outputs sharing 1–8 input rows. One 128-thread block
 covers up to four rows of one matrix. Each 32-lane group reuses weights
@@ -344,7 +344,7 @@ across up to four tokens, then shuffles partial sums. FMA and tree order
 can change rounding. The fixture checks every result against FP64 with
 absolute and relative tolerances of 2e-5.
 
-The model owns immutable mappings until exit. First access uploads each
+The model owns immutable mappings until exit. First access reserves a
 weight span under a shared lock, capped at 2048 entries and 75% of free
 device memory at initialization. Capacity misses allow CPU execution.
 Each worker owns one nonblocking stream and matching pinned and device
@@ -357,9 +357,13 @@ and CPU wait still need separate profiling on hardware.
 Inkling SQ15 uses Strata's separate engine. Its HTTP benchmark reports
 server decode timing and client wall time independently.
 
-The HIP cache publishes immutable spans through an atomic pointer after
+The HIP cache publishes immutable spans through an atomic index after
 the upload completes. Readers probe a fixed table without taking the upload
-mutex. A miss takes the mutex and repeats the lookup before allocating.
+mutex. A miss repeats the lookup under the mutex and reserves capacity.
+Uploads happen outside the mutex. A duplicate waits for publication or
+failure, while unrelated cold requests can continue.
 `make check-hip-wave` covers simultaneous readers, a blocked upload,
-budget and capacity limits, and 515-column projections across unrolled
-iterations and a partial wave.
+budget and capacity limits, and 11 column counts through 515 across all
+eight batch sizes. The simulator checks one input transfer, one dispatch,
+one output transfer and one stream wait per group. It counts BF16 reads
+to catch redundant matrix walks on partial four-token tiles.
