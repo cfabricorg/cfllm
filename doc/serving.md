@@ -8,6 +8,7 @@ never forwards a prompt.
 
 | Model | Profile | Default port | Default device |
 |---|---|---:|---|
+| [Gemma 4 31B](getting-started.md#gemma-4-31b) | [etc/gemma4.toml](../etc/gemma4.toml) | 8181 | CUDA |
 | [TinyStories 260K](getting-started.md#generate-a-story) | [etc/gguf.toml](../etc/gguf.toml) or [etc/stories.toml](../etc/stories.toml) | 8182 | CPU |
 | [GPT-OSS 20B](gpt-oss.md) | [etc/gptoss.toml](../etc/gptoss.toml) | 8184 | Apple Metal |
 | [Qwen4 Exuo](qwen4.md) | [etc/qwen4-exuo.toml](../etc/qwen4-exuo.toml) | 9999 | CUDA |
@@ -36,7 +37,7 @@ to inspect the [linked GPT-OSS weights](gpt-oss.md#build-and-link-the-model).
 The server defaults to four workers. Set `workers` in `[server]` or use
 `-j COUNT` to override the profile for one launch. Both accept 1 through
 64. Each worker handles one request at a time. The flag applies only
-to the server. Native GPT-OSS on Metal requires its single-worker profile.
+to the server. Gemma 4 and native GPT-OSS on Metal require one worker.
 TinyStories hybrid mode needs at least two workers.
 
 ```sh
@@ -58,7 +59,7 @@ Warmup moves kernel initialization and initial weight reads to
 startup. The first request still has to process its own prompt. Warmup
 discards its output and leaves the conversation cache empty.
 
-The option works with native GPT-OSS, Qwen4 and TinyStories servers.
+The option works with Gemma 4, native GPT-OSS, Qwen4 and TinyStories servers.
 Proxies reject warmup. One-shot commands ignore the server setting
 and reject explicit warmup flags. Wait for the listening message
 or a successful `GET /health` before sending requests.

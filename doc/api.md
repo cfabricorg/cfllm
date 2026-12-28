@@ -7,6 +7,7 @@ model ID and context length.
 
 | Local model ID | `POST /v1/chat/completions` | `POST /v1/completions` |
 |---|---|---|
+| [`gemma4:31b`](getting-started.md#gemma-4-31b) | Text chat with history and streaming | No |
 | [`stories260K`](getting-started.md) | One user message | Yes |
 | [`gpt-oss:20b`](gpt-oss.md) | Yes | No |
 | [`qwen4`](qwen4.md) | Yes | Yes |

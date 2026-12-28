@@ -56,6 +56,9 @@ kernels with CPU reference rows without downloading any weights. It checks
 both K formats, all 32 tile lengths, local and global KV heads and the last
 context position. Run `./tests/gemma4.sh "$model" --cuda` for the offline
 prompt and stop-token check with the same checkpoint.
+With `gemma4:31b` cached, `python3 tests/gemma4-server.py` tests CUDA warmup,
+model discovery, chat history, streaming and request validation on a
+temporary loopback port.
 
 ## GPT-OSS
 

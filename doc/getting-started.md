@@ -179,9 +179,28 @@ directly. On GPUs without coherent host page tables the packed file must
 fit in device memory for a one-time upload. Also allow up to 1.72 GiB for
 the KV cache plus workspace and driver memory.
 
-Generation is greedy and single-turn with thinking disabled. The prompt,
+Generation is greedy with thinking disabled. The prompt,
 chat markers and previous output tokens must fit in 1,024 positions.
-The user text limit is 8,192 bytes. `-n` defaults to 64 new tokens.
+The CLI accepts up to 8,192 bytes of user text. `-n` defaults to 64 new tokens.
+
+### Serve Gemma on CUDA
+
+Run `./cfllm etc/gemma4.toml` from the repository root. The
+[server profile](../etc/gemma4.toml) uses one worker and keeps the model
+loaded between requests. Set your OpenAI client's base URL to
+`http://127.0.0.1:8181/v1` and the model to `gemma4:31b`. To change the
+port for one launch, use `./cfllm -p 9000 etc/gemma4.toml`.
+
+```sh
+curl -sS http://127.0.0.1:8181/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gemma4:31b","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":16}'
+```
+
+Include the conversation history in each request. Omit `temperature` or
+set it to zero. Set `stream` to `true` for [streaming replies](api.md#stream-a-reply).
+The output limit defaults to 64 tokens. Use either `max_tokens` or
+`max_completion_tokens` to change it.
 
 ## Model files
 
