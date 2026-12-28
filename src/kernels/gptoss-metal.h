@@ -38,25 +38,17 @@ static int metal_session(void) {
 enum { GPT_EXPERT_TILES = GPT_WIDTH / 4 * GPT_TOP };
 
 static NSString *gpt_source(NSError **error) {
-    NSString *linear=[NSString stringWithContentsOfFile:@"build/gpt-linear.metal"
-        encoding:NSUTF8StringEncoding error:error];
-    if (!linear) return nil;
-    NSString *head=[NSString stringWithContentsOfFile:@"build/gpt-head.metal"
-        encoding:NSUTF8StringEncoding error:error];
-    if (!head) return nil;
-    NSString *vocab=[NSString stringWithContentsOfFile:@"build/gpt-vocab.metal"
-        encoding:NSUTF8StringEncoding error:error];
-    if (!vocab) return nil;
-    NSString *batch=[NSString stringWithContentsOfFile:@"build/gpt-batch.metal"
-        encoding:NSUTF8StringEncoding error:error];
-    if (!batch) return nil;
+    NSMutableString *source=[NSMutableString stringWithString:@"#define CFABRIC_MLX 1\n"];
+    for (NSString *name in @[@"linear",@"head",@"vocab",@"batch",@"bias",@"residual"]) {
+        NSString *path=[NSString stringWithFormat:@"build/gpt-%@.metal",name];
+        NSString *helper=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:error];
+        if (!helper) return nil;
+        if (![name isEqual:@"linear"]) [source appendFormat:@"#define cf_mlx_0 cf_%@\n",name];
+        [source appendFormat:@"%@\n#undef cf_mlx_0\n",helper];
+    }
     NSString *src=[NSString stringWithContentsOfFile:@"src/kernels/gptoss.metal"
         encoding:NSUTF8StringEncoding error:error];
-    if (!src) return nil;
-    return [NSString stringWithFormat:@"#define CFABRIC_MLX 1\n%@\n"
-        @"#define cf_mlx_0 cf_head\n%@\n#undef cf_mlx_0\n"
-        @"#define cf_mlx_0 cf_vocab\n%@\n#undef cf_mlx_0\n"
-        @"#define cf_mlx_0 cf_batch\n%@\n#undef cf_mlx_0\n%@",linear,head,vocab,batch,src];
+    return src ? [source stringByAppendingString:src] : nil;
 }
 
 static id<MTLLibrary> gpt_library(NSError **error) {

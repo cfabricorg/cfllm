@@ -70,6 +70,7 @@ make build/profile-waits
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-down
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-widths
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-grids
+./build/profile-waits build/models/gpt-oss-20b.gguf --compare-bias
 make profile-tiles
 for i in 1 2 3; do
     ./build/profile-waits build/models/gpt-oss-20b.gguf > "build/lookup-waits-$i.csv" || exit 1
@@ -91,6 +92,8 @@ the down projection. The stage trace includes `prefill8` and `prefill16`
 without a vocabulary pass, as well as the original four-row `prefill`.
 Use `--compare-grids` to alternate between one and up to four concurrent
 input blocks for the same sixteen-row Chapel projection.
+Use `--compare-bias` to alternate between separate and fused projection
+stores at the same grid width. The `fused` column is 1 for the normal path.
 
 `make profile-tiles` compares two four-row calls, one eight-row call
 and an experimental SIMD-group matrix implementation on the same eight
@@ -145,7 +148,7 @@ interior tiles skip the head, and verification predicts every live row.
 | `rms` and final RMS | One group per live row. Partial sums, group barrier, final scale, then broadcasts over 2,880 channels. Very few groups. | Fold loads into the next consumer only if normalization is computed once per row. |
 | `qkv`, `linear`, Chapel `gpt_linear` | Four output rows per SIMD group, one token. Q, K and V share a grid. Output projection depends on attention. Weight traffic and reduction chains dominate the candidate work. | Measure BF16 reads, register occupancy and lane tails before changing the four-row tile. |
 | `qkv_batch`, `out_batch`, `gpt_batch` | Aligned BF16 weights reused across up to four inputs per block. Prefill submits up to 16 inputs per command, verification up to four. Sliced unaligned weights use the vector path. | Compare active widths and fallback separately. Test tiled matrix operations with FP32 accumulation and exact selection checks. |
-| `qkv_bias`, `out_bias` | Separate elementwise passes after the generated matrix store. Output also adds the residual. | Test a CFabric epilogue for the owning lane. Bound savings by the two measured passes. |
+| `qkv_bias`, `out_bias` | The normal vector path uses `gpt_bias` and `gpt_residual` to add bias and optional residual on the lane that stores each output. Separate passes remain for the matrix and timing comparisons. | Compare final logits and time full prefill. Each aligned batch avoids 48 dispatches across 24 layers. |
 | `rope` | Independent head pairs write rotated Q/K and plain V. Consumers need those KV stores. | Preserve global position, local bank offset and causal rows across 128-token boundaries. |
 | `attention_heads` as `attention`, `attention2`, `attention8`, `window_attention` | One, two or eight query heads per group share KV. Local queries use two banks and a 128-position window. Global KV traffic grows with context. Softmax peaks, weights and value reductions have group barriers. | Retune at 128/129 and 512/513, and separately at 2K, 16K and 128K. A wider group cuts loads but may leave too few runnable groups. |
 | `merge_attention` | Global chunks write partial values and masses. Each output merges chunks in order. Partial buffer capacity caps concurrent rows. | Compare extra scratch versus a tree merge at long context. Validate sink contribution and numerical drift. |

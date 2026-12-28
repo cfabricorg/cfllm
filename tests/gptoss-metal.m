@@ -102,8 +102,6 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
         [enc setBuffer:result[3] offset:0 atIndex:2];
         [enc setComputePipelineState:make_pipeline(lib,@"out_batch",batch)];
         [enc dispatchThreads:MTLSizeMake(2880*8,blocks,1) threadsPerThreadgroup:group];
-        [enc setComputePipelineState:pipeline(lib,@"out_bias")];
-        [enc dispatchThreads:MTLSizeMake(2880,batch,1) threadsPerThreadgroup:group];
     }
     bind_buffers(enc,@[x,zero]);
     for (int i=0;i<3;i++) {
@@ -114,8 +112,6 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
     if (batch>=2) {
         [enc setComputePipelineState:make_pipeline(lib,@"qkv_batch",batch)];
         [enc dispatchThreads:MTLSizeMake(5120*8,blocks,1) threadsPerThreadgroup:group];
-        [enc setComputePipelineState:pipeline(lib,@"qkv_bias")];
-        [enc dispatchThreads:MTLSizeMake(5120,batch,1) threadsPerThreadgroup:group];
     } else {
         [enc setComputePipelineState:fused];
         [enc dispatchThreads:MTLSizeMake(5120*8,batch,1) threadsPerThreadgroup:group];

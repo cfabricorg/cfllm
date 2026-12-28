@@ -992,3 +992,30 @@ The full run won three of four warm pairs, with median wall time 3.691 s
 versus 3.939 s and every logit unchanged. The two ranges overlap. These
 are fresh prompts with warm weights and no prefix hits. Reuse beats
 recomputing a shared prefix on follow-ups.
+
+## Add bias and residuals in the projection store
+
+CFabric `cf7a5b9e3` recognizes a named Chapel dot product followed by
+FP32 additions from a read-only bias and a token-specific residual.
+For aligned batched GPT-OSS projections, the lane that owns the output
+adds the bias first and the residual second. This removes two dispatches
+per layer, or 48 per batch. For each token, the separate passes used to
+read and rewrite 5,120 QKV values and 2,880 output values in each of
+24 layers. That is 1,536,000 logical bytes saved per token. Cache hits
+and write combining affect actual DRAM traffic. Single-token projections
+already included these additions.
+
+On the M1 Max, run
+`build/profile-waits build/models/gpt-oss-20b.gguf --compare-bias`
+to alternate both schedules over a fresh 309-token lookup. Discard
+trial zero. With concurrent input blocks and a 131,072-token context,
+the fused path won three of four warm pairs. Median time through the
+first prediction went from 4.329 to 4.225 seconds (2.4%). In an earlier
+run with one input block grid and a 65,536-token context, fusion won
+five of six pairs and medians fell from 4.375 to 4.055 seconds. Both
+runs matched all 201,088 final logits. The timing ranges overlap.
+
+Keep the separate bias passes for the native matrix comparison.
+SIMD-group stores write entire fragments directly and bypass the lane
+that adds the bias in the vector implementation. The vector tests match
+the independent projections at widths 1, 2, 3, 4, 8 and 16.

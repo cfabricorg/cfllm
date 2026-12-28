@@ -264,23 +264,33 @@ kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[b
     cf_mlx_0(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
-// The Chapel matrix helper writes exactly the live states. Keep the
-// bias pass independent of which SIMD lane owns each generated store.
+// Fragment stores in the matrix experiment require a separate bias pass.
+// The ordinary Chapel vector kernel applies bias before its only store.
+#ifdef CFABRIC_SIMDGROUP_MATRIX
+#define CFLLM_SPLIT_BIAS 1
+#endif
 constant uint batchWidth [[function_constant(0)]];
 kernel void qkv_batch(device const float *x [[buffer(0)]],
     device const ushort *qw [[buffer(2)]],device const ushort *kw [[buffer(3)]],
-    device const ushort *vw [[buffer(4)]],device float *q [[buffer(8)]],
-    device float *k [[buffer(9)]],device float *v [[buffer(10)]],
+    device const ushort *vw [[buffer(4)]],device const float *qb [[buffer(5)]],
+    device const float *kb [[buffer(6)]],device const float *vb [[buffer(7)]],
+    device float *q [[buffer(8)]],device float *k [[buffer(9)]],device float *v [[buffer(10)]],
     uint3 gid [[thread_position_in_grid]],uint3 grid [[threads_per_grid]]) {
     // Keep each projection's row range contiguous within a token block.
     // CFabric partitions the inputs when given several complete row grids.
     uint tid=gid.x;
     bool query=tid<4096*8, key=tid<4608*8;
     uint rows=query ? 4096 : 512;
+    uint rowTid=tid-(query?0:key?4096:4608)*8;
+#ifdef CFLLM_SPLIT_BIAS
     uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),
         uint64_t(query?q:key?k:v),rows,2880,batchWidth};
-    uint rowTid=tid-(query?0:key?4096:4608)*8;
     cf_batch(args,rowTid+gid.y*rows*8,grid.y*rows*8,128,32);
+#else
+    uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),uint64_t(query?qb:key?kb:vb),
+        uint64_t(query?q:key?k:v),rows,2880,batchWidth};
+    cf_bias(args,rowTid+gid.y*rows*8,grid.y*rows*8,128,32);
+#endif
 }
 
 kernel void qkv_bias(device const float *qb [[buffer(5)]],device const float *kb [[buffer(6)]],
@@ -294,10 +304,17 @@ kernel void qkv_bias(device const float *qb [[buffer(5)]],device const float *kb
 }
 
 kernel void out_batch(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
-    device float *y [[buffer(2)]],uint3 gid [[thread_position_in_grid]],
+    device float *y [[buffer(2)]],device const float *bias [[buffer(3)]],
+    device const float *skip [[buffer(4)]],uint3 gid [[thread_position_in_grid]],
     uint3 grid [[threads_per_grid]]) {
+#ifdef CFLLM_SPLIT_BIAS
     uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(y),2880,4096,batchWidth};
     cf_batch(args,gid.x+gid.y*2880*8,grid.y*2880*8,128,32);
+#else
+    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(bias),uint64_t(skip),
+        uint64_t(y),2880,4096,batchWidth};
+    cf_residual(args,gid.x+gid.y*2880*8,grid.y*2880*8,128,32);
+#endif
 }
 
 kernel void out_bias(device float *y [[buffer(2)]],device const float *bias [[buffer(3)]],

@@ -166,7 +166,7 @@ static NSString *lookup(int count) {
 
 // Compare entire prompt passes, including routing and the final full head.
 // Run the original kernel over exactly the same batch, not serial prefill.
-typedef enum { WIDTHS, GATE, DOWN, GRIDS } Comparison;
+typedef enum { WIDTHS, GATE, DOWN, GRIDS, BIAS } Comparison;
 static int compare_prefill(Comparison mode) {
     NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
     if (vocabulary() || encode(@"system",tokens)) return 1;
@@ -179,15 +179,41 @@ static int compare_prefill(Comparison mode) {
     [tokens addObjectsFromArray:@[@200007,@200006]];
     if (encode(@"assistant",tokens)) return 1;
     Pipeline paired=gateBatch, pairedDown=downBatch;
+    Pipeline qs[2][PREFILL+1], outs[2][PREFILL+1], qb=nil, ob=nil;
+    if (mode==BIAS) {
+        NSError *error=nil;
+        NSString *source=gpt_source(&error);
+        if (!source) return 1;
+        MTLCompileOptions *options=[MTLCompileOptions new];
+        options.preprocessorMacros=@{@"CFLLM_SPLIT_BIAS":@1};
+        id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:options error:&error];
+        if (!lib) { NSLog(@"%@",error); return 1; }
+        qb=pipeline(lib,@"qkv_bias");
+        ob=pipeline(lib,@"out_bias");
+        for (int b=2;b<=PREFILL;b++) if (qkvBatch[b]) {
+            qs[0][b]=make_pipeline(lib,@"qkv_batch",b);
+            outs[0][b]=make_pipeline(lib,@"out_batch",b);
+            qs[1][b]=qkvBatch[b];
+            outs[1][b]=outBatch[b];
+        }
+    }
     NSData *reference=nil;
     int choices=mode==WIDTHS ? 3 : 2;
-    const char *label=mode==WIDTHS ? "width" : mode==GRIDS ? "blocks" : "paired";
+    const char *label=mode==WIDTHS ? "width" : mode==GRIDS ? "blocks" : mode==BIAS ? "fused" : "paired";
     printf("trial,%s,tokens,seconds\n",label);
     for (int r=0;r<RUNS;r++) for (int k=0;k<choices;k++) @autoreleasepool {
         int choice=(r+k)%choices, cached;
         promptWidth=mode==WIDTHS ? TILE<<choice : PREFILL;
         gateBatch=mode==GATE && !choice ? gate : paired;
         downBatch=mode==DOWN && !choice ? nil : pairedDown;
+        if (mode==BIAS) {
+            qkvBias=choice ? nil : qb;
+            outBias=choice ? nil : ob;
+            for (int b=2;b<=PREFILL;b++) if (qkvBatch[b]) {
+                qkvBatch[b]=qs[choice][b];
+                outBatch[b]=outs[choice][b];
+            }
+        }
         projectionLimit=mode==GRIDS && !choice ? 1 : PREFILL/4;
         cachedPrompt=nil;
         double start=now();
@@ -211,6 +237,7 @@ int main(int argc,char **argv) {
         if (argc==3) {
             if (!strcmp(argv[2],"--compare-widths")) mode=WIDTHS;
             else if (!strcmp(argv[2],"--compare-down")) mode=DOWN;
+            else if (!strcmp(argv[2],"--compare-bias")) mode=BIAS;
             else if (!strcmp(argv[2],"--compare-grids")) mode=GRIDS;
             else if (strcmp(argv[2],"--compare-experts")) return 1;
         } else if (argc!=2) return 1;

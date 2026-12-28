@@ -76,6 +76,7 @@ int main(int argc,char **argv) {
         else return 1;
         id<MTLLibrary> matrix=[gpu newLibraryWithSource:source options:options error:&error];
         if (!matrix) { NSLog(@"%@",error); return 1; }
+        Pipeline qb=pipeline(matrix,@"qkv_bias"), ob=pipeline(matrix,@"out_bias");
         Pipeline qm=make_pipeline(matrix,@"qkv_batch",8);
         Pipeline om=make_pipeline(matrix,@"out_batch",8);
         Pipeline vm=make_pipeline(matrix,@"vocab_batch",8);
@@ -86,6 +87,8 @@ int main(int argc,char **argv) {
         for (int r=0;r<RUNS;r++) for (int j=0;j<6;j++) @autoreleasepool {
             int mode=(r+j)%6;
             BOOL mma=mode%3==2;
+            qkvBias=mma ? qb : nil;
+            outBias=mma ? ob : nil;
             qkvBatch[8]=mma ? qm : q8;
             outBatch[8]=mma ? om : out8;
             vocabBatch[8]=mma ? vm : vocab8;

@@ -35,7 +35,9 @@ static BOOL traceMetal, noDraft;
 static int context;
 static GptWeights g;
 static Pipeline qkvBatch[PREFILL+1], outBatch[PREFILL+1], vocabBatch[TILE+1];
-static Pipeline qkvBias, outBias, gateBatch;
+static Pipeline gateBatch;
+// Only profiling builds install the split projection pipelines.
+static Pipeline qkvBias, outBias;
 static Pipeline downBatch, downReduce;
 static Pipeline qkv, linear, vocab, winners, rope, merge, windowAttention;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
@@ -175,7 +177,7 @@ static void project_output(int l,int batch) {
     bind_args(&layers[l].out,5);
     if (matrix_tile(batch,g.attn[l].out)) {
         grid(outBatch[batch],2880*8,128,projection_blocks(batch));
-        grid(outBias,2880,128,batch);
+        if (outBias) grid(outBias,2880,128,batch);
     } else {
         [enc setBytes:&cols length:4 atIndex:5];
         grid(linear,2880*8,128,batch);
@@ -190,7 +192,7 @@ static void block(int l,unsigned pos,int batch) {
     bind_args(&b->qkv,11);
     if (matrix_tile(batch,a->q) && matrix_tile(batch,a->k) && matrix_tile(batch,a->v)) {
         grid(qkvBatch[batch],5120*8,128,projection_blocks(batch));
-        grid(qkvBias,5120,128,batch);
+        if (qkvBias) grid(qkvBias,5120,128,batch);
     } else grid(qkv,5120*8,128,batch);
     // Two banks keep the previous window readable while the tile writes
     // new KV. Split at bank boundaries to keep the RoPE stores contiguous.
@@ -505,8 +507,6 @@ static int setup(const char *path) {
         outBatch[b]=make_pipeline(lib,@"out_batch",b);
         if (b<=TILE) vocabBatch[b]=make_pipeline(lib,@"vocab_batch",b);
     }
-    qkvBias=pipeline(lib,@"qkv_bias");
-    outBias=pipeline(lib,@"out_bias");
     vocab=pipeline(lib,@"vocab");
     if (vocabRows!=VOCAB) {
         if ((uintptr_t)g.output & 7) return 1;

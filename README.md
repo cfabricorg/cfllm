@@ -5,8 +5,8 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 
 ## Run locally
 
-Use a sibling CFabric checkout with batched Chapel matrix tiles
-(`0c064a7a8` or later). On Apple silicon, build `cfabric` and `libcfabric.dylib`
+Use a sibling CFabric checkout with fused Chapel projection stores
+(`cf7a5b9e3` or later). On Apple silicon, build `cfabric` and `libcfabric.dylib`
 from the same checkout. The build uses the library's Chapel frontend to
 generate C for CFabric's source-only Mach-O linker.
 
@@ -160,9 +160,12 @@ one server is idle.
 CFabric compiles the BF16 attention projections and vocabulary head from
 Chapel to Metal. For one token, `src/kernels/gptoss.chpl` and
 `src/kernels/gpt_vocab.chpl` share one activation vector across four
-weight rows. For multiple tokens, `src/kernels/gpt_batch.chpl`
-shares activations and weights across four rows and up to four input
-states at a time. Wider prompts use consecutive blocks of four.
+weight rows. For multiple tokens, `src/kernels/gpt_bias.chpl` adds QKV
+bias before storing each result and `src/kernels/gpt_residual.chpl` adds
+the output bias and residual in order. The vocabulary projection uses
+`src/kernels/gpt_batch.chpl`. Each kernel shares activations and weights
+across four rows and up to four input states at a time. Wider prompts use
+consecutive blocks of four.
 Only live rows update the KV cache or participate in winner selection.
 The Metal tests retain `gpt_head.chpl` as a four-token reference.
 CFabric also compiles `src/kernels/gpt_draft.chpl` to an ARM64 object.
