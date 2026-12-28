@@ -299,11 +299,13 @@ static int cachedNext;
 static NSData *cachedOutput;
 static BOOL cachedStop;
 static int replyStart, prepared;
-typedef unsigned char LocalLayer[2][LOCAL_SLOTS*512*sizeof(float)];
-typedef LocalLayer LocalKV[GPT_LAYERS/2];
-static LocalKV snapshots[2], prefixKV;
-static LocalLayer *promptKV=snapshots[0], *openingKV=snapshots[1];
-static int prefixLength, openingLength;
+typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
+typedef struct {
+    LocalKV data;
+    int length, written;
+} Checkpoint;
+static Checkpoint snapshots[2], prefixKV;
+static Checkpoint *promptKV=&snapshots[0], *openingKV=&snapshots[1];
 
 static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
     size_t bytes=MIN(positions,LOCAL_SLOTS)*512*sizeof(float);
@@ -318,6 +320,23 @@ static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
     }
 }
 
+static void save_checkpoint(Checkpoint *cp,int pos,int written) {
+    local_snapshot(cp->data,NO,pos);
+    cp->length=pos;
+    cp->written=MAX(pos,written);
+}
+
+// Rewinding a wrapped ring does not restore overwritten slots. Carry
+// the furthest write through subsequent edits and rejected drafts.
+static BOOL can_resume(int written,int pos) {
+    return written<=LOCAL_SLOTS || written-pos<=LOCAL_SLOTS-128;
+}
+
+static int reusable(const Checkpoint *cp,int match) {
+    int pos=MIN(cp->length,match);
+    return can_resume(cp->written,pos) ? pos : 0;
+}
+
 // A chat client sends back just the final answer. Its KV must be computed
 // without the intervening private analysis. Reuse the token IDs in place
 // and leave the original prompt snapshot and replay buffer intact.
@@ -326,7 +345,7 @@ int gpt_metal_prepare(void) {
     int remaining=(int)(cachedOutput.length/sizeof(int))-1-replyStart-prepared;
     if (remaining<=0) return 0;
     int n=MIN(tileWidth,remaining);
-    if (!prepared) local_snapshot(promptKV,YES,(int)cachedPrompt.count);
+    if (!prepared) local_snapshot(promptKV->data,YES,(int)cachedPrompt.count);
     const int *reply=(const int *)cachedOutput.bytes+replyStart;
     if (forward(reply+prepared,(int)cachedPrompt.count+prepared,n,0,NULL)) {
         // The live ring is no longer trustworthy. Fall back to the snapshot.
@@ -338,12 +357,6 @@ int gpt_metal_prepare(void) {
     return remaining>n;
 }
 
-// A wrapped ring must retain the 128 positions before the next write.
-static int reusable(int length,int match) {
-    if (length>LOCAL_SLOTS && length-match>LOCAL_SLOTS-128) return 0;
-    return MIN(length,match);
-}
-
 static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     int pos=0, next=cachedNext;
     while (pos<tokens.count && pos<cachedPrompt.count &&
@@ -353,12 +366,13 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     if (pos==tokens.count && pos<cachedPrompt.count) pos--;
     // A new conversation can share its system instructions and first
     // question even after both recent rings have wrapped.
-    LocalLayer *snapshot=promptKV;
-    if (pos && !reusable((int)cachedPrompt.count,pos)) {
-        int recent=reusable(prefixLength,pos), opening=reusable(openingLength,pos);
-        snapshot=recent>=opening ? prefixKV : openingKV;
+    Checkpoint *snapshot=promptKV;
+    if (pos && !can_resume(promptKV->written,pos)) {
+        int recent=reusable(&prefixKV,pos), opening=reusable(openingKV,pos);
+        snapshot=recent>=opening ? &prefixKV : openingKV;
         pos=MAX(recent,opening);
     }
+    int written=pos ? snapshot->written : 0;
     // The live ring holds either the original decode or as much of the
     // visible reply as fit in the idle interval. Require an exact match.
     int live=cachedOutput ? (int)(cachedOutput.length/sizeof(int))-1 : 0;
@@ -371,17 +385,18 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
             if (prior[i]!=tokens[pos+i].intValue) { extend=NO; break; }
         }
     }
-    if (extend) pos+=live;
-    else if (pos) local_snapshot(snapshot,YES,pos);
+    if (extend) {
+        pos+=live;
+        written=MAX(written,pos+(prepared ? 0 : tileWidth-1));
+    } else if (pos) local_snapshot(snapshot->data,YES,pos);
     *cached=pos;
     if (pos==tokens.count) return next;
-    if (openingLength>pos) openingLength=0;
-    if (!openingLength && cachedPrompt.count && pos>=cachedPrompt.count) {
+    if (openingKV->length>pos) openingKV->length=0;
+    if (!openingKV->length && cachedPrompt.count && pos>=cachedPrompt.count) {
         // Keep the first prompt by swapping buffers, without copying KV.
-        LocalLayer *spare=openingKV;
+        Checkpoint *spare=openingKV;
         openingKV=promptKV;
         promptKV=spare;
-        openingLength=(int)cachedPrompt.count;
     }
     cachedPrompt=nil;
     cachedOutput=nil;
@@ -390,13 +405,10 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     // message, checkpoint the start of its final 128-token chunk.
     if (tokens.count<=128) split=0;
     else if (!split) split=((int)tokens.count-1)/128*128;
-    if (prefixLength>pos || !split) prefixLength=0;
+    if (prefixKV.length>pos || !split) prefixKV.length=0;
     while (pos<tokens.count) {
         if (split && split<=pos) {
-            if (prefixLength!=split) {
-                local_snapshot(prefixKV,NO,pos);
-                prefixLength=pos;
-            }
+            if (prefixKV.length!=split) save_checkpoint(&prefixKV,pos,written);
             split=0;
         }
         int input[TILE], n=MIN(tileWidth,tokens.count-pos);
@@ -405,7 +417,7 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
         if (forward(input,pos,n,pos+n==tokens.count,&next)) return -1;
         pos+=n;
     }
-    local_snapshot(promptKV,NO,pos);
+    save_checkpoint(promptKV,pos,written);
     cachedPrompt=[tokens copy];
     cachedNext=next;
     return next;

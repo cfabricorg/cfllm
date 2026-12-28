@@ -76,7 +76,7 @@ static int check_shortlist(void) {
 static int check_tile(int start) {
     int expected[TILE+1], actual[TILE], input[TILE];
     expected[0]=42;
-    local_snapshot(promptKV,NO,start);
+    local_snapshot(promptKV->data,NO,start);
     float serial[TILE][GPT_WIDTH];
     for (int i=0;i<TILE;i++) {
         if (forward(expected+i,start+i,1,1,expected+i+1)) return 1;
@@ -84,11 +84,11 @@ static int check_tile(int start) {
     }
     // Prompt prefill projects only the last state. The next verification
     // must reset the shared normalization binding to the first state.
-    local_snapshot(promptKV,YES,start);
+    local_snapshot(promptKV->data,YES,start);
     if (forward(expected,start,TILE,1,actual) || actual[0]!=expected[TILE]) return 1;
     for (int n=2;n<=TILE;n++) {
         for (int used=1;used<=n;used++) {
-            local_snapshot(promptKV,YES,start);
+            local_snapshot(promptKV->data,YES,start);
             memcpy(input,expected,n*sizeof(int));
             if (used<n) input[used]=(input[used]+1)%VOCAB;
             if (verify(input,start,n,actual)!=used ||
@@ -164,9 +164,12 @@ static int check_prefix(void) {
     if (prefill(tokens,0,&cached)<0 || cached!=split-1) return 1;
     tokens[split]=@93;
     if (prefill(tokens,0,&cached)<0 || cached!=split) return 1;
-    // Both recent rings have wrapped. Recover the opening and recompute
-    // its last prediction, even after editing the later question twice.
-    if (prefill(opening,0,&cached)!=first || cached!=128 || openingLength ||
+    // Two small rewinds together exceed the ring's spare capacity.
+    // The second must fall back to the opening, even though its distance
+    // from the latest prompt alone would appear safe.
+    if (prefill([tokens subarrayWithRange:NSMakeRange(0,273)],0,&cached)<0 || cached!=272) return 1;
+    if (prefill([tokens subarrayWithRange:NSMakeRange(0,201)],0,&cached)<0 || cached!=129) return 1;
+    if (prefill(opening,0,&cached)!=first || cached!=128 || openingKV->length ||
         memcmp(initial.bytes,logits.contents,initial.length)) return 1;
     // A shorter prompt needs its final token evaluated for the prediction.
     if (prefill([tokens subarrayWithRange:NSMakeRange(0,128)],0,&cached)<0 || cached!=127) return 1;
