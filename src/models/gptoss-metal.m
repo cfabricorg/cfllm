@@ -759,6 +759,16 @@ static int emit(int fd,NSDictionary *event,BOOL stream) {
         send_bytes(fd,"\n\n",2);
 }
 
+// A UTF-8 character may span token boundaries. Keep pending bytes per channel.
+static int stream_piece(int fd,NSMutableDictionary *event,NSString *field,NSMutableData *pending,NSData *piece) {
+    [pending appendData:piece];
+    NSString *chunk=[[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding];
+    if (!chunk) return 0;
+    event[@"choices"]=@[@{@"index":@0,@"delta":@{field:chunk},@"finish_reason":NSNull.null}];
+    [pending setLength:0];
+    return emit(fd,event,YES);
+}
+
 static NSString *defaultEffort;
 static int defaultReasoningLimit=-1;
 
@@ -904,6 +914,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     int transitionAt=-1, forced=0;
     int phase=direct ? FINAL_TEXT : plan ? ANALYSIS_TEXT : OTHER;
     NSMutableData *text=[NSMutableData data];
+    NSMutableData *analysis=stream ? [NSMutableData data] : nil;
     BOOL stopped=NO;
     BOOL decoding=!replay || (!active->stop && replay<limit);
     // The suffix matcher needs at most 4096 previous positions plus 32 matches.
@@ -932,7 +943,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         generated++;
         if (guide && guide_done(guide)) { stopped=YES; break; }
         if (next==200002 || next==199999 || (phase==FINAL_TEXT && next==200007)) { stopped=YES; break; }
-        // Only publish Harmony's final channel, never analysis or control tokens.
+        // Keep Harmony control tokens out of both text channels.
         NSData *p=pieces[next];
         if (guide && phase==FINAL_TEXT) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
@@ -949,20 +960,14 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         } else if (phase==ANALYSIS_TEXT) {
             if (next<199998) {
                 reasoning++;
+                if (stream && stream_piece(fd,event,@"reasoning_content",analysis,p)) return 0;
                 if (reasoning==reasoningLimit) transitionAt=generated;
             }
             else phase=OTHER;
         } else if (phase==FINAL_TEXT && next<199998) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
-            [text appendData:p];
-            if (stream) {
-                NSString *chunk=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding];
-                if (chunk) {
-                    event[@"choices"]=@[@{@"index":@0,@"delta":@{@"content":chunk},@"finish_reason":NSNull.null}];
-                    if (emit(fd,event,YES)) return 0;
-                    [text setLength:0];
-                }
-            }
+            if (!stream) [text appendData:p];
+            else if (stream_piece(fd,event,@"content",text,p)) return 0;
         }
         if (generated==limit) break;
         if (generated<replay) continue;

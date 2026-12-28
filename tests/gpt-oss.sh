@@ -50,7 +50,7 @@ request "$base/chat/completions" -d "$(echo "$body" | jq -c 'del(.max_tokens)')"
 request "$base/chat/completions" -d "$(echo "$body" | jq -c '.max_completion_tokens=1')" | jq -e '
     .choices[0].finish_reason == "length" and .usage.completion_tokens == 1' >/dev/null
 # The profile cap changes the continuation, even on the same prompt.
-# Stop in the forced final header and resume it without exposing analysis.
+# Stop in the forced final header and resume with separate reasoning and answer deltas.
 capped=$(echo "$body" | jq -c 'del(.reasoning_effort,.max_reasoning_tokens)')
 request "$base/chat/completions" -d "$(echo "$capped" | jq -c '.max_tokens=6')" | jq -e '
     .choices[0].finish_reason == "length" and .choices[0].message.content == "" and
@@ -61,6 +61,7 @@ request "$base/chat/completions" -d "$(echo "$capped" | jq -c '.max_tokens=6')" 
 events=$(request "$base/chat/completions" -d "$(echo "$capped" | jq -c '.stream=true | .stream_options={include_usage:true}')")
 printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
     ([.[].choices[].delta.content // empty] | join("")) == "7" and
+    ([.[].choices[].delta.reasoning_content // empty] | map(select(length > 0)) | length) == 1 and
     (last.usage.completion_tokens_details | .cached_tokens == 6 and
         .reasoning_tokens == 1 and .reasoning_budget_reached == true and .forced_tokens == 4) and
     last.timings.predicted_n == last.usage.completion_tokens-10' >/dev/null

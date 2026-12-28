@@ -69,6 +69,7 @@ if model == "gpt-oss:20b":
     details = events[-1]["usage"]["completion_tokens_details"]
     assert 0 < details["reasoning_tokens"] <= 8, details
     deltas = [c["delta"] for e in events for c in e["choices"]]
+    assert any(d.get("reasoning_content") for d in deltas), "Missing streamed reasoning"
     assert not any(d.get("content") for d in deltas), deltas
     check_call(next(d["tool_calls"][0] for d in deltas if "tool_calls" in d))
     auto = request(tools=tools)

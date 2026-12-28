@@ -323,6 +323,11 @@ channel. Cutting reasoning short can reduce answer quality.
 Decode throughput excludes these known tokens and replayed tokens.
 Visible throughput includes time spent on the prompt and reasoning.
 
+GPT-OSS streams analysis in `delta.reasoning_content` separately from
+`delta.content` and `delta.tool_calls`. Non-streaming replies omit analysis.
+In pmai, use `/set ui.thinking full` for a live preview. The `status` setting
+shows only the activity indicator.
+
 For automatic selection in pmai, use a build with CFLLM budget support.
 
 ```sh
