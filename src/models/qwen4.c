@@ -360,17 +360,24 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     return project_tile(n,outputs,&proj,out);
 }
 
+// One tile selects up to eight experts per row. Each expert contributes
+// three packed matrices and three scale arrays. Borrow views until launch.
+typedef struct {
+    int count;
+    Tensor views[Q_TILE*8*6];
+} ExpertReads;
+
 // NVFP4 uses low nibble first, one E4M3 scale per 16 weights and one
 // FP32 scale for the entire matrix. Keep activations in FP32 on the CPU.
 static int packed_weights(Layer *f, int id, const char *part, int rows,
-                          int cols, PackedBatch *batch, int slot) {
+                          int cols, PackedBatch *batch, int slot, ExpertReads *reads) {
     char key[160];
     int n=snprintf(key,sizeof(key),MLP "experts.%d.%s_proj.weight",id,part);
     Tensor w,scale,global;
-    if (get(f,key,&w) || strcmp(w.dtype,"U8") || w.rank!=2 ||
+    if (resolve(f,key,&w,0) || strcmp(w.dtype,"U8") || w.rank!=2 ||
         w.shape[0]!=rows || w.shape[1]!=cols/2) return 1;
     strcpy(key+n,"_scale");
-    if (get(f,key,&scale) || strcmp(scale.dtype,"F8_E4M3") || scale.rank!=2 ||
+    if (resolve(f,key,&scale,0) || strcmp(scale.dtype,"F8_E4M3") || scale.rank!=2 ||
         scale.shape[0]!=rows || scale.shape[1]!=cols/16) return 1;
     strcpy(key+n,"_scale_2");
     if (get(f,key,&global) || strcmp(global.dtype,"F32") || global.rank) return 1;
@@ -378,6 +385,12 @@ static int packed_weights(Layer *f, int id, const char *part, int rows,
     memcpy(&factor,global.data,4);
     if (!(factor>0 && factor<1e30f)) return 1;
     if (gpu && ((unsigned long)w.data&1)) return 1;
+    if (reads && !f->file) {
+        reads->views[reads->count++]=w;
+        reads->views[reads->count++]=scale;
+        tensor_prefetch(&w);
+        tensor_prefetch(&scale);
+    }
     batch->weights[slot]=(const unsigned char *)w.data;
     batch->scales[slot]=(const unsigned char *)scale.data;
     batch->factors[slot]=factor;
@@ -387,7 +400,7 @@ static int packed_weights(Layer *f, int id, const char *part, int rows,
 static int packed_projection(Layer *f, int id, const char *part, int rows,
                              int cols, float *x, float *out) {
     PackedBatch batch;
-    if (packed_weights(f,id,part,rows,cols,&batch,0)) return 1;
+    if (packed_weights(f,id,part,rows,cols,&batch,0,NULL)) return 1;
     return qwen4_nvfp4(batch.weights[0],batch.scales[0],batch.factors[0],x,out,rows,cols);
 }
 
@@ -426,14 +439,14 @@ static float cosine[Q_GROUP+Q_TILE][32], sine[Q_GROUP+Q_TILE][32];
 static double frequency[32];
 static int rotary_position[Q_GROUP+Q_TILE];
 
-static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down) {
+static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,ExpertReads *reads) {
     ExpertView *view=&experts_by_layer[f->number][id];
     PackedBatch *batch[3]={first,first,down};
     int index[3]={2*slot,2*slot+1,slot};
     if (f->file || !view->weights[0]) {
-        if (packed_weights(f,id,"gate",512,2048,first,index[0]) ||
-            packed_weights(f,id,"up",512,2048,first,index[1]) ||
-            packed_weights(f,id,"down",2048,512,down,index[2])) return 1;
+        if (packed_weights(f,id,"gate",512,2048,first,index[0],reads) ||
+            packed_weights(f,id,"up",512,2048,first,index[1],reads) ||
+            packed_weights(f,id,"down",2048,512,down,index[2],reads)) return 1;
         if (f->file) return 0;
         for (int j=0; j<3; j++) {
             view->weights[j]=batch[j]->weights[index[j]];
@@ -455,9 +468,11 @@ int q_expert_mass;
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
                   const void *shared,const float *hidden,const float *gate) {
     PackedBatch first, down;
+    ExpertReads reads;
+    reads.count=0;
     int widths[Q_TILE];
     float weights[Q_TILE*8], output[Q_TILE*8*2048];
-    if (n>EXPERT_ROWS) return 1;
+    if (n>EXPERT_ROWS || n>Q_TILE) return 1;
     for (int t=0; t<n; t++) {
         int top[8];
         int keep=select_experts(q_expert_mass,count,scores+t*count,top,weights+t*8);
@@ -466,7 +481,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
         if (gpu) {
             for (int k=0; k<keep; k++)
-                if (bind_expert(f,top[k],t*8+k,&first,&down)) return 1;
+                if (bind_expert(f,top[k],t*8+k,&first,&down,&reads)) return 1;
         } else {
             Experts experts;
             experts.count=keep;
@@ -479,6 +494,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         }
     }
     if (gpu) {
+        for (int i=0; i<reads.count; i++) tensor_warm(&reads.views[i]);
         ExpertMix mix={weights,hidden,gate,out,shared,widths};
         return cuda_expert_mix(n,&first,&down,x,NULL,&mix);
     }

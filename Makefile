@@ -99,7 +99,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -118,6 +118,13 @@ check-gguf: cfllm
 	./cfllm run etc/stories.toml 'Once upon a time' >build/expected.txt
 	./cfllm run build/models/stories260K.gguf 'Once upon a time' >build/gguf.txt
 	cmp build/expected.txt build/gguf.txt
+
+$(BUILD)/bench-pages: tests/bench-pages.c src/timing.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
+	$(CF) -I$(LSP) --link -o $@ $^
+
+.PHONY: bench-pages
+bench-pages: $(BUILD)/bench-pages
+	./$<
 
 $(BUILD)/safe-fixture: tests/safetensors.c $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<
