@@ -7,6 +7,97 @@ The live vLLM reference uses its own serving stack and DFlash2. CFLLM
 uses the target alone by default. The optional greedy DFlash2 path can
 commit up to four positions per CUDA verification pass.
 
+## Where the 100 tokens/s budget goes
+
+On 2026-12-28 the live Qwen4 vLLM container and CFLLM used the same
+Exuo target and draft directories. The reference ran the fast coding
+profile with aligned routing, adaptive expert mass 82%, alternate projection
+tiles and a verification cost setting of 4. CFLLM defaults to all eight
+experts. Its optional `--expert-mass 82` uses the same mass threshold.
+Neither the arithmetic nor the verification schedule is identical.
+
+These are **HTTP output tokens/s** for one client, the four-token prompt
+`def fibonacci(n):`, temperature zero and 48 actual output tokens. Each
+line is a separate experiment. Figures are medians of five alternating
+pairs after one warmup, with the observed range in parentheses. Compare
+within a row because other GPU work and clocks varied between runs.
+
+| Comparison | First server | Second server | Equal completion text |
+|---|---:|---:|---:|
+| Eight experts, `7f622b8` vs `b3d58e7` | 12.07 (7.06–18.79) | 21.16 (14.17–29.77) | 5/5 |
+| Eight experts at `b3d58e7` vs vLLM | 29.85 (29.47–30.25) | 143.19 (127.84–160.26) | 0/5 |
+| Same CFLLM binary, eight vs adaptive 82% | 21.91 (20.46–29.57) | 25.54 (23.80–35.89) | 0/5 |
+| Adaptive 82% at `ee31134` vs vLLM | 34.71 (19.91–35.29) | 119.47 (90.86–139.97) | 2/5 |
+
+The [raw HTTP samples](qwen4-http-thor.csv) include round zero, request
+order, intermediate revisions and CFLLM phase timings. The `routing` pair
+uses the adaptive patch on `3fe65df`, before a separate attention indexing
+change. The two CFLLM revisions in the first row produced equal text and
+the newer one won all five pairs. Enabling adaptive routing also won all
+five of its pairs, but **changed the continuation** and the amount of work
+the draft successfully predicted. Do a quality evaluation before deploying
+that option. Matching this one prompt does not establish model parity.
+
+With adaptive routing, CFLLM accepted 40 of 51 proposed IDs, issued four
+corrections and three bonuses, and predicted the first token during prefill.
+Eight draft blocks required 12 full verification tiles plus serial tails.
+Three separate reference requests increased vLLM's accepted-token counter
+by 42, 41 and 41 for 48 outputs apiece. The counts suggest that increasing
+acceptance alone has limited upside on this prompt. The counters have
+different handling of proposals beyond the output limit.
+
+**The main cost is evaluating the target.** In the adaptive comparison
+the median CFLLM draft took 185.0 ms and target verification took 1,115.7 ms.
+At 100 output tokens/s the whole request has 480 ms. Even ignoring prompt
+and transport time, the current draft leaves at most 295 ms for verification.
+At 200 tokens/s only 55 ms remain. Cutting draft time alone cannot close
+either gap.
+
+### What the GPU trace shows
+
+Use a fresh CLI process to reproduce the trace. The first-to-last kernel
+interval includes prefill, page faults and CPU work between kernels.
+
+```sh
+nsys profile --trace=cuda --sample=none --cpuctxsw=none -o build/q4-trace \
+  ./cfllm --cuda --dflash --expert-mass 82 -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+nsys stats --report cuda_api_sum,cuda_gpu_kern_sum build/q4-trace.nsys-rep
+```
+
+| Revision and workload | Kernels | Host waits | Sum of kernels, ms | First to last, ms |
+|---|---:|---:|---:|---:|
+| `7f622b8`, eight experts, 32 outputs | 10,114 | 10,114 | 1,067.5 | 2,239.7 |
+| `52e5746`, eight experts, 32 outputs | 10,924 | 5,467 | 904.5 | 2,415.6 |
+| `1b18c97`, eight experts, 32 outputs | 9,304 | 4,657 | 1,332.1 | 7,650.1 |
+| `f4bde2d`, eight experts, 32 outputs | 9,384 | 3,957 | 822.3 | 3,107.4 |
+| `b3d58e7`, eight experts, 32 outputs | 9,584 | 4,057 | 878.6 | 1,484.4 |
+| `ee31134`, adaptive 82%, 48 outputs | 15,343 | 6,392 | 1,216.1 | 2,993.8 |
+
+The first run used device-wide waits. Subsequent runs used the worker
+stream. The four-step DeltaNet kernel removed 1,620 launches and 810
+waits in the 32-output trace. Waiting on the host overlaps GPU execution.
+In the slow `1b18c97` sample, the delay from the first host launch after
+each wait to kernel start summed to 5.40 seconds. These single traces
+show the amount of work and the effect of contention. Use the paired
+HTTP measurements to judge throughput.
+
+In the 48-output trace, CFabric named all the entry points `cf_k_0`.
+Grouping the SQLite kernel records by register count and grid size put
+568 ms in four-row BF16 projections (64 registers) and 106 ms in scalar
+BF16 projections (39). The 40-register NVFP4 launches with 4,096 and
+16,384 blocks accounted for another 410 ms. This excludes ambiguous
+1,024-block launches. Recheck these signatures after recompiling. A
+second of projection work is already more than the entire 480 ms budget
+in this trace. The next experiments should focus on weight reuse across
+verification rows and the cost of unpacking and multiplying routed weights.
+
+`make bench-qgpu` measures synchronous calls with resident synthetic
+inputs. Hoisting row bases in `696afe5` reduced median four-row BF16
+8,192 × 2,048 time from 222.98 to 190.92 µs and the three routed NVFP4
+projections from 952.72 to 848.32 µs. These are medians of seven process
+samples per variant. The [kernel samples](qwen4-kernels-thor.csv) show
+the variability. Always rerun the model after a kernel change.
+
 ## Reproduce
 
 Build from the repository root with the sibling CFabric checkout. The
@@ -20,6 +111,10 @@ make check-qwen4-cuda check-qwen4-prefill check-qwen4-verify
 ./cfllm --cuda -p 8184 etc/qwen4-exuo.toml
 # In another terminal, with an existing vLLM Qwen4 reference on 8000
 ./tools/bench-qwen4.sh 8184 8000
+# For the adaptive comparison above, launch this server on a free port
+./cfllm --cuda --dflash --expert-mass 82 -p 8185 etc/qwen4-exuo.toml
+# In another terminal
+./tools/bench-qwen4.sh --pairs 8185 8000
 ```
 
 The client divides the actual completion token count by HTTP elapsed time.
@@ -45,8 +140,8 @@ the final logits, excluding tokenization and state allocation. It compares all
 logits and persistent state after each chunk, and checks draft features for
 chunks of one to four positions. For CPU coverage, run
 `./build/qwen4-prefill-test "$HOME/.cache/vllmqwen/qwen4-exuo/target"`.
-The four-row kernel shares BF16 weights. Routed experts and recurrent
-updates still run in sequence for each token.
+The four-row kernel shares BF16 weights. CUDA batches routed experts
+across rows and advances each recurrent row in time order in registers.
 
 The sampling comparison alternated builds of `1ff740c` and `c902941`.
 Copy `etc/qwen4-exuo.toml` to `build/sample.toml` and set temperature to
@@ -99,11 +194,11 @@ and discard the unverified suffix. On a full match, the fourth prediction
 can verify another guess or supply a bonus. The output budget, context
 boundary and both stop tokens still apply.
 
-One scratch state handles tentative DeltaNet steps across all 30 recurrent
-layers. The anchor is committed immediately. A bounded record supplies the
-accepted updates for replay. Rewind the PLE ring and previous token IDs on
-rejection. KV slots beyond the committed length stay invisible and are
-overwritten on reuse. Draft and target share four rows of logits. The
+One warp keeps each DeltaNet value row in registers across the tile.
+Only the anchor is committed immediately. A bounded record supplies
+accepted updates for replay, avoiding a 2 MiB scratch matrix. Rejection
+restores the PLE ring and previous token IDs. KV slots beyond the
+committed length stay invisible and are overwritten on reuse. Draft and target share four rows of logits. The
 [forced-rejection test](../tests/qwen4-verify.c) checks predictions, logits,
 taps, live KV, recurrence, convolution history and PLE against serial steps.
 
@@ -157,10 +252,10 @@ The current implementation misses that budget even with free drafting.
    teacher-forced logits, attention masks and recurrent state. Measure
    committed tokens per second including cache rollback. A loop around
    the current single-token step repeats all weight reads.
-3. **Keep the recurrent and residual paths on device.** Replace per-kernel
-   synchronization with stream dependencies and stable argument storage.
-   Fuse normalization, gate mixing and residual updates where measured.
-   Keep the top-k selection and sampled ID on the GPU until needed.
+3. **Reduce CPU round trips.** The recurrent and expert projections now
+   share streams with their consumers. Measure normalization, residual
+   updates and routing between the remaining stream waits. Evaluate a
+   device-resident top-k against the current CPU selection and tie order.
 4. **Choose verification width from measured costs.** Compare actual
    committed tokens per millisecond at each width. Include the draft,
    correction and replay costs. At a goal of 200 tokens/s, a four-row
