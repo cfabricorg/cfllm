@@ -1487,6 +1487,11 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
     if (q_projections(n,ops,2)) return 1;
     for (int r=0; r<n; r++) {
         int slot=s->pos%9;
+        // Dilation three selects the same history rows for every channel.
+        // Replace the oldest entry only after consuming its product.
+        float *oldest=s->ple[slot];
+        const float *middle=s->ple[(slot+3)%9], *recent=s->ple[(slot+6)%9];
+        const float *v=values+r*2048;
         float *x=streams+r*8192;
         for (int h=0; h<8192; h+=2048) {
             float a[2048], b[2048];
@@ -1496,13 +1501,15 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
             double d=cf_dot(a,b,2048)/sqrt(2048.0);
             double mag=sqrt(fmax(fabs(d),1e-6));
             float gate=1.0/(1+exp(d<0 ? mag : -mag));
-            for (int i=0; i<2048; i++) a[i]=gate*values[r*2048+i];
+            for (int i=0; i<2048; i++) a[i]=gate*v[i];
             cf_gemma_bf16(a,(const unsigned short *)p->cn.data+h,b,2048,1e-6f);
             for (int i=0; i<2048; i++) {
                 float z=filter[i*4+3]*b[i];
-                for (int j=0; j<3; j++) z+=s->ple[(slot+j*3)%9][h+i]*filter[i*4+j];
+                z+=oldest[h+i]*filter[i*4];
+                z+=middle[h+i]*filter[i*4+1];
+                z+=recent[h+i]*filter[i*4+2];
                 x[h+i]+=a[i]+z/(1+exp(-z));
-                s->ple[slot][h+i]=b[i];
+                oldest[h+i]=b[i];
             }
         }
         s->pos++;
