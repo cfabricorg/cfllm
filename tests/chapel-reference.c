@@ -4,7 +4,8 @@
 #include <string.h>
 
 extern int32_t cf_draft(const int32_t *, int32_t, int32_t *, int32_t);
-extern int32_t cf_verified(const int32_t *, const int32_t *, int32_t);
+extern int32_t fabric_verified_rows(const int32_t *, const int32_t *, int32_t, int32_t, int32_t);
+extern int32_t fabric_vocab_pages(const int32_t *, int32_t, int32_t, int32_t, int32_t, int32_t *);
 
 extern void cf_head(const uint16_t *, const float *, float *, int32_t, int32_t);
 
@@ -19,6 +20,8 @@ static unsigned sample(void) {
 int main(int argc, char **argv) {
     chpl_library_init(argc, argv);
     chpl__init_gpt_draft(0, 0);
+    chpl__init_verify(0, 0);
+    chpl__init_shortlist(0, 0);
     chpl__init_gpt_head(0, 0);
     chpl__init_gpt_batch(0, 0);
     // Small binary fractions make the exact result independent of summation order.
@@ -58,11 +61,19 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Draft mismatch in case %d (n=%d)\n", test, n);
             return 1;
         }
-        int32_t in[] = {42, ref[0], ref[1], ref[2]};
         got[sample() % 4]++;
-        if (cf_verified(in, got, count+1) != gpt_verified(in, got, count+1)) return 1;
+        if (fabric_verified_rows(ref,got,count+1,3,5) != cf_verified_rows(ref,got,count+1,3,5)) return 1;
     }
     puts("chpl and CFabric agree on 4096 drafting and verification cases");
+    for (int test=0;test<256;test++) {
+        int32_t hits[1571], ref[1571], got[1571];
+        int budget=32+sample()%1540;
+        for (int i=0;i<1571;i++) hits[i]=sample()%(test%16+1);
+        if (cf_vocab_pages(hits,1571,budget/2,1562,budget,ref)!=budget ||
+            fabric_vocab_pages(hits,1571,budget/2,1562,budget,got)!=budget ||
+            memcmp(ref,got,budget*sizeof(int32_t))) return 1;
+    }
+    puts("chpl and CFabric agree on 256 vocabulary shortlists");
     chpl_library_finalize();
     return 0;
 }

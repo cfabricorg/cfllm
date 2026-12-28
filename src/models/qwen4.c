@@ -4,6 +4,7 @@
 #include "qindex.h"
 #include "qroute.h"
 #include "dflash.h"
+#include "../speculative.h"
 #include "../kernels/cuda.h"
 #include "../kernels/cuda/replay.h"
 #include "../kernels/qwen4.h"
@@ -331,7 +332,6 @@ typedef struct {
 typedef struct {
     DeltaReplay replay[30];
     float ple[Q_TILE-1][8192];
-    int best[Q_TILE];
 } Verification;
 
 static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
@@ -1193,8 +1193,9 @@ int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
 }
 
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
-                   Verification *trial) {
+                   int *predictions) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
+    Verification *trial=predictions ? s->trial : NULL;
     float normalized[Q_TILE*8192];
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
@@ -1235,11 +1236,10 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     if (!sample) return 0;
     Tensor head;
     int rows=trial ? n : 1;
-    int best[Q_TILE];
+    int single, *best=predictions ? predictions : &single;
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
         head_ids(rows,&head,mix,logits,best)) return -1;
-    if (trial) memcpy(trial->best,best,rows*sizeof(int));
     return best[rows-1];
 }
 
@@ -1261,13 +1261,8 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
     int start=s->pos, previous=s->previous[0];
     for (int i=1; i<rows; i++)
         memcpy(v->ple[i-1],s->ple[(start+i)%9],sizeof(v->ple[0]));
-    if (forward(s,ids,rows,1,logits,taps,v)<0) return -1;
-    int used=0;
-    while (used<rows) {
-        int token=v->best[used];
-        result[used++]=token;
-        if (token==eos_id || token==eos_id+2 || used==rows || ids[used]!=token) break;
-    }
+    if (forward(s,ids,rows,1,logits,taps,result)<0) return -1;
+    int used=cf_verified_rows(ids+1,result,rows,eos_id,eos_id+2);
     // KV entries past pos are unreachable and overwritten on the next append.
     for (int i=used; i<rows; i++)
         memcpy(s->ple[(start+i)%9],v->ple[i-1],sizeof(v->ple[0]));

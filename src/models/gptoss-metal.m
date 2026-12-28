@@ -1,9 +1,9 @@
 #import "../kernels/gptoss-metal.h"
 #include "../timing.h"
+#include "../speculative.h"
 
 enum { VOCAB=201088, TILE=4, LOCAL_SLOTS=256 };
 extern int gpt_draft(const int *,int,int *,int);
-extern int gpt_verified(const int *,const int *,int);
 extern int cf_vocab_pages(const int *,int,int,int,int,int *);
 static int vocabRows=VOCAB;
 static Buffer vocabPages;
@@ -268,7 +268,8 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
 // room for the entire live window plus every speculative write.
 static int verify(const int *input,int pos,int count,int *output) {
     if (forward(input,pos,count,count,output)) return -1;
-    return count==1 ? 1 : gpt_verified(input,output,count);
+    // The drafter excludes control tokens so every stop is a mismatch.
+    return count==1 ? 1 : cf_verified_rows(input+1,output,count,-1,-1);
 }
 
 // The server has one worker. Global layers retain the prefix in place.

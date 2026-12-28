@@ -31,8 +31,8 @@ typedef struct {
 
 int q_projections(int n,Projection *ops,int count);
 // CUDA only. Verify 2..Q_TILE rows starting at a committed anchor.
-// Return 1..rows predictions. Provide rows of logits and taps and discard
-// the request state on a negative result.
+// Provide disjoint storage for rows predictions, logits and optional taps.
+// Only the returned prefix of result is usable. Discard state on error.
 int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result);
 // Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);

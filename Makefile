@@ -68,7 +68,8 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES)
+OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY)
+cfllm: src/speculative.h
 cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
@@ -152,7 +153,7 @@ $(BUILD)/gpt-batch.metal: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
 $(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: | $(BUILD)/gpt-batch.metal $(BUILD)/gpt-linear.metal $(BUILD)/gpt-head.metal $(BUILD)/gpt-vocab.metal
-$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: src/timing.h $(BUILD)/shortlist.o
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: src/timing.h $(BUILD)/shortlist.o src/speculative.h $(BUILD)/verify.o
 
 $(BUILD)/shortlist.o: src/kernels/shortlist.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
@@ -224,6 +225,8 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	./cfllm -q run etc/stories.toml 'Once upon a time' >build/reference.txt
 	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
 	cmp build/reference.txt build/safe.txt
+
+$(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test: src/speculative.h $(VERIFY)
 
 $(BUILD)/qwen4-test: $(CUDA) src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
@@ -371,15 +374,19 @@ inspect-chapel: cfllm $(BUILD)/gptoss.dylib $(BUILD)/qscore.ptx $(BUILD)/qscore.
 
 .PHONY: check-chapel-reference
 check-chapel-reference: $(BUILD)/chpl/libreference.a
-	sed -e 's/gpt_draft/cf_draft/g' -e 's/gpt_verified/cf_verified/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
+	sed 's/gpt_draft/cf_draft/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
 	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
+	sed 's/cf_verified_rows/fabric_verified_rows/g' src/kernels/verify.chpl >$(BUILD)/chpl/verify.chpl
+	$(CF) -c $(BUILD)/chpl/verify.chpl -o $(BUILD)/chpl/verify.o
+	sed 's/cf_vocab_pages/fabric_vocab_pages/g' src/kernels/shortlist.chpl >$(BUILD)/chpl/shortlist.chpl
+	$(CF) -c $(BUILD)/chpl/shortlist.chpl -o $(BUILD)/chpl/shortlist.o
 	sed 's/gpt_head/cf_head/g' src/kernels/gpt_head.chpl >$(BUILD)/chpl/head.chpl
 	$(CF) -c $(BUILD)/chpl/head.chpl -o $(BUILD)/chpl/head.o
 	sed 's/gpt_batch/cf_batch/g' src/kernels/gpt_batch.chpl >$(BUILD)/chpl/batch.chpl
 	$(CF) -c $(BUILD)/chpl/batch.chpl -o $(BUILD)/chpl/batch.o
 	$(MAKE) -f tests/chapel-reference.mk check-reference
 
-$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl tests/chapel-bf16.h | $(BUILD)
+$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl src/kernels/verify.chpl src/kernels/shortlist.chpl tests/chapel-bf16.h | $(BUILD)
 	mkdir -p $(BUILD)/chpl
 	chpl --fast --library --library-makefile --library-dir $(BUILD)/chpl -o reference $^
 

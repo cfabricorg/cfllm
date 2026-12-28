@@ -64,13 +64,3 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
     }
     return capacity;
 }
-
-// A mismatch still supplies one correct next token. Only the matching
-// draft inputs and the anchor have usable KV state.
-export proc gpt_verified(input: c_ptrConst(int(32)), output: c_ptrConst(int(32)),
-                         count: int(32)): int(32) {
-    for j in 1..<count {
-        if input[j] != output[j-1] then return j:int(32);
-    }
-    return count;
-}

@@ -1,6 +1,10 @@
 #ifndef CFLLM_SPECULATIVE_H
 #define CFLLM_SPECULATIVE_H
 
+// Borrow rows-1 guesses (without the anchor) and rows target predictions.
+// Return the number of usable target rows, including any correction.
+int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int alternate);
+
 typedef struct {
     int accepted;   // Draft positions whose staged state can be retained.
     int discard;    // Remaining staged positions to roll back.

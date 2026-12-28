@@ -3,6 +3,12 @@
 int main(void) {
     int target[9], draft[8], cases = 0;
     GreedyStep s;
+    // Both stop markers terminate a tile even when guesses match.
+    int ids[]={2,4,6,8};
+    for (int i=0; i<4; i++) {
+        if (cf_verified_rows(ids,ids,4,ids[i],-1)!=i+1 ||
+            cf_verified_rows(ids,ids,4,-1,ids[i])!=i+1) return 1;
+    }
     if (!greedy_step(draft,8,target,8,9,7,&s)) return 1;
     if (!greedy_step(draft,1,target,2,0,7,&s)) return 2;
     for (int n=0; n<=8; n++) {
