@@ -41,26 +41,33 @@ static int choose(QGeneration *g,int best) {
 }
 
 void q_end(QGeneration *g) {
+    dflash_free(g->draft);
     q_free(g->state);
     free(g->scores);
 }
 
-int q_begin(QGeneration *g, const char *prompt, int chat, const Sampling *sampling) {
+int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampling *sampling) {
     g->start=seconds();
     g->generated=0;
+    g->limit=limit;
+    g->width=g->cursor=g->proposals=g->hits=g->corrections=g->bonuses=g->blocks=0;
+    g->draft_time=0;
     int ids[Q_CONTEXT];
     int n=q_encode(prompt,chat,ids);
     if (n<=0) return -1;
     g->state=q_new();
     g->scores=malloc(q_vocab()*sizeof(float));
-    if (!g->state || !g->scores) { q_end(g); return -2; }
+    int speculate=dflash_enabled() && limit>1 && n<Q_CONTEXT &&
+                  (!sampling->temperature || sampling->top_k==1);
+    g->draft=speculate ? dflash_new() : NULL;
+    if (!g->state || !g->scores || (speculate && !g->draft)) { q_end(g); return -2; }
     g->sampling=*sampling;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     g->rng=sampling->seed<0 ? (unsigned)t.tv_nsec : (unsigned)sampling->seed;
     for (int i=0; i<n; i++) {
-        g->next=q_step(g->state,ids[i],i+1==n,g->scores);
-        if (g->next<0) { q_end(g); return -2; }
+        g->next=q_step_tapped(g->state,ids[i],i+1==n,g->scores,dflash_taps(g->draft));
+        if (g->next<0 || (g->draft && dflash_append(g->draft))) { q_end(g); return -2; }
     }
     g->prompt=n;
     g->pos=n;
@@ -68,10 +75,42 @@ int q_begin(QGeneration *g, const char *prompt, int chat, const Sampling *sampli
     return n;
 }
 
+// Consume only committed tokens. Verify a proposal before feeding it to
+// the target, so rejection never requires copying the recurrent state.
+static int verify_next(QGeneration *g,int anchor) {
+    if (!g->width) {
+        int count=g->limit-g->generated;
+        if (count>Q_CONTEXT+1-g->pos) count=Q_CONTEXT+1-g->pos;
+        if (count>DFLASH_STEPS) count=DFLASH_STEPS;
+        double start=seconds();
+        if (dflash_propose(g->draft,anchor,count,g->guesses)) return -1;
+        g->draft_time+=seconds()-start;
+        g->width=count;
+        g->cursor=0;
+        g->blocks++;
+        g->proposals+=count;
+    }
+    int id=q_step_tapped(g->state,anchor,1,g->scores,dflash_taps(g->draft));
+    if (id<0) return -1;
+    if (id==q_eos() || id==q_eos()+2) return id;
+    if (g->cursor==g->width) {
+        g->bonuses++;
+        g->width=0;
+    } else if (id==g->guesses[g->cursor]) {
+        g->cursor++;
+        g->hits++;
+    } else {
+        g->corrections++;
+        g->width=0;
+    }
+    if (g->generated+1<g->limit && g->pos<Q_CONTEXT && dflash_append(g->draft)) return -1;
+    return id;
+}
+
 int q_next(QGeneration *g,const char **piece) {
-    if (g->pos>Q_CONTEXT) return 0;
+    if (g->pos>Q_CONTEXT || g->generated>=g->limit) return 0;
     int best=g->next;
-    if (best<0) best=q_step(g->state,-best-1,1,g->scores);
+    if (best<0) best=g->draft ? verify_next(g,-best-1) : q_step(g->state,-best-1,1,g->scores);
     int id=choose(g,best);
     if (id<0) return -1;
     if (id==q_eos() || id==q_eos()+2) return 0;
@@ -89,6 +128,9 @@ int q_next(QGeneration *g,const char **piece) {
 void q_report(QGeneration *g,const char *label) {
     if (quiet) return;
     double elapsed=seconds()-g->start;
+    if (g->draft)
+        fprintf(stderr,"DFlash2 blocks=%d proposed=%d accepted=%d corrections=%d bonus=%d draft=%.1f ms\n",
+                g->blocks,g->proposals,g->hits,g->corrections,g->bonuses,g->draft_time*1000);
     double prefill=g->first-g->start;
     const char *backend=q_backend();
     char decode[64]="n/a";
@@ -101,7 +143,7 @@ void q_report(QGeneration *g,const char *label) {
 
 int q_run(const char *prompt,int limit,const Sampling *sampling) {
     QGeneration g;
-    int n=q_begin(&g,prompt,0,sampling);
+    int n=q_begin(&g,prompt,0,limit,sampling);
     if (n<0) {
         fprintf(stderr,"%s\n",n==-1 ? "Expected a nonempty prompt of at most 512 tokens" : "Qwen4 prefill failed");
         return 1;

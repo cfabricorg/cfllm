@@ -253,9 +253,10 @@ int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port = 0, limit=0, device=-1;
-    int args=1;
+    int args=1, dflash=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--dflash")) dflash=1;
         else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--hybrid")) {
             if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
             device=!strcmp(argv[i],"--cpu") ? DEVICE_CPU :
@@ -284,7 +285,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -312,6 +313,10 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Hybrid mode requires a Stories server with at least two workers\n");
         return 1;
     }
+    if (dflash && (!cfg.snapshot || inspect)) {
+        fprintf(stderr,"--dflash requires a Qwen4 generation profile\n");
+        return 1;
+    }
     if (cfg.snapshot) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
         if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
@@ -323,6 +328,10 @@ int main(int argc, char **argv) {
             if (q_cuda()) return 1;
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else q_threads(cfg.threads);
+        if (dflash && dflash_load(cfg.draft)) {
+            fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
+            return 1;
+        }
         if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
     }
     if (inspect) return 1;

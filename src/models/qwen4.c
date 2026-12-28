@@ -1,6 +1,7 @@
 // Qwen4-35B-A3B native checkpoint CPU and CUDA decoder.
 #include "safetensors.h"
 #include "qwen4.h"
+#include "dflash.h"
 #include "../kernels/cuda.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
@@ -688,7 +689,21 @@ static int ple(Layer *l, QState *s, int token, float *x) {
     return 0;
 }
 
+int q_shared_weights(Tensor *embedding, Tensor *head) {
+    Layer layer={NULL,0};
+    return bf16(&layer,EMBED,embedding,vocab_size,2048) ||
+           bf16(&layer,"lm_head.weight",head,vocab_size,2048);
+}
+
+int q_project(const float *x, Tensor *w, float *y) {
+    return project(x,w,y);
+}
+
 int q_step(QState *s, int token, int sample, float *logits) {
+    return q_step_tapped(s,token,sample,logits,NULL);
+}
+
+int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps) {
     if (!s || s->pos>=Q_CONTEXT || token<0 || token>=vocab_size) return -1;
     Layer layer={NULL,0};
     float x[8192], mix[2048], injection[4], out[2048];
@@ -697,10 +712,14 @@ int q_step(QState *s, int token, int sample, float *logits) {
     for (int i=0; i<40; i++) {
         layer.number=i;
         if (i==1 && ple(&layer,s,token,x)) return -1;
-        if (mix_streams(&layer,"attn",x,mix,injection)) return -1;
+        // Draft tap IDs refer to the preceding layer. Write the next
+        // attention input directly into its slice of the draft projection.
+        float *input=mix;
+        if (taps && i>=20 && i<=36 && i%4==0) input=taps+(i-20)/4*2048;
+        if (mix_streams(&layer,"attn",x,input,injection)) return -1;
         if (i%4==3) {
-            if (attention(&layer,s->kv+i/4,s->pos,mix,out)) return -1;
-        } else if (linear_attention(&layer,s->delta+linear++,mix,out)) return -1;
+            if (attention(&layer,s->kv+i/4,s->pos,input,out)) return -1;
+        } else if (linear_attention(&layer,s->delta+linear++,input,out)) return -1;
         cf_hc_add(x,out,injection);
         if (mix_streams(&layer,"mlp",x,mix,injection) || moe(&layer,mix,out)) return -1;
         cf_hc_add(x,out,injection);

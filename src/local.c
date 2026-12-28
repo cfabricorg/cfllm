@@ -73,7 +73,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     double start=seconds();
     QGeneration g;
     int prompt;
-    if (req.qwen) prompt=q_begin(&g,req.prompt,chat,&req.sampling);
+    if (req.qwen) prompt=q_begin(&g,req.prompt,chat,req.limit,&req.sampling);
     else {
         s->sampling=req.sampling;
         s->limit=req.limit;
