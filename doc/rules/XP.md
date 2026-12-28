@@ -1,5 +1,40 @@
 # XP — lessons from inference experiments
 
+## Count both vocabulary heads in a CUDA trace
+
+For the shipped Exuo profile at `d23c7db`, identify `cf_bf16` and
+`cf_prefill*` launches by the effective row counts after page rounding.
+Each block covers four outputs. The draft's 65,430 rows use 16,358 blocks
+and the target's 142,742 rows use 35,686. Looking only for the target grid
+adds about 14.6 ms of draft scoring to the other BF16 projections here.
+Recalculate both grids after changing a budget or projection kernel.
+
+On Thor, a profiling copy called `q_run` four times in the same process
+with `etc/qwen4-exuo.toml`, `def fibonacci(n):` and a 48-token limit.
+Nsight Systems traced CUDA calls. Each request launched the same 9,628
+kernels in the same order with matching grids. Discarding the first call,
+the three warm decode spans after the first `cf_peaks` per request were
+703.4, 697.1 and 692.1 ms. Each span included 8,914 kernels.
+
+| Decode component | Median ms per request |
+| --- | ---: |
+| BF16 projections excluding both heads | 283.7 |
+| Routed gate/up and down | 192.1 |
+| Other kernels including mixers and recurrent updates | 100.2 |
+| Target and draft vocabulary projections | 50.2 |
+| Between kernels, including host work and scheduling | 68.7 |
+
+Medians are independent. Of the non-head BF16 projections, four-input
+and eight-input kernels accounted for 111.4 and 116.5 ms respectively.
+Test both widths on the grouped 12,352-output DeltaNet projection and
+the 2,048-output projections. A change to the eight-input path alone
+misses much of the work. Compare unprofiled HTTP throughput separately.
+
+The same requests accepted 38 of 48 proposals in ten verification passes.
+Two final serial target steps took a median 68.5 ms. This time is already
+included in the table. Check neighboring output limits before attributing
+short-request speedups to a kernel or a new verification policy.
+
 ## Separate GPU instruction savings from token throughput
 
 On Thor, CFabric's `--gpu-sm=110a` turned 48 static PRMT instructions
