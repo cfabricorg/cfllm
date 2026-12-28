@@ -772,25 +772,40 @@ void q_free(QState *s) {
     free(s);
 }
 
-// Copy only committed rows. Speculative scratch belongs to its original state.
-QState *q_clone(const QState *src) {
+static int copy_kv(KV *dst,const KV *src,int rows) {
+    if (!rows) return 0;
+    if (reserve(dst,rows)) return 1;
+    size_t bytes=rows*512*sizeof(float);
+    memcpy(dst->keys,src->keys,bytes);
+    memcpy(dst->values,src->values,bytes);
+    if (src->index) {
+        memcpy(dst->index,src->index,rows/Q_GROUP*128*sizeof(float));
+        memcpy(dst->raw,src->raw,sizeof(dst->raw));
+    }
+    return 0;
+}
+
+// Copy only committed rows. The last MTP tile needs the next request's
+// first uncached ID, so retain its four target streams and no shifted IDs.
+QState *q_clone_prefix(const QState *src,int with_mtp) {
+    if (with_mtp && (!src->mtp || src->mtp->pos+Q_TILE!=src->pos)) return NULL;
     QState *dst=q_new();
     if (!dst) return NULL;
     memcpy(dst->delta,src->delta,sizeof(dst->delta));
     memcpy(dst->ple,src->ple,sizeof(dst->ple));
     memcpy(dst->previous,src->previous,sizeof(dst->previous));
     dst->pos=src->pos;
-    for (int i=0; i<10 && src->pos; i++) {
-        const KV *a=&src->kv[i];
-        KV *b=&dst->kv[i];
-        if (reserve(b,src->pos)) { q_free(dst); return NULL; }
-        size_t bytes=src->pos*512*sizeof(float);
-        memcpy(b->keys,a->keys,bytes);
-        memcpy(b->values,a->values,bytes);
-        if (a->index) {
-            memcpy(b->index,a->index,src->pos/Q_GROUP*128*sizeof(float));
-            memcpy(b->raw,a->raw,sizeof(b->raw));
+    for (int i=0; i<10; i++) {
+        if (copy_kv(&dst->kv[i],&src->kv[i],src->pos)) { q_free(dst); return NULL; }
+    }
+    if (with_mtp) {
+        dst->mtp=calloc(1,sizeof(MtpState));
+        if (!dst->mtp || copy_kv(&dst->mtp->kv,&src->mtp->kv,src->mtp->pos)) {
+            q_free(dst);
+            return NULL;
         }
+        dst->mtp->pos=src->mtp->pos;
+        memcpy(dst->mtp->hidden,src->mtp->hidden,sizeof(dst->mtp->hidden));
     }
     return dst;
 }

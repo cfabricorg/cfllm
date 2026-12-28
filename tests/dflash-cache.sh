@@ -4,7 +4,12 @@ set -eu
 cd "$(dirname "$0")/.."
 port=$((31000+$$%8000))
 dir=$(mktemp -d)
-./cfllm --cuda --dflash -p "$port" "${1:-etc/qwen4-exuo.toml}" 2>"$dir/server.log" &
+case "${2:---dflash}" in
+    --dflash) method=DFlash2 ;;
+    --mtp) method=MTP ;;
+    *) exit 2 ;;
+esac
+./cfllm --cuda "${2:---dflash}" -p "$port" "${1:-etc/qwen4-exuo.toml}" 2>"$dir/server.log" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 base=http://127.0.0.1:$port/v1
@@ -30,4 +35,4 @@ cmp "$dir/cold" "$dir/warm"
 chat search 'Say hello.' >"$dir/changed"
 cat "$dir/server.log"
 test "$(grep -c 'reused .* template tokens' "$dir/server.log")" = 2
-test "$(grep -c 'DFlash2 blocks=' "$dir/server.log")" = 4
+test "$(grep -c "^$method blocks=" "$dir/server.log")" = 4

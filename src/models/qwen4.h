@@ -20,7 +20,8 @@ int q_vocab(void);
 int q_eos(void);
 QState *q_new(void);
 void q_free(QState *s);
-QState *q_clone(const QState *source);
+// For MTP, save the final target tile before appending its shifted inputs.
+QState *q_clone_prefix(const QState *source,int with_mtp);
 // Consecutive IDs for one sequence. Only the last row produces logits.
 // Discard the state after any evaluation error.
 int q_prefill(QState *s,const int *ids,int n,float *logits);

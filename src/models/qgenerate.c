@@ -60,18 +60,23 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
                   q_context-n>=minimum && (!sampling->temperature || sampling->top_k==1);
     g->mtp=speculate && q_mtp_enabled();
     prefix-=prefix%Q_TILE;
-    if (g->mtp || prefix<128 || prefix>8192 || prefix>=n) prefix=0;
+    if (prefix<128 || prefix>8192 || prefix>=n) prefix=0;
     g->state=NULL;
-    if (prefix && cached==prefix && (!speculate || draft_cache) &&
+    if (prefix && cached==prefix && (!speculate || g->mtp || draft_cache) &&
         !memcmp(ids,cache_ids,prefix*sizeof(int)))
-        g->state=q_clone(cache);
+        g->state=q_clone_prefix(cache,g->mtp);
     g->cached=g->state ? prefix : 0;
     if (!g->state) g->state=q_new();
     g->batch=speculate && q_on_cuda();
     g->scores=malloc((speculate ? Q_TILE : 1)*q_vocab()*sizeof(float));
     g->draft=NULL;
     if (speculate && !g->mtp) g->draft=g->cached ? dflash_clone_prefix(draft_cache) : dflash_new();
-    if (!g->state || !g->scores || (g->mtp ? q_mtp_start(g->state) : (speculate && !g->draft))) {
+    if (!g->state || !g->scores || (speculate && !g->mtp && !g->draft)) {
+        q_end(g);
+        return -2;
+    }
+    if (g->mtp && (g->cached ? q_mtp_append(g->state,ids+prefix-Q_TILE+1,Q_TILE)
+                             : q_mtp_start(g->state))) {
         q_end(g);
         return -2;
     }
@@ -89,18 +94,22 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         // The reusable prefix must have a complete window of its own.
         float *taps=dflash_prompt_taps(g->draft,rows,i<prefix ? prefix : n);
         g->next=q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
-        if (g->next<0 || (taps && dflash_append(g->draft,rows)) ||
-            (g->mtp && q_mtp_append(g->state,ids+i+1,rows-(i+rows==n)))) {
+        if (g->next<0 || (taps && dflash_append(g->draft,rows))) {
             q_end(g);
             return -2;
         }
         if (i+rows==prefix) {
             q_free(cache);
             dflash_free(draft_cache);
-            cache=q_clone(g->state);
+            cache=q_clone_prefix(g->state,g->mtp);
             draft_cache=cache && g->draft ? dflash_clone_prefix(g->draft) : NULL;
             cached=cache ? prefix : 0;
             if (cache) memcpy(cache_ids,ids,prefix*sizeof(int));
+        }
+        // MTP input t consumes ID t+1. Cache before crossing the boundary.
+        if (g->mtp && q_mtp_append(g->state,ids+i+1,rows-(i+rows==n))) {
+            q_end(g);
+            return -2;
         }
     }
     g->prompt=n;

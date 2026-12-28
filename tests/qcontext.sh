@@ -32,6 +32,18 @@ write_profile 'dflash = "true"'
 reject
 write_profile 'dflash = 1'
 reject
+write_profile 'mtp = true'
+expect 131072 --no-mtp
+expect 131072 --dflash
+reject --mtp --no-mtp
+reject --mtp --dflash
+write_profile 'dflash = true'
+expect 131072 --mtp
+write_profile 'mtp = "true"'
+reject
+write_profile 'mtp = true
+dflash = true'
+reject
 write_profile 'context = 4096'
 expect 4096
 expect 4096 --expert-mass 50

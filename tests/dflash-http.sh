@@ -4,6 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 device=${1:---cuda}
 profile=${2:-etc/qwen4-exuo.toml}
+case "${3:---dflash}" in
+    --dflash) method=DFlash2; enabled=--dflash; disabled=--no-dflash ;;
+    --mtp) method=MTP; enabled=--mtp; disabled=--no-mtp ;;
+    *) exit 2 ;;
+esac
 dir=$(mktemp -d)
 pid=
 stop_server() {
@@ -17,11 +22,11 @@ trap 'stop_server; rm -rf "$dir"' EXIT
 request() { curl --noproxy '*' -fsS --max-time 180 "$@"; }
 port=$((31000+$$%8000))
 for mode in target draft; do
-    set -- --no-dflash
+    set -- "$disabled"
     if [ "$mode" = draft ]; then
-        set -- --dflash
+        set -- "$enabled"
         # The shipped Exuo profile should enable the draft on its own.
-        if [ "$profile" = etc/qwen4-exuo.toml ]; then set --; fi
+        if [ "$method" = DFlash2 ] && [ "$profile" = etc/qwen4-exuo.toml ]; then set --; fi
     fi
     port=$((port+1))
     base=http://127.0.0.1:$port/v1
@@ -51,6 +56,6 @@ for mode in target draft; do
     done
     stop_server
 done
-if grep -q 'DFlash2 blocks=' "$dir/target.log"; then exit 1; fi
-test "$(grep -c 'DFlash2 blocks=' "$dir/draft.log")" = 2
-echo 'DFlash2 HTTP, SSE, seeded sampling bypass and single-token limit passed'
+if grep -q "^$method blocks=" "$dir/target.log"; then exit 1; fi
+test "$(grep -c "^$method blocks=" "$dir/draft.log")" = 2
+echo "$method HTTP, SSE, seeded sampling bypass and single-token limit passed"
