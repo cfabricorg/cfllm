@@ -1,5 +1,88 @@
 # XP — lessons from inference experiments
 
+## Reuse query and key norms across value rows
+
+CFLLM `cb78bc9` assigns four adjacent DeltaNet value rows to a warp.
+A 128-row head divides evenly into these groups. Each warp now reads
+and normalizes one query and one key for four rows. Each row keeps the
+original FP32 reduction tree, update order and replay offsets. The
+recurrence grid shrinks from 1,024 to 256 blocks of 128 threads. The
+replay grid still has one warp per row.
+
+On Thor, compile the CFabric PTX with `ptxas -arch=sm_110 -v`. The
+one-row and four-row kernels used 40 and 48 registers respectively,
+with zero spills. An eight-row experiment reached 90 registers.
+
+A synthetic test called `cuda_delta` with precomputed QKV, no output
+projection and a device replay buffer. Each timing includes recurrence,
+gating and a stream wait. Alternate the order of the four variants and
+two block sizes. Discard two groups and take the median of 18 groups of
+60 calls. These are microseconds per call for 128-thread blocks.
+
+| Tokens | 1 row/warp | 2 rows/warp | 4 rows/warp | 8 rows/warp |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 22.66 | 20.63 | 20.72 | 22.51 |
+| 2 | 28.37 | 24.75 | 24.90 | 28.71 |
+| 4 | 41.41 | 34.94 | 35.45 | 41.14 |
+| 8 | 68.72 | 56.95 | 54.87 | 67.83 |
+
+A second test with host-visible replay storage compared the outputs,
+state and recorded steps byte for byte for all widths from one through
+eight. Run `make check-qwen4-cuda check-qwen4-verify check-qwen4-tiles`
+for the convolution layouts and checkpoint comparisons with serial
+execution. Across 24 warm HTTP pairs on Fibonacci the recurrence change
+alone won 16, moving the median from 95.62 to 96.62 tok/s.
+
+## Count the verification passes saved by a draft shortlist
+
+CFLLM `e488431` uses the 20 strongest slice winners from each target
+row to refresh the next draft's vocabulary pages. The CUDA peak
+reduction already supplies a winner per 512 tokens. Ranking those
+winners on the host needs no extra launch or full logit scan. Recent
+page scores halve after each tile. Discard them between requests,
+including prefix hits. Keep target selection independent of the draft.
+
+A single-worker trial cycled four draft caps in forward and reverse
+order through the twelve prompts in `tools/bench-qwen4-workers.py`.
+Each column covers 24 requests for 48 greedy tokens after warmup. The
+target scored all 142,742 rows. All four caps gave the same text.
+The 65,536 control kept prompt selection in both runs.
+
+| Draft cap | Prompt only, accepted | With hints, accepted | Prompt only, tiles | With hints, tiles |
+| ---: | ---: | ---: | ---: | ---: |
+| 65,536 | 778 | 778 | 352 | 352 |
+| 32,768 | 776 | 784 | 358 | 346 |
+| 16,384 | 762 | 780 | 368 | 348 |
+| 8,192 | 738 | 760 | 374 | 356 |
+
+The shipped Exuo profile requests 32,768 draft rows. The last partial
+control page brings the actual count to 32,662. A separate one-worker
+trial of `--vocab 8192` also limited the target. Median Fibonacci
+decode climbed from 105.74 to 122.83 tok/s across eight warm samples
+per setting. Quicksort fell from 113.66 to 72.29 and GCD from 92.93
+to 73.06. Both answers changed. Keep target truncation opt-in.
+
+For the [paired HTTP measurements](../thor-draft-pages.csv), compare
+the inference code from `ff736cb` with both changes above. Use
+`./cfllm -p PORT etc/qwen4-exuo.toml` with four workers, the same
+82 percent expert mass and BF16 projections. Use each version's draft
+budget. Run `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2`, restart
+in reverse order and repeat. Exclude rounds zero through three per
+launch. A single client requested 48 tokens for `def fibonacci(n):`.
+All 24 warm pairs matched and accepted 40 of 45 proposals. The new
+build won 17. Decode excludes prefill and counts the last 47 tokens.
+
+| Inference revision | Draft, ms | Verification, ms | Decode, tok/s | HTTP, tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| `ff736cb` | 58.05 | 398.40 | 102.71 | 94.95 |
+| `e488431` | 47.80 | 398.30 | 105.69 | 97.64 |
+
+With `tools/bench-qwen4-workers.py --clients 4 --rounds 2 PORT1 PORT2`
+all 2,304 measured tokens per version matched. In the first startup
+order, aggregate throughput went from 65.78 to 69.66 tok/s. In the
+reverse order it went from 68.81 to 73.74. Pooled throughput rose
+from 67.26 to 71.64 tok/s. Clocks and competing work were uncontrolled.
+
 ## Queue the draft filter with its consumers
 
 CFLLM `deebbb6` queues the DFlash2 coefficient projection, two-tap
