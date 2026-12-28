@@ -44,11 +44,11 @@ Proxies and one-shot commands reject it. Wait for the listening message
 or a successful `GET /health` before sending requests.
 
 On GPT-OSS, `--warmup` also uses idle time after a completed reasoning
-reply to prepare the visible answer for the next turn. Clients usually
-omit hidden analysis from chat history, so reusing its KV state would
+reply to prepare the visible answer and the next user message header.
+Clients usually omit hidden analysis from chat history. Reusing its KV state would
 change the next answer. The worker checks for incoming requests between
-tiles and verifies the returned token IDs before reusing any prepared
-state. This costs extra GPU work when the client never follows up.
+tiles and reuses only the exact matching prefix of the returned token
+IDs. This costs extra GPU work when the client never follows up.
 
 On macOS 15 or newer, if the GGUF fits the GPU's recommended working
 set, `--warmup` also asks Metal to keep the mapped weights resident

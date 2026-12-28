@@ -299,6 +299,7 @@ static int cachedNext;
 static NSData *cachedOutput;
 static BOOL cachedStop;
 static int replyStart, prepared;
+static int userHeader[]={200007,200006,-1,200008};
 typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
 typedef struct {
     LocalKV data;
@@ -342,19 +343,25 @@ static int reusable(const Checkpoint *cp,int match) {
 // and leave the original prompt snapshot and replay buffer intact.
 int gpt_metal_prepare(void) {
     if (!replyStart || !cachedOutput) return 0;
-    int remaining=(int)(cachedOutput.length/sizeof(int))-1-replyStart-prepared;
-    if (remaining<=0) return 0;
-    int n=MIN(tileWidth,remaining);
+    int length=(int)(cachedOutput.length/sizeof(int))-1-replyStart;
+    int pos=(int)cachedPrompt.count+prepared;
+    int end=length;
+    if (userHeader[2]>=0 && (int)cachedPrompt.count+length+4<context) end+=4;
+    if (prepared>=end) return 0;
     if (!prepared) local_snapshot(promptKV->data,YES,(int)cachedPrompt.count);
     const int *reply=(const int *)cachedOutput.bytes+replyStart;
-    if (forward(reply+prepared,(int)cachedPrompt.count+prepared,n,0,NULL)) {
+    // The usual next turn starts with end, start, user, message. Prepare
+    // that tile separately so we can use both input buffers in place.
+    const int *input=prepared<length ? reply+prepared : userHeader+(prepared-length);
+    int n=MIN(tileWidth,(prepared<length ? length : end)-prepared);
+    if (forward(input,pos,n,0,NULL)) {
         // The live ring is no longer trustworthy. Fall back to the snapshot.
         cachedOutput=nil;
         replyStart=prepared=0;
         return 0;
     }
     prepared+=n;
-    return remaining>n;
+    return prepared<end;
 }
 
 static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
@@ -375,20 +382,24 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     int written=pos ? snapshot->written : 0;
     // The live ring holds either the original decode or as much of the
     // visible reply as fit in the idle interval. Require an exact match.
-    int live=cachedOutput ? (int)(cachedOutput.length/sizeof(int))-1 : 0;
-    if (prepared) live=prepared;
-    BOOL extend=live>0 && pos==cachedPrompt.count && pos+live<tokens.count;
-    if (extend) {
+    int matched=0;
+    if (cachedOutput && pos==cachedPrompt.count && pos<tokens.count) {
+        int length=(int)(cachedOutput.length/sizeof(int))-1;
+        int live=prepared ? prepared : length;
         const int *prior=cachedOutput.bytes;
-        if (prepared) prior+=replyStart;
-        for (int i=0;i<live;i++) {
-            if (prior[i]!=tokens[pos+i].intValue) { extend=NO; break; }
+        if (prepared) { prior+=replyStart; length-=replyStart; }
+        int bound=MIN(live,(int)tokens.count-pos-1);
+        while (matched<bound) {
+            int id=matched<length ? prior[matched] : userHeader[matched-length];
+            if (id!=tokens[pos+matched].intValue) break;
+            matched++;
         }
+        int high=MAX(written,pos+live+(prepared ? 0 : tileWidth-1));
+        if (matched && can_resume(high,pos+matched)) written=high;
+        else matched=0;
     }
-    if (extend) {
-        pos+=live;
-        written=MAX(written,pos+(prepared ? 0 : tileWidth-1));
-    } else if (pos) local_snapshot(snapshot->data,YES,pos);
+    if (matched) pos+=matched;
+    else if (pos) local_snapshot(snapshot->data,YES,pos);
     *cached=pos;
     if (pos==tokens.count) return next;
     if (openingKV->length>pos) openingKV->length=0;
@@ -529,6 +540,8 @@ static int vocabulary(void) {
             }
         }
     }
+    NSNumber *user=ranks[[@"user" dataUsingEncoding:NSUTF8StringEncoding]];
+    userHeader[2]=user ? user.intValue : -1;
     NSString *re=@"[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         @"[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         @"\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";

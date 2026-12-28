@@ -113,7 +113,10 @@ static int check_tile(int start) {
 // hidden prefix must never affect the next turn, even after an edit.
 static int check_prepared(void) {
     int output[]={51,52,53,71,72,73,74,75,76,200002};
-    for (int mode=0;mode<3;mode++) {
+    // Interrupt during the answer, finish it, edit the answer, change
+    // the next role, or interrupt immediately before the role header.
+    const int expectedCached[]={6,12,7,10,8};
+    for (int mode=0;mode<5;mode++) {
         int cached;
         cachedPrompt=nil;
         if (prefill(@[@42,@17],0,&cached)<0 || cached ||
@@ -121,10 +124,13 @@ static int check_prepared(void) {
         cachedOutput=[NSData dataWithBytes:output length:sizeof(output)];
         replyStart=3;
         if (!gpt_metal_prepare()) return 1;
-        if (mode && gpt_metal_prepare()) return 1;
-        NSArray *turn=@[@42,@17,@71,@72,@73,@74,@75,@(mode==2 ? 99 : 76),@200007,@83];
+        if (mode && !gpt_metal_prepare()) return 1;
+        if (mode && mode!=4 && gpt_metal_prepare()) return 1;
+        int role=mode==3 ? 99 : userHeader[2];
+        NSArray *turn=@[@42,@17,@71,@72,@73,@74,@75,@(mode==2 ? 99 : 76),
+                        @200007,@200006,@(role),@200008,@83];
         int next=prefill(turn,0,&cached);
-        if (next<0 || cached!=(mode==0 ? 6 : mode==1 ? 8 : 2)) return 1;
+        if (next<0 || cached!=expectedCached[mode]) return 1;
         NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
         cachedPrompt=nil;
         if (prefill(turn,0,&cached)!=next || cached ||
