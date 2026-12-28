@@ -498,3 +498,6 @@ check-ink: $(BUILD)/ink-pack
 
 $(BUILD)/ink-pack: tests/ink-pack.c src/models/ink-pack.c src/models/inkling.h $(CF) | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/ink-pack.c src/models/ink-pack.c
+
+$(BUILD)/ink-token: tests/ink-token.c src/models/qtoken.c $(FORMATS) $(JSON) | $(BUILD)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
