@@ -15,11 +15,11 @@ ms/token. A separate run in reverse order measured 25.81 mapped and
 26.39 packed. All 201,088 logits matched byte for byte after prefill
 and each of 32 greedy steps.
 
-Keep mapped weights as the default. In the mapped-first run setup took
+We removed packing and kept mapped weights. In the mapped-first run setup took
 4.27 s mapped and 11.30 s packed. Packing replaces mapped expert views
 with 9.46 GiB of owned buffers while source pages can still be resident.
-Repeat the [full decode comparison](../parallelism.md#compare-expert-layouts)
-before recommending packing on another device.
+The [full decode benchmark](../parallelism.md#measure-full-decode) remains
+available for checking future changes.
 
 ## GPT-OSS 20B on Apple M1 Max
 

@@ -106,14 +106,15 @@ static int profile(const char *label,NSString *request,int rows) {
     return 0;
 }
 
-// Compare separate processes so the two expert layouts never need to
-// reside on the GPU together. The reference belongs to this fixed prompt.
+// Keep full-logit copies out of throughput runs. With a reference path,
+// compare every prediction across trials and separate builds.
 static int expert_stream(const char *model,NSString *path) {
     enum { steps=32, rowBytes=VOCAB*sizeof(float) };
     double start=NSProcessInfo.processInfo.systemUptime;
     context=65536;
     if (setup(model) || vocabulary()) return 1;
-    fprintf(stderr,"%s setup %.3f s\n",packedExperts ? "packed" : "mapped",
+    traceMetal=getenv("CFLLM_METAL_TRACE")!=NULL;
+    fprintf(stderr,"setup %.3f s\n",
             NSProcessInfo.processInfo.systemUptime-start);
     NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
     if (encode(@"user",tokens)) return 1;
@@ -124,13 +125,9 @@ static int expert_stream(const char *model,NSString *path) {
     [tokens addObject:@200005];
     if (encode(@"final",tokens)) return 1;
     [tokens addObject:@200008];
-    NSMutableData *actual=[NSMutableData dataWithLength:(steps+1)*rowBytes];
-    NSData *ref=[NSData dataWithContentsOfFile:path];
-    if (!ref && packedExperts) {
-        fprintf(stderr,"Run the mapped layout first to create the reference\n");
-        return 1;
-    }
-    puts("layout,trial,prefill_ms,decode_ms_per_token");
+    NSMutableData *actual=path ? [NSMutableData dataWithLength:(steps+1)*rowBytes] : nil;
+    NSData *ref=path ? [NSData dataWithContentsOfFile:path] : nil;
+    puts("trial,prefill_ms,decode_ms_per_token,tokens_per_second");
     for (int trial=0;trial<=6;trial++) @autoreleasepool {
         cachedPrompt=nil;
         int cached;
@@ -139,13 +136,13 @@ static int expert_stream(const char *model,NSString *path) {
         if (token<0 || cached) return 1;
         double first=NSProcessInfo.processInfo.systemUptime;
         unsigned char *dst=actual.mutableBytes;
-        memcpy(dst,logits.contents,rowBytes);
+        if (dst) memcpy(dst,logits.contents,rowBytes);
         for (int i=0;i<steps;i++) {
             if (forward(&token,(int)tokens.count+i,1,1,&token)) return 1;
-            memcpy(dst+(i+1)*rowBytes,logits.contents,rowBytes);
+            if (dst) memcpy(dst+(i+1)*rowBytes,logits.contents,rowBytes);
         }
         double end=NSProcessInfo.processInfo.systemUptime;
-        if (!ref) {
+        if (path && !ref) {
             NSError *error=nil;
             if (![actual writeToFile:path options:NSDataWritingWithoutOverwriting error:&error]) {
                 NSLog(@"%@",error);
@@ -153,12 +150,12 @@ static int expert_stream(const char *model,NSString *path) {
             }
             ref=[actual copy];
         }
-        if (![actual isEqualToData:ref]) {
-            fprintf(stderr,"Expert layout changed logits in trial %d\n",trial);
+        if (path && ![actual isEqualToData:ref]) {
+            fprintf(stderr,"Logits differ from reference in trial %d\n",trial);
             return 1;
         }
-        printf("%s,%d,%.3f,%.3f\n",packedExperts?"packed":"mapped",trial,
-            (first-start)*1e3,(end-first)*1e3/steps);
+        printf("%d,%.3f,%.3f,%.2f\n",trial,
+            (first-start)*1e3,(end-first)*1e3/steps,steps/(end-first));
         fflush(stdout);
     }
     return 0;
@@ -166,8 +163,8 @@ static int expert_stream(const char *model,NSString *path) {
 
 int main(int argc,char **argv) {
     @autoreleasepool {
-        if (argc==4 && !strcmp(argv[2],"--expert-stream"))
-            return expert_stream(argv[1],@(argv[3]));
+        if ((argc==3 || argc==4) && !strcmp(argv[2],"--expert-stream"))
+            return expert_stream(argv[1],argc==4 ? @(argv[3]) : nil);
         if (argc!=2 && argc!=3) return 1;
         long limit=argc==3 ? strtol(argv[2],NULL,10) : 32768;
         if (limit<4096 || limit>=VOCAB || gpt_metal_init(argv[1],NULL,1,2048,(int)limit)) return 1;

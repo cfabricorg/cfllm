@@ -60,29 +60,31 @@ the medians give rough break-even estimates of 1.45, 2.06 and 2.82 useful
 rows for widths two, three and four before drafting. These are costs,
 not observed acceptance. Benchmark real outputs before enabling a policy.
 
-## Compare expert layouts
+## Measure full decode
 
-Use separate processes to avoid keeping both full layouts on the GPU.
-The first command with a new reference path records all 201,088 FP32
-logits after prefill and each of 32 greedy decode steps. Every subsequent
-pass checks all 33 rows byte for byte. Use a fresh directory for a
-different model or prompt. The reference takes about 25 MiB.
+Run the fixed C programming prompt with a 65,536-token context limit,
+full vocabulary and 32 greedy steps after prefill. This excludes HTTP,
+drafting and chat replay. Keep setup and trial zero separate. Compare
+median tokens per second across trials 1–6 with tracing off.
 
 ```sh
 make build/profile-decode
-trial=$(mktemp -d)
-for packed in 0 1 1 0; do
-    CFLLM_GPT_PACK_EXPERTS=$packed ./build/profile-decode \
-        build/models/gpt-oss-20b.gguf --expert-stream "$trial/logits" || exit 1
-done
+model=build/models/gpt-oss-20b.gguf
+./build/profile-decode "$model" --expert-stream
+CFLLM_METAL_TRACE=1 ./build/profile-decode "$model" --expert-stream 2>build/decode.trace
 ```
 
-Record setup and trial zero separately. Compare the medians of trials
-1–6, including the same logit copies on every pass. The test uses a
-fixed C programming prompt, the full vocabulary and a context limit of
-65,536. It excludes speculative drafting, HTTP and chat replay. Run
-`CFLLM_GPT_PACK_EXPERTS=1 make check-gpt-oss-verify` to exercise batched
-prefill and rejected drafts with the packed layout.
+For the trace, select single-row positions 30–61 and discard the first
+32 samples. Divide summed GPU time by summed total time. Queue time
+starts before commit, so adding commit again double counts it. The
+CPU wait includes GPU execution. Only the interval from GPU completion
+to CPU resumption counts as wake time.
+
+To check correctness across builds, append a fresh reference path to
+`--expert-stream` and reuse that path for the next build. The first
+trial saves all 201,088 FP32 logits after prefill and each decode step
+(about 25 MiB). Later trials compare all 33 rows byte for byte. These
+runs include logit copies and should be timed separately.
 
 ## How to measure
 

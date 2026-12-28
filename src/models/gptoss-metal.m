@@ -86,34 +86,6 @@ static void bind_args(const Bindings *args,int count) {
     [enc setBuffers:args->buf offsets:args->offset withRange:NSMakeRange(0,count)];
 }
 
-// Allocate exactly the GGUF payload size. Publish the three destinations
-// only after their independent packing jobs have finished.
-static void expert_weights(LayerBindings *b,const GptMoe *m) {
-    size_t bytes=GPT_ROW*GPT_WIDTH*GPT_EXPERTS;
-    if (!packedExperts) {
-        tensor(&b->gate,0,m->gate,bytes);
-        tensor(&b->gate,1,m->up,bytes);
-        tensor(&b->down,0,m->down,bytes);
-        return;
-    }
-    Buffer gateWeights=alloc_buffer(bytes), upWeights=alloc_buffer(bytes), downWeights=alloc_buffer(bytes);
-    dispatch_apply(3,DISPATCH_APPLY_AUTO,^(size_t i) {
-        Buffer dst=i==0 ? gateWeights : i==1 ? upWeights : downWeights;
-        const unsigned char *src=i==0 ? m->gate : i==1 ? m->up : m->down;
-        pack_experts(dst.contents,src,GPT_WIDTH*GPT_EXPERTS);
-    });
-    b->gate.buf[0]=gateWeights;
-    b->gate.buf[1]=upWeights;
-    b->down.buf[0]=downWeights;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    if (@available(macOS 15.0,*)) {
-        [modelWeights addAllocation:gateWeights];
-        [modelWeights addAllocation:upWeights];
-        [modelWeights addAllocation:downWeights];
-    }
-#endif
-}
-
 static void prepare_bindings(void) {
     Buffer parts=alloc_buffer(hidden.length);
     for (int l=0;l<GPT_LAYERS;l++) {
@@ -150,13 +122,16 @@ static void prepare_bindings(void) {
         tensor(&b->route,5,m->norm,2880*4);
         b->route.buf[6]=norm;
 
-        expert_weights(b,m);
+        int matrix=GPT_ROW*2880*32;
+        tensor(&b->gate,0,m->gate,matrix);
+        tensor(&b->gate,1,m->up,matrix);
         tensor(&b->gate,2,m->gate_bias,2880*32*4);
         tensor(&b->gate,3,m->up_bias,2880*32*4);
         b->gate.buf[4]=norm;
         b->gate.buf[5]=ids;
         b->gate.buf[6]=hidden;
 
+        tensor(&b->down,0,m->down,matrix);
         tensor(&b->down,1,m->down_bias,2880*32*4);
         b->down.buf[2]=hidden;
         b->down.buf[3]=ids;
@@ -521,8 +496,6 @@ static int setup(const char *path) {
     if (!gpu) { fprintf(stderr,"Metal unavailable\n"); return 1; }
     queue=[gpu newCommandQueue];
     NSError *error=nil;
-    const char *layout=getenv("CFLLM_GPT_PACK_EXPERTS");
-    packedExperts=layout && !strcmp(layout,"1");
     id<MTLLibrary> lib=gpt_library(&error);
     if (!lib) { NSLog(@"%@",error); return 1; }
     gate=pipeline(lib,@"gate_up");
