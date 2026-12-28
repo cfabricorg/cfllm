@@ -147,14 +147,17 @@ static int scoring(int groups,int bench) {
     int limits[8];
     float *tile=malloc((8*groups+1)*sizeof(float));
     if (!tile) return 1;
-    for (int i=0; i<8*512; i++) queries[i]=(rand()%17-8)/8.0f;
+    for (int i=0; i<8*512; i++) queries[i]=(rand()%1531-765)/243.0f;
     for (int r=0; r<8; r++) limits[r]=groups-(7-r)/4;
-    for (int i=0; i<=8*groups; i++) tile[i]=-999;
-    if (cuda_qscore_tile(8,queries,k,tile,groups,limits) || tile[8*groups]!=-999) return 1;
-    for (int r=0; r<8; r++) {
-        if (cuda_qscore(queries+r*512,k,cpu,limits[r]) ||
-            memcmp(tile+r*groups,cpu,limits[r]*sizeof(float))) return 1;
-        if (limits[r]<groups && tile[r*groups+limits[r]]!=-999) return 1;
+    for (int i=0; i<groups*128; i++) k[i]*=0.17f;
+    for (int n=2; n<=8; n++) {
+        for (int i=0; i<=n*groups; i++) tile[i]=-999;
+        if (cuda_qscore_tile(n,queries,k,tile,groups,limits) || tile[n*groups]!=-999) return 1;
+        for (int r=0; r<n; r++) {
+            if (cuda_qscore(queries+r*512,k,cpu,limits[r]) ||
+                memcmp(tile+r*groups,cpu,limits[r]*sizeof(float))) return 1;
+            if (limits[r]<groups && tile[r*groups+limits[r]]!=-999) return 1;
+        }
     }
     if (bench) {
         double times[2]={0};
@@ -169,7 +172,7 @@ static int scoring(int groups,int bench) {
                 times[1]+=seconds()-start;
             }
         }
-        printf("Eight rows groups=%d serial=%.1f us queued=%.1f us\n",
+        printf("Eight rows groups=%d serial=%.1f us tiled=%.1f us\n",
                groups,1e5*times[0],1e5*times[1]);
     }
     limits[7]=groups+1;
