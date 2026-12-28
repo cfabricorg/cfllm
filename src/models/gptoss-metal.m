@@ -51,12 +51,21 @@ typedef struct {
 static LayerBindings layers[GPT_LAYERS];
 static Bindings finalRms, head, winnersArgs;
 
+// Only retain GGUF views. Scratch and growable KV stay outside the set.
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+static id<MTLResidencySet> modelWeights API_AVAILABLE(macos(15.0));
+static double lastCompute;
+#endif
+
 static Buffer view(const void *p,size_t size,NSUInteger *offset) {
     size_t mask=getpagesize()-1;
     *offset=(uintptr_t)p&mask;
     Buffer b=[gpu newBufferWithBytesNoCopy:(void *)((uintptr_t)p-*offset)
         length:(size+*offset+mask)&~mask options:MTLResourceStorageModeShared deallocator:nil];
     if (!b) { fprintf(stderr,"Cannot bind %zu bytes on Metal\n",size); exit(1); }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0,*)) [modelWeights addAllocation:b];
+#endif
     return b;
 }
 
@@ -257,6 +266,9 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         [cmd commit];
         [cmd waitUntilCompleted];
         if (!cmd || cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        lastCompute=NSProcessInfo.processInfo.systemUptime;
+#endif
         for (int t=0;t<predict;t++) {
             float *s=(float *)logits.contents+t*vocabRows;
             uint32_t *bestIds=(uint32_t *)candidates.contents+t*(vocabRows/128);
@@ -439,6 +451,12 @@ static int setup(const char *path) {
     q=alloc_buffer(TILE*4096*4); k=alloc_buffer(TILE*512*4); v=alloc_buffer(TILE*512*4); mix=alloc_buffer(TILE*4096*4);
     ids=alloc_buffer(TILE*16); scores=alloc_buffer(TILE*16); hidden=alloc_buffer(TILE*4*2880*4);
     logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(4096*4);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0,*)) {
+        if (g.size<=gpu.recommendedMaxWorkingSetSize)
+            modelWeights=[gpu newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
+    }
+#endif
     prepare_bindings();
     for (int l=0;l<GPT_LAYERS;l++) {
         int slots=l%2 ? MIN(context,1024) : LOCAL_SLOTS;
@@ -549,9 +567,32 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity,int budg
     }
 }
 
+// Refresh the residency hint without submitting any GPU work. Older
+// systems and devices without enough budget use the usual demand paging.
+int gpt_metal_keep_warm(int idleSeconds) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0,*)) {
+        if (modelWeights && lastCompute) {
+            // Health checks and completion replay must not renew the timeout.
+            if (NSProcessInfo.processInfo.systemUptime-lastCompute>=idleSeconds) {
+                [modelWeights endResidency];
+                lastCompute=0;
+                return 0;
+            }
+            [modelWeights requestResidency];
+            return 1;
+        }
+    }
+#endif
+    return 0;
+}
+
 // Exercise the real prefill and decode paths before listen(). No chat
 // cache is published. The first request writes KV from position zero.
 int gpt_metal_warmup(void) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0,*)) [modelWeights commit];
+#endif
     int input[TILE]={42,17,81,39}, output[TILE];
     int width=MIN(tileWidth,context);
     if (width>1 && forward(input,0,width,width,output)) return 1;

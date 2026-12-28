@@ -50,6 +50,13 @@ change the next answer. The worker checks for incoming requests between
 tiles and verifies the returned token IDs before reusing any prepared
 state. This costs extra GPU work when the client never follows up.
 
+On macOS 15 or newer, if the GGUF fits the GPU's recommended working
+set, `--warmup` also asks Metal to keep the mapped weights resident
+between turns. This can hold about 12 GiB of unified memory for GPT-OSS
+20B. The server stops renewing the request after `idle_seconds` without
+inference (120 seconds in `etc/gptoss.toml`). Health checks do not reset
+this timer. Run one copy of the weights at a time on a 32 GiB Mac.
+
 ### Limit the output vocabulary
 
 Use `--vocab N` with a local server or `run` to score at most N output

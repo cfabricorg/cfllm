@@ -29,6 +29,7 @@ static Config cfg;
 static int (*metal_chat)(int,const char *,int);
 static int (*metal_warmup)(void);
 static int (*prepare_next)(void);
+static int (*keep_warm)(int);
 
 static int metal_open(int warmup,int rows) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
@@ -36,7 +37,10 @@ static int metal_open(int warmup,int rows) {
     int (*init)(const char *,int (*)(int,const char *,int),int,int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_chat");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
-    if (warmup) prepare_next=dlsym(lib,"gpt_metal_prepare");
+    if (warmup) {
+        prepare_next=dlsym(lib,"gpt_metal_prepare");
+        keep_warm=dlsym(lib,"gpt_metal_keep_warm");
+    }
     if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context,rows)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
@@ -310,6 +314,12 @@ static void *worker(void *gpu) {
         if (!state->cuda) exit(1);
     }
     for (;;) {
+        // A residency request expires quickly on an idle Metal queue.
+        // Sleep on the listener and stop refreshing after the idle timeout.
+        if (keep_warm) {
+            struct pollfd ready={listener,POLLIN,0};
+            while (poll(&ready,1,500)==0 && keep_warm(cfg.idle)) {}
+        }
         int client = accept(listener, NULL, NULL);
         if (client < 0) { sleep(1); continue; }
         serve(client,state);
