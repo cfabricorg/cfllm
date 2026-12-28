@@ -1,7 +1,7 @@
 #include "cf_cuda.h"
 
 // Round the odd product first so CFabric fuses the even product as
-// in the lookup kernel. The second row reuses the four decoded weights.
+// in the lookup kernel. All rows of a group reuse the decoded weights.
 #define DOT4(V) ((cf_cuda_from_f16((V)>>16)*x1+cf_cuda_from_f16(V)*x0)+\
                  (cf_cuda_from_f16((V)>>48)*x3+cf_cuda_from_f16((V)>>32)*x2))
 #define LOAD(P) do { \
@@ -12,7 +12,7 @@
 
 // A warp consumes 128 columns per stripe. Four stripes cover the entire
 // down row or a quarter of a gate/up row.
-#define STRIPE(I,PAIR) do { \
+#define STRIPE(I,ROWS) do { \
     unsigned j=(I); \
     const float *p=x+4*j; \
     float x0,x1,x2,x3; \
@@ -28,20 +28,28 @@
         t=fp8[sb[j/4]]; \
         b+=t*DOT4(v); \
     } \
-    if (PAIR) { \
+    if ((ROWS)>1) { \
         LOAD(second+4*j); \
         c+=s*DOT4(u); \
         if (!down) d+=t*DOT4(v); \
     } \
+    if ((ROWS)>2) { \
+        LOAD(third+4*j); \
+        e+=s*DOT4(u); \
+        if (!down) f+=t*DOT4(v); \
+        LOAD(fourth+4*j); \
+        g+=s*DOT4(u); \
+        if (!down) hsum+=t*DOT4(v); \
+    } \
 } while (0)
-#define FOUR(I,PAIR) do { \
-    STRIPE(I,PAIR); STRIPE(I+32,PAIR); \
-    STRIPE(I+64,PAIR); STRIPE(I+96,PAIR); \
+#define FOUR(I,ROWS) do { \
+    STRIPE(I,ROWS); STRIPE(I+32,ROWS); \
+    STRIPE(I+64,ROWS); STRIPE(I+96,ROWS); \
 } while (0)
 #ifdef EXPERT_DOWN
-#define PROJECT(PAIR) FOUR(lane,PAIR)
+#define PROJECT(ROWS) FOUR(lane,ROWS)
 #else
-#define PROJECT(PAIR) for (unsigned i=lane; i<512; i+=128) FOUR(i,PAIR)
+#define PROJECT(ROWS) for (unsigned i=lane; i<512; i+=128) FOUR(i,ROWS)
 #endif
 #define OUTPUT(A,B,IDX) do { \
     A=cf_cuda_warp_sum(A)*factors[m]; \
@@ -54,8 +62,8 @@
 
 void experts(const unsigned short **weights, const unsigned char **scales,
              const float *factors, const float *fp8, const float *x, float *out,
-#ifdef EXPERT_PAIR
-             const unsigned short *pairs) {
+#ifdef EXPERT_GROUP
+             const unsigned *routes) {
 #else
              unsigned widths) {
 #endif
@@ -67,12 +75,12 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
     unsigned expert=down ? idx/2048 : idx/512;
-    const float *second=x;
-    float a=0, b=0, c=0, d=0;
-#ifdef EXPERT_PAIR
-    unsigned slots=pairs[expert];
+    const float *second=x,*third=x,*fourth=x;
+    float a=0, b=0, c=0, d=0, e=0, f=0, g=0, hsum=0;
+#ifdef EXPERT_GROUP
+    unsigned slots=routes[expert];
     expert=slots&255;
-    unsigned mate=slots>>8;
+    unsigned slot2=(slots>>8)&255, slot3=(slots>>16)&255, slot4=slots>>24;
     unsigned width=down ? 2048 : 512;
     unsigned channel=idx%width;
     idx=expert*width+channel;
@@ -91,16 +99,28 @@ void experts(const unsigned short **weights, const unsigned char **scales,
         sb=scales[m+1]+base/4;
     }
     x+=down ? expert*512 : (expert/8)*2048;
-#ifdef EXPERT_PAIR
-    if (mate) {
-        mate--;
-        second+=down ? mate*512 : (mate/8)*2048;
-        PROJECT(1);
-        OUTPUT(c,d,mate*width+channel);
+#ifdef EXPERT_GROUP
+    if (slot2) {
+        slot2--;
+        second+=down ? slot2*512 : (slot2/8)*2048;
+        if (slot3) {
+            slot3--;
+            third+=down ? slot3*512 : (slot3/8)*2048;
+            // Three matches reuse the fourth accumulator path. Read a
+            // valid input twice and suppress the duplicate store.
+            unsigned last=slot4 ? slot4-1 : slot3;
+            fourth+=down ? last*512 : (last/8)*2048;
+            PROJECT(4);
+            OUTPUT(e,f,slot3*width+channel);
+            if (slot4) OUTPUT(g,hsum,last*width+channel);
+        } else {
+            PROJECT(2);
+        }
+        OUTPUT(c,d,slot2*width+channel);
     } else
 #endif
     {
-        PROJECT(0);
+        PROJECT(1);
     }
     OUTPUT(a,b,idx);
 }

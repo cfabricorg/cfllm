@@ -281,8 +281,8 @@ static int experts(void) {
             if (different(out_mix[i],expected)) return 1;
         }
     }
-    // All singleton routes and a mixture of singles and pairs exercise
-    // both branches. A unique ID can still refer to a shared test matrix.
+    // Exercise one to four matches in one launch, including the last
+    // slot in the high byte. Distinct IDs may share a test matrix.
     int distinct[64];
     for (int i=0; i<64; i++) distinct[i]=255-i;
     mix.ids=distinct;
@@ -290,7 +290,10 @@ static int experts(void) {
         memset(batch,0,sizeof(batch));
         if (cuda_expert_mix(8,&first,&down,inputs,batch,&mix) ||
             memcmp(batch,serial,sizeof(serial))) return 1;
-        for (int j=0; j<29; j++) distinct[j]=ids[j];
+        for (int j=0; j<64; j++) {
+            int id=ids[j];
+            if (j/8>=7-(id+1)%4) distinct[j]=id;
+        }
     }
     mix.ids=ids;
     // Poison unused views. Rejected ranks must neither load a pointer nor

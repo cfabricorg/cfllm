@@ -55,8 +55,8 @@ CASES = {
     "prefill8": ("prefill", "PREFILL_ROWS 8", DENSE),
     "experts": ("experts", "", EXPERT),
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),
-    "expertpair": ("experts", "EXPERT_PAIR", EXPERT[:-1]+["const unsigned short *"]),
-    "pairdown": ("experts", "EXPERT_PAIR\n#define EXPERT_DOWN", EXPERT[:-1]+["const unsigned short *"]),
+    "expertgroup": ("experts", "EXPERT_GROUP", EXPERT[:-1]+["const unsigned *"]),
+    "groupdown": ("experts", "EXPERT_GROUP\n#define EXPERT_DOWN", EXPERT[:-1]+["const unsigned *"]),
 }
 
 
