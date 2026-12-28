@@ -55,8 +55,14 @@ nsys profile --sample=none --cpuctxsw=none --trace=cuda --export=sqlite \
   --output=dflash ./cfllm --cuda --dflash -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
 ```
 
-For attribution the profiling build renamed each PTX entry from `cf_k_0`
-to a distinct six-character name before loading. Count all rows in
+Current builds name the embedded PTX entries automatically. Use
+`python3 tools/thor-waits.py dflash.sqlite --decode` to show the largest
+kernel costs and gaps after the first greedy head reduction. This tool
+expects one CUDA stream and reports synchronization counts for the whole
+trace, including prefill. Omit `--decode` to include prompt kernels.
+
+For the earlier measurements below the profiling build renamed each PTX
+entry from `cf_k_0` to a six-character name before loading. Count all rows in
 `CUPTI_ACTIVITY_KIND_KERNEL` and `CUPTI_ACTIVITY_KIND_SYNCHRONIZATION`.
 Launch counts were unchanged. DFlash2 went from 5981 to 4141 waits for
 15363 launches. Target-only went from 11715 to 7875 for 30531 launches.
