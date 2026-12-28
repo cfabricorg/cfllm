@@ -715,10 +715,10 @@ int main(int argc, char **argv) {
             return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA);
         }
         if (!strcmp(info.arch,"gemma4")) {
-            if (device>DEVICE_CUDA || adapter || context || vocab || draft_vocab || effort ||
+            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || context || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0 ||
                 thinking>=0 || flash_budget) {
-                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, -q and -n for greedy text generation\n");
+                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q and -n for greedy text generation\n");
                 return 1;
             }
             if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);

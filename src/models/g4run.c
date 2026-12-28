@@ -6,6 +6,7 @@
 #include "../config.h"
 #include "../kernels/dense.h"
 #include "../kernels/g4cuda.h"
+#include "../kernels/linear.h"
 #include "../kernels/ggml.h"
 #include "../timing.h"
 #include <math.h>
@@ -18,6 +19,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     G4Cuda *gpu;
+    Linear linear;
     float *cache;
     float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
     float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
@@ -43,9 +45,11 @@ static void rows(void *arg,int lane,int lanes) {
     }
 }
 
-static void project(const G4Matrix *w,const float *x,float *y,int n) {
+static int project(State *s,const G4Matrix *w,const float *x,float *y,int n) {
+    if (s->linear) return s->linear(w->type,w->data,NULL,1,w->rows,w->cols,x,y,n);
     Projection p={w,x,y,n};
     q_parallel(rows,&p);
+    return 0;
 }
 
 static void normalize(const float *x,const float *w,float *out,int n) {
@@ -80,12 +84,14 @@ static void attend(void *arg,int lane,int lanes) {
     }
 }
 
-static void layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
+static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     normalize(s->x,b->input,s->h,n);
     float *k=keys+s->pos*b->kv,*v=values+s->pos*b->kv;
-    project(&b->q,s->h,s->q,n);
-    project(&b->k,s->h,k,n);
-    if (b->v.data) project(&b->v,s->h,v,n);
+    if (project(s,&b->q,s->h,s->q,n)) return 1;
+    if (project(s,&b->k,s->h,k,n)) return 1;
+    if (b->v.data) {
+        if (project(s,&b->v,s->h,v,n)) return 1;
+    }
     // Global V shares the raw K projection, before K normalization and RoPE.
     else memcpy(v,k,n*b->kv*sizeof(float));
     int width=b->width;
@@ -105,16 +111,17 @@ static void layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     }
     Attention a={b,s,keys,values,n};
     q_parallel(attend,&a);
-    project(&b->o,s->a,s->h,n);
+    if (project(s,&b->o,s->a,s->h,n)) return 1;
     normalize(s->h,b->post,s->h,n);
     for (int i=0;i<n*G4_D;i++) s->x[i]+=s->h[i];
     normalize(s->x,b->ffn,s->h,n);
-    project(&b->gate,s->h,s->gate,n);
-    project(&b->up,s->h,s->up,n);
+    if (project(s,&b->gate,s->h,s->gate,n)) return 1;
+    if (project(s,&b->up,s->h,s->up,n)) return 1;
     cf_geglu(s->gate,s->up,n*G4_FF);
-    project(&b->down,s->gate,s->h,n);
+    if (project(s,&b->down,s->gate,s->h,n)) return 1;
     normalize(s->h,b->out,s->h,n);
     for (int i=0;i<n*G4_D;i++) s->x[i]=(s->x[i]+s->h[i])*b->scale[0];
+    return 0;
 }
 
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
@@ -136,14 +143,14 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
         for (int i=0;i<G4_LAYERS;i++) {
             const G4Layer *b=m->layers+i;
             long span=(long)s->cap*b->kv;
-            layer(s,b,kv,kv+span,n);
+            if (layer(s,b,kv,kv+span,n)) return 1;
             kv+=2*span;
         }
         normalize(s->x+(n-1)*G4_D,m->norm,s->h,1);
         for (int i=0;i<G4_D;i++) if (!isfinite(s->h[i])) return 1;
         if (best) {
             // Tied head. Argmax is invariant under the monotone final soft cap.
-            project(&m->embed,s->h,s->logits,1);
+            if (project(s,&m->embed,s->h,s->logits,1)) return 1;
             *best=0;
             for (int i=0;i<G4_VOCAB;i++) {
                 if (!isfinite(s->logits[i])) return 1;
@@ -158,9 +165,13 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
 static int prepare(const G4Model *m,State *s,int cap,int device) {
     s->cap=cap;
     if (device==DEVICE_CUDA) {
-        s->gpu=cuda_g4_open(m,s->cap);
-        if (!s->gpu) return 1;
-    } else {
+        int rc=cuda_g4_open(m,s->cap,&s->gpu);
+        if (rc==CUDA_NEEDS_STAGING) {
+            if (!quiet) fprintf(stderr,"Gemma 4 CUDA: staged Q4_K and Q6_K projections, CPU attention\n");
+        } else if (rc) return 1;
+    }
+    if (!s->gpu) {
+        if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
         long cpus=sysconf(_SC_NPROCESSORS_ONLN);
         q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
         long width=0;
@@ -174,6 +185,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
 
 static void release(State *s) {
     if (!s) return;
+    if (s->linear) linear_close();
     cuda_g4_close(s->gpu);
     free(s->cache);
     free(s);
@@ -209,7 +221,7 @@ int g4_start(const char *path,int device) {
         return 1;
     }
     if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d tokens\n",
-                        device==DEVICE_CUDA ? "CUDA" : "CPU",G4_CONTEXT);
+                        device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",G4_CONTEXT);
     return 0;
 }
 
@@ -240,12 +252,14 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
         generated++;
     }
     if (putchar('\n')==EOF || fflush(stdout)) return 1;
-    report_rate(s->gpu ? "Gemma 4 CUDA including prompt" : "Gemma 4 CPU including prompt",start,generated);
+    report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
+                device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
+                s->linear ? "Gemma 4 HIP projections including prompt" : "Gemma 4 CPU including prompt",start,generated);
     return 0;
 }
 
 int g4_run(const char *path,const char *prompt,int limit,int device) {
-    const char *name=device==DEVICE_CUDA ? "CUDA" : "CPU";
+    const char *name=device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU";
     if (limit<1 || limit>G4_CONTEXT) {
         fprintf(stderr,"Gemma 4 %s context limit is %d tokens\n",name,G4_CONTEXT);
         return 1;

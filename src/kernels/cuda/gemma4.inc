@@ -74,7 +74,9 @@ static int g4_setup(G4Cuda *g) {
     size_t width=0;
     for (int i=0;i<G4_LAYERS;i++) width+=m->layers[i].kv;
     size_t bytes=sizeof(G4Work)+2*width*g->cap*sizeof(float);
-    if (check(alloc_device(&address,bytes),"allocate Gemma workspace and KV")) return 1;
+    int rc=alloc_device(&address,bytes);
+    if (rc==2) return CUDA_NEEDS_STAGING; // CUDA_ERROR_OUT_OF_MEMORY
+    if (check(rc,"allocate Gemma workspace and KV")) return 1;
     g->work=(G4Work *)address;
 
     // Thor shares the host page tables. Otherwise upload the packed GGUF
@@ -83,19 +85,25 @@ static int g4_setup(G4Cuda *g) {
     if (check(device_get(&device,0),"Gemma device")) return 1;
     if (!attribute(&pageable,88,device) && pageable &&
         !attribute(&tables,100,device) && tables) return 0;
-    if (check(alloc_device(&address,m->size),"allocate packed Gemma weights")) return 1;
+    rc=alloc_device(&address,m->size);
+    if (rc==2) return CUDA_NEEDS_STAGING;
+    if (check(rc,"allocate packed Gemma weights")) return 1;
     g->weights=address;
     return g4_upload(address,m->mapping,m->size);
 }
 
-G4Cuda *cuda_g4_open(const G4Model *m,int cap) {
-    if (!m || !m->mapping || cap<1 || cap>G4_CONTEXT) return NULL;
+int cuda_g4_open(const G4Model *m,int cap,G4Cuda **result) {
+    *result=NULL;
+    if (!m || !m->mapping || cap<1 || cap>G4_CONTEXT) return 1;
+    if (cuda_staged()) return CUDA_NEEDS_STAGING;
     G4Cuda *g=calloc(1,sizeof(*g));
-    if (!g) return NULL;
+    if (!g) return 1;
     g->m=m;
     g->cap=cap;
-    if (g4_setup(g)) { cuda_g4_close(g); return NULL; }
-    return g;
+    int rc=g4_setup(g);
+    if (rc) { cuda_g4_close(g); return rc; }
+    *result=g;
+    return 0;
 }
 
 static unsigned long g4_weight(G4Cuda *g,const void *p) {
