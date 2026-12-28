@@ -164,8 +164,9 @@ Both paths use greedy text generation with a 131072-token context.
 Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
 of KV storage, with 128 rolling positions on sliding-window layers.
 Prefill batches up to four tokens. A Chapel predictor looks for recurring
-suffixes and periodic patterns and proposes up to three more tokens per
-decode step. The full model checks each proposal against greedy decoding.
+suffixes and periodic patterns. A match of four to seven tokens proposes
+only one continuation token. Longer matches and arithmetic patterns
+can propose up to three. The model checks each against greedy decoding.
 Only the matching prefix and the model's next token are emitted. Set
 `CFLLM_GPT_SERIAL=1` before launch to disable batching, drafting and
 completion replay for comparison.

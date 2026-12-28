@@ -56,11 +56,16 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
         distance += 1;
     }
     if at == 0 then return 0:int(32);
+    // A short copied suffix often predicts only the next token. Probe
+    // one guess until eight matching tokens justify a full verification
+    // tile. Arithmetic progressions above have their own evidence.
+    var guesses = capacity;
+    if best < 8 then guesses = 1:int(32);
     var source = size-at;
-    for j in 0..<capacity {
+    for j in 0..<guesses {
         draft[j] = history[source];
         source += 1;
         if source == size then source = size-at;
     }
-    return capacity;
+    return guesses;
 }

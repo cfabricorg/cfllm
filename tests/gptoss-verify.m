@@ -147,7 +147,13 @@ int main(int argc,char **argv) {
         if (gpt_draft(pattern,8,predicted,3)!=3 || predicted[0]!=24 ||
             predicted[1]!=50 || predicted[2]!=25) return 1;
         int copied[]={10,39,41,20,7,9,10,39,41,20};
-        if (gpt_draft(copied,10,predicted,2)!=2 || predicted[0]!=7 || predicted[1]!=9) return 1;
+        predicted[1]=-1;
+        if (gpt_draft(copied,10,predicted,2)!=1 || predicted[0]!=7 || predicted[1]!=-1) return 1;
+        int repeated[]={10,39,41,20,7,9,87,52,66,21,80,10,39,41,20,7,9,87,52};
+        if (gpt_draft(repeated,18,predicted,3)!=1 || predicted[0]!=52 || predicted[1]!=-1) return 1;
+        if (gpt_draft(repeated,19,predicted,3)!=3 || predicted[0]!=66 ||
+            predicted[1]!=21 || predicted[2]!=80) return 1;
+        if (gpt_draft(repeated,19,predicted,1)!=1 || predicted[0]!=66) return 1;
         int edge[]={INT_MAX-3,INT_MAX-2,INT_MAX-1,INT_MAX};
         if (gpt_draft(edge,4,predicted,3)!=0 || gpt_draft(NULL,0,predicted,3)!=0) return 1;
         if (check_tile(0) || check_prepared()) return 1;
