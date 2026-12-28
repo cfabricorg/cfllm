@@ -2,7 +2,7 @@
 #include "config.h"
 #include "pull.h"
 #include "models/gguf.h"
-#include "models/flash.h"
+#include "models/fdecode.h"
 #include "models/gemma4.h"
 #include "train/tune.h"
 #include "train/chat.h"
@@ -426,6 +426,8 @@ static void show_usage(void) {
          "  -p PORT                  Set the server port\n"
          "  -j COUNT                 Set server workers (1 to 64, default 4)\n"
          "  -n COUNT                 Limit generated tokens for run\n"
+         "  --think, --no-think      Flash thinking mode where supported (default off)\n"
+         "  --memory-bytes N         Flash estimated memory limit (default 32000000000)\n"
          "  -q                       Silence timing reports\n"
          "  -h, --help               Show this help\n"
          "\n"
@@ -469,6 +471,8 @@ int main(int argc, char **argv) {
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
+    long flash_budget=0;
+    int thinking=-1;
     int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
@@ -476,6 +480,17 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--think") || !strcmp(argv[i],"--no-think")) {
+            if (thinking>=0) { fprintf(stderr,"Specify one thinking mode\n"); return 1; }
+            thinking=!strcmp(argv[i],"--think");
+        } else if (!strcmp(argv[i],"--memory-bytes")) {
+            const char *s=argv[++i];
+            if (flash_budget || !s || !*s || strlen(s)>18 || strspn(s,"0123456789")!=strlen(s) ||
+                !(flash_budget=strtol(s,NULL,10))) {
+                fprintf(stderr,"Specify --memory-bytes once with a positive byte limit\n");
+                return 1;
+            }
+        }
         else if (!strcmp(argv[i],"--adapter")) {
             if (adapter || !argv[++i]) { fprintf(stderr,"Specify --adapter once with a file\n"); return 1; }
             adapter=argv[i];
@@ -583,6 +598,13 @@ int main(int argc, char **argv) {
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     char cache[1024];
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
+    if (thinking>=0 || flash_budget) {
+        GgufInfo probe;
+        if (!run || !gguf_magic(path) || gguf_probe(path,&probe,0) || !flash_candidate(&probe)) {
+            fprintf(stderr,"Thinking and memory overrides require a Flash GGUF run\n");
+            return 1;
+        }
+    }
     const char *ext = strrchr(path,'.');
     if ((ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path))) {
         if (inspect) {
@@ -596,6 +618,14 @@ int main(int argc, char **argv) {
         if (!run) { fprintf(stderr,"Use run or inspect with a GGUF file\n"); return 1; }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
+        if (flash_candidate(&info)) {
+            if (device>DEVICE_CUDA || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+                mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
+                fprintf(stderr,"Unsupported option for Flash text generation\n");
+                return 1;
+            }
+            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA);
+        }
         if (!strcmp(info.arch,"gemma4")) {
             if (device>DEVICE_CUDA || adapter || context || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
