@@ -1,8 +1,46 @@
 # XP — lessons from inference experiments
 
+## Check serial fallback on prompts that recover
+
+CFLLM `96063f7` keeps packed DFlash2 active when eight tiles commit at
+least twelve tokens. Count corrections and bonuses. Recheck every
+eight tiles. MTP and unpacked targets keep their four-tile rules.
+
+The Exuo completion for `Large language models can` used to stop
+drafting after twelve commits in eight tiles. It then needed 35 serial
+steps to reach 48 output tokens. Continuing the draft reached the same
+text in 24 blocks. On one client, the warm request fell from 1.56 to
+1.25 seconds with fallback disabled in a probe. Keep the cutoff for
+windows with eleven or fewer commits. On a separate set of twelve prose
+prompts the lower cutoff gave 48.10 versus 46.35 aggregate tokens/s in
+one warm four-client round. Some prompts took longer.
+
+Record request latencies and whole-round throughput. A worker can wait
+for one stream while other streams execute. An Nsight Systems trace
+of three mixed rounds on Thor recorded 57.95 cumulative seconds in
+`cuStreamSynchronize` across four workers in about 27 seconds of wall
+time. Those waits overlap. Check stream and kernel intervals before
+assigning a stall to CPU synchronization.
+
+## Reuse a CUDA decoder allocation on short requests
+
+The 30 recurrent layers alone hold 62.8 MiB of FP32 state. CFLLM
+`2fa319a` retains one fixed-size allocation per CUDA decoder, frees KV
+and MTP storage, and clears the entire allocation on reuse. A live
+prefix snapshot remains separate. Account for about 63 MiB per idle
+worker after first use, roughly 253 MiB across four workers.
+
+On Thor, one client sent the same four-token Exuo Fibonacci prompt to
+two four-worker servers. Discard four warmup pairs per output length,
+alternate order for 20 measured pairs, then repeat with ports exchanged.
+At one output token the median request fell from 44.16 to 42.42 ms
+and reuse won 30/40 pairs. At eight output tokens it fell from 159.23
+to 155.21 ms with 26/40 wins. Text and token counts matched. The
+four-client 48-token mix showed no consistent gain from reuse alone.
+
 ## Measure both sides of a moved stream wait
 
-CFLLM `029722f` schedules the two 32-row DeltaNet projections first.
+CFLLM `d2d5a21` schedules the two 32-row DeltaNet projections first.
 The host computes the original FP64 decay and rate expressions while
 the same CUDA stream produces QKV and Z. Only use this schedule with
 packed matrices and persistent arguments. The first tile still waits
@@ -49,7 +87,7 @@ instructions, spills and elapsed time before changing load width.
 ## Size block scratch from the kernel
 
 CFabric `29a37f648` lets kernels request a constant number of shared
-bytes. With CFLLM `5b1ff8c`, `ptxas -arch=sm_110 -v` reported 2,048
+bytes. With CFLLM `c77bb09`, `ptxas -arch=sm_110 -v` reported 2,048
 bytes for `hcdown`, 8,224 for `hcres`, 2,080 for draft attention and
 1,840 for Stories. All four had zero spills. Older compilers keep the
 16 KiB allocation and emitted identical PTX to the previous build.
@@ -159,8 +197,9 @@ tokens/s with six wins and matching text throughout.
 On Thor, one warm four-row Exuo verification took about 43–45 ms.
 Drafting added 9–11 ms and a serial step cost 32–34 ms. Packed DFlash2
 can therefore pay for itself around 1.6 committed tokens per pass.
-Count the target correction and bonus. Recheck after eight passes and
-stop at 13 or fewer tokens. Keep separate thresholds for MTP and FP32.
+The original policy stopped at 13 or fewer tokens after eight passes.
+See the [later measurements](#check-serial-fallback-on-prompts-that-recover)
+for the current cutoff.
 
 The C prompt `int main(int argc, char **argv) {` committed 1, 2, 1, 2
 tokens in its first four passes, then 4, 4, 8, 4. A permanent cutoff at

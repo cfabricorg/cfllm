@@ -186,6 +186,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   state and drain submitted work even when a later launch fails. Check
   every supported row count. Measure the actual tail widths used by the
   draft and prompt. A split tail can reread a whole vocabulary matrix.
+- When recycling request memory, bound the idle storage per worker and
+  release variable-length buffers. Start a new sequence on the used
+  allocation and compare it with a simultaneous fresh sequence before
+  and after the first token. Include logits, history and live KV.
 - Inspect [CPU objects, PTX and assembled GPU instructions](../attention-cuda-thor.md).
   Check address calculations, physical registers and spills. Label offline
   assembly separately from driver JIT results. Test the actual driver before

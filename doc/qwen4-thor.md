@@ -70,6 +70,44 @@ Check text and token counts on each pair. Use rounds 4–13 for the
 warm comparison. Restart the servers with the ports exchanged and
 repeat. Plain `--pairs` retains the six-pair run for older comparisons.
 
+## Decoder reuse and DFlash2 fallback
+
+We compared `514f46a` with `96063f7` using four HTTP workers per server.
+The candidate reuses a cleared allocation per CUDA decoder and keeps
+drafting after twelve or thirteen commits in eight tiles. See the
+[experiment notes](rules/XP.md#check-serial-fallback-on-prompts-that-recover)
+for isolated tests and the cost of retaining about 63 MiB per used worker.
+
+Start the reference and candidate in separate terminals, then run the
+client. For the second launch, switch from the full Qwen4 MTP checkpoint
+back to Exuo and exchange the builds on the two ports.
+
+```sh
+./cfllm --warmup -p 19881 etc/qwen4-exuo.toml
+./cfllm --warmup -p 19882 etc/qwen4-exuo.toml
+python3 tools/bench-qwen4-workers.py --clients 4 --rounds 3 --timings 19881 19882 2>requests.tsv
+```
+
+The [rounds and request times](qwen4-workers-thor.csv) include warmup
+as round zero. The last twelve columns give seconds per prompt. All 72
+warm pairs matched text and token counts. Rates use total warm tokens
+divided by elapsed round time. Each build returned 3,456 warm tokens.
+
+| Warm samples | Reference tok/s | Candidate tok/s | Reference p95, s | Candidate p95, s |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 70.55 | 70.91 | 5.17 | 4.81 |
+| After checkpoint switch | 66.91 | 69.91 | 5.53 | 4.84 |
+| Combined | 68.68 | 70.40 | 5.39 | 4.81 |
+
+Median latency for `Large language models can` fell from 5.27 to 3.91 s.
+Across all prompts the median increased from 2.46 to 2.50 s. The earlier
+36-second warm round did not recur. After the checkpoint switch the
+candidate ran first and its round zero took 30.39 s. Its major page
+fault count reached 13,050 by the end of that round and 13,076 by the
+end of the run. The reference ran second and took 10.20 s for round zero.
+Including both warmups gives 66.66 versus 52.04 tok/s. The servers share
+the file cache, so these launches cannot isolate cold-start performance.
+
 ## Scratch allocation, packed lanes and DeltaNet scheduling
 
 The [raw HTTP samples](qwen4-http-thor.csv) use the four-worker
@@ -78,6 +116,8 @@ used CFabric from before the scratch and half-lane changes. Both
 candidates included CFabric `29a37f648` and `452089bf3`. All 40 warm
 pairs matched text and produced the same seven verification tiles,
 with 40 of 45 proposals accepted. Rates are median HTTP output tokens/s.
+The pre-rebase names `5b1ff8c` and `029722f` in the samples correspond
+to `c77bb09` and `d2d5a21` respectively.
 
 | Runs | CFLLM change | Reference | Candidate | Pairs won |
 | --- | --- | ---: | ---: | ---: |
