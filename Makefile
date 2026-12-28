@@ -54,3 +54,17 @@ $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 
 $(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h $(BUILD)/verify.o
 	$(CF) --link -o $@ tests/speculative.c src/speculative.c $(BUILD)/verify.o
+
+$(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/story-test: tests/stories.c src/models/stories.c src/models/stories.h $(BUILD)/stories.o
+	$(CF) --link -o $@ tests/stories.c src/models/stories.c $(BUILD)/stories.o
+
+.PHONY: check-local
+check-local: $(BUILD)/story-test
+	./$<
+
+.PHONY: fetch-stories
+fetch-stories:
+	./tools/fetch-stories.sh

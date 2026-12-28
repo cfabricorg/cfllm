@@ -1,0 +1,128 @@
+#include "stories.h"
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+extern long long cf_stories_step(const float *, float *, float *, float *,
+                                 long long, long long, long long);
+
+static const float *weights;
+static char vocab[512][8];
+static float scores[512];
+
+static int read_vocab(FILE *file) {
+    int longest;
+    if (fread(&longest,4,1,file) != 1 || longest != 7) return -1;
+    for (int i = 0; i < 512; i++) {
+        int n;
+        if (fread(scores+i,4,1,file) != 1 || fread(&n,4,1,file) != 1 || n < 1 || n > longest)
+            return -1;
+        if (fread(vocab[i],1,n,file) != n) return -1;
+        vocab[i][n] = 0;
+    }
+    return fgetc(file) == EOF ? 0 : -1;
+}
+
+int stories_load(const char *path, const char *tokenizer) {
+    FILE *f = fopen(tokenizer,"rb");
+    if (!f) return -1;
+    int bad = read_vocab(f);
+    fclose(f);
+    if (bad) return -1;
+    f = fopen(path,"rb");
+    if (!f) return -1;
+    int expected[] = {64,172,5,8,4,512,512};
+    int header[7];
+    if (fread(header,4,7,f) != 7 || memcmp(header,expected,28) ||
+        fseek(f,0,SEEK_END) || ftell(f) != 1056540) {
+        fclose(f);
+        return -1;
+    }
+    const float *mapped = mmap(NULL,1056540,PROT_READ,MAP_PRIVATE,fileno(f),0);
+    fclose(f);
+    if (mapped == MAP_FAILED) return -1;
+    weights = mapped + 7;
+    return 0;
+}
+
+static int lookup(const char *word) {
+    for (int i = 259; i < 512; i++) if (!strcmp(word,vocab[i])) return i;
+    return -1;
+}
+
+static int encode(int *ids, const char *prompt) {
+    int n = 1;
+    ids[0] = 1;
+    if (!*prompt) return n;
+    if (strlen(prompt) > 3584) return -1;
+    ids[n++] = lookup(" ");
+    if (ids[1] < 0) return -1;
+    while (*prompt) {
+        char word[8];
+        int len = 0;
+        do {
+            word[len++] = *prompt++;
+        } while (len < 4 && (*prompt & 192) == 128);
+        word[len] = 0;
+        int id = lookup(word);
+        if (id >= 0) ids[n++] = id;
+        else for (int j = 0; j < len; j++) ids[n++] = (unsigned char)word[j]+3;
+    }
+    // Merge the highest-scoring pair, preferring the first occurrence.
+    for (;;) {
+        int best = -1, index = -1;
+        for (int i = 1; i+1 < n; i++) {
+            if (ids[i] < 259 || ids[i+1] < 259) continue;
+            const char *a = vocab[ids[i]], *b = vocab[ids[i+1]];
+            if (strlen(a)+strlen(b) > 7) continue;
+            char pair[8];
+            strcpy(pair,a);
+            strcat(pair,b);
+            int id = lookup(pair);
+            if (id >= 0 && (best < 0 || scores[id] > scores[best])) {
+                best = id;
+                index = i;
+            }
+        }
+        if (best < 0) break;
+        ids[index] = best;
+        n--;
+        memmove(ids+index+1,ids+index+2,(n-index-1)*sizeof(int));
+    }
+    return n;
+}
+
+int stories_begin(Story *s, const char *prompt) {
+    int count = encode(s->tokens,prompt);
+    if (count < 1 || count > 512) return -1;
+    for (int pos = 0; pos < count; pos++)
+        s->next = cf_stories_step(weights,s->keys,s->values,s->scratch,
+                                  s->tokens[pos],pos,pos+1 == count);
+    s->position = count;
+    return count;
+}
+
+// Produce one token. Compute its successor only when requested.
+int stories_next(Story *s, char *piece) {
+    int pos = s->position;
+    if (pos > 512) return 0;
+    int token = s->next;
+    if (token < 0) {
+        token = cf_stories_step(weights,s->keys,s->values,s->scratch,
+                                s->tokens[pos-1],pos-1,1);
+    }
+    if (token < 3 || token >= 512) return 0;
+    if (token < 259) {
+        piece[0] = token-3;
+        piece[1] = 0;
+    } else {
+        const char *word = vocab[token];
+        if (pos == 1 && *word == ' ') word++;
+        strcpy(piece,word);
+    }
+    s->tokens[pos] = token;
+    s->position = pos+1;
+    s->next = -1;
+    return token;
+}
