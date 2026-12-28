@@ -95,3 +95,20 @@ entire stream. Use a temporary file before publishing tokenized output.
 
 Qwen3 preparation and the CPU Stories optimizer exercise separate stages.
 The Qwen3 decoder, backward pass and adapter loading still need implementation.
+
+## Merge chat sources
+
+```sh
+./cfllm merge source.jsonl verified.jsonl > build/train.tmp && mv build/train.tmp build/train.jsonl
+```
+
+This command uses the Qwen3 conversation reader without loading weights
+or a tokenizer. It reads paths in order, accepts stdin as `-`, strips
+source metadata, fills missing message fields and sorts tool object keys.
+It writes JSONL to stdout and counts to stderr. Keep the temporary file
+until the command succeeds. A later error invalidates earlier output.
+A single selection label can end with a call. Longer exchanges must finish
+with an assistant answer after all observations. Call IDs must be unique
+in a conversation. Required arguments are checked for presence and required
+strings must be nonempty. This is a sequential chat reader with limited
+schema checks. Run `tests/merge.sh` for normalization and rejection tests.

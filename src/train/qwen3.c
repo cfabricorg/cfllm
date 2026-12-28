@@ -3,7 +3,7 @@
 #include "qwen3.h"
 #include "reader.h"
 #include "../models/qtoken.h"
-#include "json.h"
+#include "chat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,13 +100,6 @@ static int dump(FILE *f,Json *j,size_t token) {
     }
     fputc(object ? '}' : ']',f);
     return 0;
-}
-
-static int equal(Json *j,size_t token,const char *value) {
-    char *s=json_string(j,token);
-    int ok=s && !strcmp(s,value);
-    free(s);
-    return ok;
 }
 
 static int finish_text(QTokens *t,FILE *f,char **text,int bad) {
@@ -213,66 +206,23 @@ static void record(Stats *s,const QTokens *t,int start,long line,int turn) {
     }
 }
 
-static int single(Json *j,size_t obj,const char *name,size_t *first) {
-    size_t array=json_get(j,obj,name);
-    *first=json_first(j,array);
-    return (array && !json_is(j,array,'[')) || (*first && json_next(j,array,*first));
-}
-
-static int conversation(Stats *stats,QTokens *t,Json *j,long line) {
-    size_t msgs=json_get(j,1,"messages"), msg=json_first(j,msgs), tool=0;
-    if (!msg || single(j,1,"tools",&tool)) return 1;
-    char *tool_name=NULL, *pending=NULL, *content=NULL;
-    int bad=1;
-    if (tool) {
-        if (!equal(j,json_get(j,tool,"type"),"function")) return 1;
-        tool_name=json_string(j,json_get(j,json_get(j,tool,"function"),"name"));
-        if (!tool_name || !*tool_name) goto done;
-    }
+static int conversation(Stats *stats,QTokens *t,TrainChat *c,long line) {
     t->count=0;
-    if (equal(j,json_get(j,msg,"role"),"system")) {
-        size_t calls;
-        content=json_string(j,json_get(j,msg,"content"));
-        if (!content || single(j,msg,"tool_calls",&calls) || calls) goto done;
-        msg=json_next(j,msgs,msg);
-    }
-    if (system_turn(t,j,content,tool)) goto done;
-    int turn=0, reply=0;
-    for (;msg;msg=json_next(j,msgs,msg)) {
-        size_t role=json_get(j,msg,"role"),call=0;
-        free(content);
-        content=json_string(j,json_get(j,msg,"content"));
-        if (!content || single(j,msg,"tool_calls",&call) || json_get(j,msg,"reasoning_content")) goto done;
-        if (!reply) {
-            if (call || !*content || !equal(j,role,pending ? "tool" : "user")) goto done;
-            if (pending && !equal(j,json_get(j,msg,"tool_call_id"),pending)) goto done;
-            if (observation(t,content,pending!=NULL)) goto done;
-            free(pending);
-            pending=NULL;
-            reply=1;
+    int system=c->items[0].role==TrainSystem,turn=0;
+    if (system_turn(t,&c->j,system ? c->items[0].content : NULL,c->tool)) return 1;
+    for (int i=system;i<c->count;i++) {
+        TrainMessage *m=c->items+i;
+        if (m->role!=TrainAssistant) {
+            if (observation(t,m->content,m->role==TrainTool)) return 1;
             continue;
         }
-        if (!equal(j,role,"assistant") || (!call && !content[strspn(content," \t\r\n")])) goto done;
-        size_t fn=0;
-        if (call) {
-            fn=json_get(j,call,"function");
-            pending=json_string(j,json_get(j,call,"id"));
-            if (!pending || !*pending || !tool_name || !equal(j,json_get(j,call,"type"),"function") ||
-                !equal(j,json_get(j,fn,"name"),tool_name) || !json_is(j,json_get(j,fn,"arguments"),'{')) goto done;
-        }
         int prefix=t->count,start=0;
-        if (assistant(t,j,content,fn,&start)) goto done;
+        if (assistant(t,&c->j,m->content,m->fn,&start)) return 1;
         record(stats,t,start,line,++turn);
         t->count=prefix;
-        if (json_next(j,msgs,msg) && assistant(t,j,content,fn,NULL)) goto done;
-        reply=0;
+        if (i+1<c->count && assistant(t,&c->j,m->content,m->fn,NULL)) return 1;
     }
-    bad=!turn || reply;
-done:
-    free(pending);
-    free(content);
-    free(tool_name);
-    return bad;
+    return 0;
 }
 
 int prepare_qwen3(int argc,char **argv) {
@@ -297,9 +247,9 @@ int prepare_qwen3(int argc,char **argv) {
         int rc=training_line(f,line,sizeof(line),&number);
         if (!rc) break;
         if (rc<0) { bad=1; break; }
-        Json j;
-        bad=!json_parse(&j,line) || conversation(&stats,&t,&j,number);
-        json_free(&j);
+        TrainChat c={0};
+        bad=train_chat(&c,line) || conversation(&stats,&t,&c,number);
+        train_chat_free(&c);
         stats.rows++;
     }
     bad=bad || !stats.rows || ferror(f);

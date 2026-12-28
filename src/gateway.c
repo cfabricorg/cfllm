@@ -1,6 +1,7 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
 #include "train/tune.h"
+#include "train/chat.h"
 #include "train/qwen3.h"
 #include "timing.h"
 #include "vocab.h"
@@ -376,6 +377,7 @@ static void show_usage(void) {
     puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml]\n"
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
          "cfllm inspect MODEL\n"
+         "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
@@ -413,6 +415,7 @@ static void show_usage(void) {
 
 int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
+    if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);
     if (argc>1 && !strcmp(argv[1],"prepare")) return prepare_qwen3(argc,argv);
     const char *adapter=NULL;
     cfg.sampling.top_p=1;

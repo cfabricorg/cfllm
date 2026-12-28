@@ -74,9 +74,9 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-SERVER += src/train/tune.c src/train/qwen3.c
+SERVER += src/train/tune.c src/train/qwen3.c src/train/chat.c
 OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
-cfllm: src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h
+cfllm: src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
@@ -97,6 +97,7 @@ $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 check: cfllm kernels $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
 	./$(BUILD)/lora-test
 	./$(BUILD)/guide-test
+	./tests/merge.sh
 	./tests/qcontext.sh
 	./tests/workers.sh
 	./$(BUILD)/qindex-test
