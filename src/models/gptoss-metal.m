@@ -1,6 +1,6 @@
 #import "../kernels/gptoss-metal.h"
 
-enum { VOCAB=201088, TILE=4 };
+enum { VOCAB=201088, TILE=4, LOCAL_SLOTS=256 };
 extern int gpt_draft(const int *,int,int *,int);
 extern int gpt_verified(const int *,const int *,int);
 static int tileWidth=TILE;
@@ -8,7 +8,7 @@ static int context;
 static GptWeights g;
 static Pipeline qkvBatch[TILE+1], outBatch[TILE+1], vocabBatch[TILE+1];
 static Pipeline qkvBias, outBias;
-static Pipeline qkv, linear, vocab, winners, rope, merge;
+static Pipeline qkv, linear, vocab, winners, rope, merge, windowAttention;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static id<MTLComputeCommandEncoder> enc;
@@ -146,20 +146,20 @@ static void block(int l,unsigned pos,int batch) {
         launch(enc,qkvBatch[batch],5120/4);
         grid(qkvBias,5120,128,batch);
     } else grid(qkv,5120*8,128,batch);
-    // Batch rows with the same chunk count. A full local ring must
-    // advance serially so later writes cannot evict an earlier query's KV.
+    // Two banks keep the previous window readable while the tile writes
+    // new KV. Split at bank boundaries to keep the RoPE stores contiguous.
     for (int t=0;t<batch;) {
-        unsigned count=l%2 || pos<128 ? pos+1 : 128;
-        unsigned chunks=(count+127)/128;
+        BOOL wrapped=!(l%2) && pos>=128;
+        unsigned count=pos+1;
+        unsigned chunks=wrapped ? 1 : (count+127)/128;
         int rows=MIN(batch-t,128-(int)(pos%128));
-        if (!(l%2) && pos>=128) rows=1;
         if (chunks>1) rows=MIN(rows,(int)(partials.length/(chunks*64*66*4)));
         [enc setBuffer:q offset:t*4096*4 atIndex:0];
         [enc setBuffer:k offset:t*512*4 atIndex:1];
         [enc setBuffer:v offset:t*512*4 atIndex:2];
         [enc setBuffer:keys[l] offset:0 atIndex:3];
         [enc setBuffer:values[l] offset:0 atIndex:4];
-        unsigned position[]={pos,l%2 ? pos : pos%128};
+        unsigned position[]={pos,l%2 ? pos : pos%LOCAL_SLOTS};
         [enc setBytes:position length:8 atIndex:5];
         grid(rope,72*32,128,rows);
         // The rotated query remains bound at slot zero.
@@ -168,7 +168,8 @@ static void block(int l,unsigned pos,int batch) {
         [enc setBuffer:b->sinks offset:b->sinksOffset atIndex:3];
         [enc setBuffer:chunks==1 ? mix : partials offset:chunks==1 ? t*4096*4 : 0 atIndex:4];
         [enc setBytes:&count length:4 atIndex:5];
-        dispatch_attention(enc,chunks,rows);
+        if (wrapped) grid(windowAttention,64*128,128,rows);
+        else dispatch_attention(enc,chunks,rows);
         if (chunks>1) {
             [enc setBuffer:partials offset:0 atIndex:0];
             [enc setBuffer:mix offset:t*4096*4 atIndex:1];
@@ -246,34 +247,11 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
     }
 }
 
-// Global KV past the accepted prefix is unreachable. Local KV wraps,
-// so save the slots speculative rows could evict and restore rejected ones.
-static void ring_slots(int pos,int first,int count,BOOL restore) {
-    static float saved[TILE][GPT_LAYERS/2][2][512];
-    for (int t=first;t<count;t++) {
-        if (pos+t<128) continue;
-        int offset=((pos+t)%128)*512;
-        for (int l=0;l<GPT_LAYERS;l+=2) {
-            float *k=(float *)keys[l].contents+offset;
-            float *v=(float *)values[l].contents+offset;
-            float (*slot)[512]=saved[t][l/2];
-            if (restore) {
-                memcpy(k,slot[0],sizeof(slot[0]));
-                memcpy(v,slot[1],sizeof(slot[1]));
-            } else {
-                memcpy(slot[0],k,sizeof(slot[0]));
-                memcpy(slot[1],v,sizeof(slot[1]));
-            }
-        }
-    }
-}
-
+// A rejected row is ahead of the accepted position. The local ring has
+// room for the entire live window plus every speculative write.
 static int verify(const int *input,int pos,int count,int *output) {
-    if (count>1) ring_slots(pos,1,count,NO);
     if (forward(input,pos,count,count,output)) return -1;
-    int used=count==1 ? 1 : gpt_verified(input,output,count);
-    if (used<count) ring_slots(pos,used,count,YES);
-    return used;
+    return count==1 ? 1 : gpt_verified(input,output,count);
 }
 
 // The server has one worker. Global layers retain the prefix in place.
@@ -282,12 +260,12 @@ static NSArray<NSNumber *> *cachedPrompt;
 static int cachedNext;
 static NSData *cachedOutput;
 static BOOL cachedStop;
-typedef unsigned char LocalKV[GPT_LAYERS/2][2][128*512*sizeof(float)];
+typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
 static LocalKV promptKV, prefixKV;
 static int prefixLength;
 
 static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
-    size_t bytes=MIN(positions,128)*512*sizeof(float);
+    size_t bytes=MIN(positions,LOCAL_SLOTS)*512*sizeof(float);
     for (int l=0;l<GPT_LAYERS;l+=2) {
         if (restore) {
             memcpy(keys[l].contents,localKV[l/2][0],bytes);
@@ -306,11 +284,13 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     // Only the exact prompt has a saved prediction. Shorter requests
     // must evaluate their final token even if every input ID matched.
     if (pos==tokens.count && pos<cachedPrompt.count) pos--;
-    BOOL rewind=pos<cachedPrompt.count && cachedPrompt.count>128;
+    // A snapshot can rewind as long as it retains the entire preceding
+    // window. Try the prompt first, then the earlier question checkpoint.
+    BOOL rewind=cachedPrompt.count>LOCAL_SLOTS &&
+        cachedPrompt.count-pos>LOCAL_SLOTS-128;
     if (rewind) {
-        // After the ring wraps, only its exact snapshot end is usable.
-        if (pos>=prefixLength) pos=prefixLength;
-        else if (prefixLength>128) pos=0;
+        pos=MIN(pos,prefixLength);
+        if (prefixLength>LOCAL_SLOTS && prefixLength-pos>LOCAL_SLOTS-128) pos=0;
     }
     // The live ring ends just before the last returned token. An exact
     // extension can use it in place. Otherwise restore the prompt snapshot.
@@ -379,6 +359,7 @@ static int setup(const char *path) {
     candidates=alloc_buffer(TILE*(VOCAB/128)*4);
     rope=pipeline(lib,@"rope");
     prepare_attention(lib);
+    windowAttention=pipeline(lib,@"window_attention");
     merge=pipeline(lib,@"merge_attention");
     partials=alloc_buffer(((context+127)/128)*64*66*4);
     state=alloc_buffer(TILE*2880*4); residual=alloc_buffer(TILE*2880*4); norm=alloc_buffer(TILE*2880*4);
@@ -387,7 +368,7 @@ static int setup(const char *path) {
     logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(4096*4);
     prepare_bindings();
     for (int l=0;l<GPT_LAYERS;l++) {
-        int slots=l%2 ? MIN(context,1024) : 128;
+        int slots=l%2 ? MIN(context,1024) : LOCAL_SLOTS;
         keys[l]=alloc_buffer(slots*512*4);
         values[l]=alloc_buffer(slots*512*4);
     }

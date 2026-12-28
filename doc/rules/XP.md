@@ -85,9 +85,8 @@ The [decoder](../../src/models/gptoss-metal.m) can schedule several
 queries together when their key/value writes occupy distinct free slots.
 Each query still needs its own prefix length. At position 127, for
 example, the first query sees 128 keys. The next global query needs a
-second chunk, and the next local write would evict slot zero. Split the
-batch before either event. Once the local ring fills, advance it one row
-at a time. For global layers, limit concurrent rows to the number that
+second chunk, and the next local write starts a new bank. Split the
+batch before either event. For global layers, limit concurrent rows to the number that
 fit the existing partial reduction buffer.
 
 A four-row batch entirely within the first 128 positions now needs one
@@ -141,20 +140,20 @@ with representative data and watch tail latency and memory pressure.
 ## Reuse a long prefix after changing the question
 
 Global attention keeps every previous position. Local attention overwrites
-one of 128 slots per token. Matching IDs alone cannot restore overwritten
+one of 256 slots per token while attending to 128. Matching IDs alone cannot restore overwritten
 keys and values. The [Metal decoder](../../src/models/gptoss-metal.m)
 keeps one additional local snapshot before the last user message's content
 when there is an earlier message. For a single long message it targets
-the beginning of the last 128-token chunk. This costs up to 6 MiB across
-12 local layers. A wrapped snapshot can resume only at its saved end.
+the beginning of the last 128-token chunk. Each snapshot now costs up to
+12 MiB across 12 local layers. A wrapped snapshot can rewind 128 tokens.
 
 On the M1 Max, two runs of `make check-gpt-oss-verify` evaluated a
 five-token suffix in 0.104 s and 0.065 s with 131 cached tokens.
 Prefilling all 136 tokens took 2.986 s and 3.088 s respectively.
 All 201,088 logits matched byte for byte.
-The test also changes the token immediately before the snapshot, which
-must invalidate that wrapped snapshot. This measures avoided prefill
-work. It says nothing about the rate of generating new tokens.
+The current test uses a 387-token prefix and also edits the previous
+token. This measures avoided prefill work. It says nothing about the
+rate of generating new tokens.
 
 ## Keep short GGUF strings in the read buffer
 
@@ -546,3 +545,26 @@ reached 54.87 tokens/s after prefill. Across the six direct requests,
   establish a hardware spill. Forcing the helper inline or expanding
   the accumulator loops by hand gave inconsistent results across
   widths in 12 rotating trials. Keep the structured Chapel loops.
+
+## Batch local attention after the first window
+
+With one bank, writing the next four keys could erase three keys that
+the first query still needed. With two 128-slot banks, each query reads
+the current bank through its own position and the previous bank after
+that. This preserves the reduction order. Rejected drafts remain ahead
+of the next query and need no CPU rollback. The live ring and two
+snapshots together cost an extra 18 MiB at full capacity.
+
+Run `python3 tools/bench-gpt-chat.py cfllm` against a local server on
+port 8184, or use `ollama` for port 11434. Use one resident engine at
+a time. Loading both 20B instances on the 32 GB M1 Max caused a Metal
+allocation failure. Each run checks streamed answers with low reasoning
+effort and reports the first nonblank visible text and total time.
+
+In one sequential comparison at 65,536 context, changing service 23's
+region in a 309-token prompt reused 192 tokens instead of zero. Prefill
+fell from 3.176 to 1.497 seconds and total time from 3.835 to 2.190.
+Both generated 39 tokens and returned the changed region. The fresh
+lookup took 3.867 and 3.149 seconds respectively, versus 2.055 for
+Ollama with its own chat template. Short requests also varied between
+runs, so these timings cannot isolate the kernel speedup.

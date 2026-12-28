@@ -18,11 +18,13 @@ def cases():
         "Read this note and return only the incident ID. "
         "On Tuesday the build team closed INC-4172 after rolling back release 5.3."
     ), "INC-4172"
-    yield "lookup", (
+    lookup = (
         "Find the deployment region for service 23. Return just the region name.\n"
         + "\n".join(f"Service {i}: region {['east', 'west', 'north', 'south'][i%4]}."
                     for i in range(40))
-    ), "south"
+    )
+    yield "lookup", lookup, "south"
+    yield "edit", lookup.replace("Service 23: region south", "Service 23: region west"), "west"
 
 
 def measure(port, ollama, prompt):

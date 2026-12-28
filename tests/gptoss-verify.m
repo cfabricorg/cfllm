@@ -40,7 +40,7 @@ static int check_tile(int start) {
 // Reuse a wrapped system prefix after both the question and a generated
 // continuation wrote to the ring. Compare all logits with a fresh prefill.
 static int check_prefix(void) {
-    enum { split=131 };
+    enum { split=387 };
     NSMutableArray *tokens=[NSMutableArray array];
     for (int i=0;i<split+5;i++) [tokens addObject:@(20+i%31)];
     int cached,next=prefill(tokens,split,&cached);
@@ -57,11 +57,13 @@ static int check_prefix(void) {
         memcmp(expected.bytes,logits.contents,expected.length)) return 1;
     printf("Shared prefix %d/%lu matched fresh logits, reused %.3fs, fresh %.3fs\n",
         split,(unsigned long)tokens.count,elapsed,NSProcessInfo.processInfo.systemUptime-start);
-    // One mismatch before a wrapped snapshot makes that snapshot unusable.
+    // The second bank retains the prefix even when the edit precedes the checkpoint.
     tokens[split-1]=@92;
-    if (prefill(tokens,0,&cached)<0 || cached) return 1;
+    if (prefill(tokens,0,&cached)<0 || cached!=split-1) return 1;
     tokens[split]=@93;
-    if (prefill(tokens,0,&cached)<0 || cached!=128) return 1;
+    if (prefill(tokens,0,&cached)<0 || cached!=split) return 1;
+    // Neither snapshot reaches back to this shorter prompt.
+    if (prefill([tokens subarrayWithRange:NSMakeRange(0,129)],0,&cached)<0 || cached) return 1;
     // A shorter prompt needs its final token evaluated for the prediction.
     if (prefill([tokens subarrayWithRange:NSMakeRange(0,128)],0,&cached)<0 || cached!=127) return 1;
     return 0;
@@ -95,6 +97,11 @@ int main(int argc,char **argv) {
         for (int pos=0;pos<127;pos+=TILE)
             if (forward(prefix,pos,MIN(TILE,127-pos),0,NULL)) return 1;
         if (check_tile(127)) return 1;
+        // Cross the second bank, then test a full tile that overwrites
+        // bank zero. Each row still needs a different tail of bank one.
+        for (int pos=127;pos<255;pos+=TILE)
+            if (forward(prefix,pos,TILE,0,NULL)) return 1;
+        if (check_tile(255) || check_tile(256)) return 1;
         // A batch can cross the global cache's growth boundary in one launch.
         if (forward(prefix,1022,TILE,0,NULL) || keys[1].length<1026*512*4) return 1;
         // The last global layer must have written the final value to the

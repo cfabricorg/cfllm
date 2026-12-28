@@ -277,13 +277,17 @@ kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1
 
 // Eight adjacent query heads use the same KV head. N divides eight, so
 // the group shares key and value loads without crossing a KV boundary.
-template<uint N>
+template<uint N,bool window>
 kernel void attention_heads(device const float *q [[buffer(0)]],device const float *keys [[buffer(1)]],
     device const float *values [[buffer(2)]],device const float *sinks [[buffer(3)]],
     device float *out [[buffer(4)]],constant uint &firstCount [[buffer(5)]],
     uint tid [[thread_index_in_threadgroup]], uint3 gid [[threadgroup_position_in_grid]]) {
     uint part=gid.x*N, count=firstCount+gid.y;
-    uint chunks=(firstCount+127)/128;
+    // Preserve the 128-slot reduction order. Slots past the current
+    // write index belong to the previous bank, even during verification.
+    uint bank=((count-1)&128), last=(count-1)&127;
+    if (window) count=128;
+    uint chunks=window ? 1 : (firstCount+127)/128;
     q+=gid.y*4096;
     out+=gid.y*(chunks==1 ? 4096 : chunks*64*66);
     uint chunk=part/64, h=part%64, lane=tid%32, group=tid/32;
@@ -293,7 +297,8 @@ kernel void attention_heads(device const float *q [[buffer(0)]],device const flo
     float score[N]={}, peak[N], result[N]={};
     if (tid<n) {
         device const float4 *query=(device const float4 *)(q+h*64);
-        device const float4 *key=(device const float4 *)(keys+base+tid*512);
+        uint slot=window ? tid+(bank^(tid>last ? 128u : 0u)) : tid;
+        device const float4 *key=(device const float4 *)(keys+base+slot*512);
         for (uint j=0;j<16;j++) {
             float4 k=key[j];
             #pragma unroll
@@ -320,7 +325,8 @@ kernel void attention_heads(device const float *q [[buffer(0)]],device const flo
     uint col=tid%64;
     #pragma unroll 8
     for (uint j=tid/64;j<n;j+=2) {
-        float value=values[base+j*512+col];
+        uint slot=window ? j+(bank^(j>last ? 128u : 0u)) : j;
+        float value=values[base+slot*512+col];
         #pragma unroll
         for (uint r=0;r<N;r++) result[r]+=weights[j][r]*value;
     }
@@ -345,13 +351,14 @@ kernel void attention_heads(device const float *q [[buffer(0)]],device const flo
     }
 }
 
-#define ATTENTION_KERNEL(N, NAME) \
-    template [[host_name(NAME)]] kernel void attention_heads<N>(device const float *, \
+#define ATTENTION_KERNEL(N, WINDOW, NAME) \
+    template [[host_name(NAME)]] kernel void attention_heads<N,WINDOW>(device const float *, \
         device const float *,device const float *,device const float *,device float *, \
         constant uint &,uint,uint3)
-ATTENTION_KERNEL(1,"attention");
-ATTENTION_KERNEL(2,"attention2");
-ATTENTION_KERNEL(8,"attention8");
+ATTENTION_KERNEL(1,false,"attention");
+ATTENTION_KERNEL(2,false,"attention2");
+ATTENTION_KERNEL(8,false,"attention8");
+ATTENTION_KERNEL(1,true,"window_attention");
 #undef ATTENTION_KERNEL
 
 kernel void merge_attention(device const float *parts [[buffer(0)]],device float *out [[buffer(1)]],
