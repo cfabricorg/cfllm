@@ -662,7 +662,7 @@ static int head(int vocab,int n,int bench) {
     unsigned short *w=calloc((long)vocab*2048,2);
     float *scores=malloc((long)vocab*n*sizeof(float));
     float x[HEAD_ROWS*2048]={0}, peaks[HEAD_ROWS*HEAD_PARTS];
-    int best[HEAD_ROWS], ref[HEAD_ROWS];
+    int best[HEAD_ROWS], ref[HEAD_ROWS], hints[HEAD_ROWS*HEAD_HINTS];
     if (!w || !scores) return 1;
     for (int i=0; i<vocab; i++) w[i*2048]=0xbf80;
     // Both signs and equal maxima in different lanes and slices.
@@ -676,7 +676,7 @@ static int head(int vocab,int n,int bench) {
             int device=(r+j)%2;
             double start=micros();
             if (device) {
-                if (cuda_head(n,w,x,vocab,scores,best,peaks,NULL)) return 1;
+                if (cuda_head(n,w,x,vocab,scores,best,peaks,NULL,bench ? NULL : hints)) return 1;
             } else {
                 if (cuda_project_group(n,x,&projection,1)) return 1;
                 for (int t=0; t<n; t++) {
@@ -706,10 +706,23 @@ static int head(int vocab,int n,int bench) {
     // Drop the second page and keep an incomplete final one. Each
     // compact row must match its original logit, including batch tails.
     if (!bench) {
-        int pages[]={0,2,3,4,5,6,7,8};
+        for (int r=0; r<n; r++) {
+            int used[HEAD_PARTS]={0};
+            for (int j=0; j<HEAD_HINTS; j++) {
+                int id=-1;
+                for (int i=0; i<vocab; i++) {
+                    if (used[i/HEAD_SLICE]) continue;
+                    if (id<0 || scores[r*vocab+i]>scores[r*vocab+id]) id=i;
+                }
+                if (hints[r*HEAD_HINTS+j]!=id) return 1;
+                if (id>=0) used[id/HEAD_SLICE]=1;
+            }
+        }
+        int pages[HEAD_PARTS*4]={0};
         int rows=vocab-128;
+        for (int i=1; i*128<rows; i++) pages[i]=i+1;
         float *compact=malloc(n*rows*sizeof(float));
-        if (!compact || cuda_head(n,w,x,rows,compact,best,NULL,pages)) return 1;
+        if (!compact || cuda_head(n,w,x,rows,compact,best,NULL,pages,NULL)) return 1;
         for (int r=0;r<n;r++) {
             if (best[r]!=ref[r]) return 1;
             for (int j=0;j<rows;j++)
@@ -718,7 +731,7 @@ static int head(int vocab,int n,int bench) {
         free(compact);
     }
     w[(vocab-1)*2048]=0x7fc0;
-    int bad=!cuda_head(n,w,x,vocab,scores,best,NULL,NULL);
+    int bad=!cuda_head(n,w,x,vocab,scores,best,NULL,NULL,NULL);
     free(scores);
     free(w);
     return bad;
@@ -730,6 +743,7 @@ int main(int argc,char **argv) {
         return head(142742,1,1) || head(142742,4,1) || head(142742,7,1) || head(248320,1,1) || head(248320,2,1);
     for (int n=1; n<=HEAD_ROWS; n++)
         if (head(1023+n,n,0)) { puts("CUDA vocabulary peak mismatch"); return 1; }
+    if (head(HEAD_SLICE*(HEAD_HINTS+2)+5,4,0)) { puts("CUDA draft hints mismatch"); return 1; }
     int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
     if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }
     if (bench) return 0;

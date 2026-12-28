@@ -67,6 +67,20 @@ int main(void) {
         best[0]!=6001 || best[1]!=8202 ||
         q_project_head(q_target_vocab(s),Q_TILE,&head,x,full,best,NULL) ||
         best[0]!=7000 || best[1]!=8202) return 1;
+    // A previous target peak makes an unseen page available for the
+    // next draft. Keep the high prompt page and the short control page.
+    int hints[HEAD_HINTS];
+    for (int i=0;i<HEAD_HINTS;i++) hints[i]=i ? -1 : 7000;
+    if (refresh_draft(s,1,hints) || q_target_vocab(s) || s->draft.rows!=n ||
+        q_project_head(q_draft_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
+        best[0]!=7000 || best[1]!=8202) return 1;
+    int found=0;
+    for (int i=0;i<n;i++) if (q_output_token(q_draft_vocab(s),i)==6001) found++;
+    if (found!=1 || s->recent[7000/VOCAB_PAGE]!=2) return 1;
+    // Reusing the worker must discard all evidence from the last request.
+    if (q_select_vocab(s,prompt,4) || s->recent[7000/VOCAB_PAGE] ||
+        q_project_head(q_draft_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
+        best[0]!=6001) return 1;
     // A changed suffix must rebuild the draft pages even on a prefix hit.
     prompt[0]=7000;
     q_vocab_limit=vocab_budget(5600,vocab_size);

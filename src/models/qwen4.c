@@ -981,8 +981,9 @@ typedef struct {
     float hidden[Q_TILE*8192];
 } MtpState;
 
+enum { MAX_PAGES=248320/VOCAB_PAGE };
 struct QVocab {
-    int rows, pages[248320/VOCAB_PAGE];
+    int rows, pages[MAX_PAGES];
 };
 
 struct QState {
@@ -991,8 +992,9 @@ struct QState {
     KV kv[10];
     float ple[9][8192];
     int pos, previous[2];
-    // Built once per request. A cached prompt can have a different suffix.
+    // Prompt hits and recent target predictions belong to this request.
     QVocab output, draft;
+    int prompt_hits[MAX_PAGES], recent[MAX_PAGES];
 };
 
 int q_vocab(void) { return vocab_size; }
@@ -1004,7 +1006,9 @@ int q_select_vocab(QState *s,const int *ids,int count) {
     int target=q_vocab_limit && q_vocab_limit<vocab_size ? q_vocab_limit : vocab_size;
     int draft=q_draft_vocab_limit && q_draft_vocab_limit<target ? q_draft_vocab_limit : target;
     if (draft==vocab_size) return 0;
-    int hits[248320/VOCAB_PAGE]={0};
+    int *hits=s->prompt_hits;
+    memset(hits,0,sizeof(s->prompt_hits));
+    memset(s->recent,0,sizeof(s->recent));
     for (int i=0;i<count;i++) {
         if (ids[i]<0 || ids[i]>=vocab_size) return 1;
         hits[ids[i]/VOCAB_PAGE]++;
@@ -1018,6 +1022,23 @@ int q_select_vocab(QState *s,const int *ids,int count) {
         s->draft.rows=draft;
     }
     return 0;
+}
+
+// A slice winner can suggest a useful page even if the draft missed it.
+// Prefer repeated prompt pages and the four strongest winners per row.
+// Decay the evidence after each tile, including tentative verifier rows.
+// This only affects proposals. Target scores and tie order are unchanged.
+static int refresh_draft(QState *s,int rows,const int *hints) {
+    for (int i=0; i<rows*HEAD_HINTS; i++) {
+        if (hints[i]<0) continue;
+        s->recent[hints[i]/VOCAB_PAGE]+=i%HEAD_HINTS<4 ? 4 : 1;
+    }
+    int hits[MAX_PAGES];
+    for (int i=0; i<vocab_page_count(vocab_size); i++) {
+        hits[i]=s->prompt_hits[i]*5+s->recent[i];
+        s->recent[i]/=2;
+    }
+    return vocab_select(hits,vocab_size,eos_id,s->draft.rows,s->draft.pages);
 }
 
 const QVocab *q_target_vocab(const QState *s) {
@@ -1557,7 +1578,7 @@ int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int
     int rows=q_output_rows(s);
     const int *pages=s ? s->pages : NULL;
     if (gpu) {
-        if (cuda_head(n,head->data,x,rows,logits,best,maxima,pages)) return 1;
+        if (cuda_head(n,head->data,x,rows,logits,best,maxima,pages,NULL)) return 1;
         if (pages && best) for (int r=0;r<n;r++) best[r]=vocab_token(pages,best[r]);
         return 0;
     }
@@ -1663,8 +1684,12 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     int rows=trial ? n : 1;
     int single, *best=predictions ? predictions : &single;
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
-        bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
-        q_project_head(q_target_vocab(s),rows,&head,mix,logits,best,NULL)) return -1;
+        bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
+    if (gpu && taps && !s->output.rows && s->draft.rows) {
+        int hints[Q_TILE*HEAD_HINTS];
+        if (cuda_head(rows,head.data,mix,vocab_size,logits,best,NULL,NULL,hints) ||
+            refresh_draft(s,rows,hints)) return -1;
+    } else if (q_project_head(q_target_vocab(s),rows,&head,mix,logits,best,NULL)) return -1;
     return best[rows-1];
 fail:
     // Validation or KV growth can fail before the first consumer launches.

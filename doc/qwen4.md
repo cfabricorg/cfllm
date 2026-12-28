@@ -187,15 +187,22 @@ before choosing a mode for a workload.
 
 ### Limit DFlash2 proposals
 
-Both Qwen4 profiles ship with `draft_vocab = 65536` under `[snapshot]`.
-Override it with `--draft-vocab N` (minimum 4,096). The draft uses
-the same page selection rule as [`--vocab`](serving.md#limit-the-output-vocabulary),
-rebuilding its list from the whole prompt on each request.
+The Exuo profile sets `draft_vocab = 32768` under `[snapshot]`. Full Qwen4
+uses 65536. Override either with `--draft-vocab N` (minimum 4,096).
+The draft starts with the same page selection rule as
+[`--vocab`](serving.md#limit-the-output-vocabulary). It rebuilds the list
+from the whole prompt on each request, including prefix cache hits.
+
+On CUDA with a full target vocabulary and a smaller draft, the target
+also suggests pages after prefill and each verification tile. The draft
+favors pages containing high-scoring tokens and halves their influence
+after each update. Frequent tokens and control pages stay available.
 The target still checks proposals against its full vocabulary unless you
 also set `--vocab`. In that case the draft budget cannot exceed the target
-budget. Omit the key and flag to share the target list.
+budget and both lists use prompt-based selection. Omit the key and flag
+to share the target list.
 
-Exuo scores 65,430 draft rows and 142,742 target rows after page rounding.
+Exuo scores 32,662 draft rows and 142,742 target rows after page rounding.
 Full Qwen4 scores 65,536 draft rows and 248,320 target rows.
 A smaller draft saves projection work but can cause more rejections.
 Measure accepted tokens and total output time on representative prompts.

@@ -20,8 +20,11 @@ void cuda_free_tiles(void *allocation);
 // greedy IDs and/or per-slice maxima at HEAD_PARTS stride. Pass NULL for
 // the full head or sorted 128-row pages with an optional short final page.
 // Winners index the compact logits. The caller maps them back to token IDs.
+// Optional hints hold the strongest slice winners in descending score
+// order, HEAD_HINTS per row, padded with -1 for small vocabularies.
+enum { HEAD_HINTS=20 };
 int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
-              int *best,float *maxima,const int *pages);
+              int *best,float *maxima,const int *pages,int *hints);
 // Gather eight of 256 BF16 matrices. Gate/up uses [1024,2048] per expert
 // and one input. Down uses [2048,512] and eight inputs at stride 1024.
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down);

@@ -340,8 +340,26 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,unsigned
     return enqueue(tiles[n],a,(op->rows+3)/4,128,WORKER_STREAM);
 }
 
+// The GPU already returned the best ID in each 512-token slice. Reuse
+// these scores without another grid or a host scan of the full logits.
+static void head_hints(const float *scores,int count,int *hints) {
+    int rank[HEAD_HINTS], used=0;
+    for (int i=0; i<count; i++) {
+        int j=used;
+        if (j==HEAD_HINTS && scores[i]<=scores[rank[j-1]]) continue;
+        while (j && scores[i]>scores[rank[j-1]]) {
+            if (j<HEAD_HINTS) rank[j]=rank[j-1];
+            j--;
+        }
+        rank[j]=i;
+        if (used<HEAD_HINTS) used++;
+    }
+    for (int i=0; i<HEAD_HINTS; i++)
+        hints[i]=i<used ? (int)scores[HEAD_ROWS*HEAD_PARTS+rank[i]] : -1;
+}
+
 int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
-              int *best,float *maxima,const int *pages) {
+              int *best,float *maxima,const int *pages,int *hints) {
     if (n<1 || n>HEAD_ROWS || !x || !logits || vocab>HEAD_SLICE*HEAD_PARTS ||
         !valid_dense(weights,vocab,2048)) return 1;
     CudaOutput projection={weights,logits,vocab,2048};
@@ -368,6 +386,7 @@ int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
         }
         if (best) best[r]=(int)winners[HEAD_ROWS*HEAD_PARTS+chosen];
         if (maxima) memcpy(maxima+first,winners+first,count*sizeof(float));
+        if (hints) head_hints(winners+first,count,hints+r*HEAD_HINTS);
     }
     return 0;
 }
