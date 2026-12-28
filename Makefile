@@ -212,7 +212,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/batch.hip.inc $(BUILD)/project-*.so $(BUILD)/project.so $(BUILD)/hip-test-* $(BUILD)/hip-wave
+	rm -f $(BUILD)/batch.hip.inc $(BUILD)/project-*.so $(BUILD)/project.so $(BUILD)/hip-test-* $(BUILD)/hip-wave $(BUILD)/hip-cache
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
@@ -452,7 +452,7 @@ hip: cfllm $(BUILD)/project-$(HIP_ARCH).so
 $(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=hip --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
-$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc
+$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc
 	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
 
 .PHONY: check-hip bench-hip
@@ -466,8 +466,12 @@ bench-hip: $(BUILD)/hip-test-$(HIP_ARCH)
 	./$< bench
 
 .PHONY: check-hip-wave
-check-hip-wave: $(BUILD)/hip-wave
+check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache
 	./$<
+	./$(BUILD)/hip-cache
 
 $(BUILD)/hip-wave: tests/hip-wave.cpp tests/hip-project.cpp $(BUILD)/batch.hip.inc src/kernels/hip-group.h src/kernels/hip.h
 	$(CXX) -O2 -std=c++17 -I$(BUILD) -o $@ $(filter %.cpp,$^)
+
+$(BUILD)/hip-cache: tests/hip-cache.cpp src/kernels/hip-cache.h | $(BUILD)
+	$(CXX) -O2 -pthread -std=c++17 -o $@ $<

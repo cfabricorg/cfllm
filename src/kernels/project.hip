@@ -1,7 +1,7 @@
 #include <hip/hip_runtime.h>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
+#include "hip-cache.h"
 #include "hip.h"
 #include "hip-group.h"
 
@@ -16,36 +16,16 @@ static bool failed(hipError_t rc) {
     return true;
 }
 
-struct Weight {
-    const void *host;
-    size_t bytes;
-    void *device;
-};
-static Weight cache[2048];
-static size_t used, budget;
-static int entries;
-static std::mutex lock;
+static HipWeights cache;
+static size_t budget;
 
-// Only cold uploads serialize across workers. Publish after the copy so
-// another stream can immediately read the same immutable allocation.
-static int resident(const CudaOutput &op,void **result) {
-    size_t bytes=(size_t)op.rows*op.cols*2;
-    std::lock_guard<std::mutex> guard(lock);
-    for (int i=0;i<entries;i++) {
-        if (cache[i].host==op.weights && cache[i].bytes==bytes) {
-            *result=cache[i].device;
-            return 0;
-        }
-    }
-    if (entries==2048 || bytes>budget-used) return -1;
-    if (failed(hipMalloc(result,bytes))) return 1;
-    if (failed(hipMemcpy(*result,op.weights,bytes,hipMemcpyHostToDevice))) {
+static bool upload(const void *host,size_t bytes,void **result) {
+    if (failed(hipMalloc(result,bytes))) return false;
+    if (failed(hipMemcpy(*result,host,bytes,hipMemcpyHostToDevice))) {
         hipFree(*result);
-        return 1;
+        return false;
     }
-    cache[entries++]={op.weights,bytes,*result};
-    used+=bytes;
-    return 0;
+    return true;
 }
 
 struct Worker {
@@ -80,7 +60,8 @@ static int run(int n,const float *x,const CudaOutput *ops,int count) {
     HipGroup group{};
     for (int i=0;i<count;i++) {
         void *weights;
-        int rc=resident(ops[i],&weights);
+        size_t size=(size_t)ops[i].rows*cols*2;
+        int rc=cache.resident(ops[i].weights,size,budget,&weights,upload);
         if (rc) return rc;
         group.append(weights,ops[i].rows,n);
     }
