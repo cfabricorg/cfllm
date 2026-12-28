@@ -267,6 +267,15 @@ int main(int argc, char **argv) {
     }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     const char *ext = strrchr(path,'.');
+    if (ext && !strcmp(ext,".safetensors")) {
+        if (inspect) return safetensors(path,NULL);
+        const char *slash=strrchr(path,'/');
+        int dir=slash ? slash-path+1 : 0;
+        if (!run || strlen(path)>=sizeof(cfg.weights) || dir+11>sizeof(cfg.tokenizer)) return 1;
+        strcpy(cfg.weights,path);
+        memcpy(cfg.tokenizer,path,dir);
+        strcpy(cfg.tokenizer+dir,"tok512.bin");
+    } else
     if (ext && !strcmp(ext,".gguf")) {
         if (inspect) return gguf(path,NULL);
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;

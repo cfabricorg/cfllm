@@ -28,10 +28,10 @@ $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
 $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-FORMATS := src/models/formats.c src/models/gguf.c
+FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
-cfllm: $(SERVER) src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+cfllm: $(SERVER) src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 
@@ -65,8 +65,8 @@ $(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/story-test: $(FORMATS) src/models/formats.h tests/stories.c src/models/stories.c src/models/stories.h $(BUILD)/stories.o
-	$(CF) --link -o $@ $(FORMATS) tests/stories.c src/models/stories.c $(BUILD)/stories.o
+$(BUILD)/story-test: $(BUILD)/json.o $(FORMATS) src/models/formats.h tests/stories.c src/models/stories.c src/models/stories.h $(BUILD)/stories.o
+	$(CF) -I$(LSP) --link -o $@ $(BUILD)/json.o $(FORMATS) tests/stories.c src/models/stories.c $(BUILD)/stories.o
 
 .PHONY: check-local
 check-local: $(BUILD)/story-test cfllm
@@ -79,7 +79,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -98,3 +98,14 @@ check-gguf: cfllm
 	./cfllm run etc/stories.toml 'Once upon a time' >build/expected.txt
 	./cfllm run build/models/stories260K.gguf 'Once upon a time' >build/gguf.txt
 	cmp build/expected.txt build/gguf.txt
+
+$(BUILD)/safe-fixture: tests/safetensors.c $(CF) | $(BUILD)
+	$(CF) --link -o $@ $<
+
+.PHONY: check-safe
+check-safe: cfllm $(BUILD)/safe-fixture
+	./$(BUILD)/safe-fixture
+	./cfllm inspect build/models/stories260K.safetensors
+	./cfllm -q run etc/stories.toml 'Once upon a time' >build/reference.txt
+	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
+	cmp build/reference.txt build/safe.txt

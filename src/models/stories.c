@@ -43,6 +43,12 @@ int stories_load(const char *path, const char *tokenizer) {
     int bad = read_vocab(f);
     fclose(f);
     if (bad) return -1;
+    if (ext && !strcmp(ext,".safetensors")) {
+        StoryPack *pack=calloc(1,sizeof(StoryPack));
+        if (!pack || safetensors(path,pack)) { free(pack); return -1; }
+        weights=pack->data;
+        return 0;
+    }
     f = fopen(path,"rb");
     if (!f) return -1;
     int expected[] = {64,172,5,8,4,512,512};
