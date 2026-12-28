@@ -65,6 +65,7 @@ static int warm_model(int story_gpu) {
         Sampling greedy={0};
         int ids[Q_TILE]={0};
         int n=q_context<Q_TILE ? q_context : Q_TILE;
+        if (q_warm_experts()) return 1;
         if (q_begin(&g,ids,n,0,2,&greedy,-1)<0) return 1;
         const char *piece;
         int rc=q_next(&g,&piece);

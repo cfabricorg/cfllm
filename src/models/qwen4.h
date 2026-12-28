@@ -15,6 +15,8 @@ const char *q_backend(void);
 void q_threads(int count);
 // Prepare immutable views once, then bind private scratch on each decoder.
 int q_prepare_workers(void);
+// Optional CUDA server warmup. Complete before starting any decoder threads.
+int q_warm_experts(void);
 int q_worker_start(void);
 int q_load(const char *dir);
 int q_mtp_load(void);

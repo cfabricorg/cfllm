@@ -58,6 +58,12 @@ listening. This moves kernel initialization and initial weight reads to
 startup. The first request still has to process its own prompt. Warmup
 discards its output and leaves the conversation cache empty.
 
+On Qwen4 CUDA, warmup also uses the configured CPU threads to read
+the target's routed experts in parallel. This reads about 16 GiB on
+Exuo before the server starts listening. The workers share the same
+read-only mappings. Sparse embedding tables and the MTP expert banks
+still load on demand.
+
 The option works with native GPT-OSS, Qwen4 and TinyStories servers.
 Proxies and one-shot commands reject it. Wait for the listening message
 or a successful `GET /health` before sending requests.

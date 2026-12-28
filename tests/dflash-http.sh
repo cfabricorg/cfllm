@@ -35,6 +35,7 @@ if [ "$device" = --cuda ] && [ "$method" = DFlash2 ]; then
 fi
 for mode in target draft; do
     set -- -j 1 --no-dflash --no-mtp
+    if [ "$device" = --cuda ]; then set -- "$@" --warmup; fi
     if [ "$mode" = draft ]; then
         set -- "$enabled"
         # Both shipped profiles should enable DFlash2 on their own.
@@ -52,8 +53,8 @@ for mode in target draft; do
         sleep 0.1
     done
     if [ "$device" = --cuda ]; then
-        # Race cold expert lookups before any worker has a warm route.
-        # Compare all four continuations against one serial decoder.
+        # Race cold expert lookups on four decoders and compare with
+        # one serial decoder that prepared its expert views at startup.
         jobs=
         i=0
         for prompt in 'def gcd(a, b):' 'The largest planet is' 'Once upon a time' 'int main() {'; do

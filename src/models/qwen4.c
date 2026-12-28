@@ -496,9 +496,10 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
 
 // One tile selects up to eight experts per row. Each expert contributes
 // three packed matrices and three scale arrays. Borrow views until launch.
+enum { EXPERT_VIEWS=Q_TILE*8*6 };
 typedef struct {
     int count;
-    Tensor views[Q_TILE*8*6];
+    Tensor views[EXPERT_VIEWS];
 } ExpertReads;
 
 // Each newly bound expert contributes gate, up and down pairs. The
@@ -740,10 +741,45 @@ static int mtp_routed(float *scores,float *x,float *out) {
     return 0;
 }
 
+static int expert_router(Layer *f, Tensor *router) {
+    return get(f,MLP "gate.weight",router) || strcmp(router->dtype,"BF16") ||
+           router->rank!=2 || router->shape[0]<8 || router->shape[0]>256 || router->shape[1]!=2048;
+}
+
+// Warm target experts in batches before any request can read the views.
+// Each CPU lane owns whole layers. Pruned checkpoints have different
+// expert counts per layer, so take each count from the validated router.
+static void warm_layers(void *data,int lane,int count) {
+    int *bad=data;
+    PackedBatch first,down;
+    ExpertReads reads;
+    for (int i=lane; i<40; i+=count) {
+        Layer f={NULL,i};
+        Tensor router;
+        if (expert_router(&f,&router)) { bad[i]=1; return; }
+        reads.count=0;
+        for (int id=0; id<router.shape[0]; id++) {
+            if (bind_expert(&f,id,0,&first,&down,&reads)) { bad[i]=1; return; }
+            if (reads.count==EXPERT_VIEWS) {
+                warm_experts(&reads,0,1);
+                reads.count=0;
+            }
+        }
+        warm_experts(&reads,0,1);
+    }
+}
+
+int q_warm_experts(void) {
+    if (!gpu) return 0;
+    int bad[40]={0};
+    parallel(warm_layers,bad);
+    for (int i=0; i<40; i++) if (bad[i]) return 1;
+    return 0;
+}
+
 static int moe(int n, Layer *f, float *x, float *out) {
     Tensor router,gate,up,down,shared;
-    if (get(f,MLP "gate.weight",&router) || strcmp(router.dtype,"BF16") ||
-        router.rank!=2 || router.shape[0]<8 || router.shape[0]>256 || router.shape[1]!=2048 ||
+    if (expert_router(f,&router) ||
         bf16(f,MLP "shared_expert.gate_proj.weight",&gate,512,2048) ||
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
