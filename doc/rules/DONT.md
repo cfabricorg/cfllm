@@ -78,6 +78,10 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't attribute a speedup to a lower launch count alone. Check useful
   work per launch, the remaining waits and the complete request. Report
   the range across runs on shared hardware alongside the median.
+- Don't infer equivalent computation from matching checkpoint paths.
+  Record active experts, routing thresholds, rounding and verification
+  width. Dropping experts can change the continuation and the number of
+  accepted draft tokens, even at temperature zero.
 - Don't claim hardware support from generated PTX, HIP or Metal source.
   Distinguish emission, compilation, device execution and numerical agreement.
   Report skipped targets and tests explicitly.

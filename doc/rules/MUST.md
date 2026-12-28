@@ -16,6 +16,10 @@ it. Apply the checks that cover the changed behavior.
 - Preserve visible behavior across a refactor. Cover the existing behavior
   with a test first, including errors and cleanup. Isolate intentional API,
   layout or precision changes so callers and fixtures can migrate together.
+- Keep approximate routing opt-in. Specify the mass denominator, tie order,
+  allowed widths and renormalization. Test thresholds on both sides and
+  exactly at equality. Mix different widths in one tile and poison skipped
+  expert pointers so an accidental read fails the test.
 
 ## Budget memory traffic
 
@@ -150,6 +154,9 @@ Handling a single unit weight directly brought that case to 2.37 µs against
 - Check the draft vocabulary, mask ID, tapped target layers, block size and
   tensor shapes against the selected checkpoint. Keep the target authoritative.
   Compare emitted greedy IDs with target-only decoding on the same backend.
+- Use the same expert policy on both sides of a verifier test. For example,
+  run `./tests/dflash.sh --cuda etc/qwen4-exuo.toml --expert-mass 82`.
+  Evaluate answer quality separately against the original eight-expert model.
 - Test rejection at each position, full acceptance, the bonus token, both
   stop IDs, the remaining output limit and the context boundary. Ensure KV,
   recurrent state, convolution history and draft context represent only the
