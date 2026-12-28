@@ -101,6 +101,13 @@ $(BUILD)/gptoss-test: tests/gptoss.c $(GPT_SRC) src/models/gptoss.h src/models/f
 check-gpt-oss-cpu: $(BUILD)/gptoss-test
 	./$< build/models/gpt-oss-20b.gguf
 
+$(BUILD)/gptoss-metal: tests/gptoss-metal.m $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD)
+	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
+
+.PHONY: check-gpt-oss-metal
+check-gpt-oss-metal: $(BUILD)/gptoss-metal
+	./$< build/models/gpt-oss-20b.gguf
+
 .PHONY: fetch-gpt-oss
 fetch-gpt-oss:
 	./tools/fetch-gpt-oss.sh
