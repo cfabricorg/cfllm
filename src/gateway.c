@@ -365,7 +365,8 @@ static void show_usage(void) {
          "  --dflash, --no-dflash    Use or disable the matching DFlash2 checkpoint\n"
          "  --draft-vocab N          Limit only the DFlash2 proposal head (minimum 4096)\n"
          "  --mtp, --no-mtp          Use or disable MTP on the full target\n"
-         "  --expert-mass P          Change routing to retain 50 to 99 percent of mass");
+         "  --expert-mass P          Retain 50 to 99 percent of top-eight mass (approximate)\n"
+         "  --no-expert-mass         Use all eight experts");
     printf("  -c, --context COUNT      Set 1 to %d tokens (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
     puts("\nChoose one draft method for greedy generation.\n"
          "  cfllm --cuda --dflash -p 9999 etc/qwen4-exuo.toml\n"
@@ -378,7 +379,7 @@ int main(int argc, char **argv) {
     int port = 0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
-    int args=1, dflash=-1, mtp=-1, warmup=0;
+    int args=1, dflash=-1, mtp=-1, expert_mass=-1, warmup=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
             show_usage();
@@ -419,11 +420,12 @@ int main(int argc, char **argv) {
             if (dflash>=0) { fprintf(stderr,"Specify only one DFlash2 override\n"); return 1; }
             dflash=!strcmp(argv[i],"--dflash");
         }
-        else if (!strcmp(argv[i],"--expert-mass")) {
+        else if (!strcmp(argv[i],"--expert-mass") || !strcmp(argv[i],"--no-expert-mass")) {
+            if (expert_mass>=0) { fprintf(stderr,"Specify only one expert mass override\n"); return 1; }
+            if (!strcmp(argv[i],"--no-expert-mass")) { expert_mass=0; continue; }
             const char *s=argv[++i];
-            if (q_expert_mass || !s || strlen(s)!=2 || strspn(s,"0123456789")!=2 ||
-                (q_expert_mass=atoi(s))<50) {
-                fprintf(stderr,"Specify --expert-mass once with a percentage from 50 to 99\n");
+            if (!s || strlen(s)!=2 || strspn(s,"0123456789")!=2 || (expert_mass=atoi(s))<50) {
+                fprintf(stderr,"Specify --expert-mass with a percentage from 50 to 99\n");
                 return 1;
             }
         } else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--metal") || !strcmp(argv[i],"--hybrid")) {
@@ -467,7 +469,7 @@ int main(int argc, char **argv) {
     }
     if (warmup && (inspect || run)) { fprintf(stderr,"--warmup requires a server\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
-    if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }
+    if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     const char *ext = strrchr(path,'.');
@@ -492,7 +494,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,"--vocab requires local generation\n");
         return 1;
     }
-    if (q_expert_mass && !cfg.snapshot) { fprintf(stderr,"--expert-mass requires a Qwen4 profile\n"); return 1; }
+    if (expert_mass>=0 && !cfg.snapshot) { fprintf(stderr,"Expert routing overrides require a Qwen4 profile\n"); return 1; }
+    if (cfg.snapshot && !inspect) q_expert_mass=expert_mass>=0 ? expert_mass : cfg.expert_mass;
     if (q_expert_mass && !quiet)
         fprintf(stderr,"Adaptive Qwen4 routing retains at least %d%% of top-eight mass. Answers can change.\n",q_expert_mass);
     if (context && cfg.gptoss && (run || !cfg.count)) {

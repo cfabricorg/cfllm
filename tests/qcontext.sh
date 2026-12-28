@@ -6,7 +6,7 @@ profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
 help=$(./cfllm --help)
 test "$help" = "$(./cfllm -h)"
-for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab; do
+for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab --expert-mass --no-expert-mass; do
     printf '%s\n' "$help" | grep -q -- "$option"
 done
 write_profile() {
@@ -82,6 +82,9 @@ reject --expert-mass 49
 reject --expert-mass 100
 reject --expert-mass 8x
 reject --expert-mass 82 --expert-mass 82
+reject --expert-mass 82 --no-expert-mass
+reject --no-expert-mass --expert-mass 82
+reject --no-expert-mass --no-expert-mass
 expect 65536 -c 65536
 expect 1048576 --context 1048576
 reject --context 1048577
@@ -94,4 +97,19 @@ write_profile 'context = 0'
 reject
 write_profile 'context = "4096"'
 reject
+write_profile 'expert_mass = 82'
+expect 131072
+printf '%s\n' "$log" | grep -q 'retains at least 82%'
+expect 131072 --expert-mass 95
+printf '%s\n' "$log" | grep -q 'retains at least 95%'
+expect 131072 --no-expert-mass
+if printf '%s\n' "$log" | grep -q 'Adaptive Qwen4 routing'; then exit 1; fi
+for mass in 50 99; do
+    write_profile "expert_mass = $mass"
+    expect 131072
+done
+for mass in 0 49 100 82.5 true '"82"'; do
+    write_profile "expert_mass = $mass"
+    reject
+done
 echo "Qwen4 context defaults, CLI precedence and bounds passed"
