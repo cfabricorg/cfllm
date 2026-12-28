@@ -266,3 +266,25 @@ The tile won every three-state pair despite large shifts in device
 throughput. At two states it won only three pairs in the second run.
 Keep the independent path for one and two states. Count only live
 predictions when reporting verification throughput.
+
+## Compare prefill and generated tokens separately
+
+We rebuilt CFLLM `a6b83e3` in isolation on the same M1 Max, including the
+batched attention, fused router, and three- and four-state vocabulary
+tiles. With the local GPT-OSS 20B GGUF and no background projection worker,
+`./tools/bench-gpt-oss.sh --only 18184` gave these results after warmup.
+Each request reused 14 of 33 prompt tokens and no completion tokens.
+The benchmark checked all three answers.
+
+| Start | Total completion tokens | Visible | Accepted / proposed | HTTP seconds | Decode tok/s |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 135 | 79 | 55 / 63 | 4.057216 | 36.31 |
+| 2 | 259 | 79 | 111 / 121 | 7.496494 | 35.76 |
+| 3 | 331 | 79 | 55 / 72 | 9.846930 | 34.62 |
+
+Divide the count by summed wall time (21.401 s). Including reasoning
+and control tokens gives 33.88 completion tok/s. The user received
+237 visible tokens, or 11.07 tok/s. The earlier 46.16 prefill rows/s
+measured a different operation. When comparing agents' runs, record
+the checkout, competing GPU workloads, sampling settings, cache hits
+and the numerator and denominator for each reported rate.
