@@ -12,6 +12,32 @@ Use `--no-tensor-cores` to reproduce the earlier FP32 input measurements.
 The [paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
 explain why the full checkpoint still uses FP32 inputs by default.
 
+## Packed Exuo results
+
+CFLLM `7bf94c5` with CFabric `22197a3c0` ran the shipped profile on
+Thor. The prompt was `def fibonacci(n):`, with temperature zero, one
+client and 48 actual output tokens in every request. These are medians
+of warm HTTP output tokens/s. Compare rates within each row.
+
+| Comparison | First server | Second server | Matching text |
+| --- | ---: | ---: | ---: |
+| CFLLM `834aa07` vs `7bf94c5` | 62.69 | 82.12 | 10/10 |
+| CFLLM `7bf94c5` vs local vLLM | 77.64 | 137.26 | 3/5 |
+
+The [raw samples](qwen4-http-thor.csv) include a warmup pair for each
+process launch. The `packed-a` and `packed-b` experiments reversed the
+server order. CFLLM's median server-side decode rate increased from
+66.02 to 88.61 tokens/s. Verification dropped from ten passes plus two
+serial steps to seven passes and no serial steps. BF16 rounding changed
+which proposals matched, so these numbers include both scheduling and
+kernel changes. The [wider prompt comparison](rules/XP.md#retune-verification-width-when-projection-costs-change)
+shows why the gain depends on draft acceptance.
+
+For `packed-vllm`, start `./cfllm etc/qwen4-exuo.toml` and run
+`./tools/bench-qwen4.sh --pairs 9999 8000` with the local Qwen4
+reference on port 8000. This compares the two running configurations.
+It does not establish equivalent model quality.
+
 ## Where the 100 tokens/s budget goes
 
 On 2026-12-28 the live Qwen4 vLLM container and CFLLM used the same
