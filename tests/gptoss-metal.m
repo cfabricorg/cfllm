@@ -244,22 +244,63 @@ static int check(const GptMoe *m,int layer) {
     return 0;
 }
 
+// A grouped kernel must keep separate softmax statistics for every
+// query head, including the first chunk's learned attention sink.
+static int check_grouped_attention(void) {
+    enum { batch=4, capacity=1024 };
+    Buffer q=alloc_buffer(batch*4096*4), sinks=alloc_buffer(64*4);
+    Buffer keys=alloc_buffer(capacity*512*4), values=alloc_buffer(capacity*512*4);
+    for (int i=0;i<batch*4096;i++) ((float *)q.contents)[i]=sinf(i*.371f);
+    for (int i=0;i<64;i++) ((float *)sinks.contents)[i]=cosf(i*.35f);
+    for (int i=0;i<capacity*512;i++) {
+        ((float *)keys.contents)[i]=(i*37%317-158)*.01f;
+        ((float *)values.contents)[i]=(i*11%257-127)*.01f;
+    }
+    unsigned lengths[]={129,509,513,1021};
+    for (int i=0;i<4;i++) @autoreleasepool {
+        unsigned count=lengths[i], chunks=(count+127)/128;
+        size_t bytes=batch*chunks*64*66*sizeof(float);
+        Buffer ref=alloc_buffer(bytes), got=alloc_buffer(bytes);
+        memset(got.contents,0xff,bytes);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        bind_buffers(enc,@[q,keys,values,sinks,ref]);
+        [enc setBytes:&count length:4 atIndex:5];
+        [enc setComputePipelineState:attention];
+        [enc dispatchThreadgroups:MTLSizeMake(64*chunks,batch,1)
+            threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        [enc setBuffer:got offset:0 atIndex:4];
+        dispatch_attention(enc,chunks,batch);
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.error || memcmp(ref.contents,got.contents,bytes)) {
+            NSLog(@"Grouped attention mismatch at %u: %@",count,cmd.error);
+            return 1;
+        }
+    }
+    puts("Grouped attention matches every single-head partial, peak and mass");
+    return 0;
+}
+
 // With zero queries and sinks, every cached value and the sink have equal mass.
 // A ramp in V distinguishes a dropped partition from a duplicated one.
 static int check_attention(id<MTLLibrary> lib) {
-    Pipeline attn=pipeline(lib,@"attention"), merge=pipeline(lib,@"merge_attention");
+    prepare_attention(lib);
+    if (check_grouped_attention()) return 1;
+    Pipeline merge=pipeline(lib,@"merge_attention");
     Buffer q=alloc_buffer(4096*4), sinks=alloc_buffer(64*4), out=alloc_buffer(4096*4);
     Buffer kv=alloc_buffer(131072*512*4), parts=alloc_buffer(1024*64*66*4);
     float *v=kv.contents;
     for (int p=0;p<131072;p++) for (int i=0;i<512;i++) v[p*512+i]=(p%257)*.01f+i*.001f;
-    unsigned lengths[]={1,31,32,33,127,128,129,4097,131071,131072};
+    unsigned lengths[]={1,31,32,33,127,128,129,512,513,4097,131071,131072};
     for (int j=0;j<sizeof(lengths)/sizeof(lengths[0]);j++) @autoreleasepool {
         unsigned count=lengths[j], chunks=(count+127)/128;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
         bind_buffers(enc,@[q,kv,kv,sinks,chunks==1 ? out : parts]);
         [enc setBytes:&count length:4 atIndex:5];
-        launch(enc,attn,64*chunks*4);
+        dispatch_attention(enc,chunks,1);
         if (chunks>1) {
             bind_buffers(enc,@[parts,out]);
             [enc setBytes:&chunks length:4 atIndex:2];

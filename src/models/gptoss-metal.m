@@ -7,7 +7,7 @@ static int tileWidth=TILE;
 static int context;
 static GptWeights g;
 static Pipeline qkv4, out4, qkvBias, outBias;
-static Pipeline qkv, linear, vocab, vocab4, winners, rope, attention, merge;
+static Pipeline qkv, linear, vocab, vocab4, winners, rope, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static id<MTLComputeCommandEncoder> enc;
@@ -169,7 +169,7 @@ static void block(int l,unsigned pos,int batch) {
         [enc setBuffer:b->sinks offset:b->sinksOffset atIndex:3];
         [enc setBuffer:chunks==1 ? mix : partials offset:chunks==1 ? t*4096*4 : 0 atIndex:4];
         [enc setBytes:&count length:4 atIndex:5];
-        grid(attention,64*chunks*128,128,rows);
+        dispatch_attention(enc,chunks,rows);
         if (chunks>1) {
             [enc setBuffer:partials offset:0 atIndex:0];
             [enc setBuffer:mix offset:t*4096*4 atIndex:1];
@@ -379,7 +379,7 @@ static int setup(const char *path) {
     winners=pipeline(lib,@"winners");
     candidates=alloc_buffer(TILE*(VOCAB/128)*4);
     rope=pipeline(lib,@"rope");
-    attention=pipeline(lib,@"attention");
+    prepare_attention(lib);
     merge=pipeline(lib,@"merge_attention");
     partials=alloc_buffer(((context+127)/128)*64*66*4);
     state=alloc_buffer(TILE*2880*4); residual=alloc_buffer(TILE*2880*4); norm=alloc_buffer(TILE*2880*4);

@@ -274,56 +274,84 @@ kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1
     }
 }
 
-kernel void attention(device const float *q [[buffer(0)]], device const float *keys [[buffer(1)]],
+// Eight adjacent query heads use the same KV head. N divides eight, so
+// the group shares key and value loads without crossing a KV boundary.
+template<uint N>
+kernel void attention_heads(device const float *q [[buffer(0)]],device const float *keys [[buffer(1)]],
     device const float *values [[buffer(2)]],device const float *sinks [[buffer(3)]],
     device float *out [[buffer(4)]],constant uint &firstCount [[buffer(5)]],
     uint tid [[thread_index_in_threadgroup]], uint3 gid [[threadgroup_position_in_grid]]) {
-    uint part=gid.x, count=firstCount+gid.y;
+    uint part=gid.x*N, count=firstCount+gid.y;
     uint chunks=(firstCount+127)/128;
     q+=gid.y*4096;
     out+=gid.y*(chunks==1 ? 4096 : chunks*64*66);
-    // One thread scores one position. Four SIMD groups share a stable
-    // softmax, then each lane pair reduces one output channel.
     uint chunk=part/64, h=part%64, lane=tid%32, group=tid/32;
     uint start=chunk*128, n=min(count-start,128u);
     uint base=start*512+(h/8)*64;
-    threadgroup float weights[128], peaks[4], sums[4];
-    float score=-INFINITY;
+    threadgroup float weights[128][N], peaks[4][N], sums[4][N], other[64][N];
+    float score[N]={}, peak[N], result[N]={};
     if (tid<n) {
         device const float4 *query=(device const float4 *)(q+h*64);
         device const float4 *key=(device const float4 *)(keys+base+tid*512);
-        float s=0;
-        for (uint j=0;j<16;j++) s+=dot(query[j],key[j]);
-        score=s*.125f;
+        for (uint j=0;j<16;j++) {
+            float4 k=key[j];
+            #pragma unroll
+            for (uint r=0;r<N;r++) score[r]+=dot(query[r*16+j],k);
+        }
     }
-    float high=simd_max(score);
-    if (!lane) peaks[group]=high;
+    #pragma unroll
+    for (uint r=0;r<N;r++) {
+        score[r]=tid<n ? score[r]*.125f : -INFINITY;
+        float high=simd_max(score[r]);
+        if (!lane) peaks[group][r]=high;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float peak=max(max(peaks[0],peaks[1]),max(peaks[2],peaks[3]));
-    if (!chunk) peak=max(peak,sinks[h]);
-    float weight=tid<n ? exp(score-peak) : 0;
-    weights[tid]=weight;
-    float mass=simd_sum(weight);
-    if (!lane) sums[group]=mass;
+    #pragma unroll
+    for (uint r=0;r<N;r++) {
+        peak[r]=max(max(peaks[0][r],peaks[1][r]),max(peaks[2][r],peaks[3][r]));
+        if (!chunk) peak[r]=max(peak[r],sinks[h+r]);
+        float weight=tid<n ? exp(score[r]-peak[r]) : 0;
+        weights[tid][r]=weight;
+        float mass=simd_sum(weight);
+        if (!lane) sums[group][r]=mass;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float sum=sums[0]+sums[1]+sums[2]+sums[3];
-    if (!chunk) sum+=exp(sinks[h]-peak);
-    float result=0;
     uint col=tid%64;
     #pragma unroll 8
-    for (uint j=tid/64;j<n;j+=2) result+=weights[j]*values[base+j*512+col];
-    threadgroup float other[64];
-    if (tid>=64) other[col]=result;
+    for (uint j=tid/64;j<n;j+=2) {
+        float value=values[base+j*512+col];
+        #pragma unroll
+        for (uint r=0;r<N;r++) result[r]+=weights[j][r]*value;
+    }
+    if (tid>=64) {
+        #pragma unroll
+        for (uint r=0;r<N;r++) other[col][r]=result[r];
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid<64) {
-        result+=other[col];
-        if (count<=128) out[h*64+col]=result/sum;
-        else {
-            out[part*66+col]=result;
-            if (!tid) { out[part*66+64]=peak; out[part*66+65]=sum; }
+        #pragma unroll
+        for (uint r=0;r<N;r++) {
+            float sum=sums[0][r]+sums[1][r]+sums[2][r]+sums[3][r];
+            if (!chunk) sum+=exp(sinks[h+r]-peak[r]);
+            result[r]+=other[col][r];
+            if (count<=128) out[(h+r)*64+col]=result[r]/sum;
+            else {
+                uint offset=(part+r)*66;
+                out[offset+col]=result[r];
+                if (!tid) { out[offset+64]=peak[r]; out[offset+65]=sum; }
+            }
         }
     }
 }
+
+#define ATTENTION_KERNEL(N, NAME) \
+    template [[host_name(NAME)]] kernel void attention_heads<N>(device const float *, \
+        device const float *,device const float *,device const float *,device float *, \
+        constant uint &,uint,uint3)
+ATTENTION_KERNEL(1,"attention");
+ATTENTION_KERNEL(2,"attention2");
+ATTENTION_KERNEL(8,"attention8");
+#undef ATTENTION_KERNEL
 
 kernel void merge_attention(device const float *parts [[buffer(0)]],device float *out [[buffer(1)]],
     constant uint &chunks [[buffer(2)]],uint3 gid [[thread_position_in_grid]]) {

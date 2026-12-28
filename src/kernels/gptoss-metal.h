@@ -43,6 +43,24 @@ static Pipeline pipeline(id<MTLLibrary> lib, NSString *name) {
     return p;
 }
 
+static Pipeline attention, attention2, attention8;
+
+static void prepare_attention(id<MTLLibrary> lib) {
+    attention=pipeline(lib,@"attention");
+    attention2=pipeline(lib,@"attention2");
+    attention8=pipeline(lib,@"attention8");
+}
+
+// Keep more groups in flight for short contexts. The grid's Y axis
+// batches causal queries with the same number of 128-position chunks.
+static void dispatch_attention(id<MTLComputeCommandEncoder> enc,unsigned chunks,unsigned rows) {
+    unsigned heads=chunks==1 ? 1 : chunks<=4 ? 2 : 8;
+    Pipeline p=heads==1 ? attention : heads==2 ? attention2 : attention8;
+    [enc setComputePipelineState:p];
+    [enc dispatchThreadgroups:MTLSizeMake(64*chunks/heads,rows,1)
+        threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+}
+
 static Buffer alloc_buffer(size_t size) {
     Buffer b=[gpu newBufferWithLength:size options:MTLResourceStorageModeShared];
     if (!b) exit(1);
