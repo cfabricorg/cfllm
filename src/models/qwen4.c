@@ -718,8 +718,12 @@ int q_shared_weights(Tensor *embedding, Tensor *head) {
            bf16(&layer,"lm_head.weight",head,vocab_size,2048);
 }
 
-int q_project(const float *x, Tensor *w, float *y) {
-    return project(x,w,y);
+int q_project_rows(const float *x, Tensor *w, float *y, int count) {
+    for (int r=0; r<count; r+=Q_TILE) {
+        int n=count-r<Q_TILE ? count-r : Q_TILE;
+        if (project_tile(n,x+r*w->shape[1],w,y+r*w->shape[0])) return 1;
+    }
+    return 0;
 }
 
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {

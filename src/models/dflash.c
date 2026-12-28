@@ -9,7 +9,7 @@
 #include <string.h>
 
 extern float cf_dot(const float *, const float *, int);
-extern void cf_hc_silu_row(const float *, float *, int, int);
+extern void cf_dflash_swiglu(float *, const float *, int);
 enum { H=2048, K=256, B=DFLASH_STEPS+1, N=Q_CONTEXT+B };
 
 typedef struct {
@@ -26,20 +26,21 @@ typedef struct {
 static struct {
     TensorFile file;
     Tensor embed, head, fc, hidden, predecessor, successor;
-    float context[H], norm[H], inv[64];
+    float context[H], norm[H], cosine[N][64], sine[N][64];
     Block layer[5];
     int mask, ready;
 } model;
 
 typedef struct {
-    float keys[N][K], values[N][K];
+    float keys[N*K], values[N*K];
 } Cache;
 
 struct DFlash {
     int pos;
     Cache kv[5];
     float taps[DFLASH_FEATURES];
-    float x[B][H], tmp[B][H], coeff[B][512];
+    float x[B*H], tmp[B*H], coeff[B*512];
+    float q[B*H], y[B*H], gate[B*6144], up[B*6144];
     float *scores;
 };
 
@@ -151,7 +152,16 @@ int dflash_load(const char *dir) {
     snprintf(path,sizeof(path),"%s/model.safetensors",dir);
     if (tensor_open(&model.file,path,0)) return 1;
     if (load_weights()) { tensor_close(&model.file); return 1; }
-    for (int i=0; i<64; i++) model.inv[i]=pow(10000000.0,-i/64.0);
+    // Resolve mapped pages once on the CPU before the first GPU read.
+    const volatile char *data=model.file.data;
+    for (long i=0; i<model.file.size; i+=4096) (void)data[i];
+    for (int i=0; i<64; i++) {
+        float inv=pow(10000000.0,-i/64.0);
+        for (int t=0; t<N; t++) {
+            model.cosine[t][i]=cos(inv*t);
+            model.sine[t][i]=sin(inv*t);
+        }
+    }
     model.ready=1;
     return 0;
 }
@@ -162,7 +172,7 @@ DFlash *dflash_new(void) {
     if (!model.ready) return NULL;
     DFlash *d=calloc(1,sizeof(DFlash));
     if (!d) return NULL;
-    d->scores=malloc(q_vocab()*sizeof(float));
+    d->scores=malloc(DFLASH_STEPS*q_vocab()*sizeof(float));
     if (!d->scores) { free(d); return NULL; }
     return d;
 }
@@ -183,26 +193,29 @@ static void rope(float *x,const float *scale,int pos) {
     norm(x,scale,128);
     for (int i=0; i<64; i++) {
         float a=x[i], b=x[i+64];
-        float theta=model.inv[i]*pos, c=cos(theta), s=sin(theta);
+        float c=model.cosine[pos][i], s=model.sine[pos][i];
         x[i]=a*c-b*s;
         x[i+64]=b*c+a*s;
     }
 }
 
-static int store(Block *b,Cache *cache,int pos,const float *x) {
-    float *key=cache->keys[pos];
-    if (q_project(x,&b->k,key) || q_project(x,&b->v,cache->values[pos])) return 1;
-    rope(key,b->knorm,pos);
-    rope(key+128,b->knorm,pos);
+static int store(Block *b,Cache *cache,int pos,const float *x,int count) {
+    float *key=cache->keys+K*pos;
+    if (q_project_rows(x,&b->k,key,count) ||
+        q_project_rows(x,&b->v,cache->values+K*pos,count)) return 1;
+    for (int r=0; r<count; r++) {
+        rope(key+r*K,b->knorm,pos+r);
+        rope(key+r*K+128,b->knorm,pos+r);
+    }
     return 0;
 }
 
 int dflash_append(DFlash *d,const float *taps) {
     float x[H];
-    if (!d || d->pos>=Q_CONTEXT || q_project(taps,&model.fc,x)) return 1;
+    if (!d || !taps || d->pos>=Q_CONTEXT || q_project_rows(taps,&model.fc,x,1)) return 1;
     norm(x,model.context,H);
     for (int i=0; i<5; i++)
-        if (store(model.layer+i,d->kv+i,d->pos,x)) return 1;
+        if (store(model.layer+i,d->kv+i,d->pos,x,1)) return 1;
     d->pos++;
     return 0;
 }
@@ -212,25 +225,24 @@ int dflash_append(DFlash *d,const float *taps) {
 static void convolve(DFlash *d,Conv *c,int rows,int side) {
     const float *base=c->base+side*2*H;
     for (int r=rows-1; r>=0; r--) {
-        float *x=d->tmp[r], *a=d->coeff[r]+side*256;
+        float *x=d->tmp+r*H, *a=d->coeff+r*512+side*256;
         for (int j=0; j<H; j++) {
             float y=(base[j]+a[j/16])*x[j];
-            if (r) y+=(base[H+j]+a[128+j/16])*d->tmp[r-1][j];
+            if (r) y+=(base[H+j]+a[128+j/16])*d->tmp[(r-1)*H+j];
             x[j]=y;
         }
     }
 }
 
-static int attend(Block *b,Cache *cache,int pos,float *x,float *out) {
-    float query[H], y[H], scores[N];
-    if (store(b,cache,pos,x) || q_project(x,&b->q,query)) return 1;
+static void attend(Block *b,Cache *cache,int pos,float *query,float *y) {
+    float scores[N];
     for (int h=0; h<16; h++) {
         float *q=query+128*h, *v=y+128*h;
         int offset=h/8*128;
         rope(q,b->qnorm,pos);
         float peak=-1e30f;
         for (int t=0; t<=pos; t++) {
-            scores[t]=cf_dot(q,cache->keys[t]+offset,128)*0.08838834765f;
+            scores[t]=cf_dot(q,cache->keys+t*K+offset,128)*0.08838834765f;
             if (scores[t]>peak) peak=scores[t];
         }
         float mass=0;
@@ -238,12 +250,11 @@ static int attend(Block *b,Cache *cache,int pos,float *x,float *out) {
         for (int t=0; t<=pos; t++) {
             float a=exp(scores[t]-peak);
             mass+=a;
-            const float *row=cache->values[t]+offset;
+            const float *row=cache->values+t*K+offset;
             for (int j=0; j<128; j++) v[j]+=a*row[j];
         }
         for (int j=0; j<128; j++) v[j]/=mass;
     }
-    return q_project(y,&b->o,out);
 }
 
 static int run_block(DFlash *d,int layer,int rows) {
@@ -251,41 +262,41 @@ static int run_block(DFlash *d,int layer,int rows) {
     for (int step=0; step<2; step++) {
         Conv *c=step ? &b->mlp : &b->attention;
         for (int r=0; r<rows; r++) {
-            memcpy(d->tmp[r],d->x[r],H*sizeof(float));
-            norm(d->tmp[r],step ? b->post : b->input,H);
-            if (q_project(d->tmp[r],&c->coeff,d->coeff[r])) return 1;
+            const float *x=d->x+r*H, *scale=step ? b->post : b->input;
+            float a=1.0/sqrt(cf_energy(x,H)/H+1e-6);
+            for (int j=0; j<H; j++) d->tmp[r*H+j]=x[j]*a*scale[j];
         }
+        if (q_project_rows(d->tmp,&c->coeff,d->coeff,rows)) return 1;
         convolve(d,c,rows,0);
-        for (int r=0; r<rows; r++) {
-            float *x=d->tmp[r];
-            if (!step) {
-                if (attend(b,d->kv+layer,d->pos+r,x,x)) return 1;
-            } else {
-                float gate[6144], up[6144], a[6144];
-                if (q_project(x,&b->gate,gate) || q_project(x,&b->up,up)) return 1;
-                cf_hc_silu_row(gate,a,6144,1);
-                for (int j=0; j<6144; j++) a[j]*=up[j];
-                if (q_project(a,&b->down,x)) return 1;
-            }
+        if (!step) {
+            Cache *kv=d->kv+layer;
+            if (store(b,kv,d->pos,d->tmp,rows) ||
+                q_project_rows(d->tmp,&b->q,d->q,rows)) return 1;
+            for (int r=0; r<rows; r++)
+                attend(b,kv,d->pos+r,d->q+r*H,d->y+r*H);
+            if (q_project_rows(d->y,&b->o,d->tmp,rows)) return 1;
+        } else {
+            if (q_project_rows(d->tmp,&b->gate,d->gate,rows) ||
+                q_project_rows(d->tmp,&b->up,d->up,rows)) return 1;
+            cf_dflash_swiglu(d->gate,d->up,rows*6144);
+            if (q_project_rows(d->gate,&b->down,d->tmp,rows)) return 1;
         }
         convolve(d,c,rows,1);
-        for (int r=0; r<rows; r++)
-            for (int j=0; j<H; j++) d->x[r][j]+=d->tmp[r][j];
+        for (int j=0; j<rows*H; j++) d->x[j]+=d->tmp[j];
     }
     return 0;
 }
 
 // Evaluate just the predecessor row selected by the greedy path through
 // the 16 candidates. Other rows of the 16 by 16 edge matrix are unused.
-static int select_id(DFlash *d,float *x,int previous) {
-    norm(x,model.norm,H);
-    float h[256], pred[256];
-    if (q_project(x,&model.head,d->scores) || q_project(x,&model.hidden,h)) return -1;
+static int select_id(const float *scores,float *h,int previous) {
+    float pred[256];
     int ids[16]={0};
     float logits[16];
     for (int j=0; j<16; j++) logits[j]=-1e30f;
-    for (int i=0; i<q_vocab(); i++) {
-        float v=d->scores[i];
+    int vocab=q_vocab();
+    for (int i=0; i<vocab; i++) {
+        float v=scores[i];
         if (!(v>-1e20f && v<1e20f)) return -1;
         if (v<=logits[15]) continue;
         int j=15;
@@ -312,12 +323,16 @@ static int select_id(DFlash *d,float *x,int previous) {
 int dflash_propose(DFlash *d,int anchor,int count,int *ids) {
     if (!d || !ids || anchor<0 || anchor>=q_vocab() ||
         count<1 || count>DFLASH_STEPS || d->pos+count>Q_CONTEXT) return 1;
-    unpack(d->x[0],model.embed.data+anchor*H*2,H);
-    unpack(d->x[1],model.embed.data+model.mask*H*2,H);
-    for (int i=2; i<=count; i++) memcpy(d->x[i],d->x[1],H*sizeof(float));
+    unpack(d->x,model.embed.data+anchor*H*2,H);
+    unpack(d->x+H,model.embed.data+model.mask*H*2,H);
+    for (int i=2; i<=count; i++) memcpy(d->x+i*H,d->x+H,H*sizeof(float));
     for (int i=0; i<5; i++) if (run_block(d,i,count+1)) return 1;
+    float *hidden=d->x+H;
+    for (int i=0; i<count; i++) norm(hidden+i*H,model.norm,H);
+    if (q_project_rows(hidden,&model.head,d->scores,count) ||
+        q_project_rows(hidden,&model.hidden,d->q,count)) return 1;
     for (int i=0; i<count; i++) {
-        anchor=select_id(d,d->x[i+1],anchor);
+        anchor=select_id(d->scores+i*q_vocab(),d->q+i*256,anchor);
         if (anchor<0) return 1;
         ids[i]=anchor;
     }
