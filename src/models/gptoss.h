@@ -9,7 +9,16 @@ typedef struct {
 } GptMoe;
 
 typedef struct {
+    const unsigned short *q, *k, *v, *out;
+    const float *qb, *kb, *vb, *ob, *norm, *sinks;
+} GptAttention;
+
+typedef struct {
     void *mapping;
+    long tokens_offset;
+    const unsigned short *embedding, *output;
+    const float *norm;
+    GptAttention attn[GPT_LAYERS];
     long size;
     GptMoe layers[GPT_LAYERS];
 } GptWeights;
