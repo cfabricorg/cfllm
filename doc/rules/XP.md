@@ -1204,3 +1204,22 @@ prefill and these measurements include concurrent Swift build activity.
 Use fixed effort for kernel comparisons. To measure a separate three-turn
 chat including decision overhead, use `tools/bench-pmai.py 9999 --provider
 cfllm --effort auto --thinking-budget 64` and compare `turn_s`.
+
+## Reuse effort across resumed chats
+
+Repeated the four-turn smoke test above with the compact selector and
+decision reuse in pmai. The first call took a 124-token selector prompt.
+On turns 2 and 3 pmai reused low effort with no selector request. The two
+answers reused 181/191 and 199/209 prompt positions. The debugging task
+changed the local estimate and triggered a fresh decision in default mode.
+
+| Mode | Selector calls | Turn 1, s | Turn 2, s | Turn 3, s | Turn 4, s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--effort auto` | 2 | 4.215 | 0.642 | 0.884 | 4.385 |
+| Also `--effort-model local` | 0 | 2.694 | 0.636 | 0.758 | 4.310 |
+
+Both runs used `--thinking-budget 64`. The chat selector chose medium
+on turn 4 and used 21 reasoning tokens. The local estimate chose high,
+reached the 64-token limit and produced different text. These single
+runs illustrate the cost of a cold decision and the benefit of a stable
+prefix. They do not measure answer quality or System One latency.

@@ -120,10 +120,11 @@ servers. The client's `pmai_tok_s` can include prompt time when reasoning
 is hidden. The `decode_tok_s` column is blank unless both pmai and the server support
 decode timings. See the [three-turn measurements](doc/rules/XP.md#measure-resumed-chat-in-the-client).
 
-With `--effort auto`, pmai asks the model to choose an effort level before
-answering. This adds a second request. The script keeps the usual columns
-for the answer and reports selector input, cached and output tokens
-separately. Compare `turn_s` for the whole CLI invocation, including the
+With `--effort auto`, pmai can reuse a previous decision or ask a model to
+choose the level. Add `--effort-model local` to estimate effort without
+calling a selector. The script keeps the usual columns for the answer
+and reports `selector_calls`, selector input, cached and output tokens
+separately. Compare `turn_s` for the whole CLI invocation, including any
 decision. A zero thinking budget disables the selector.
 
 Use `--suite coding` for [twelve related C and Chapel questions](doc/rules/XP.md#time-a-twelve-turn-coding-conversation).
@@ -249,9 +250,10 @@ pmai --no-tools --provider cfllm --base-url http://127.0.0.1:9999/v1 \
 ```
 
 The provider name enables `max_reasoning_tokens`. Omit the budget to let
-the model finish reasoning within the total output limit. A fixed
-`--effort low` avoids the selection request and keeps the effort header
-stable across follow-ups.
+the model finish reasoning within the total output limit. For a separate
+selector use `--effort-model PROVIDER::MODEL` with a configured pmai
+provider. A fixed `--effort low` avoids the selection request and keeps
+the effort header stable across follow-ups.
 
 Run `make profile-decode VOCAB=32768` to measure
 how often the shortlist misses the full winner in five workloads. This

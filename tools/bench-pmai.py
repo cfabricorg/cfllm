@@ -52,14 +52,17 @@ def run(args, root):
     ]
     if args.thinking_budget is not None:
         command.extend(["--thinking-budget", str(args.thinking_budget)])
+    if args.effort_model:
+        command.extend(["--effort-model", args.effort_model])
     automatic = args.effort.lower() in ("auto", "automatic") and args.thinking_budget != 0
+    expected_calls = (1, 2) if automatic and args.effort_model != "local" else (1,)
     previous = {}
     writer = csv.writer(sys.stdout)
     coding = args.suite == "coding"
     writer.writerow(["turn", "input", "cached", "output", "reasoning", "first_s",
                      "wall_s", "wall_tok_s", "pmai_tok_s", "decode_tok_s", "estimated"]
                     + (["reply_bytes", "reply_sha256"] if coding else [])
-                    + (["selector_input", "selector_cached", "selector_output", "turn_s"]
+                    + (["selector_calls", "selector_input", "selector_cached", "selector_output", "turn_s"]
                        if automatic else []))
     for turn, prompt in enumerate(CODING if coding else PROMPTS, 1):
         if turn > 1:
@@ -70,20 +73,25 @@ def run(args, root):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 check=True, timeout=300)
         elapsed = time.monotonic() - start
-        stats, = json.loads((home / "stats.json").read_text())
+        rows = json.loads((home / "stats.json").read_text())
+        stats = max((row for row in rows if row["modelID"] == args.model),
+                    key=lambda row: row["lastUsedAt"])
         last = stats["lastRequest"]
-        calls = stats["callCount"] - previous.get("callCount", 0)
-        if calls != (2 if automatic else 1) or last["modelID"] != args.model:
+        counts = {key: sum(row.get(key, 0) for row in rows)
+                  for key in ("callCount", "inputTokens", "cachedTokens", "outputTokens")}
+        calls = counts["callCount"] - previous.get("callCount", 0)
+        if calls not in expected_calls or last["modelID"] != args.model:
             raise RuntimeError(f"Unexpected request count or model on turn {turn}: "
                                f"{calls} calls to {last['modelID']}")
-        # The effort selection is a separate, non-streaming call. Keep the
-        # original columns specific to the answer for fixed-effort comparisons.
+        # A local or reused choice has no selector call. A helper can have
+        # its own ledger row. Keep the original columns specific to the answer.
         selector = []
         if automatic:
+            selector.append(calls - 1)
             for key in ("inputTokens", "cachedTokens", "outputTokens"):
-                selector.append(stats.get(key, 0) - previous.get(key, 0) - (last.get(key) or 0))
+                selector.append(counts[key] - previous.get(key, 0) - (last.get(key) or 0))
             selector.append(elapsed)
-        previous = stats
+        previous = counts
         wall = last["requestWallSeconds"]
         writer.writerow([turn, last["inputTokens"], last.get("cachedTokens"),
                          last["outputTokens"], last.get("reasoningTokens"),
@@ -104,6 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="gpt-oss:20b")
     parser.add_argument("--provider", default="openai")
     parser.add_argument("--effort", default="low")
+    parser.add_argument("--effort-model", help="local (no calls) or PROVIDER::MODEL")
     parser.add_argument("--thinking-budget", type=int)
     parser.add_argument("--suite", choices=("short", "coding"), default="short",
                         help="Three short prompts or a twelve-turn C and Chapel chat")
