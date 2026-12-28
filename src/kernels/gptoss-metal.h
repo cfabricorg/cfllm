@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "../models/gptoss.h"
+#include <errno.h>
 #include <unistd.h>
 #include <sys/file.h>
 
@@ -24,10 +25,12 @@ static int metal_session(void) {
     NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"cfllm-metal.lock"];
     int fd=open(path.fileSystemRepresentation,O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
     if (fd<0 || flock(fd,(exclusive ? LOCK_EX : LOCK_SH)|LOCK_NB)) {
+        BOOL busy=fd>=0 && errno==EWOULDBLOCK;
         perror("Cannot reserve Metal for CFLLM");
         if (fd>=0) close(fd);
         if (exclusive) fprintf(stderr,"Run Metal benchmarks with no other CFLLM Metal sessions\n");
-        return exclusive;
+        else if (busy) fprintf(stderr,"A CFLLM Metal benchmark is running\n");
+        return exclusive || busy;
     }
     held=fd; // The OS releases the reservation on process exit.
     return 0;

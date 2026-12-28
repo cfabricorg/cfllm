@@ -17,6 +17,12 @@ for i in $(seq 1 120); do
     sleep 1
 done
 request "$base/models" | jq -e '.data[0] | .id == "gpt-oss:20b" and .owned_by == "cfllm" and .max_model_len == 131072' >/dev/null
+# An ordinary process starting second must also respect the reservation.
+if failure=$(env -u CFLLM_METAL_BENCH ./cfllm --metal -n 1 run etc/gptoss.toml hi 2>&1); then
+    echo "Expected the active Metal benchmark to prevent a second mapping" >&2
+    exit 1
+fi
+printf '%s\n' "$failure" | grep -Fq 'A CFLLM Metal benchmark is running'
 body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_tokens":256}'
 request "$base/chat/completions" -d "$body" | jq -e '
     .choices[0].message.content == "7" and .usage.completion_tokens > 0 and

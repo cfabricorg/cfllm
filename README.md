@@ -118,13 +118,15 @@ servers. The client's `pmai_tok_s` can include prompt time when reasoning
 is hidden. The `decode_tok_s` column is blank unless both pmai and the server support
 decode timings. See the [three-turn measurements](doc/rules/XP.md#measure-resumed-chat-in-the-client).
 
-Use `--suite coding` for twelve related C and Chapel questions. It records
-the size and checksum of each reply and fails on an empty answer. For
+Use `--suite coding` for [twelve related C and Chapel questions](doc/rules/XP.md#time-a-twelve-turn-coding-conversation).
+It records the size and checksum of each reply and fails on an empty answer. For
 a controlled comparison, reserve the GPU for the benchmark server with
 `CFLLM_METAL_BENCH=1 ./cfllm --metal --warmup -p 9999 etc/gptoss.toml`.
 Metal tests and profiles use the same per-user advisory lock. Regular
-servers can share the GPU. Other programs such as Ollama do not check
-this lock, so unload their weights before timing.
+GPT-OSS servers can share the GPU with each other. While a benchmark holds
+the lock, another GPT-OSS Metal process exits before opening its weights.
+Other programs such as Ollama do not check this lock, so unload their
+weights before timing.
 
 Set `CFLLM_METAL_TRACE=1` on the server to log per-command times and
 system-wide memory counters. The queue interval includes the time spent
