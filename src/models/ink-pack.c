@@ -86,3 +86,43 @@ void ink_sf4(float *dst,const unsigned char *p,const unsigned char *scales,float
         }
     }
 }
+
+// Transpose four successive 32-lane strips into a single ushort per lane.
+// SF4 keeps its E2M1 codes. S3 and S4 retain their original integer codes
+// and use a centered lookup table. Only scales are rounded to BF16.
+void ink_indexed(unsigned char *dst,const unsigned char *p,int bits,int count,float outer) {
+    float *table=(float *)dst;
+    memset(dst,0,128);
+    if (bits==15) {
+        const unsigned char codes[8]={0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe};
+        unsigned char one=56;
+        ink_sf4(table,codes,&one,1,16);
+    } else for (int i=0;i<(1<<bits);i++) table[i]=i+.5f-(1<<(bits-1));
+    dst+=128;
+    for (int i=0;i<count;i+=128) {
+        uint16_t *lane=(uint16_t *)dst;
+        const unsigned char *b=bits==15 ? p : p+(i/256)*(6+32*bits);
+        for (int j=0;j<32;j++) {
+            unsigned word=0;
+            for (int k=0;k<4;k++) {
+                int pos=i+j+32*k, idx=pos%256;
+                int q;
+                if (bits==15) q=(p[pos/2]>>((pos&1)*4))&15;
+                else if (bits==4) q=(b[6+idx/2]>>((idx&1)*4))&15;
+                else q=((b[6+idx/4]>>(2*(idx&3)))&3) | (((b[70+idx/8]>>(idx&7))&1)<<2);
+                word|=q<<(4*k);
+            }
+            lane[j]=word;
+        }
+        int scales=bits==15 ? 8 : 2;
+        for (int j=0;j<scales;j++) {
+            union { float f; unsigned u; } s;
+            if (bits==15) {
+                unsigned c=p[count/2+i/16+j],e=(c>>3)&15;
+                s.f=(c&128 ? -outer : outer)*(e ? ((8+(c&7))<<(e-1)) : c&7)/512.f;
+            } else s.f=ink_half(b[0]+256*b[1])/255.f*b[2+(i%256)/64+j];
+            lane[32+j]=(s.u+32767+((s.u>>16)&1))>>16;
+        }
+        dst+=64+2*scales;
+    }
+}

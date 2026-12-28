@@ -458,7 +458,7 @@ $(BUILD)/embed-hsaco: tools/embed-hsaco.c $(CF) | $(BUILD)
 $(BUILD)/gfx1030.h: $(BUILD)/embed-hsaco $(BUILD)/gfx1030.hsaco
 	$< $(BUILD)/gfx1030.hsaco > $@.new && mv $@.new $@
 
-$(BUILD)/hip-test: tests/hip-project.c src/kernels/hip.c $(HIP_HEADERS)
+$(BUILD)/hip-test: tests/hip-project.c src/kernels/hip.c src/models/ink-pack.c src/models/inkling.h $(HIP_HEADERS)
 	$(CF) -I$(BUILD) --link -o $@ $(filter %.c,$^)
 
 check-hip: $(BUILD)/hip-test
@@ -471,8 +471,8 @@ check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache
 	./$<
 	./$(BUILD)/hip-cache
 
-$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c src/kernels/hip.c $(HIP_HEADERS)
-	$(CF) -I$(BUILD) --link -o $@ tests/hip-wave.c tests/hip-project.c
+$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c src/kernels/hip.c src/models/ink-pack.c src/models/inkling.h $(HIP_HEADERS)
+	$(CF) -I$(BUILD) --link -o $@ tests/hip-wave.c tests/hip-project.c src/models/ink-pack.c
 
 $(BUILD)/hip-cache: tests/hip-cache.c src/kernels/hip-cache.h $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<

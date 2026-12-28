@@ -93,7 +93,7 @@ No RX 6800 results have been measured here.
 
 ## Qwen4 on HIP
 
-With sibling CFabric `3116b90c6` or later, run `make hip check-hip-wave`
+With sibling CFabric `88f88be4d` or later, run `make hip check-hip-wave`
 from the CFLLM root. Only CFabric compiles the service, code object and
 tests. The build translates `src/kernels/gpt_batch.chpl` directly to
 `build/gfx1030.hsaco` and embeds it in CFLLM. The runtime loads this object

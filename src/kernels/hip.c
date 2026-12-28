@@ -23,7 +23,7 @@ static int (*copy_sync)(void *,const void *,size_t,int);
 static int (*copy_async)(void *,const void *,size_t,int,void *);
 static const char *(*error_text)(int);
 static void *projection;
-static size_t hip_budget;
+static size_t hip_budget,expert_capacity;
 static pthread_key_t hip_key;
 enum { HIP_INPUTS=8*16384, HIP_OUTPUTS=8*248320, TO_DEVICE=1, TO_HOST=2 };
 
@@ -71,13 +71,13 @@ static HipWorker *hip_worker(void) {
     return w;
 }
 
-static int submit(int n,const float *x,int inputs,const CudaOutput *ops,int count,const unsigned char *indices) {
+static int submit(int n,const float *x,int inputs,const CudaOutput *ops,int count,const unsigned char *indices,int packed,unsigned compact) {
     if (!ops || !x || n<1 || n>8 || count<1 || count>CUDA_PROJECTIONS) return 1;
     int cols=ops[0].cols, total=0, blocks=0;
     if (cols<1 || cols>HIP_INPUTS/inputs) return -1;
     HipGroup group={0};
     group.cols=cols;
-    group.batch=n;
+    group.batch=packed ? 0 : n;
     group.count=count;
     for (int i=0;i<count;i++) {
         if (indices) {
@@ -88,13 +88,17 @@ static int submit(int n,const float *x,int inputs,const CudaOutput *ops,int coun
         if (!ops[i].weights || !ops[i].out || ops[i].cols!=cols || rows<1) return 1;
         if (rows>(HIP_OUTPUTS-total)/n || (size_t)rows*cols>0x7fffffff) return -1;
         group.matrix[i].rows=rows;
-        group.matrix[i].offset=total;
+        group.matrix[i].offset=total | (((compact>>i)&1u)<<31);
         total+=n*rows;
         blocks+=(rows+3)/4;
     }
     HipWorker *w=hip_worker();
     if (!w) return 1;
     for (int i=0;i<count;i++) {
+        if (packed) {
+            group.matrix[i].weights=ops[i].weights;
+            continue;
+        }
         void *weights;
         size_t size=(size_t)ops[i].rows*cols*2;
         int rc=hip_resident(ops[i].weights,size,hip_budget,&weights,hip_upload);
@@ -112,17 +116,28 @@ static int submit(int n,const float *x,int inputs,const CudaOutput *ops,int coun
     if (!bad) bad=hip_error(copy_async(stage,group.out,total*sizeof(float),TO_HOST,w->stream),"output");
     if (hip_error(wait_stream(w->stream),"group wait") || bad) return 1;
     for (int i=0;i<count;i++)
-        memcpy(ops[i].out,stage+group.matrix[i].offset,n*ops[i].rows*sizeof(float));
+        memcpy(ops[i].out,stage+(group.matrix[i].offset&0x7fffffffu),n*ops[i].rows*sizeof(float));
     return 0;
 }
 
 static int hip_project(int n,const float *x,const CudaOutput *ops,int count) {
-    return submit(n,x,n,ops,count,NULL);
+    return submit(n,x,n,ops,count,NULL,0,0);
 }
 
 int hip_project_rows(const float *x,int rows,const CudaOutput *ops,int count,const unsigned char *indices) {
     if (!indices || rows<1 || rows>8) return 1;
-    return submit(1,x,rows,ops,count,indices);
+    return submit(1,x,rows,ops,count,indices,0,0);
+}
+
+int hip_indexed(const float *x,int rows,const CudaOutput *ops,int count,const unsigned char *indices,unsigned compact) {
+    if (!ops || count<1 || !indices || rows<1 || rows>8 || ops[0].cols%128) return 1;
+    return submit(1,x,rows,ops,count,indices,1,compact);
+}
+
+size_t hip_expert_capacity(void) { return expert_capacity; }
+
+int hip_expert_upload(const void *src,size_t bytes,void **device) {
+    return hip_error(set_device(0),"expert device") || hip_upload(src,bytes,device);
 }
 
 #define HIP_BIND(fn,name) if (!(fn=dlsym(lib,name))) { fprintf(stderr,"Missing %s\n",name); return NULL; }
@@ -153,5 +168,9 @@ HipProject cfllm_hip_init(void) {
         hip_error(module_find(&projection,module,"cf_k_0"),"projection kernel") ||
         pthread_key_create(&hip_key,hip_release)) return NULL;
     hip_budget=available/4*3;
+    // Inkling uses 2.16 GB for dense matrices and the output head.
+    // Leave another 384 MiB for scratch, the driver and allocation rounding.
+    size_t reserve=2560ULL<<20;
+    expert_capacity=available>reserve ? available-reserve : 0;
     return hip_project;
 }

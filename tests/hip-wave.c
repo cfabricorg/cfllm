@@ -84,13 +84,21 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
                     int valid=0;
                     for (int m=0;m<g->count;m++) {
                         uintptr_t start=(uintptr_t)g->matrix[m].weights;
-                        if (p>=start && p<start+2*g->matrix[m].rows*g->cols) valid=1;
+                        unsigned stride=(g->matrix[m].offset>>31) ? 68 : 80;
+                        size_t size=g->batch ? 2*g->matrix[m].rows*g->cols :
+                            128+g->matrix[m].rows*(g->cols/128)*stride;
+                        if (p>=start && p+2<=start+size) valid=1;
                     }
                     if (!valid) abort();
                     weights_read++;
                     v[spec>>24][i].u=*(const unsigned short *)p;
                 } else if (code==0xdc30) {
-                    if (p<(uintptr_t)g->x || p>=(uintptr_t)(g->x+(g->input_rows ? 8 : g->batch)*g->cols)) abort();
+                    int table=0;
+                    if (!g->batch) for (unsigned m=0;m<g->count;m++) {
+                        uintptr_t start=(uintptr_t)g->matrix[m].weights;
+                        if (p>=start && p+4<=start+128) table=1;
+                    }
+                    if (!table && (p<(uintptr_t)g->x || p>=(uintptr_t)(g->x+(g->input_rows ? 8 : g->batch ? g->batch : 1)*g->cols))) abort();
                     memcpy(&v[spec>>24][i],(void *)p,4);
                 } else abort();
             }
@@ -115,7 +123,9 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
         } else {
             for (int i=0;i<32;i++) if (s[126]&(1u<<i)) {
                 Reg *d=&v[(op>>17)&127][i], *src=&v[(op>>9)&255][i];
-                if ((op>>24)==0x36) d->u=src->u&(a-128);
+                if ((op>>24)==0x2c) d->u=src->u>>(a-128);
+                else if ((op>>24)==0x10) d->f=v[a][i].f*src->f;
+                else if ((op>>24)==0x36) d->u=src->u&(a-128);
                 else if ((op>>24)==0x34) d->u=src->u<<(a-128);
                 else if ((op>>24)==0x3a) d->u=src->u^(a-128);
                 else if ((op>>24)==0x7e) d->u=0;
@@ -141,7 +151,7 @@ static int simulate(void *fn,unsigned blocks,unsigned gy,unsigned gz,unsigned th
     for (unsigned block=0;block<blocks;block++)
         for (unsigned first=0;first<128;first+=32)
             if (wave(g,block,first)) abort();
-    if (weights_read!=rows*g->cols*((g->batch+3)/4) || outputs_written!=rows*g->batch) {
+    if ((g->batch && weights_read!=rows*g->cols*((g->batch+3)/4)) || outputs_written!=rows*(g->batch ? g->batch : 1)) {
         fprintf(stderr,"Unexpected weight loads %u or output stores %u\n",weights_read,outputs_written);
         abort();
     }
