@@ -17,6 +17,7 @@ typedef struct {
 } Tensor;
 
 void tensor_sparse(const Tensor *t);
+void tensor_prefetch(const Tensor *t);
 void tensor_warm(const Tensor *t);
 int tensor_open(TensorFile *file, const char *path, int index);
 void tensor_close(TensorFile *file);

@@ -10,6 +10,7 @@
 extern int getpagesize(void);
 #ifndef MADV_RANDOM
 #define MADV_RANDOM 1
+#define MADV_WILLNEED 3
 extern int madvise(void *, size_t, int);
 #endif
 
@@ -21,6 +22,14 @@ void tensor_sparse(const Tensor *t) {
     unsigned long end=(start+t->bytes)/page*page;
     start=(start+page-1)/page*page;
     if (end>start) (void)madvise((void *)start,end-start,MADV_RANDOM);
+}
+
+// Queue only the pages intersecting a validated view. Advice is optional,
+// and the dispatcher still resolves every page before the GPU reads it.
+void tensor_prefetch(const Tensor *t) {
+    unsigned long page=getpagesize();
+    unsigned long offset=(unsigned long)t->data%page;
+    if (t->bytes) (void)madvise((void *)(t->data-offset),offset+t->bytes,MADV_WILLNEED);
 }
 
 // Resolve file faults on the CPU before the first dense GPU read on Thor.

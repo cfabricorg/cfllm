@@ -202,12 +202,13 @@ static int vocab_size, eos_id, mtp_layers;
 #define MTP_LAYER (-1)
 static struct {
     int enabled;
+    unsigned char warmed[256];
     Tensor embedding, head, fc_embed, fc_hidden, gate_up, down;
     float embed_norm[2048], hidden_norm[8192];
 } mtp;
 static int *original;
 
-static int get(Layer *layer, const char *name, Tensor *t) {
+static int resolve(Layer *layer, const char *name, Tensor *t, int warm) {
     char path[192];
     if (*name=='@') {
         if (layer->number==MTP_LAYER) snprintf(path,sizeof(path),"mtp.layers.0.%s",name+1);
@@ -218,13 +219,17 @@ static int get(Layer *layer, const char *name, Tensor *t) {
     Entry *e=find(&model,name);
     if (!e->seen) { fprintf(stderr,"Missing tensor %s\n",name); return 1; }
     // Only the single CUDA dispatcher prepares dense tensors on first use.
-    if (gpu && !e->prepared && e->tensor.bytes>=4096 &&
+    if (warm && gpu && !e->prepared && e->tensor.bytes>=4096 &&
         (strncmp(e->tensor.dtype,"F8_",3) || e->tensor.bytes<=65536)) {
         tensor_warm(&e->tensor);
         e->prepared=1;
     }
     *t=e->tensor;
     return 0;
+}
+
+static int get(Layer *layer, const char *name, Tensor *t) {
+    return resolve(layer,name,t,1);
 }
 
 static int bf16(Layer *f, const char *name, Tensor *t, long rows, long cols) {
@@ -486,15 +491,36 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     return 0;
 }
 
+static void mtp_slice(const Tensor *bank,int id,Tensor *w) {
+    *w=*bank;
+    w->rank=2;
+    w->shape[0]=bank->shape[1];
+    w->shape[1]=bank->shape[2];
+    w->bytes=bank->bytes/bank->shape[0];
+    w->data=bank->data+id*w->bytes;
+}
+
+// Only the CUDA dispatcher writes warmed. The two validated banks cover
+// 1.5 GiB, but each route consumes at most eight pairs of 4 and 2 MiB.
+static void mtp_prepare(const int *top) {
+    Tensor pending[16];
+    int count=0;
+    for (int i=0; i<8; i++) {
+        int id=top[i];
+        if (mtp.warmed[id]) continue;
+        mtp_slice(&mtp.gate_up,id,&pending[count++]);
+        mtp_slice(&mtp.down,id,&pending[count++]);
+    }
+    for (int i=0; i<count; i++) tensor_prefetch(&pending[i]);
+    for (int i=0; i<count; i++) tensor_warm(&pending[i]);
+    for (int i=0; i<8; i++) mtp.warmed[top[i]]=1;
+}
+
 static int mtp_project(const Tensor *bank,float *x,float *out,const int *top,int down) {
     if (gpu) return cuda_mtp_bank(bank->data,x,out,top,down);
-    Tensor w=*bank;
-    w.rank=2;
-    w.shape[0]=bank->shape[1];
-    w.shape[1]=bank->shape[2];
-    w.bytes=w.shape[0]*w.shape[1]*2;
     for (int i=0; i<8; i++) {
-        w.data=bank->data+top[i]*w.bytes;
+        Tensor w;
+        mtp_slice(bank,top[i],&w);
         if (project(x+(down ? i*1024 : 0),&w,out+i*w.shape[0])) return 1;
     }
     return 0;
@@ -505,8 +531,9 @@ static int mtp_project(const Tensor *bank,float *x,float *out,const int *top,int
 static int mtp_routed(float *scores,float *x,float *out) {
     int top[8];
     float weight[8], gate[8*1024], y[8*2048];
-    if (select_experts(0,256,scores,top,weight)!=8 ||
-        mtp_project(&mtp.gate_up,x,gate,top,0)) return 1;
+    if (select_experts(0,256,scores,top,weight)!=8) return 1;
+    if (gpu) mtp_prepare(top);
+    if (mtp_project(&mtp.gate_up,x,gate,top,0)) return 1;
     for (int i=0; i<8; i++) cf_swiglu(gate+i*1024,gate+i*1024+512,512);
     if (mtp_project(&mtp.down,gate,y,top,1)) return 1;
     memset(out,0,2048*sizeof(float));
@@ -1005,7 +1032,7 @@ int q_shared_weights(Tensor *embedding, Tensor *head) {
 }
 
 static int mtp_bank(Layer *l,const char *name,Tensor *w,int rows,int cols) {
-    return get(l,name,w) || strcmp(w->dtype,"BF16") || w->rank!=3 ||
+    return resolve(l,name,w,0) || strcmp(w->dtype,"BF16") || w->rank!=3 ||
         w->shape[0]!=256 || w->shape[1]!=rows || w->shape[2]!=cols;
 }
 
