@@ -19,6 +19,9 @@ kernels: $(BUILD)/kernel-test $(BUILD)/exuo-test
 	./$(BUILD)/exuo-test
 
 CFPKG := $(dir $(CF))tools/cfpkg
+LSP := $(dir $(CF))src/lsp
+$(BUILD)/json.o: $(LSP)/json.c $(LSP)/json.h $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
 $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
@@ -26,10 +29,10 @@ $(BUILD)/route.o: src/route.v $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/formats.c src/models/gguf.c
-SERVER := $(FORMATS) src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
-cfllm: $(SERVER) src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
-	$(CF) -I$(CFPKG) --link -o $@.new $(SERVER) $(OBJECTS)
+SERVER := $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+OBJECTS := $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
+cfllm: $(SERVER) src/timing.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o
@@ -76,7 +79,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 

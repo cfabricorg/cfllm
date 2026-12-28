@@ -1,4 +1,5 @@
 #include "local.h"
+#include "timing.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -39,6 +40,7 @@ void local_reply(int client, Story *s, char *json, int chat) {
         fail(client,400,"Expected stories260K, a prompt or one user message, and greedy decoding");
         return;
     }
+    double start=seconds();
     int prompt = stories_begin(s,req.prompt);
     if (prompt < 0) { fail(client,400,"Prompt exceeds 512 tokens"); return; }
     struct timespec now;
@@ -67,6 +69,7 @@ void local_reply(int client, Story *s, char *json, int chat) {
         }
         generated++;
     }
+    report_rate(chat ? "chat" : "completion",start,generated);
     if (req.stream) {
         if (!chunk(client,chat,id,"",finish)) send_text(client,"data: [DONE]\n\n");
         return;

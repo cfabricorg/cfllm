@@ -1,5 +1,6 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
+#include "timing.h"
 #include "local.h"
 #include "models/formats.h"
 #include <stdio.h>
@@ -98,7 +99,7 @@ static int body_length(char *line) {
 
 // Preserve upstream HTTP status, chunk framing and SSE byte boundaries.
 // A client hangup releases the upstream connection, even during prefill.
-static void relay(int client, int upstream) {
+static void relay(int client, int upstream, Usage *usage) {
     struct pollfd pair[2];
     pair[0].fd = upstream;
     pair[0].events = POLLIN;
@@ -120,6 +121,7 @@ static void relay(int client, int upstream) {
         }
         started = 1;
         if (send_all(client, data, n)) return;
+        if (usage) observe_usage(usage,data,n);
     }
 }
 
@@ -194,6 +196,7 @@ static void serve(int client, Story *state) {
         have = length;
     }
     int port = choose_port();
+    double start=seconds();
     int upstream = local_socket(port, 0);
     if (upstream < 0) { free(chat); fail(client, 502, "Qwen4 upstream unavailable"); return; }
     timeout(upstream);
@@ -208,7 +211,17 @@ static void serve(int client, Story *state) {
             if (n <= 0 || send_all(upstream, buf, n)) break;
             have += n;
         }
-        if (have == length) relay(client, upstream);
+        if (have == length) {
+            Usage usage;
+            usage.used=0;
+            usage.generated=-1;
+            relay(client,upstream,get || quiet ? NULL : &usage);
+            if (!get && !quiet) {
+                observe_usage(&usage,"\n",1);
+                if (usage.generated>=0) report_rate("upstream",start,usage.generated);
+                else fprintf(stderr,"upstream: tok/s unavailable without usage counts\n");
+            }
+        }
     }
     close(upstream);
 }
@@ -227,23 +240,27 @@ static void *worker(void *unused) {
 
 int main(int argc, char **argv) {
     int port = 0;
-    if (argc>1 && strcmp(argv[1],"run") && strcmp(argv[1],"inspect")) {
-        int flag = !strcmp(argv[1],"-p") ? 1 : 2;
-        if (flag<argc && !strcmp(argv[flag],"-p")) {
-            const char *s = argv[flag+1];
-            if (!s || !*s || strlen(s)>5 || strspn(s,"0123456789")!=strlen(s) ||
-                (port=atoi(s))<1 || port>65535 || argc>4) {
+    int args=1;
+    for (int i=1; i<argc; i++) {
+        if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"-p")) {
+            const char *s = argv[++i];
+            if (port || !s || !*s || strlen(s)>5 || strspn(s,"0123456789")!=strlen(s) ||
+                (port=atoi(s))<1 || port>65535) {
                 puts("Specify -p once with a port from 1 to 65535");
                 return 1;
             }
-            if (flag==1) argv[1]=argv[3];
-            argc-=2;
+        } else {
+            argv[args++]=argv[i];
+            // Preserve a literal prompt such as "-q".
+            if (args==3 && !strcmp(argv[1],"run") && i+1<argc) argv[args++]=argv[++i];
         }
     }
+    argc=args;
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [-p PORT] [config.toml] | cfllm run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [-q] [-p PORT] [config.toml] | cfllm run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
@@ -266,10 +283,16 @@ int main(int argc, char **argv) {
     if (run) {
         if (cfg.count) { printf("run requires a local model\n"); return 1; }
         Story *state = calloc(1,sizeof(Story));
+        double start=seconds();
         if (!state || stories_begin(state,argv[3]) < 0) { free(state); return 1; }
         printf("%s",argv[3]);
         char piece[8];
-        for (int i=0; i<64 && stories_next(state,piece); i++) printf("%s",piece);
+        int generated=0;
+        while (generated<64 && stories_next(state,piece)) {
+            printf("%s",piece);
+            generated++;
+        }
+        report_rate("prompt",start,generated);
         printf("\n");
         free(state);
         return 0;
@@ -280,7 +303,7 @@ int main(int argc, char **argv) {
         pthread_t id;
         if (pthread_create(&id, NULL, worker, NULL)) return 1;
     }
-    printf("CFLLM listening on http://127.0.0.1:%d/v1 (%d workers)\n", cfg.port, cfg.workers);
+    if (!quiet) printf("CFLLM listening on http://127.0.0.1:%d/v1 (%d workers)\n", cfg.port, cfg.workers);
     fflush(stdout);
     worker(NULL);
     return 0;
