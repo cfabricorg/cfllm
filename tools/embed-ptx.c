@@ -12,15 +12,30 @@ int main(int argc,char **argv) {
         FILE *f=fopen(path,"rb");
         if (!f) return 1;
         printf("static const char ptx_%.*s[] = \"",(int)(dot-name),name);
-        int c;
-        while ((c=fgetc(f))!=EOF) {
-            if (c=='\n') printf("\\n\"\n\"");
-            else {
-                if (c=='"' || c=='\\') putchar('\\');
-                putchar(c);
+        // CFabric names every entry cf_k_0. Give the embedded kernels
+        // distinct names in CUDA traces without any runtime rewriting.
+        char line[4096];
+        const char pattern[]=".entry cf_k_0";
+        int length=sizeof(pattern)-1;
+        int named=0;
+        while (fgets(line,sizeof(line),f)) {
+            const char *entry=strstr(line,pattern);
+            for (const char *q=line; *q; q++) {
+                if (q==entry && (q[length]==' ' || q[length]=='(')) {
+                    printf(".entry cf_%.*s",(int)(dot-name),name);
+                    named++;
+                    q+=length-1;
+                } else if (*q=='\n') printf("\\n\"\n\"");
+                else {
+                    if (*q=='"' || *q=='\\') putchar('\\');
+                    putchar(*q);
+                }
             }
         }
-        if (ferror(f)) return 1;
+        if (ferror(f) || named!=1) {
+            fprintf(stderr,"Expected one cf_k_0 entry in %s\n",path);
+            return 1;
+        }
         fclose(f);
         puts("\";");
     }

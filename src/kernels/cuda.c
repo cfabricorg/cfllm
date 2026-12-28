@@ -64,8 +64,10 @@ static int check(int rc,const char *op) {
 
 static int kernel(void **fn,const char *name,const char *ptx) {
     void *module;
-    return check(load(&module,ptx),name) || check(function(fn,module,"cf_k_0"),name);
+    return check(load(&module,ptx),name) || check(function(fn,module,name),name);
 }
+
+#define LOAD_KERNEL(var,symbol) kernel(&var,"cf_" #symbol,ptx_##symbol)
 
 static float fp8[256];
 
@@ -113,7 +115,7 @@ static int open_device(int host_weights) {
 }
 
 int cuda_story_start(const float *weights, unsigned long bytes) {
-    if (open_device(0) || kernel(&story,"stories",ptx_stories) ||
+    if (open_device(0) || LOAD_KERNEL(story,stories) ||
         check(alloc_device(&story_weights,bytes),"allocate weights")) return 1;
     // Publish the model to all worker streams only after the upload finishes.
     if (!check(upload(story_weights,weights,bytes),"upload weights") &&
@@ -159,26 +161,26 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
-    return kernel(&peaks,"peaks",ptx_peaks) ||
-           kernel(&mtpbank,"mtpbank",ptx_mtpbank) ||
-           kernel(&qscore16,"qscore16",ptx_qscore16) ||
-           kernel(&qscoretile,"qscoretile",ptx_qscoretile) ||
-           kernel(&qscore,"qscore",ptx_qscore) ||
-           kernel(&swiglu,"swiglu",ptx_swiglu) ||
-           kernel(&draft,"draft",ptx_draft) ||
-           kernel(&attention,"attention",ptx_attention) ||
-           kernel(&attnmerge,"attnmerge",ptx_attnmerge) ||
-           kernel(&prefill,"prefill",ptx_prefill) ||
-           kernel(&prefill2,"prefill2",ptx_prefill2) ||
-           kernel(&prefill3,"prefill3",ptx_prefill3) ||
-           kernel(&hcdown,"hcdown",ptx_hcdown) ||
-           kernel(&prefill8,"prefill8",ptx_prefill8) ||
-           kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
-           kernel(&expertdown,"expert down",ptx_expertdown) ||
-           kernel(&expertmix,"expertmix",ptx_expertmix) ||
-           kernel(&deltaconv,"deltaconv",ptx_deltaconv) ||
-           kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
-           kernel(&gate,"gate",ptx_gate) || kernel(&hcmix,"hcmix",ptx_hcmix);
+    return LOAD_KERNEL(peaks,peaks) ||
+           LOAD_KERNEL(mtpbank,mtpbank) ||
+           LOAD_KERNEL(qscore16,qscore16) ||
+           LOAD_KERNEL(qscoretile,qscoretile) ||
+           LOAD_KERNEL(qscore,qscore) ||
+           LOAD_KERNEL(swiglu,swiglu) ||
+           LOAD_KERNEL(draft,draft) ||
+           LOAD_KERNEL(attention,attention) ||
+           LOAD_KERNEL(attnmerge,attnmerge) ||
+           LOAD_KERNEL(prefill,prefill) ||
+           LOAD_KERNEL(prefill2,prefill2) ||
+           LOAD_KERNEL(prefill3,prefill3) ||
+           LOAD_KERNEL(hcdown,hcdown) ||
+           LOAD_KERNEL(prefill8,prefill8) ||
+           LOAD_KERNEL(dense,bf16) || LOAD_KERNEL(experts,experts) ||
+           LOAD_KERNEL(expertdown,expertdown) ||
+           LOAD_KERNEL(expertmix,expertmix) ||
+           LOAD_KERNEL(deltaconv,deltaconv) ||
+           LOAD_KERNEL(delta,delta) || LOAD_KERNEL(replay,replay) ||
+           LOAD_KERNEL(gate,gate) || LOAD_KERNEL(hcmix,hcmix);
 }
 
 static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned threads,void *stream) {
