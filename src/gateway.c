@@ -25,18 +25,53 @@ extern int qwen4_chat(char *, int);
 extern int cf_route(int sequence, int count);
 static Config cfg;
 static int (*metal_chat)(int,const char *,int);
+static int (*metal_warmup)(void);
 
 static int metal_open(void) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend: %s\n",dlerror()); return 1; }
     int (*init)(const char *,int (*)(int,const char *,int),int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_chat");
+    metal_warmup=dlsym(lib,"gpt_metal_warmup");
     if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
     }
     return 0;
 }
+
+// Warm shared weights and kernels before accepting requests. Use private
+// generation state so the first real prompt always starts with an empty cache.
+static int warm_model(int story_gpu) {
+    if (metal_chat) return !metal_warmup || metal_warmup();
+    if (cfg.snapshot) {
+        QGeneration g;
+        Sampling greedy={0};
+        int ids[Q_TILE]={0};
+        int n=q_context<Q_TILE ? q_context : Q_TILE;
+        if (q_begin(&g,ids,n,0,2,&greedy,-1)<0) return 1;
+        const char *piece;
+        int rc=q_next(&g,&piece);
+        if (rc>0) rc=q_next(&g,&piece);
+        q_end(&g);
+        return rc<0;
+    }
+    Story *s=calloc(1,sizeof(Story));
+    if (!s) return 1;
+    s->limit=2;
+    if (story_gpu) s->cuda=cuda_story_open();
+    int bad=(story_gpu && !s->cuda) || stories_begin(s,"")<0;
+    char piece[8];
+    if (!bad) {
+        int rc=stories_next(s,piece);
+        if (rc>0) rc=stories_next(s,piece);
+        bad=rc<0;
+    }
+    cuda_story_close(s->cuda);
+    free(s);
+    return bad;
+}
+
 static int listener;
 static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
 static int sequence;
@@ -286,8 +321,9 @@ static void show_usage(void) {
          "\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
-         "  --metal                  Use Metal for Qwen4 index scoring on Apple silicon\n"
+         "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
+         "  --warmup                 Run inference before the server starts listening\n"
          "  -p PORT                  Set the server port\n"
          "  -n COUNT                 Limit generated tokens for run\n"
          "  -q                       Silence timing reports\n"
@@ -307,13 +343,14 @@ int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port = 0, limit=0, device=-1, context=0;
-    int args=1, dflash=-1, mtp=-1;
+    int args=1, dflash=-1, mtp=-1, warmup=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
             show_usage();
             return 0;
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--warmup")) warmup=1;
         else if (!strcmp(argv[i],"--mtp") || !strcmp(argv[i],"--no-mtp")) {
             if (mtp>=0) { fprintf(stderr,"Specify only one MTP override\n"); return 1; }
             mtp=!strcmp(argv[i],"--mtp");
@@ -368,6 +405,7 @@ int main(int argc, char **argv) {
         show_usage();
         return 1;
     }
+    if (warmup && (inspect || run)) { fprintf(stderr,"--warmup requires a server\n"); return 1; }
     if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
@@ -385,6 +423,10 @@ int main(int argc, char **argv) {
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
+    if (warmup && cfg.count) {
+        fprintf(stderr,"--warmup requires a local model\n");
+        return 1;
+    }
     if (q_expert_mass && !cfg.snapshot) { fprintf(stderr,"--expert-mass requires a Qwen4 profile\n"); return 1; }
     if (q_expert_mass && !quiet)
         fprintf(stderr,"Adaptive Qwen4 routing retains at least %d%% of top-eight mass. Answers can change.\n",q_expert_mass);
@@ -510,6 +552,15 @@ done:
         cuda_story_close(state->cuda);
         free(state);
         return rc;
+    }
+    if (warmup) {
+        double start=seconds();
+        if (!quiet) fprintf(stderr,"Warming up local model...\n");
+        if (warm_model(story_gpu)) {
+            fprintf(stderr,"Model warmup failed\n");
+            return 1;
+        }
+        if (!quiet) fprintf(stderr,"Model warmup completed in %.3fs\n",seconds()-start);
     }
     listener = local_socket(cfg.port, 1);
     if (listener < 0) { perror("listen"); return 1; }

@@ -475,6 +475,15 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity) {
     }
 }
 
+// Exercise the real prefill and decode paths before listen(). No chat
+// cache is published. The first request writes KV from position zero.
+int gpt_metal_warmup(void) {
+    int input[TILE]={42,17,81,39}, output[TILE];
+    int width=MIN(tileWidth,context);
+    if (width>1 && forward(input,0,width,width,output)) return 1;
+    return forward(input,0,1,1,output);
+}
+
 static int emit(int fd,NSDictionary *event,BOOL stream) {
     NSData *data=[NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     if (!data) return 1;

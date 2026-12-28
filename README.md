@@ -32,6 +32,17 @@ and has a 512-token context. Local profiles never forward
 a prompt. Running `./cfllm` alone loads [the gateway](etc/cfllm.toml) on
 port 8181 and forwards requests to a separately running server on port 8000.
 
+### Warm up a local server
+
+Pass `--warmup` to run a short inference before the server starts
+listening. This moves kernel initialization and initial weight reads to
+startup. The first request still has to process its own prompt. Warmup
+discards its output and leaves the conversation cache empty.
+
+The option works with native GPT-OSS, Qwen4 and TinyStories servers.
+Proxies and one-shot commands reject it. Wait for the listening message
+or a successful `GET /health` before sending requests.
+
 ## GPT-OSS on Metal
 
 From the repository root on Apple silicon, build the server and its Metal
@@ -46,7 +57,8 @@ make fetch-gpt-oss
 ```
 
 The native GPT-OSS profile selects Metal automatically. To specify the
-backend and port explicitly, run `./cfllm --metal -p 9999 etc/gptoss.toml`.
+backend and port and warm up first, run
+`./cfllm --metal --warmup -p 9999 etc/gptoss.toml`.
 The startup message confirms `Native GPT-OSS 20B on Metal`.
 
 CFabric compiles the BF16 attention projections and vocabulary head from
