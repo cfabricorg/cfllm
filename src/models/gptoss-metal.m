@@ -10,21 +10,101 @@ static Pipeline qkv4, out4, qkvBias, outBias;
 static Pipeline qkv, linear, vocab, vocab4, winners, rope, attention, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
-static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
 static id<MTLComputeCommandEncoder> enc;
 
-// Retain a shared page-aligned view per tensor for the lifetime of the model.
-static void tensor(const void *p, size_t size, int slot) {
-    NSValue *key=[NSValue valueWithPointer:p];
-    Buffer buf=buffers[key];
-    size_t mask=getpagesize()-1, offset=(uintptr_t)p&mask;
-    if (!buf) {
-        buf=[gpu newBufferWithBytesNoCopy:(void *)((uintptr_t)p-offset)
-            length:(size+offset+mask)&~mask options:MTLResourceStorageModeShared deallocator:nil];
-        if (!buf) { fprintf(stderr,"Cannot bind %zu bytes on Metal\n",size); exit(1); }
-        buffers[key]=buf;
+// Fixed arguments retain their Metal views for the lifetime of the GGUF
+// mapping. KV buffers can move on growth, so bind those at dispatch time.
+typedef struct {
+    Buffer buf[11];
+    NSUInteger offset[11];
+} Bindings;
+
+typedef struct {
+    Bindings rms, qkv, out, route, gate, down;
+    Buffer sinks;
+    NSUInteger sinksOffset;
+} LayerBindings;
+
+static LayerBindings layers[GPT_LAYERS];
+static Bindings finalRms, head, winnersArgs;
+
+static Buffer view(const void *p,size_t size,NSUInteger *offset) {
+    size_t mask=getpagesize()-1;
+    *offset=(uintptr_t)p&mask;
+    Buffer b=[gpu newBufferWithBytesNoCopy:(void *)((uintptr_t)p-*offset)
+        length:(size+*offset+mask)&~mask options:MTLResourceStorageModeShared deallocator:nil];
+    if (!b) { fprintf(stderr,"Cannot bind %zu bytes on Metal\n",size); exit(1); }
+    return b;
+}
+
+static void tensor(Bindings *args,int slot,const void *p,size_t size) {
+    args->buf[slot]=view(p,size,&args->offset[slot]);
+}
+
+static void bind_args(const Bindings *args,int count) {
+    [enc setBuffers:args->buf offsets:args->offset withRange:NSMakeRange(0,count)];
+}
+
+static void prepare_bindings(void) {
+    for (int l=0;l<GPT_LAYERS;l++) {
+        LayerBindings *b=&layers[l];
+        const GptAttention *a=&g.attn[l];
+        const GptMoe *m=&g.layers[l];
+        b->rms.buf[0]=state;
+        tensor(&b->rms,1,a->norm,2880*4);
+        b->rms.buf[2]=norm;
+        b->qkv.buf[0]=norm;
+        b->qkv.buf[1]=zeros;
+        tensor(&b->qkv,2,a->q,4096*2880*2);
+        tensor(&b->qkv,3,a->k,512*2880*2);
+        tensor(&b->qkv,4,a->v,512*2880*2);
+        tensor(&b->qkv,5,a->qb,4096*4);
+        tensor(&b->qkv,6,a->kb,512*4);
+        tensor(&b->qkv,7,a->vb,512*4);
+        b->qkv.buf[8]=q;
+        b->qkv.buf[9]=k;
+        b->qkv.buf[10]=v;
+        b->sinks=view(a->sinks,64*4,&b->sinksOffset);
+
+        tensor(&b->out,0,a->out,2880*4096*2);
+        b->out.buf[1]=mix;
+        b->out.buf[2]=residual;
+        tensor(&b->out,3,a->ob,2880*4);
+        b->out.buf[4]=state;
+
+        b->route.buf[0]=residual;
+        tensor(&b->route,1,m->router,32*2880*4);
+        tensor(&b->route,2,m->router_bias,32*4);
+        b->route.buf[3]=ids;
+        b->route.buf[4]=scores;
+        tensor(&b->route,5,m->norm,2880*4);
+        b->route.buf[6]=norm;
+
+        int matrix=GPT_ROW*2880*32;
+        tensor(&b->gate,0,m->gate,matrix);
+        tensor(&b->gate,1,m->up,matrix);
+        tensor(&b->gate,2,m->gate_bias,2880*32*4);
+        tensor(&b->gate,3,m->up_bias,2880*32*4);
+        b->gate.buf[4]=norm;
+        b->gate.buf[5]=ids;
+        b->gate.buf[6]=hidden;
+
+        tensor(&b->down,0,m->down,matrix);
+        tensor(&b->down,1,m->down_bias,2880*32*4);
+        b->down.buf[2]=hidden;
+        b->down.buf[3]=ids;
+        b->down.buf[4]=scores;
+        b->down.buf[5]=residual;
+        b->down.buf[6]=state;
     }
-    [enc setBuffer:buf offset:offset atIndex:slot];
+    finalRms.buf[0]=state;
+    tensor(&finalRms,1,g.norm,2880*4);
+    finalRms.buf[2]=norm;
+    tensor(&head,0,g.output,VOCAB*2880*2);
+    head.buf[1]=norm;
+    head.buf[2]=logits;
+    winnersArgs.buf[0]=logits;
+    winnersArgs.buf[1]=candidates;
 }
 
 static void grid(Pipeline p,int threads,int group,int batch) {
@@ -37,27 +117,16 @@ static void single_group(Pipeline p,int batch) {
     grid(p,width,width,batch);
 }
 
-static void normalize(Buffer x,const float *w,int batch,int first) {
-    [enc setBuffer:x offset:first*2880*4 atIndex:0];
-    tensor(w,2880*4,1);
-    [enc setBuffer:norm offset:0 atIndex:2];
-    single_group(rms,batch);
-}
-
 // CFabric's matrix tile needs aligned ushort4 loads. For a sliced
 // weight, keep the packed vector dot order used by single-token decode.
 static BOOL matrix_tile(int batch,const unsigned short *w) {
     return batch>=3 && !((uintptr_t)w & 7);
 }
 
-static void project_output(const GptAttention *a,int batch) {
+static void project_output(int l,int batch) {
     unsigned cols=4096;
-    tensor(a->out,2880*cols*2,0);
-    [enc setBuffer:mix offset:0 atIndex:1];
-    [enc setBuffer:residual offset:0 atIndex:2];
-    tensor(a->ob,2880*4,3);
-    [enc setBuffer:state offset:0 atIndex:4];
-    if (matrix_tile(batch,a->out)) {
+    bind_args(&layers[l].out,5);
+    if (matrix_tile(batch,g.attn[l].out)) {
         launch(enc,out4,2880/4);
         grid(outBias,2880,128,batch);
     } else {
@@ -68,18 +137,10 @@ static void project_output(const GptAttention *a,int batch) {
 
 static void block(int l,unsigned pos,int batch) {
     GptAttention *a=&g.attn[l];
-    normalize(state,a->norm,batch,0);
-    [enc setBuffer:norm offset:0 atIndex:0];
-    [enc setBuffer:zeros offset:0 atIndex:1];
-    tensor(a->q,4096*2880*2,2);
-    tensor(a->k,512*2880*2,3);
-    tensor(a->v,512*2880*2,4);
-    tensor(a->qb,4096*4,5);
-    tensor(a->kb,512*4,6);
-    tensor(a->vb,512*4,7);
-    [enc setBuffer:q offset:0 atIndex:8];
-    [enc setBuffer:k offset:0 atIndex:9];
-    [enc setBuffer:v offset:0 atIndex:10];
+    const LayerBindings *b=&layers[l];
+    bind_args(&b->rms,3);
+    single_group(rms,batch);
+    bind_args(&b->qkv,11);
     // Three live rows also fit the four-state Chapel tile. Only live
     // rows receive bias, rotary embeddings and KV writes.
     if (matrix_tile(batch,a->q) && matrix_tile(batch,a->k) && matrix_tile(batch,a->v)) {
@@ -94,55 +155,36 @@ static void block(int l,unsigned pos,int batch) {
         int rows=MIN(batch-t,128-(int)(pos%128));
         if (!(l%2) && pos>=128) rows=1;
         if (chunks>1) rows=MIN(rows,(int)(partials.length/(chunks*64*66*4)));
-        bind_buffers(enc,@[q,k,v,keys[l],values[l]]);
-        [enc setBufferOffset:t*4096*4 atIndex:0];
-        [enc setBufferOffset:t*512*4 atIndex:1];
-        [enc setBufferOffset:t*512*4 atIndex:2];
+        [enc setBuffer:q offset:t*4096*4 atIndex:0];
+        [enc setBuffer:k offset:t*512*4 atIndex:1];
+        [enc setBuffer:v offset:t*512*4 atIndex:2];
+        [enc setBuffer:keys[l] offset:0 atIndex:3];
+        [enc setBuffer:values[l] offset:0 atIndex:4];
         unsigned position[]={pos,l%2 ? pos : pos%128};
         [enc setBytes:position length:8 atIndex:5];
         grid(rope,72*32,128,rows);
-        bind_buffers(enc,@[q,keys[l],values[l]]);
-        [enc setBufferOffset:t*4096*4 atIndex:0];
-        tensor(a->sinks,64*4,3);
+        // The rotated query remains bound at slot zero.
+        [enc setBuffer:keys[l] offset:0 atIndex:1];
+        [enc setBuffer:values[l] offset:0 atIndex:2];
+        [enc setBuffer:b->sinks offset:b->sinksOffset atIndex:3];
         [enc setBuffer:chunks==1 ? mix : partials offset:chunks==1 ? t*4096*4 : 0 atIndex:4];
         [enc setBytes:&count length:4 atIndex:5];
         grid(attention,64*chunks*128,128,rows);
         if (chunks>1) {
-            bind_buffers(enc,@[partials,mix]);
-            [enc setBufferOffset:t*4096*4 atIndex:1];
+            [enc setBuffer:partials offset:0 atIndex:0];
+            [enc setBuffer:mix offset:t*4096*4 atIndex:1];
             [enc setBytes:&chunks length:4 atIndex:2];
             grid(merge,64*32,128,rows);
         }
         t+=rows;
         pos+=rows;
     }
-    project_output(a,batch);
-
-    GptMoe *m=&g.layers[l];
-    [enc setBuffer:residual offset:0 atIndex:0];
-    tensor(m->router,32*2880*4,1);
-    tensor(m->router_bias,32*4,2);
-    [enc setBuffer:ids offset:0 atIndex:3];
-    [enc setBuffer:scores offset:0 atIndex:4];
-    tensor(m->norm,2880*4,5);
-    [enc setBuffer:norm offset:0 atIndex:6];
+    project_output(l,batch);
+    bind_args(&b->route,7);
     single_group(route,batch);
-    int matrix=GPT_ROW*2880*32;
-    tensor(m->gate,matrix,0);
-    tensor(m->up,matrix,1);
-    tensor(m->gate_bias,2880*32*4,2);
-    tensor(m->up_bias,2880*32*4,3);
-    [enc setBuffer:norm offset:0 atIndex:4];
-    [enc setBuffer:ids offset:0 atIndex:5];
-    [enc setBuffer:hidden offset:0 atIndex:6];
+    bind_args(&b->gate,7);
     grid(gate,2880*4/2*32,128,batch);
-    tensor(m->down,matrix,0);
-    tensor(m->down_bias,2880*32*4,1);
-    [enc setBuffer:hidden offset:0 atIndex:2];
-    [enc setBuffer:ids offset:0 atIndex:3];
-    [enc setBuffer:scores offset:0 atIndex:4];
-    [enc setBuffer:residual offset:0 atIndex:5];
-    [enc setBuffer:state offset:0 atIndex:6];
+    bind_args(&b->down,7);
     grid(down,2880/2*128,128,batch);
 }
 
@@ -176,15 +218,15 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         enc=[cmd computeCommandEncoder];
         for (int l=0;l<GPT_LAYERS;l++) block(l,pos,batch);
         if (predict) {
-            normalize(state,g.norm,predict,batch-predict);
-            tensor(g.output,VOCAB*2880*2,0);
-            [enc setBuffer:norm offset:0 atIndex:1];
-            [enc setBuffer:logits offset:0 atIndex:2];
+            finalRms.offset[0]=(batch-predict)*2880*4;
+            bind_args(&finalRms,3);
+            single_group(rms,predict);
+            bind_args(&head,3);
             // The four-row buffers already have room for a spare state.
             // Each dot is independent. Only reduce winners for live rows.
             if (matrix_tile(predict,g.output)) launch(enc,vocab4,VOCAB/4);
             else grid(vocab,VOCAB*8,128,predict);
-            bind_buffers(enc,@[logits,candidates]);
+            bind_args(&winnersArgs,2);
             grid(winners,VOCAB/4,128,predict);
         }
         [enc endEncoding];
@@ -319,7 +361,6 @@ static int setup(const char *path) {
     gpu=MTLCreateSystemDefaultDevice();
     if (!gpu) { fprintf(stderr,"Metal unavailable\n"); return 1; }
     queue=[gpu newCommandQueue];
-    buffers=[NSMutableDictionary dictionary];
     NSError *error=nil;
     id<MTLLibrary> lib=gpt_library(&error);
     if (!lib) { NSLog(@"%@",error); return 1; }
@@ -345,6 +386,7 @@ static int setup(const char *path) {
     q=alloc_buffer(TILE*4096*4); k=alloc_buffer(TILE*512*4); v=alloc_buffer(TILE*512*4); mix=alloc_buffer(TILE*4096*4);
     ids=alloc_buffer(TILE*16); scores=alloc_buffer(TILE*16); hidden=alloc_buffer(TILE*4*2880*4);
     logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(4096*4);
+    prepare_bindings();
     for (int l=0;l<GPT_LAYERS;l++) {
         int slots=l%2 ? MIN(context,1024) : 128;
         keys[l]=alloc_buffer(slots*512*4);

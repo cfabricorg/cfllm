@@ -10,6 +10,10 @@ static int check_tile(int start) {
         if (forward(expected+i,start+i,1,1,expected+i+1)) return 1;
         memcpy(serial[i],state.contents,sizeof(serial[i]));
     }
+    // Prompt prefill projects only the last state. The next verification
+    // must reset the shared normalization binding to the first state.
+    local_snapshot(promptKV,YES,start);
+    if (forward(expected,start,TILE,1,actual) || actual[0]!=expected[TILE]) return 1;
     for (int n=2;n<=TILE;n++) {
         for (int used=1;used<=n;used++) {
             local_snapshot(promptKV,YES,start);
@@ -93,6 +97,10 @@ int main(int argc,char **argv) {
         if (check_tile(127)) return 1;
         // A batch can cross the global cache's growth boundary in one launch.
         if (forward(prefix,1022,TILE,0,NULL) || keys[1].length<1026*512*4) return 1;
+        // The last global layer must have written the final value to the
+        // replacement buffer, including the row beyond the old allocation.
+        if (memcmp((float *)values[GPT_LAYERS-1].contents+1025*512,
+                   (float *)v.contents+(TILE-1)*512,512*sizeof(float))) return 1;
         cachedPrompt=nil;
         if (check_prefix()) return 1;
         puts("Chapel drafting and global KV growth passed");
