@@ -107,6 +107,7 @@ server. Use its port and model name, for example
 
 ```sh
 python3 tools/bench-pmai.py 9999 --model gpt-oss:20b --effort low
+python3 tools/bench-pmai.py 9999 --provider cfllm --effort auto --thinking-budget 128
 ```
 
 The script uses a temporary pmai home, disables tools and resumes the same
@@ -118,6 +119,12 @@ time. The first streamed token (`first_s`) may be reasoning on some
 servers. The client's `pmai_tok_s` can include prompt time when reasoning
 is hidden. The `decode_tok_s` column is blank unless both pmai and the server support
 decode timings. See the [three-turn measurements](doc/rules/XP.md#measure-resumed-chat-in-the-client).
+
+With `--effort auto`, pmai asks the model to choose an effort level before
+answering. This adds a second request. The script keeps the usual columns
+for the answer and reports selector input, cached and output tokens
+separately. Compare `turn_s` for the whole CLI invocation, including the
+decision. A zero thinking budget disables the selector.
 
 Use `--suite coding` for [twelve related C and Chapel questions](doc/rules/XP.md#time-a-twelve-turn-coding-conversation).
 It records the size and checksum of each reply and fails on an empty answer. For
@@ -234,6 +241,18 @@ channel. Cutting reasoning short can reduce answer quality.
 Decode throughput excludes these known tokens and replayed tokens.
 Visible throughput includes time spent on the prompt and reasoning.
 
+For automatic selection in pmai, use a build with CFLLM budget support.
+
+```sh
+pmai --no-tools --provider cfllm --base-url http://127.0.0.1:9999/v1 \
+  --model gpt-oss:20b --effort auto --thinking-budget 128 'Why can two threads lose counter updates?'
+```
+
+The provider name enables `max_reasoning_tokens`. Omit the budget to let
+the model finish reasoning within the total output limit. A fixed
+`--effort low` avoids the selection request and keeps the effort header
+stable across follow-ups.
+
 Run `make profile-decode VOCAB=32768` to measure
 how often the shortlist misses the full winner in five workloads. This
 opt-in diagnostic defaults to 32,768 rows. It alternates both projections
@@ -241,10 +260,14 @@ at the same positions, feeds back the full winner, and records expert
 reuse and activation sparsity. It measures single-token decoding after
 the first prediction and excludes prompt time.
 
-The single worker retains the previous prompt's KV state. Repeated prompts
-and conversations extending the previous prompt can reuse it. For prompts
-over 128 tokens, one extra local KV snapshot (up to 6 MiB) lets a changed
-question reuse a matching system or conversation prefix. With a single
+The single worker retains the previous prompt's KV state. Short direct
+requests with at most 1,024 tokens including the output limit use a
+separate slot so an effort decision can reuse its own prefix and preserve
+the conversation. The slot allocates up to 60 MiB of KV on first use and
+holds up to three 12 MiB local snapshots. Larger requests share the main
+slot. Changing the effort header can invalidate most of a cached prompt.
+For prompts over 128 tokens, a local KV snapshot (up to 12 MiB) lets a
+changed question reuse a matching system or conversation prefix. With a single
 long message the snapshot targets the start of the final 128-token chunk.
 Check `usage.prompt_tokens_details.cached_tokens` for the actual count.
 Global KV storage grows on demand from 1024 positions.
