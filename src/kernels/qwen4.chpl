@@ -20,8 +20,8 @@ export proc cf_hc_silu_row(x: c_ptrConst(real(32)), y: c_ptr(real(32)),
     }
 }
 
-// The draft gate is dead after SwiGLU. Reuse its buffer for the product.
-export proc cf_dflash_swiglu(gate: c_ptr(real(32)), up: c_ptrConst(real(32)),
+// Both draft and expert projections consume the gate here. Reuse its buffer.
+export proc cf_swiglu(gate: c_ptr(real(32)), up: c_ptrConst(real(32)),
                              n: int(32)) {
     forall i in 0..<n {
         const z = gate[i];

@@ -52,14 +52,16 @@ static int check(int n, int groups, int shared) {
     return 0;
 }
 
-extern void cf_dflash_swiglu(float *,const float *,int);
-
 static int test_swiglu(void) {
-    for (int i=0; i<6146; i++) output[i]=input[i];
-    cf_dflash_swiglu(output+1,affine+1,6144);
-    if (output[0]!=input[0] || output[6145]!=input[6145]) return 1;
-    for (int i=1; i<=6144; i++)
-        if (!close_enough(output[i],input[i]/(1+exp(-input[i]))*affine[i])) return 1;
+    int sizes[]={1,511,512,2048,6144,24576};
+    for (int t=0; t<6; t++) {
+        int n=sizes[t];
+        for (int i=0; i<n+2; i++) output[i]=input[i];
+        cf_swiglu(output+1,affine+1,n);
+        if (output[0]!=input[0] || output[n+1]!=input[n+1]) return 1;
+        for (int i=1; i<=n; i++)
+            if (!close_enough(output[i],input[i]/(1+exp(-input[i]))*affine[i])) return 1;
+    }
     return 0;
 }
 

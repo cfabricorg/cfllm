@@ -9,7 +9,6 @@
 #include <string.h>
 
 extern float cf_dot(const float *, const float *, int);
-extern void cf_dflash_swiglu(float *, const float *, int);
 enum { H=2048, K=256, B=DFLASH_STEPS+1, WINDOW=2048, N=WINDOW+B };
 
 typedef struct {
@@ -282,7 +281,7 @@ static int run_block(DFlash *d,int layer,int rows) {
         } else {
             if (q_project_rows(d->tmp,&b->gate,d->gate,rows) ||
                 q_project_rows(d->tmp,&b->up,d->up,rows)) return 1;
-            cf_dflash_swiglu(d->gate,d->up,rows*6144);
+            cf_swiglu(d->gate,d->up,rows*6144);
             if (q_project_rows(d->gate,&b->down,d->tmp,rows)) return 1;
         }
         convolve(d,c,rows,1);

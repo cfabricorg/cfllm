@@ -389,14 +389,13 @@ typedef struct {
 static void expert_rows(void *data, int lane, int count) {
     Experts *p=data;
     for (int k=lane; k<8; k+=count) {
-        float a[512], b[512], hidden[512];
+        float a[512], b[512];
         int id=p->top[k];
         p->bad[k]=1;
         if (packed_projection(p->layer,id,"gate",512,2048,p->x,a) ||
             packed_projection(p->layer,id,"up",512,2048,p->x,b)) continue;
-        cf_hc_silu_row(a,hidden,512,1);
-        for (int i=0; i<512; i++) hidden[i]*=b[i];
-        p->bad[k]=packed_projection(p->layer,id,"down",2048,512,hidden,p->output+k*2048);
+        cf_swiglu(a,b,512);
+        p->bad[k]=packed_projection(p->layer,id,"down",2048,512,a,p->output+k*2048);
     }
 }
 
@@ -409,9 +408,12 @@ static void select_experts(int count,const float *scores,int *top,float *weights
         }
         if (j<8) top[j]=i;
     }
-    double sum=0;
-    for (int k=0; k<8; k++) sum+=exp(scores[top[k]]-scores[top[0]]);
-    for (int k=0; k<8; k++) weights[k]=exp(scores[top[k]]-scores[top[0]])/sum;
+    double mass[8], sum=0;
+    for (int k=0; k<8; k++) {
+        mass[k]=exp(scores[top[k]]-scores[top[0]]);
+        sum+=mass[k];
+    }
+    for (int k=0; k<8; k++) weights[k]=mass[k]/sum;
 }
 
 // One dispatcher owns these borrowed views. Resolve only selected experts
@@ -490,13 +492,12 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
-    float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512], hidden[Q_TILE*512];
+    float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512];
     float y[Q_TILE*2048], logit[Q_TILE];
     Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
     if (projections(n,ops,4)) return 1;
-    cf_hc_silu_row(a,hidden,n*512,1);
-    for (int i=0; i<n*512; i++) hidden[i]*=b[i];
-    if (project_tile(n,hidden,&down,y)) return 1;
+    cf_swiglu(a,b,n*512);
+    if (project_tile(n,a,&down,y)) return 1;
     if (routed(n,f,router.shape[0],scores,x,out)) return 1;
     for (int t=0; t<n; t++) {
         int base=t*2048;
