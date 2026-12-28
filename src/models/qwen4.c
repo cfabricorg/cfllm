@@ -1345,6 +1345,15 @@ static int prepare_ple(Layer *l,PleWeights *p) {
     for (int h=0; h<16; h++)
         if (p->sizes[h]<=0 || p->offsets[h]<0 ||
             p->sizes[h]>NGRAM_SHARDS*SHARD_ROWS-p->offsets[h]) return 1;
+    // Publish immutable views before starting the decoders. Resolve only
+    // metadata here so the sparse tables stay demand paged.
+    for (int i=0; i<NGRAM_SHARDS; i++) {
+        char key[160];
+        Tensor *shard=p->shard+i;
+        snprintf(key,sizeof(key),NGRAM "ngram_embedding.shard_%d.weight",i);
+        if (resolve(l,key,shard,0) || strcmp(shard->dtype,"F8_E4M3") ||
+            shard->rank!=2 || shard->shape[1]!=128) return 1;
+    }
     widen(p->filter,conv.data,8192*4);
     float scale;
     memcpy(&scale,t.data,4);
@@ -1358,7 +1367,7 @@ static int prepare_ple(Layer *l,PleWeights *p) {
     return 0;
 }
 
-static int ngram(Layer *l,PleWeights *p,QState *s,int token,float *out) {
+static int ngram(const PleWeights *p,QState *s,int token,float *out) {
     int ids[]={token,s->previous[0],s->previous[1]};
     if (ids[1]==eos_id) ids[2]=eos_id;
     unsigned long term[3];
@@ -1370,14 +1379,7 @@ static int ngram(Layer *l,PleWeights *p,QState *s,int token,float *out) {
         long id=hash%p->sizes[h];
         if (id<0) id+=p->sizes[h];
         id+=p->offsets[h];
-        Tensor *shard=p->shard+id/SHARD_ROWS;
-        if (!shard->data) {
-            char key[160];
-            Tensor t;
-            snprintf(key,sizeof(key),NGRAM "ngram_embedding.shard_%ld.weight",id/SHARD_ROWS);
-            if (get(l,key,&t) || strcmp(t.dtype,"F8_E4M3") || t.rank!=2 || t.shape[1]!=128) return 1;
-            *shard=t;
-        }
+        const Tensor *shard=p->shard+id/SHARD_ROWS;
         long row=id%SHARD_ROWS;
         if (row>=shard->shape[0]) return 1;
         const unsigned char *data=(const unsigned char *)shard->data+row*128;
@@ -1397,7 +1399,7 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
     if (!p->ready && prepare_ple(l,p)) return 1;
     float input[Q_TILE*2048], keys[Q_TILE*8192], values[Q_TILE*2048];
     for (int r=0; r<n; r++) {
-        if (ngram(l,p,s,ids[r],input+r*2048)) return 1;
+        if (ngram(p,s,ids[r],input+r*2048)) return 1;
         s->previous[1]=s->previous[0];
         s->previous[0]=ids[r];
     }
