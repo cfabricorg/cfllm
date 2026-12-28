@@ -705,7 +705,7 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
     memcpy(slots->first,a,sizeof(a));
     memcpy(slots->second,b,sizeof(b));
     if ((filter && enqueue(deltaconv,slots->conv,64,128,WORKER_STREAM)) ||
-        enqueue(delta,slots->first,1024,128,WORKER_STREAM) ||
+        enqueue(delta,slots->first,256,128,WORKER_STREAM) ||
         enqueue(gate,slots->second,8*n,128,WORKER_STREAM) ||
         (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
     return launch ? 0 : finish(0);

@@ -1,15 +1,43 @@
 #include "cf_cuda.h"
 #include "replay.h"
 
-// One warp owns a value row. Each lane keeps four matrix entries live for
-// the whole tile. Retain the single-step accumulation order for replay.
+// Four adjacent value rows share a query, key, their norms and a decay.
+// Keep four state entries per lane per row, in the same order as replay.
+#define LOAD_ROW(I,A,B,C,D) \
+    float A=s[128*(I)], B=s[128*(I)+32], C=s[128*(I)+64], D=s[128*(I)+96]
+
+// Verification commits only the anchor. Record the later updates so
+// replay can commit exactly the rows accepted by the target.
+#define UPDATE_ROW(I,A,B,C,D) do { \
+    float pred=A*k0+B*k1+C*k2+D*k3; \
+    float update=(qkv[4096+row+(I)]-r*cf_cuda_warp_sum(pred)*ks)*rate*ks; \
+    A=A*r+update*k0; \
+    B=B*r+update*k1; \
+    C=C*r+update*k2; \
+    D=D*r+update*k3; \
+    float sum=cf_cuda_warp_sum(A*q0+B*q1+C*q2+D*q3); \
+    if (!lane) { \
+        out[t*4096+row+(I)]=sum*qs; \
+        if (steps && t) steps[(t-1)*STEP_FLOATS+UPDATE_OFFSET+row+(I)]=update; \
+    } \
+    if (steps ? !t : t+1==count) { \
+        s[128*(I)]=A; \
+        s[128*(I)+32]=B; \
+        s[128*(I)+64]=C; \
+        s[128*(I)+96]=D; \
+    } \
+} while (0)
+
 void delta(const float *packed, float *state, const float *decay, const float *beta,
            float *out, unsigned count, float *steps,unsigned stride) {
-    unsigned row=__cf_tid()/32;
+    unsigned row=__cf_tid()/32*4;
     unsigned h=row/128;
     unsigned lane=cf_cuda_lane();
     float *s=state+row*128+lane;
-    float a=s[0], b=s[32], c=s[64], d=s[96];
+    LOAD_ROW(0,a0,b0,c0,d0);
+    LOAD_ROW(1,a1,b1,c1,d1);
+    LOAD_ROW(2,a2,b2,c2,d2);
+    LOAD_ROW(3,a3,b3,c3,d3);
     for (unsigned t=0; t<count; t++) {
         const float *qkv=packed+t*stride;
         const float *q=qkv+(h/2)*128+lane;
@@ -18,31 +46,13 @@ void delta(const float *packed, float *state, const float *decay, const float *b
         float k0=k[0], k1=k[32], k2=k[64], k3=k[96];
         float qq=q0*q0+q1*q1+q2*q2+q3*q3;
         float kk=k0*k0+k1*k1+k2*k2+k3*k3;
-        float pred=a*k0+b*k1+c*k2+d*k3;
         float ks=cf_cuda_rsqrt(cf_cuda_warp_sum(kk)+1e-6f);
         float qs=cf_cuda_rsqrt((cf_cuda_warp_sum(qq)+1e-6f)*128.0f);
-        float r=decay[t*32+h];
-        float update=(qkv[4096+row]-r*cf_cuda_warp_sum(pred)*ks)*beta[t*32+h]*ks;
-        a=a*r+update*k0;
-        b=b*r+update*k1;
-        c=c*r+update*k2;
-        d=d*r+update*k3;
-        float sum=cf_cuda_warp_sum(a*q0+b*q1+c*q2+d*q3);
-        if (!lane) {
-            out[t*4096+row]=sum*qs;
-            if (steps && t) {
-                float *step=steps+(t-1)*STEP_FLOATS;
-                step[UPDATE_OFFSET+row]=update;
-                // The first value row of each head records its shared decay.
-                if (row%128==0) step[DECAY_OFFSET+h]=r;
-            }
-        }
-        // Verification commits the anchor. Subsequent rows are speculative.
-        if (steps ? !t : t+1==count) {
-            s[0]=a;
-            s[32]=b;
-            s[64]=c;
-            s[96]=d;
-        }
+        float r=decay[t*32+h], rate=beta[t*32+h];
+        UPDATE_ROW(0,a0,b0,c0,d0);
+        UPDATE_ROW(1,a1,b1,c1,d1);
+        UPDATE_ROW(2,a2,b2,c2,d2);
+        UPDATE_ROW(3,a3,b3,c3,d3);
+        if (!lane && steps && t && row%128==0) steps[(t-1)*STEP_FLOATS+DECAY_OFFSET+h]=r;
     }
 }

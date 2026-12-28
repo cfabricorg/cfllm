@@ -1,7 +1,7 @@
 #include "cf_cuda.h"
 #include "replay.h"
 
-// Match the delta warp layout. Each lane reuses the saved decay and
+// Use one warp per row. Each lane reuses the saved decay and
 // rank-one update across four columns of the same row.
 void replay(float *layers, const float *steps, unsigned count, unsigned stride) {
     unsigned tid=__cf_tid();
