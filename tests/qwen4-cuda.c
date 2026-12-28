@@ -87,12 +87,12 @@ static int dense(void) {
 static int split_projection(void) {
     static float storage[8*10240+2], result[8*2048+1], ref[8*2048];
     float *x=storage+(((unsigned long)storage&7)!=0);
-    int widths[]={4096,6144,10240};
+    int widths[]={512,2048,4096,6144,10240};
     unsigned short *w=malloc(2048*10240*sizeof(*w));
     if (!w) return 1;
     for (int i=0; i<2048*10240; i++) w[i]=0x3c00+(i*17+i/1024)%1093;
     int failed=1;
-    for (int k=0; k<3; k++) {
+    for (int k=0; k<5; k++) {
         int cols=widths[k];
         CudaOutput projection={w,result,2048,cols};
         for (int i=0; i<8*cols; i++) x[i]=(i%53-26)*0.03125f;
@@ -107,6 +107,31 @@ static int split_projection(void) {
             result[8*2048]=37;
             if (cuda_project_group(8,x+shift,&projection,1) || result[8*2048]!=37 ||
                 memcmp(result,ref,sizeof(ref))) goto done;
+            // Straddle a strip and finish inside the next one. An even
+            // total can still hide an odd matrix boundary in the middle.
+            int sizes[][4]={{130,0,0,0},{62,68,2,128},{62,67,3,128},{64,65,0,0}};
+            for (int g=0; g<4; g++) {
+                CudaOutput ops[4];
+                memset(result,0xa7,sizeof(result));
+                int count=0, start=0;
+                while (count<4 && sizes[g][count]) {
+                    int rows=sizes[g][count];
+                    float *out=result+8*start+count;
+                    ops[count]=(CudaOutput){w+start*cols,out,rows,cols};
+                    out[8*rows]=-123;
+                    start+=rows;
+                    count++;
+                }
+                if (cuda_project_group(8,x+shift,ops,count)) goto done;
+                start=0;
+                for (int i=0; i<count; i++) {
+                    int rows=ops[i].rows;
+                    if (ops[i].out[8*rows]!=-123) goto done;
+                    for (int t=0; t<8; t++)
+                        if (memcmp(ops[i].out+t*rows,ref+t*2048+start,rows*sizeof(float))) goto done;
+                    start+=rows;
+                }
+            }
         }
     }
     failed=0;

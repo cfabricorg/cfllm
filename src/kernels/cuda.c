@@ -436,19 +436,23 @@ static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,i
     return run(kernel_fn,args,(rows+3)/4,128);
 }
 
-// Each supported width consumes the weight matrix in one grid.
+// The two-channel grid must never straddle a matrix boundary. Each
+// 128-output strip uses 16 blocks for tokens 0..3, then 16 for 4..7.
+// Large vocabulary projections favor reading each weight only once.
+static int enqueue_dense(int n,unsigned long *args,unsigned long boundaries) {
+    unsigned rows=args[3];
+    if (n==8 && rows>=64 && rows<=12288 && !(boundaries&1) && !(args[1]&7))
+        return enqueue(split8,args,((rows+127)/128)*32,128,WORKER_STREAM);
+    return enqueue(tiles[n],args,(rows+3)/4,128,WORKER_STREAM);
+}
+
 static int enqueue_projection(int n,const float *x,const CudaOutput *op,unsigned long *a) {
     a[0]=(unsigned long)op->weights;
     a[1]=(unsigned long)x;
     a[2]=(unsigned long)op->out;
     a[3]=op->rows;
     a[4]=op->cols;
-    // Only direct, aligned projections. Each warp covers four inputs
-    // and the two halves share a grid, including the output projection
-    // queued behind attention or the draft MLP.
-    if (n==8 && op->rows==2048 && op->cols>=4096 && !((unsigned long)x&7))
-        return enqueue(split8,a,1024,128,WORKER_STREAM);
-    return enqueue(tiles[n],a,(op->rows+3)/4,128,WORKER_STREAM);
+    return enqueue_dense(n,a,op->rows);
 }
 
 // The GPU already returned the best ID in each 512-token slice. Reuse
@@ -587,7 +591,7 @@ static int enqueue_group(int n,const float *x,const CudaOutput *ops,int count,Pr
         a[2]=0;
         a[3]=end;
         a[4]=ops[0].cols;
-        if (enqueue(tiles[n],a,(end+3)/4,128,WORKER_STREAM)) return 1;
+        if (enqueue_dense(n,a,group[0]|group[1]|group[2]|group[3])) return 1;
     }
     return 0;
 }

@@ -321,7 +321,7 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(RO
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
-$(BUILD)/bf16.ptx $(BUILD)/prefill.ptx: src/kernels/cuda/projection.h
+$(BUILD)/bf16.ptx $(BUILD)/prefill.ptx $(BUILD)/split8.ptx: src/kernels/cuda/projection.h
 $(BUILD)/prefill2.ptx $(BUILD)/prefill3.ptx $(BUILD)/prefill5.ptx $(BUILD)/prefill6.ptx $(BUILD)/prefill7.ptx $(BUILD)/prefill8.ptx: $(BUILD)/prefill%.ptx: src/kernels/cuda/prefill.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DPREFILL_ROWS=$* --gpu=cuda --gpu-kernel=prefill $< -o $@
 $(BUILD)/peaks.ptx: src/kernels/cuda/peaks.h
@@ -355,8 +355,6 @@ $(BUILD)/groupdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h
 	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_DOWN --gpu=cuda --gpu-kernel=experts $< -o $@
 $(BUILD)/expertgroup110.ptx $(BUILD)/groupdown110.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_NATIVE $(if $(filter %/groupdown110.ptx,$@),-DEXPERT_DOWN) --gpu=cuda --gpu-sm=110a --gpu-kernel=experts $< -o $@
-$(BUILD)/split8.ptx: src/kernels/cuda/prefill.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
-	$(CF) -I$(dir $(CF))include -DPREFILL_SPLIT --gpu=cuda --gpu-kernel=prefill $< -o $@
 $(BUILD)/tiled.ptx: src/kernels/cuda/tiled.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed --gpu-kernel=tiled $< -o $@
 $(BUILD)/qscore.ptx $(BUILD)/swiglu.ptx: $(BUILD)/%.ptx: src/kernels/qwen4.chpl $(CF) | $(BUILD)

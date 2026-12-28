@@ -77,17 +77,8 @@
 void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigned cols) {
     unsigned lane=cf_cuda_lane();
     unsigned row=__cf_tid()/32;
-#ifdef PREFILL_SPLIT
-    // Two batches of four tokens share each 256-output weight strip.
-    // Put the second read nearby while keeping contiguous output rows.
-    unsigned token=(row/256%2)*4;
-    row=row/512*256+row%256;
-    x+=token*cols;
-    y+=token*rows;
-#else
     if (row>=rows) return;
     SELECT_PROJECTION();
-#endif
     float a0=0,b0=0,c0=0,d0=0,e0=0,f0=0,g0=0,h0=0;
     float a1=0,b1=0,c1=0,d1=0,e1=0,f1=0,g1=0,h1=0;
 #if PREFILL_ROWS >= 3
@@ -109,9 +100,6 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
     float a7=0,b7=0,c7=0,d7=0,e7=0,f7=0,g7=0,h7=0;
 #endif
     w+=row*(cols/2);
-#ifdef PREFILL_SPLIT
-    PROJECT_ROWS(WIDE)
-#else
     // Two adjacent FP32 activations per lane fit one aligned load.
     // Every row has the same alignment. Keep the scalar path for
     // shifted inputs and long rows, where wider loads cost throughput.
@@ -120,7 +108,6 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
     } else {
         PROJECT_ROWS(ACCUM)
     }
-#endif
     float r0=REDUCE(a0,b0,c0,d0,e0,f0,g0,h0);
     float r1=REDUCE(a1,b1,c1,d1,e1,f1,g1,h1);
 #if PREFILL_ROWS >= 3
