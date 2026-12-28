@@ -228,6 +228,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   mixer with the token at `t+1`. Snapshot before consuming the first uncached
   token and replay that boundary tile on a hit. Change the user turn, repeat
   the original turn and change a tool definition in the cache test.
+  Greedy output can hide an incorrect draft because the verifier corrects
+  it. Compare draft logits against serial prefill after changing the very
+  first uncached ID and after both acceptance and rejection. Run
+  `make check-qwen4-mtp check-dflash-window` with the two snapshots.
 
 ## Measure speculative decoding by committed output
 

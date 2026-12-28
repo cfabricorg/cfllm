@@ -298,6 +298,11 @@ check-dflash-window: $(BUILD)/dflash-window-test
 check-qwen4-verify: $(BUILD)/qwen4-verify-test
 	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target"
 
+.PHONY: check-qwen4-mtp
+check-qwen4-mtp: $(BUILD)/qwen4-verify-test cfllm
+	./$< "$$(sed -n 's/^target = "\(.*\)"$$/\1/p' etc/qwen4.toml | sed "s|^~/|$$HOME/|")" --mtp
+	./tests/mtp.sh --cuda
+
 .PHONY: bench-qgpu
 bench-qgpu: $(BUILD)/bench-qgpu
 	./$<

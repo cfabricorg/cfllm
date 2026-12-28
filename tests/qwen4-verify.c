@@ -5,10 +5,72 @@
 
 int q_same_state(const QState *a,const QState *b);
 
+// A target-only comparison cannot detect a stale MTP row. Compare every
+// draft logit against serial prefill, including after a forced rejection.
+static int mtp_case(QState *prefix,int *ids,float *ref,float *block) {
+    QState *serial=q_new(), *batch=q_clone_prefix(prefix,1);
+    if (!serial || !batch || q_mtp_start(serial)) return 1;
+    if (q_mtp_append(batch,ids+5,4)) return 1;
+    for (int i=0; i<10; i++) {
+        if (q_step(serial,ids[i],0,NULL)<0 ||
+            q_mtp_append(serial,ids+i+1,i<9)) return 1;
+    }
+    if (q_tile(batch,ids+8,2,0,NULL,NULL)<0 || q_mtp_append(batch,ids+9,1)) return 1;
+    int anchor=791;
+    int lengths[]={1,2,1,2,0};
+    for (int r=0; r<5; r++) {
+        int a,b;
+        if (!q_same_state(serial,batch) || q_mtp_propose(serial,anchor,&a,ref) ||
+            q_mtp_propose(batch,anchor,&b,block) || a!=b ||
+            memcmp(ref,block,q_vocab()*sizeof(float))) {
+            fprintf(stderr,"MTP prefix or prediction mismatch in round %d\n",r);
+            return 1;
+        }
+        int n=lengths[r];
+        if (!n) break;
+        int first=q_step(serial,anchor,1,ref);
+        if (first<0 || first==q_eos() || first==q_eos()+2 ||
+            q_mtp_append(serial,&first,n-1)) return 1;
+        int input[]={anchor,n==1 ? (first+1)%q_vocab() : first}, result[2];
+        int last=first;
+        if (n==2) {
+            last=q_step(serial,first,1,ref);
+            if (last<0 || q_mtp_append(serial,NULL,0)) return 1;
+        }
+        if (q_verify_tile(batch,input,2,block,NULL,result)!=n ||
+            first!=result[0] || last!=result[n-1] ||
+            memcmp(ref,block+(n-1)*q_vocab(),q_vocab()*sizeof(float)) ||
+            q_mtp_append(batch,result,n-1)) return 1;
+        anchor=last;
+    }
+    q_free(serial);
+    q_free(batch);
+    return 0;
+}
+
+static int mtp_verify(void) {
+    int ids[]={791,6864,315,9822,23,123,271,584,915,215};
+    QState *prefix=q_new();
+    float *scores=malloc(3*q_vocab()*sizeof(float));
+    if (!prefix || !scores || q_mtp_load() || q_mtp_start(prefix) ||
+        q_tile(prefix,ids,4,0,NULL,NULL)<0 || q_mtp_append(prefix,ids+1,4) ||
+        q_tile(prefix,ids+4,4,0,NULL,NULL)<0) return 1;
+    if (mtp_case(prefix,ids,scores,scores+q_vocab())) return 1;
+    // Vary the very first ID beyond the snapshot, which shifts into row 7.
+    ids[8]=1042;
+    if (mtp_case(prefix,ids,scores,scores+q_vocab())) return 1;
+    free(scores);
+    q_free(prefix);
+    puts("MTP cached and serial logits match across boundary changes, rejections and bonuses");
+    return 0;
+}
+
 // Force rejection in each of the three guesses. Reuse the same sequence
 // across rounds so stale KV tails and wrapped PLE slots affect later logits.
 int main(int argc,char **argv) {
-    if (argc!=2 || q_load(argv[1]) || q_cuda()) return 1;
+    int mtp=argc==3 && !strcmp(argv[2],"--mtp");
+    if ((!mtp && argc!=2) || q_load(argv[1]) || q_cuda()) return 1;
+    if (mtp) return mtp_verify();
     QState *serial=q_new(), *batch=q_new();
     int vocab=q_vocab();
     float *scores=malloc(vocab*sizeof(float));

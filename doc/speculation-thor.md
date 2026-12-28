@@ -118,7 +118,7 @@ make check check-qwen4-cuda check-qwen4-verify check-dflash-window
 ./build/qwen4-cuda-test --bench-mtp
 ./build/qwen4-cuda-test --bench-head
 ./tests/dflash.sh --cuda
-./tests/mtp.sh --cuda
+make check-qwen4-mtp
 ./tests/dflash-http.sh --cuda
 ./tests/dflash-http.sh --cuda etc/qwen4.toml --mtp
 ./tests/dflash-cache.sh

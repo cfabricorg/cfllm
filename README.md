@@ -386,7 +386,7 @@ make check-qwen4 check-qwen4-inference  # requires both cached snapshots above
 make check-qwen4-cuda  # numerical checks on Thor
 make check-qwen4-verify  # forced rejections, with the Exuo snapshot on Thor
 ./tests/dflash.sh --cuda  # greedy text parity
-./tests/mtp.sh --cuda  # full snapshot, greedy text and rejection checks
+make check-qwen4-mtp  # full snapshot, draft logits, greedy text and rejections on Thor
 ```
 
 See the [implementation plan](doc/PLAN.md) and [documentation](doc/README.md).
