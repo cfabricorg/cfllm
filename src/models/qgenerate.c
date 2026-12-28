@@ -1,30 +1,20 @@
 #include "qgenerate.h"
 #include "qtoken.h"
+#include "qtopk.h"
 #include "../timing.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
 
-typedef struct { float score; int id; double mass; } Choice;
-
-static int descending(const void *a,const void *b) {
-    const Choice *x=a, *y=b;
-    if (x->score==y->score) return x->id-y->id;
-    return x->score>y->score ? -1 : 1;
-}
-
 static int choose(QGeneration *g,int best) {
     if (best<0 || !g->sampling.temperature || g->sampling.top_k==1) return best;
-    int count=q_vocab();
-    Choice *c=malloc(count*sizeof(Choice));
+    int vocab=q_vocab(), count=g->sampling.top_k;
+    if (!count || count>vocab) count=vocab;
+    Choice local[512];
+    Choice *c=count<=512 ? local : malloc(count*sizeof(Choice));
     if (!c) return -1;
-    for (int i=0; i<count; i++) {
-        c[i].id=i;
-        c[i].score=g->scores[i];
-    }
-    qsort(c,count,sizeof(Choice),descending);
-    if (g->sampling.top_k) count=g->sampling.top_k;
+    top_choices(c,g->scores,vocab,count);
     double mass=0;
     for (int i=0; i<count; i++) {
         mass+=exp((c[i].score-c[0].score)/g->sampling.temperature);
@@ -36,7 +26,7 @@ static int choose(QGeneration *g,int best) {
     int i=0;
     while (i+1<count && c[i].mass<=draw) i++;
     int token=c[i].id;
-    free(c);
+    if (c!=local) free(c);
     return token;
 }
 
