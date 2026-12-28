@@ -40,6 +40,21 @@ For example, widening an 8,192-element BF16 row into FP32 scratch costs
 16 KiB weight input. Widening at the multiply can remove both scratch
 passes. These are logical bytes. Use hardware counters to report DRAM traffic.
 
+### Checks that caught real costs
+
+| What to inspect | What to verify |
+|---|---|
+| Sum of squares | On ARM64, eight FP32 inputs take two 128-bit loads. Each FMA can reuse the same register twice. Inspect the inner loop and include a counterexample with different row offsets. |
+| Attention | Keep one head's 1 KiB accumulator hot. Initialize it from the first value row and reuse each softmax weight across all 256 components. Time one token as well as a full context. |
+| GPU reduction | Map adjacent lanes to adjacent weights. Use a whole warp for a shuffle reduction only if every required lane participates. Test undersized grids, short rows, odd widths and partial blocks on the fallback. |
+| Kernel setup | Size argument and scratch storage from actual use. Check generated device code for per-thread copies of a host argument table and unused private arrays. |
+
+The [Thor attention measurements](../chapel.md#qwen4-value-cache) illustrate
+why both ends matter. Streaming rows cut the median for 512 tokens from
+124.94 to 26.00 µs per head. The first version slowed down a single token.
+Handling a single unit weight directly brought that case to 2.37 µs against
+2.46 µs for the column scan. Recheck these choices on each target.
+
 ## Keep optimization reusable
 
 - Use [Chapel](../chapel.md) for portable math and kernel definitions. Keep
@@ -69,6 +84,21 @@ passes. These are logical bytes. Use hardware counters to report DRAM traffic.
 - Preserve append order and publish each KV update exactly once. Keep the
   committed prefix valid on failure. Preserve local-only routing, request
   isolation, streaming order and backpressure when changing the server.
+
+## Measure speculative decoding by committed output
+
+- Check the draft vocabulary, mask ID, tapped target layers, block size and
+  tensor shapes against the selected checkpoint. Keep the target authoritative.
+  Compare emitted greedy IDs with target-only decoding on the same backend.
+- Test rejection at each position, full acceptance, the bonus token, both
+  stop IDs, the remaining output limit and the context boundary. Ensure KV,
+  recurrent state, convolution history and draft context represent only the
+  committed prefix when resuming.
+- Record proposals, accepted tokens, corrections, bonus tokens, verification
+  cost and elapsed time. Count only delivered tokens in output throughput.
+  Report prompt processing and time to first token separately from decode.
+  Measure the wall time of a full block against generating the same output
+  with speculation off.
 
 ## Verify and commit
 

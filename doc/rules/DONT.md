@@ -19,6 +19,11 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't assume a larger tile, more workers or additional fusion will help.
   Check cache misses, register spills, occupancy, synchronization and the
   combined working set of concurrent requests.
+- Don't merge two loads on a shared base address alone. `x[base+i]` and
+  `x[other+i]` can name different rows. Check offset, storage identity,
+  access type and intervening writes. Preserve volatile and atomic accesses.
+- Don't assume an optimized inner loop wins at length one. A zero-fill,
+  extra pass or launch can cost more than the work it replaces.
 
 ## Safety and numerical behavior
 
@@ -62,3 +67,10 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't claim hardware support from generated PTX, HIP or Metal source.
   Distinguish emission, compilation, device execution and numerical agreement.
   Report skipped targets and tests explicitly.
+- Don't call loading a draft checkpoint or matching a synthetic prefix
+  speculative inference. Exercise real proposals, target verification and
+  continued generation after a mismatch. A high acceptance rate can still
+  lose time if verification rereads the target weights for every proposal.
+- Don't count masked slots, rejected guesses, EOS or buffered tokens the
+  client never received toward a tokens-per-second goal. Don't apply a
+  greedy verifier to stochastic sampling.
