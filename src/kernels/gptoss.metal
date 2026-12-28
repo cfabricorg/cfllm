@@ -19,9 +19,11 @@ inline float4 project_rows(device const uchar *w, device const float *x, uint la
         for (uint r=0;r<4;r++) {
             device const uchar *p=w+r*1530+17*b;
             uint v=as_type<uint>(uchar4(*(device const packed_uchar4 *)(p+1+4*j)));
-            uint2 m=uint2(v,v>>8);
-            uint2 lo=((m&0x00070007)<<9)|((m&0x00080008)<<12);
-            uint2 hi=((m&0x00700070)<<5)|((m&0x00800080)<<8);
+            // Align each packed byte with the high byte of a half.
+            // The upper nibble's sign is already in bit 15.
+            uint2 m=uint2(v<<8,v);
+            uint2 lo=((m&0x07000700)<<1)|((m&0x08000800)<<4);
+            uint2 hi=((m&0x70007000)>>3)|(m&0x80008000);
             // Half values are E2M1 times 2^-14. Restore the exponent once
             // per block and preserve the original dot product order.
             float4 a=float4(as_type<half4>(lo)).xzyw, c=float4(as_type<half4>(hi)).xzyw;

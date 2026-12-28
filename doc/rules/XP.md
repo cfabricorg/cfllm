@@ -819,3 +819,35 @@ The native SIMD-group matrix experiment changed hidden states on a
 96-token sequence despite choosing the same final token. Keep the
 vector reduction order for exact inference. Compare every hidden row
 and the final logits at both bank boundaries before changing it.
+
+## Align MXFP4 signs before unpacking
+
+For every four packed bytes, place the even and odd bytes in the high
+byte of separate 16-bit lanes. The upper nibble's sign then occupies
+bit 15 already. Mask it directly and shift only the magnitude. Preserve
+the four-element dot order, block exponent correction and FP32 sum.
+The [Metal test](../../tests/gptoss-metal.m) checks each of the 256 byte
+values in all four byte positions against `gpt_dot`. It isolates the low
+and high halves to expose sign and ordering errors.
+
+On the M1 Max, a five-sample stage profile at position 256 attributed
+48.6% of measured stage time to gate/up and down together, 26.5% to
+dense projections and 15.6% to the vocabulary head. Separating passes
+for counters raised median GPU time from 19.18 to 25.59 ms. Use ordinary
+command buffers for the comparison.
+
+We rotated six unpacking variants on layer zero with 24 gate/up and
+24 down dispatches per sample. Across 36 warm rounds the new masks
+beat the old masks 28 times. Median GPU time per combined dispatch pair
+fell from 255.49 to 230.86 microseconds. The activations and mixed
+outputs matched byte for byte.
+
+For the full check we alternated the two pipeline sets on one mapping
+of GPT-OSS 20B after a C bit-counting prompt. Each pass restarted at
+the same position and compared all 201,088 logits at every greedy step.
+After one warmup each, the new masks won six of eight 24-step pairs
+but median wall time including comparison rose from 28.55 to 28.76 ms
+per token. In a separate 16-step run they won 13 of 16 pairs and the
+medians fell from 27.22 to 26.52 ms. All logits matched. These results
+support a small gain with variable timing. They do not measure chat
+latency or speculative decoding.

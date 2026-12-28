@@ -184,6 +184,49 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
     return 0;
 }
 
+// Exercise all 256 pairs of E2M1 nibbles in each byte of a packed word.
+// Only rank zero contributes. Isolate the two halves in separate passes
+// so a swapped byte or sign cannot be hidden by another product.
+static int check_mxfp4(void) {
+    size_t vec=GPT_WIDTH*sizeof(float);
+    Buffer weights=alloc_buffer(GPT_WIDTH*GPT_ROW), zero=alloc_buffer(vec);
+    Buffer hidden=alloc_buffer(GPT_TOP*vec), ids=alloc_buffer(16);
+    Buffer scores=alloc_buffer(16), out=alloc_buffer(vec);
+    memset(weights.contents,0,weights.length);
+    memset(zero.contents,0,vec);
+    memset(ids.contents,0,16);
+    memcpy(scores.contents,(float[]){1,0,0,0},16);
+    for (int i=0;i<GPT_WIDTH;i++) {
+        int block=i%(GPT_WIDTH/32);
+        unsigned char *p=(unsigned char *)weights.contents+i*GPT_ROW+block*17;
+        p[0]=125+i%5;
+        p[1+(i/256)%4+4*(i%4)]=i&255;
+    }
+    for (int half=0;half<2;half++) {
+        float *x=hidden.contents;
+        memset(x,0,hidden.length);
+        for (int j=0;j<GPT_WIDTH;j++)
+            if (j%32/16==half) x[j]=1+j%16;
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        bind_buffers(enc,@[weights,zero,hidden,ids,scores,zero,out]);
+        launch(enc,down,GPT_EXPERT_TILES);
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.error) return 1;
+        for (int i=0;i<GPT_WIDTH;i++) {
+            const unsigned char *row=(const unsigned char *)weights.contents+i*GPT_ROW;
+            if (((float *)out.contents)[i]!=gpt_dot(row,x)) {
+                fprintf(stderr,"MXFP4 mismatch at row %d, half %d\n",i,half);
+                return 1;
+            }
+        }
+    }
+    puts("Metal MXFP4 packed bytes match scalar dot products");
+    return 0;
+}
+
 static int check(const GptMoe *m,int layer) {
     const size_t vec=GPT_WIDTH*sizeof(float), matrix=GPT_WIDTH*GPT_EXPERTS*GPT_ROW;
     Buffer x=alloc_buffer(vec), norm=alloc_buffer(vec), ids=alloc_buffer(16), scores=alloc_buffer(16);
@@ -348,6 +391,7 @@ int main(int argc,char **argv) {
             check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
+        if (check_mxfp4()) return 1;
         rms=pipeline(lib,@"rms");
         route=pipeline(lib,@"route");
         for (int l=0;l<GPT_LAYERS;l+=GPT_LAYERS-1) {
