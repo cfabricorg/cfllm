@@ -163,6 +163,13 @@ static int experts(void) {
     float x[2048], out[8*2048], ref[2048], hidden[512], gate[512], up[512];
     for (int j=0; j<2048; j++) x[j]=(j%37-18)*0.0625f;
     if (cuda_experts(1,&first,&down,x,out)) return 1;
+    // The aligned pair loads and shifted scalar path must agree bit for bit.
+    float extra[2050], shifted_out[8*2048];
+    for (int shift=0; shift<2; shift++) {
+        memcpy(extra+shift,x,sizeof(x));
+        if (cuda_experts(1,&first,&down,extra+shift,shifted_out) ||
+            memcmp(out,shifted_out,sizeof(out))) return 1;
+    }
     for (int i=0; i<8; i++) {
         int a=2*i, b=a+1;
         if (qwen4_nvfp4(first.weights[a],first.scales[a],first.factors[a],x,gate,512,2048) ||

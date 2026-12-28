@@ -6,7 +6,13 @@
 #define STRIPE(I) do { \
     unsigned j=(I); \
     const float *p=x+4*j; \
-    float x0=p[0], x1=p[1], x2=p[2], x3=p[3]; \
+    float x0,x1,x2,x3; \
+    if ((unsigned long)p&7) { x0=p[0]; x1=p[1]; x2=p[2]; x3=p[3]; } \
+    else { \
+        unsigned long long l=cf_cuda_load_f32x2(p), h=cf_cuda_load_f32x2(p+2); \
+        x0=cf_cuda_uint_as_float(l); x1=cf_cuda_uint_as_float(l>>32); \
+        x2=cf_cuda_uint_as_float(h); x3=cf_cuda_uint_as_float(h>>32); \
+    } \
     unsigned u=wa[j]; \
     float s=fp8[sa[j/4]]; \
     a+=s*((fp4[u&15]*x0+fp4[(u>>4)&15]*x1)+(fp4[(u>>8)&15]*x2+fp4[u>>12]*x3)); \
