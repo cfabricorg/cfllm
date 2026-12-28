@@ -144,6 +144,7 @@ int qwen4_chat(char *body, int length) {
 
 #include "local.h"
 #include "models/qwen4.h"
+#include "json.h"
 #include <stdlib.h>
 
 // Common sampling and model checks. Qwen4 chat keeps the structured body.
@@ -204,17 +205,22 @@ int parse_local(char *json, int chat, Request *req) {
     } else if (find_field(json,"\"prompt\"",&f) != 1) return -1;
     if (*f.start != '"') return -1;
     req->prompt = f.start+1;
-    char *out = req->prompt;
-    for (char *p = out; p < f.end-1; p++) {
-        if (*p == '\\') {
-            p++;
-            if (*p == 'n') *out++ = '\n';
-            else if (*p == 't') *out++ = '\t';
-            else if (*p == 'r') *out++ = '\r';
-            else if (*p == '"' || *p == '/' || *p == '\\') *out++ = *p;
-            else return -1;
-        } else *out++ = *p;
+    // Keep plain UTF-8 in the request buffer. For escaped prompts reuse
+    // the chat decoder, including surrogate pairs and embedded NUL checks.
+    for (char *p=req->prompt; p<f.end-1; p++) {
+        if ((unsigned char)*p<32) return -1;
+        if (*p!='\\') continue;
+        char after=*f.end;
+        *f.end=0;
+        Json j;
+        char *decoded=json_parse(&j,f.start) ? json_string(&j,1) : NULL;
+        *f.end=after;
+        json_free(&j);
+        if (!decoded) return -1;
+        strcpy(req->prompt,decoded);
+        free(decoded);
+        return 0;
     }
-    *out = 0;
+    f.end[-1]=0;
     return 0;
 }

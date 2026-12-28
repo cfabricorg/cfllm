@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include "../src/local.h"
 extern int qwen4_chat(char *, int);
 extern int cf_effort(int, int);
 extern int cf_route(int, int);
@@ -11,7 +12,20 @@ static int check(const char *source, const char *want) {
     if (n != strlen(want) || strcmp(buf,want)) { printf("got %s (%d)\n",buf,n); return 1; }
     return 0;
 }
+static int prompt(const char *text,const char *expected) {
+    char body[256];
+    snprintf(body,sizeof(body),"{\"model\":\"qwen4\",\"prompt\":\"%s\",\"max_tokens\":1}",text);
+    Request req={0};
+    req.qwen=1;
+    if (parse_local(body,0,&req)) return expected!=NULL;
+    return !expected || strcmp(req.prompt,expected) || req.limit!=1;
+}
 int main(void) {
+    if (prompt("está","está") || prompt("est\\u00e1","está") ||
+        prompt("\\ud83d\\ude80\\n\\t\\b\\f","🚀\n\t\b\f") ||
+        prompt("\\ud800",NULL) || prompt("\\udfff",NULL) ||
+        prompt("a\\u0000b",NULL) || prompt("\\u00zz",NULL) ||
+        prompt("line\nbreak",NULL)) return 9;
     int expected[] = {3,1,2,3,4, 1,1,-1,-1,-1, 3,-1,2,3,4};
     for (int i=0; i<15; i++)
         if (cf_effort(i/5-1,i%5) != expected[i]) return 1;

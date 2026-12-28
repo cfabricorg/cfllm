@@ -82,8 +82,8 @@ cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflas
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
 
-$(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE)
-	$(CF) $(LINK_FLAGS) --link -o $@ $^
+$(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE) $(JSON)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $^
 
 $(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/models/qtopk.h $(JSON) | $(BUILD)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
