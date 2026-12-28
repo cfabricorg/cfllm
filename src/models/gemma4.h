@@ -27,6 +27,9 @@ typedef struct {
 
 G4Tokenizer *g4_tokenizer(FILE *f,const GgufInfo *info);
 void g4_tokenizer_free(G4Tokenizer *t);
+// Only the template may insert control IDs. g4_text always encodes literal text.
+enum { G4_TOOL=46, G4_END_TOOL, G4_CALL, G4_END_CALL, G4_RESPONSE, G4_END_RESPONSE, G4_QUOTE };
+int g4_text(const G4Tokenizer *t,const char *text,size_t len,int *ids,int cap);
 int g4_prompt(const G4Tokenizer *t,const char *user,int *ids);
 int g4_write(const G4Tokenizer *t,int id,FILE *out);
 int g4_open(G4Model *m,const char *path);

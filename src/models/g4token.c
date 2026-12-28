@@ -47,7 +47,10 @@ G4Tokenizer *g4_tokenizer(FILE *f,const GgufInfo *info) {
     }
     if (id(t,"<bos>")!=2 || id(t,"<eos>")!=1 || id(t,"<|turn>")!=105 ||
         id(t,"<turn|>")!=106 || id(t,"<|channel>")!=100 || id(t,"<channel|>")!=101 ||
-        id(t,"<|tool_response>")!=50 || id(t,"\n")!=107 || id(t,"user")!=2364 ||
+        id(t,"<|tool>")!=G4_TOOL || id(t,"<tool|>")!=G4_END_TOOL ||
+        id(t,"<|tool_call>")!=G4_CALL || id(t,"<tool_call|>")!=G4_END_CALL ||
+        id(t,"<|tool_response>")!=G4_RESPONSE || id(t,"<tool_response|>")!=G4_END_RESPONSE ||
+        id(t,"<|\"|>")!=G4_QUOTE || id(t,"\n")!=107 || id(t,"user")!=2364 ||
         id(t,"model")!=4368 || id(t,"thought")!=45518) goto bad;
     for (int i=0;i<256;i++) {
         char key[16];
@@ -92,15 +95,8 @@ static int symbols(const G4Tokenizer *t,const unsigned char *s,int len,int *out)
     return count;
 }
 
-int g4_prompt(const G4Tokenizer *t,const char *user,int *ids) {
-    // <bos><|turn>user\n...<turn|>\n<|turn>model\n<|channel>thought\n<channel|>
-    const int prefix[]={2,105,2364,107};
-    const int suffix[]={106,107,105,4368,107,100,45518,107,101};
-    const char *spaces=" \t\r\n";
-    user+=strspn(user,spaces);
-    size_t len=strlen(user);
-    while (len && strchr(spaces,user[len-1])) len--;
-    if (!len || len>MAX_BYTES) return -1;
+int g4_text(const G4Tokenizer *t,const char *user,size_t len,int *ids,int cap) {
+    if (!len || len>MAX_BYTES || memchr(user,0,len)) return -1;
     int tokens[MAX_BYTES];
     int n=symbols(t,(const unsigned char *)user,len,tokens);
     if (n<1) return -1;
@@ -124,9 +120,23 @@ int g4_prompt(const G4Tokenizer *t,const char *user,int *ids) {
             memmove(live+best+1,live+best+2,(n-best-2)*sizeof(*live));
         }
     }
-    if (n+13>G4_CONTEXT) return -1;
+    if (n>cap) return -1;
+    memcpy(ids,tokens,n*sizeof(int));
+    return n;
+}
+
+int g4_prompt(const G4Tokenizer *t,const char *user,int *ids) {
+    // <bos><|turn>user\n...<turn|>\n<|turn>model\n<|channel>thought\n<channel|>
+    const int prefix[]={2,105,2364,107};
+    const int suffix[]={106,107,105,4368,107,100,45518,107,101};
+    const char *spaces=" \t\r\n";
+    user+=strspn(user,spaces);
+    size_t len=strlen(user);
+    while (len && strchr(spaces,user[len-1])) len--;
+    if (!len || len>MAX_BYTES) return -1;
+    int n=g4_text(t,user,len,ids+4,G4_CONTEXT-13);
+    if (n<1) return -1;
     memcpy(ids,prefix,sizeof(prefix));
-    memcpy(ids+4,tokens,n*sizeof(int));
     memcpy(ids+4+n,suffix,sizeof(suffix));
     return n+13;
 }

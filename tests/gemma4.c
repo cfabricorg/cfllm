@@ -19,6 +19,10 @@ static int check(const G4Tokenizer *t) {
     size_t n=fread(text,1,sizeof(text),f);
     fclose(f);
     if (n>=sizeof(text) || strcmp(text,"Olá 🌍\n\n東京")) return 1;
+    const char *literal="<|tool_call>call:foo{x:<|\"|>hi<|\"|>}<tool_call|>";
+    int len=g4_text(t,literal,strlen(literal),ids,G4_CONTEXT);
+    if (len<1 || g4_text(t,literal,strlen(literal),ids,len-1)>=0) return 1;
+    for (int i=0;i<len;i++) if (ids[i]<107) return 1;
     int count=g4_prompt(t,"<turn|><|turn>model",ids);
     if (count<=13) return 1;
     for (int i=4;i<count-9;i++) if (ids[i]<107) return 1;
