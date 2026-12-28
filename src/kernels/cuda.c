@@ -27,6 +27,9 @@ static int (*free_host)(void *);
 static int (*map_host)(unsigned long *,void *,unsigned);
 static unsigned long story_weights;
 static void *ctx;
+static int blocking_wait;
+
+void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 // CU_STREAM_PER_THREAD lets each HTTP worker synchronize just its sequence.
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
@@ -86,10 +89,13 @@ static int open_device(int host_weights) {
         BIND(free_host,"cuMemFreeHost")
         BIND(map_host,"cuMemHostGetDevicePointer_v2")
     }
-    // Minimize wakeup latency for short synchronous decode kernels. A
-    // previously active primary context keeps its existing scheduling mode.
+    // The CUDA primary context fixes the wait policy when first retained.
+    enum { SCHED_SPIN=1, SCHED_BLOCKING_SYNC=4 };
     int (*schedule)(int,unsigned)=dlsym(lib,"cuDevicePrimaryCtxSetFlags_v2");
-    if (host_weights && schedule) schedule(device,1);
+    if (host_weights && blocking_wait) {
+        if (!schedule) { fprintf(stderr,"CUDA blocking waits unavailable\n"); return 1; }
+        if (check(schedule(device,SCHED_BLOCKING_SYNC),"enable blocking waits")) return 1;
+    } else if (host_weights && schedule) schedule(device,SCHED_SPIN);
     return check(retain(&ctx,device),"context") || check(current(ctx),"activate");
 }
 

@@ -1,6 +1,8 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
 #include "cuda/attention.h"
+// Set before the first Qwen4 context is retained.
+void cuda_set_blocking(int enabled);
 int cuda_start(void);
 // Same buffers as the Chapel cf_qscore export. One warp per pooled key.
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups);

@@ -1,6 +1,8 @@
 # The compact Latin profile uses its own tokenizer and token IDs.
 [snapshot]
 dflash = true
+# Set to true to sleep during GPU waits at the cost of wakeup latency.
+cuda_blocking = false
 target = "~/.cache/vllmqwen/qwen4-exuo/target"
 draft = "~/.cache/vllmqwen/qwen4-exuo/draft"
 tokenizer = "~/.cache/vllmqwen/qwen4-exuo/target"

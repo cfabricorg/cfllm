@@ -19,6 +19,10 @@ reject() {
 }
 write_profile ''
 expect 131072
+write_profile 'cuda_blocking = true'
+expect 131072
+write_profile 'cuda_blocking = 1'
+reject
 write_profile 'dflash = true'
 expect 131072 --no-dflash
 write_profile 'dflash = false'

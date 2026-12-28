@@ -195,6 +195,10 @@ scan from 65,536 positions onward. The CPU selects the top 512 groups.
 The target path uses FP32 activations and can choose different tokens from
 vLLM.
 
+For lower CPU use, set `cuda_blocking = true` under `[snapshot]` before
+starting the CUDA server. By default the worker polls for GPU completion to
+minimize latency. Blocking lets the worker sleep, which can reduce throughput.
+
 The Exuo profile enables DFlash2 with `dflash = true` under `[snapshot]`.
 It loads the matching five-layer checkpoint from `draft` for greedy decoding.
 Other Qwen4 profiles default to target-only generation when the key is absent.

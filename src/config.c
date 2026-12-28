@@ -84,7 +84,10 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         CfPkgTomlValue *dflash=cfpkg_toml_table_get(snapshot,"dflash");
         if (dflash && dflash->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->dflash=dflash && dflash->as.boolean;
-        int keys=4+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+device;
+        CfPkgTomlValue *wait=cfpkg_toml_table_get(snapshot,"cuda_blocking");
+        if (wait && wait->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->cuda_blocking=wait && wait->as.boolean;
+        int keys=4+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(wait!=NULL)+device;
         if (!cfg->context || snapshot->as.table.count!=keys) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
         if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||

@@ -355,6 +355,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         if (cfg.device==DEVICE_CUDA) {
+            cuda_set_blocking(cfg.cuda_blocking);
             if (q_cuda()) return 1;
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else q_threads(cfg.threads);
