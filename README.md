@@ -5,8 +5,8 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 
 ## Run locally
 
-Use a sibling CFabric checkout with Chapel `foreach` and packed BF16
-reductions on either operand. On Apple silicon, build `cfabric` and `libcfabric.dylib`
+Use a sibling CFabric checkout with batched Chapel projections
+(`bd0f2e7b1` or later). On Apple silicon, build `cfabric` and `libcfabric.dylib`
 from the same checkout. The build uses the library's Chapel frontend to
 generate C for CFabric's source-only Mach-O linker.
 
@@ -47,8 +47,10 @@ make fetch-gpt-oss
 
 CFabric compiles the BF16 attention projections and vocabulary head from
 `src/kernels/gptoss.chpl` and `src/kernels/gpt_vocab.chpl` to Metal.
-The vocabulary kernel shares one activation vector across four rows
-and writes contiguous logits for each token. The Metal tests retain
+The vocabulary kernel shares one activation vector across four rows.
+For four simultaneous predictions, `src/kernels/gpt_batch.chpl` shares
+each weight load across all four inputs as well. Both schedules write
+contiguous logits for each token. The Metal tests retain
 `gpt_head.chpl` as a four-token reference. CFabric also compiles
 `src/kernels/gpt_draft.chpl` directly to an ARM64 object.
 The native Metal backend binds the GGUF buffers directly. It shares input

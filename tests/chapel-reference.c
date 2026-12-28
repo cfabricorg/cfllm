@@ -8,6 +8,8 @@ extern int32_t cf_verified(const int32_t *, const int32_t *, int32_t);
 
 extern void cf_head(const uint16_t *, const float *, float *, int32_t, int32_t);
 
+extern void cf_batch(const float *, const uint16_t *, float *, int32_t, int32_t, int32_t);
+
 static unsigned seed = 41;
 static unsigned sample(void) {
     seed = seed * 1664525u + 1013904223u;
@@ -18,10 +20,11 @@ int main(int argc, char **argv) {
     chpl_library_init(argc, argv);
     chpl__init_gpt_draft(0, 0);
     chpl__init_gpt_head(0, 0);
+    chpl__init_gpt_batch(0, 0);
     // Small binary fractions make the exact result independent of summation order.
-    uint16_t weights[2881];
-    float x[4*2880+1], a[4], b[4];
-    for (int i = 0; i < 2881; i++) weights[i] = 0x3f00 + i%17*8;
+    uint16_t weights[7*2880+1];
+    float x[4*2880+1], a[4*7], b[4*7];
+    for (int i = 0; i < 7*2880+1; i++) weights[i] = 0x3f00 + i%17*8;
     for (int i = 0; i < 4*2880+1; i++) x[i] = (i%13-6)*0.125f;
     const int widths[] = {0, 1, 3, 4, 31, 32, 33, 127, 128, 129, 2880};
     for (size_t i = 0; i < sizeof(widths)/sizeof(*widths); i++) {
@@ -31,8 +34,14 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Projection mismatch at width %d, row %d\n", widths[i], j);
             return 1;
         }
+        gpt_batch(x+1, weights+1, a, 7, widths[i], 4);
+        cf_batch(x+1, weights+1, b, 7, widths[i], 4);
+        for (int j = 0; j < 4*7; j++) if (a[j] != b[j]) {
+            fprintf(stderr, "Batch mismatch at width %d, token %d, row %d\n", widths[i], j/7, j%7);
+            return 1;
+        }
     }
-    puts("chpl and CFabric agree on BF16 projections at 11 widths");
+    puts("chpl and CFabric agree on single and batched BF16 projections at 11 widths");
     int32_t history[4129];
     for (int test = 0; test < 4096; test++) {
         int n = test < 64 ? test : sample() % 4130;

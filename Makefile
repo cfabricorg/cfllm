@@ -361,9 +361,11 @@ check-chapel-reference: $(BUILD)/chpl/libreference.a
 	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
 	sed 's/gpt_head/cf_head/g' src/kernels/gpt_head.chpl >$(BUILD)/chpl/head.chpl
 	$(CF) -c $(BUILD)/chpl/head.chpl -o $(BUILD)/chpl/head.o
+	sed 's/gpt_batch/cf_batch/g' src/kernels/gpt_batch.chpl >$(BUILD)/chpl/batch.chpl
+	$(CF) -c $(BUILD)/chpl/batch.chpl -o $(BUILD)/chpl/batch.o
 	$(MAKE) -f tests/chapel-reference.mk check-reference
 
-$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl tests/chapel-bf16.h | $(BUILD)
+$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl tests/chapel-bf16.h | $(BUILD)
 	mkdir -p $(BUILD)/chpl
 	chpl --fast --library --library-makefile --library-dir $(BUILD)/chpl -o reference $^
 

@@ -169,3 +169,51 @@ GPT-OSS file printed identical metadata. Median wall time fell from
 reads. This covers CLI startup and inspection, excluding GPU setup and
 inference. Synthetic GGUF v2 and v3 fixtures exercised empty strings,
 255, 256 and 257-byte payloads, longer strings and truncated data.
+
+## Share four weights and four inputs
+
+CFabric `bd0f2e7b1` recognizes the two nested independent loops in
+[gpt_batch.chpl](../../src/kernels/gpt_batch.chpl). CFLLM `39ec950`
+uses this schedule on Metal for a full verification tile. For 16
+products at a given column, four BF16 weights and four FP32 activations
+cost 24 logical input bytes. Four independent four-row dots need 48.
+Keep the accumulators local and store directly into token-major logits.
+The output shape is batch × rows, even on the scalar fallback.
+
+On the M1 Max we first compared seven tile shapes including the original
+schedule. The median four-token vocabulary time fell from 17.19 to
+8.95 ms in a standalone GPU prototype. Each sample repeated the same
+weights four times. Every logit matched. For the integrated compiler
+path, `make check-gpt-oss-metal` compares the results with the older
+transposed reference. Use `make check-gpt-oss-verify` to test rejection,
+KV rollback and continued generation.
+
+On server sources at `6367f1f`, the full forward-pass comparison ran
+eight four-row steps with vocabulary selection on IDs [42, 17, 81, 39].
+We alternated order and discarded a warmup pair. Median evaluated rows/s
+over six pairs were 40.98 (37.55–43.88) with independent projections
+and 40.71 (38.26–44.22) with the tile. The tile won four pairs. These
+rates count evaluations, including rows a verifier could later reject.
+
+A separate in-process test alternated the schedules on the three low-effort
+[benchmark prompts](../../tools/bench-gpt-oss.sh) after one warmup. All
+725 completion IDs matched, including reasoning. No completions replayed.
+Times include prefill with 14 of 33 prompt tokens cached.
+
+| Starting number | Completion tokens | Independent (s) | Tiled (s) |
+|---:|---:|---:|---:|
+| 1 | 135 | 4.618 | 4.239 |
+| 2 | 259 | 11.913 | 7.963 |
+| 3 | 331 | 11.275 | 9.818 |
+
+This gives 26.07 and 32.92 completion tok/s on a busy machine. Each
+schedule produced 237 visible tokens. The second prompt accounts for
+most of the difference. Repeat on an idle device before generalizing.
+
+The native ARM64 path also benefits from hoisting both row offsets.
+With CFabric `ec946043d`, `make inspect-chapel` shows eight vector FMA
+chains in `gpt_batch.s`. A CPU-only 4 × 64 × 2880 test took 44.47 µs
+per call against 1202.11 µs before the change (1000 calls, process CPU
+time). Use `make check-chapel-reference` to compare against upstream
+Chapel on both offset rows and tails. GPU generation does not use this
+CPU dot loop.
