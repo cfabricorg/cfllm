@@ -279,12 +279,40 @@ static void *worker(void *gpu) {
     return NULL;
 }
 
+static void show_usage(void) {
+    puts("cfllm [options] [-p PORT] [config.toml]\n"
+         "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
+         "cfllm inspect MODEL\n"
+         "\n"
+         "Options override the TOML profile.\n"
+         "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
+         "  --metal                  Use Metal for Qwen4 index scoring on Apple silicon\n"
+         "  --hybrid                 Serve Stories on both with at least two workers\n"
+         "  -p PORT                  Set the server port\n"
+         "  -n COUNT                 Limit generated tokens for run\n"
+         "  -q                       Silence timing reports\n"
+         "  -h, --help               Show this help\n"
+         "\n"
+         "Qwen4 generation options\n"
+         "  --dflash, --no-dflash    Use or disable the matching DFlash2 checkpoint\n"
+         "  --mtp, --no-mtp          Use or disable MTP on the full target\n"
+         "  --expert-mass P          Change routing to retain 50 to 99 percent of mass");
+    printf("  -c, --context COUNT      Set 1 to %d tokens (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
+    puts("\nChoose one draft method for greedy generation.\n"
+         "  cfllm --cuda --dflash -p 9999 etc/qwen4-exuo.toml\n"
+         "  cfllm --cuda --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'");
+}
+
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port = 0, limit=0, device=-1, context=0;
     int args=1, dflash=-1, mtp=-1;
     for (int i=1; i<argc; i++) {
+        if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
+            show_usage();
+            return 0;
+        }
         if (!strcmp(argv[i],"-q")) quiet=1;
         else if (!strcmp(argv[i],"--mtp") || !strcmp(argv[i],"--no-mtp")) {
             if (mtp>=0) { fprintf(stderr,"Specify only one MTP override\n"); return 1; }
@@ -337,7 +365,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cpu|--metal|--cuda|--hybrid] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--metal|--cuda] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        show_usage();
         return 1;
     }
     if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }

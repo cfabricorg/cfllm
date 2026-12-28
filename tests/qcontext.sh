@@ -4,6 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
+help=$(./cfllm --help)
+test "$help" = "$(./cfllm -h)"
+for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash; do
+    printf '%s\n' "$help" | grep -q -- "$option"
+done
 write_profile() {
     printf '%s\n' '[snapshot]' 'target = "missing-target"' 'draft = "missing-draft"' \
         'tokenizer = "missing-tokenizer"' 'token = 42' "$1" >"$profile"
