@@ -1,0 +1,62 @@
+// Real model check. Only the last tile has a loss. Its attention must still
+// propagate to keys and values in the first tile, through two decoder blocks.
+#include "../src/models/qwen3.h"
+#include "../src/models/qwen4.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { Rank=2, Layers=2, PerLayer=Q3_PAIR*Rank, Count=PerLayer*Layers, N=Q3_TILE+2 };
+static float w[Count],grad[Count],prefix[N*Q3_D];
+static int ids[N+1];
+static Q3Lora a={w,Rank,Q3_LAYERS-Layers,1.5f};
+
+static int compare(const Q3Model *m,int lo,int n) {
+    double sum=0;
+    for (int i=lo;i<lo+n;i++) sum+=(double)grad[i]*grad[i];
+    double norm=sqrt(sum);
+    if (!isfinite(norm) || norm<1e-6) return 1;
+    // Central directional difference, keeping both factors nonzero.
+    double step=0.005,loss[2];
+    float saved[PerLayer];
+    memcpy(saved,w+lo,n*sizeof(float));
+    for (int j=0;j<2;j++) {
+        for (int i=0;i<n;i++) w[lo+i]=saved[i]+(1-2*j)*step*grad[lo+i]/norm;
+        int exact=0;
+        if (q3_objective(m,&a,ids,N+1,N-1,prefix,NULL,loss+j,&exact)) return 1;
+    }
+    memcpy(w+lo,saved,n*sizeof(float));
+    double diff=(loss[0]-loss[1])/(2*step);
+    printf("factor %d derivative %.7f numerical %.7f\n",lo,norm,diff);
+    fflush(stdout);
+    return !(fabs(diff-norm)<0.004+0.02*norm);
+}
+
+int main(int argc,char **argv) {
+    if (argc!=2) return 1;
+    q_threads(12);
+    Q3Model m;
+    if (q3_open(&m,argv[1])) return 1;
+    unsigned rng=33;
+    for (int i=0;i<Count;i++) {
+        rng=1664525u*rng+1013904223u;
+        w[i]=((int)(rng>>16)-32768)/2097152.0f;
+    }
+    for (int i=0;i<N+1;i++) ids[i]=19+(i*17)%90;
+    double loss=0;
+    int exact=0;
+    if (q3_prefix(&m,ids,N,a.first,prefix) ||
+        q3_objective(&m,&a,ids,N+1,N-1,prefix,grad,&loss,&exact)) return 1;
+    printf("Two-block loss %.8f\n",loss);
+    fflush(stdout);
+    int q=Rank*Q3_D;
+    int failed=0;
+    for (int i=0;i<Layers;i++) {
+        int base=i*PerLayer;
+        failed|=compare(&m,base+i*q,q);
+        failed|=compare(&m,base+(3-i)*q,i ? q : Rank*Q3_KV);
+    }
+    q3_close(&m);
+    return failed;
+}

@@ -47,4 +47,13 @@ void q3_reset(Q3State *s);
 // next call. n is in [1,Q3_TILE]. Only a successful tile advances the cache.
 const float *q3_forward(Q3State *s,const int *ids,int n);
 int q3_head(const Q3Model *m,const float *hidden,float *logits,int n);
+// Optional cache of x entering layer first, [length,D]. No adapters may be
+// active below first. The caller owns this storage across optimizer steps.
+int q3_prefix(const Q3Model *m,const int *ids,int length,int first,float *out);
+// Single teacher-forced sequence. ids[start..count) contribute to summed
+// loss. Pass grad=NULL for evaluation, otherwise accumulate the same layout
+// as lora->weights. A NULL prefix starts from embeddings. With a prefix,
+// its length must be count-1 and its boundary must match lora->first.
+int q3_objective(const Q3Model *m,const Q3Lora *lora,const int *ids,int count,int start,
+                 const float *prefix,float *grad,double *loss,int *exact);
 #endif

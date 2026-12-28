@@ -589,3 +589,10 @@ $(BUILD)/gemma4-test: tests/gemma4.c $(GEMMA4_SRC) $(GEMMA4_HEADERS) src/models/
 .PHONY: check-gemma4-load
 check-gemma4-load: $(BUILD)/gemma4-test
 	./$< "$(GEMMA4)"
+
+$(BUILD)/q3grad-test: tests/q3grad.c src/models/q3ops.h src/models/q3decode.c src/models/qwen3.c src/models/qwen3.h src/models/qwen4.c src/models/qwen4.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN3_OPS) $(QWEN4) $(SHORTLIST) $(VERIFY) $(LORA) src/train/lora.h
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+.PHONY: check-qwen3-grad
+check-qwen3-grad: $(BUILD)/q3grad-test
+	./$(BUILD)/q3grad-test "$(QWEN3_DIR)"

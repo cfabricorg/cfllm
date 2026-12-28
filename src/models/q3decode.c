@@ -266,3 +266,211 @@ const float *q3_forward(Q3State *s,const int *ids,int n) {
     s->pos+=n;
     return s->h;
 }
+
+// Activation checkpointing stores only the residual stream at the input
+// of each trainable layer. Rebuild the other rows in tiles during reverse.
+typedef struct {
+    float *inputs,*dx,*dk,*dv;
+    float raw_q[Q3_TILE*Q3_D],raw_k[Q3_TILE*Q3_KV];
+    float dq[Q3_TILE*Q3_D],ff[Q3_TILE*Q3_FF];
+} Tape;
+
+typedef struct {
+    Q3State *s;
+    Tape *t;
+    float *k,*v;
+    int n;
+} Reverse;
+
+static void attention_back(void *ctx,int lane,int lanes) {
+    Reverse *r=ctx;
+    Q3State *s=r->s;
+    Tape *t=r->t;
+    for (int h=lane;h<8;h+=lanes) {
+        int kv=h*Q3_HEAD;
+        float *p=s->scores+2*lane*s->cap;
+        for (int i=r->n-1;i>=0;i--) {
+            for (int j=0;j<4;j++) {
+                int q=i*Q3_D+(4*h+j)*Q3_HEAD;
+                cf_q3_attend_grad(s->q+q,r->k+kv,r->v+kv,s->a+q,t->dq+q,
+                                  t->dk+kv,t->dv+kv,p,p+s->cap,s->pos+i+1);
+            }
+        }
+    }
+}
+
+static void unrotate(const Q3State *s,const float *x,const unsigned short *w,float *dx,int heads,int n) {
+    for (int i=0;i<n*heads;i++) {
+        float *row=dx+i*Q3_HEAD;
+        cf_q3_rope_grad(row,s->angles+(i/heads)*Q3_HEAD);
+        cf_q3_rms_grad(x+i*Q3_HEAD,w,row,row,Q3_HEAD);
+    }
+}
+
+static void residual(const float *x,const unsigned short *w,float *dy,float *dx,int n) {
+    for (int i=0;i<n;i++) {
+        float *row=dy+i*Q3_D;
+        cf_q3_rms_grad(x+i*Q3_D,w,row,row,Q3_D);
+        cf_q3_axpy(dx+i*Q3_D,row,1,Q3_D);
+    }
+}
+
+// For a tile at [pos,pos+n), all later queries have already added their
+// contributions to dk,dv. Earlier queries cannot see these positions.
+static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,float *dw) {
+    const Q3Block *b=s->model->layers+index;
+    const Q3Lora *l=&s->lora;
+    long span=(long)s->cap*Q3_KV;
+    float *k=s->cache+2*index*span;
+    float *dx=t->dx+s->pos*Q3_D;
+    float *dk=t->dk+s->pos*Q3_KV,*dv=t->dv+s->pos*Q3_KV;
+    angles(s,n);
+    memcpy(s->x,input,n*Q3_D*sizeof(float));
+    if (block(s,index,n,t->raw_q,t->raw_k)) return 1;
+
+    // dx is the residual skip and also the gradient at the down projection.
+    memset(t->ff,0,n*Q3_FF*sizeof(float));
+    if (transpose(&b->down,NULL,dx,t->ff,n)) return 1;
+    cf_q3_swiglu_grad(s->gate,s->up,t->ff,n*Q3_FF);
+    memset(s->h,0,n*Q3_D*sizeof(float));
+    if (transpose(&b->gate,NULL,s->gate,s->h,n) || transpose(&b->up,NULL,s->up,s->h,n)) return 1;
+    residual(s->x,b->post,s->h,dx,n);
+
+    memset(s->a,0,n*Q3_D*sizeof(float));
+    if (transpose(&b->o,NULL,dx,s->a,n)) return 1;
+    Reverse job={s,t,k,k+span,n};
+    q_parallel(attention_back,&job);
+    unrotate(s,t->raw_q,b->qnorm,t->dq,32,n);
+    unrotate(s,t->raw_k,b->knorm,dk,8,n);
+
+    norm(input,b->input,s->x,n);
+    memset(s->h,0,n*Q3_D*sizeof(float));
+    int rank=l->rank;
+    const float *w=l->weights+(index-l->first)*Q3_PAIR*rank;
+    for (int i=0;i<n;i++) {
+        const float *x=s->x+i*Q3_D;
+        float *dh=s->h+i*Q3_D;
+        cf_lora_pullback(x,w,t->dq+i*Q3_D,dw,dh,Q3_D,Q3_D,rank,l->scale);
+        cf_lora_pullback(x,w+2*Q3_D*rank,dv+i*Q3_KV,dw+2*Q3_D*rank,dh,Q3_KV,Q3_D,rank,l->scale);
+    }
+    if (index>l->first) {
+        if (transpose(&b->q,NULL,t->dq,s->h,n) || transpose(&b->k,NULL,dk,s->h,n) ||
+            transpose(&b->v,NULL,dv,s->h,n)) return 1;
+        residual(input,b->input,s->h,dx,n);
+    }
+    return 0;
+}
+
+static int backward(Q3State *s,Tape *t,int length,float *grad) {
+    int first=s->lora.first;
+    for (int layer=Q3_LAYERS-1;layer>=first;layer--) {
+        memset(t->dk,0,sizeof(float)*length*Q3_KV);
+        memset(t->dv,0,sizeof(float)*length*Q3_KV);
+        float *dw=grad+(layer-first)*Q3_PAIR*s->lora.rank;
+        const float *input=t->inputs+(long)(layer-first)*length*Q3_D;
+        for (int end=length;end>0;end=s->pos) {
+            s->pos=(end-1)/Q3_TILE*Q3_TILE;
+            if (reverse_tile(s,t,layer,end-s->pos,input+s->pos*Q3_D,dw)) return 1;
+        }
+    }
+    return 0;
+}
+
+int q3_prefix(const Q3Model *m,const int *ids,int length,int first,float *out) {
+    if (!ids || !out || first<0 || first>=Q3_LAYERS) return 1;
+    Q3State *s=q3_state(m,length);
+    if (!s) return 1;
+    int bad=0;
+    while (!bad && s->pos<length) {
+        int n=length-s->pos;
+        if (n>Q3_TILE) n=Q3_TILE;
+        bad=embed(s,ids+s->pos,n);
+        for (int j=0;!bad && j<first;j++) bad=layer(s,j,n);
+        if (!bad) memcpy(out+s->pos*Q3_D,s->x,n*Q3_D*sizeof(float));
+        s->pos+=n;
+    }
+    q3_free(s);
+    return bad;
+}
+
+static int objective_tile(Q3State *s,const int *ids,int length,int start,const float *prefix,
+                          Tape *t,int first,float *logits,double *loss,int *exact) {
+    int pos=s->pos,n=length-pos;
+    if (n>Q3_TILE) n=Q3_TILE;
+    if (prefix) {
+        angles(s,n);
+        memcpy(s->x,prefix+pos*Q3_D,n*Q3_D*sizeof(float));
+    } else if (embed(s,ids+pos,n)) return 1;
+    for (int j=prefix ? first : 0;j<Q3_LAYERS;j++) {
+        if (t && j>=first) {
+            float *saved=t->inputs+((long)(j-first)*length+pos)*Q3_D;
+            memcpy(saved,s->x,n*Q3_D*sizeof(float));
+        }
+        if (layer(s,j,n)) return 1;
+    }
+    s->pos+=n;
+    int skip=start>pos+1 ? start-pos-1 : 0;
+    if (skip>=n) return 0;
+    pos+=skip;
+    n-=skip;
+    const float *x=s->x+skip*Q3_D;
+    norm(x,s->model->norm,s->h,n);
+    if (q3_head(s->model,s->h,logits,n)) return 1;
+    for (int i=0;i<n;i++) {
+        int label=ids[pos+i+1];
+        float *row=logits+i*Q3_VOCAB;
+        if (*exact) {
+            int best=0;
+            for (int j=1;j<Q3_VOCAB;j++) if (row[j]>row[best]) best=j;
+            *exact=best==label;
+        }
+        *loss+=cross_entropy(row,Q3_VOCAB,label);
+    }
+    if (!isfinite(*loss)) return 1;
+    if (t) {
+        float *dx=t->dx+pos*Q3_D;
+        if (transpose(NULL,s->model->head,logits,dx,n)) return 1;
+        for (int i=0;i<n;i++)
+            cf_q3_rms_grad(x+i*Q3_D,s->model->norm,dx+i*Q3_D,dx+i*Q3_D,Q3_D);
+    }
+    return 0;
+}
+
+int q3_objective(const Q3Model *m,const Q3Lora *lora,const int *ids,int count,int start,
+                 const float *prefix,float *grad,double *loss,int *exact) {
+    if (!m || !ids || !lora || !loss || !exact || start<1 || start>=count || count>Q3_CONTEXT ||
+        lora->first<0 || lora->first>=Q3_LAYERS || (grad && !lora->weights)) return 1;
+    for (int i=0;i<count;i++) if (ids[i]<0 || ids[i]>=Q3_VOCAB) return 1;
+    int length=count-1,first=lora->first;
+    Q3State *s=q3_state(m,length);
+    float *logits=malloc(sizeof(float)*Q3_TILE*Q3_VOCAB);
+    Tape *t=NULL;
+    int bad=1;
+    if (!s || !logits || (lora->weights && q3_attach(s,lora))) goto done;
+    if (grad) {
+        t=calloc(1,sizeof(Tape));
+        if (!t) goto done;
+        t->inputs=malloc(sizeof(float)*(Q3_LAYERS-first)*length*Q3_D);
+        t->dx=calloc(length*Q3_D,sizeof(float));
+        t->dk=malloc(sizeof(float)*length*Q3_KV);
+        t->dv=malloc(sizeof(float)*length*Q3_KV);
+        if (!t->inputs || !t->dx || !t->dk || !t->dv) goto done;
+    }
+    *loss=0;
+    *exact=1;
+    while (s->pos<length)
+        if (objective_tile(s,ids,length,start,prefix,t,first,logits,loss,exact)) goto done;
+    if (grad && backward(s,t,length,grad)) goto done;
+    bad=0;
+done:
+    if (t) {
+        free(t->inputs);
+        free(t->dx);
+        free(t->dk);
+        free(t->dv);
+        free(t);
+    }
+    free(logits);
+    q3_free(s);
+    return bad;
+}
