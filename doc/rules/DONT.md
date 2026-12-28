@@ -75,6 +75,13 @@ Use these checks during review with the [required practices](MUST.md).
 
 ## Evidence
 
+- Don't pick a projection layout from the number of weight loads alone.
+  Four FP32 activation vectors can cost more to read than four BF16 rows.
+  [The M1 Max experiment](XP.md) included a scatter back to token order.
+- Don't infer a faster decoder from a faster vocabulary kernel. Measure
+  full forward passes separately and distinguish rows evaluated from
+  tokens accepted by the verifier.
+
 - Don't compare different shapes, precisions, expert counts, cache states
   or sampling settings as if they were the same workload. Include tails,
   small batches and cases that got slower.

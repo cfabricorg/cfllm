@@ -13,6 +13,7 @@ below can run independently from the CFLLM repository root with CFabric in
 
 Read [MUST](rules/MUST.md) and [DONT](rules/DONT.md) before implementing a
 kernel, optimizing a hot path or refactoring the compiler or runtime.
+[XP](rules/XP.md) records measured results and failed experiments.
 
 ## Roadmaps
 

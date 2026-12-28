@@ -21,6 +21,18 @@ it. Apply the checks that cover the changed behavior.
   exactly at equality. Mix different widths in one tile and poison skipped
   expert pointers so an accidental read fails the test.
 
+## Compare projection layouts
+
+- Count the bytes per element of both operands. Compare sharing one input
+  across output rows with sharing one weight row across tokens. Include
+  the cost of restoring the layout expected by the consumer.
+- Test each supported batch width with distinct inputs. Compare every
+  logit in logical token and row order, then check tie breaking and
+  continued decoding after a rejected draft. See the [Apple measurements](XP.md).
+- Alternate benchmark order on the same device with the same mapped
+  weights. Record warmup, sample count, spread and the unit of work.
+  Keep a slower result in the experiment notes when it changes the choice.
+
 ## Budget memory traffic
 
 1. Count input reads, output writes, temporary writes **and reads**, copies
