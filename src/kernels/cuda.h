@@ -5,6 +5,10 @@
 #include "cuda/peaks.h"
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
+// A discrete GPU without shared host page tables can still run the
+// projection kernels through explicit copies.
+enum { CUDA_NEEDS_STAGING=2 };
+int cuda_staged(void);
 int cuda_start(void);
 int cuda_worker_start(void);
 // Pack immutable BF16 matrices once at checkpoint startup. Inputs are

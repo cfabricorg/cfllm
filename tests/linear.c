@@ -1,0 +1,111 @@
+// Device integration, independent of the large checkpoints. Exercise odd
+// row counts, tail warps, prompt tiles and a cached decode on the same weights.
+// Limit the cache for the slab test without a production tuning flag.
+#include "../src/kernels/linear.c"
+#include "../src/kernels/ggml.h"
+#include "../src/config.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { R=7,C=512,N=9 };
+static unsigned char packed[2][R*C/2], scales[R*C/16], mx[R*C/32*17];
+static unsigned char q4[R*C/256*144],q6[R*C/256*210];
+static unsigned short bf[R*C];
+static float x[N*C],ref[R*C],out[N*R+2];
+
+static int compare(Linear project,int type,void *w,const unsigned char *s,float factor) {
+    for (int n=N;n>=1;n-=4) {
+        out[0]=out[1+R*n]=123;
+        if (project(type,w,s,factor,R,C,x,out+1,n)) return 1;
+        if (out[0]!=123 || out[1+R*n]!=123) return 1;
+        for (int i=0;i<n;i++) for (int r=0;r<R;r++) {
+            double sum=0;
+            for (int j=0;j<C;j++) sum+=x[i*C+j]*ref[r*C+j];
+            float actual=out[1+i*R+r];
+            if (!isfinite(actual) || fabs(sum-actual)>0.0002*(1+fabs(sum))) {
+                fprintf(stderr,"type %d tile %d row %d input %d: %.9g != %.9g\n",type,n,r,i,(double)actual,sum);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int test(Linear project) {
+    const float fp4[]={0,.5,1,1.5,2,3,4,6,0,-.5,-1,-1.5,-2,-3,-4,-6};
+    for (int i=0;i<N*C;i++) x[i]=((i*71)%47-23)/32.0f;
+    for (int i=0;i<R*C;i++) {
+        bf[i]=0x3e00+i%512+(i%3==0 ? 32768 : 0);
+        ref[i]=__builtin_cfabric_bf16(bf[i]);
+    }
+    if (compare(project,LINEAR_BF16,bf,NULL,1)) return 1;
+    for (int i=0;i<sizeof(packed[0]);i++) packed[0][i]=53*i+7;
+    for (int i=0;i<sizeof(scales);i++) scales[i]=i%127;
+    for (int i=0;i<R*C;i++) {
+        int s=scales[i/16],e=s/8;
+        float scale=ldexp(s%8+(e ? 8 : 0),e ? e-10 : -9);
+        ref[i]=fp4[(packed[0][i/2]>>(4*(i%2)))&15]*scale/256;
+    }
+    if (compare(project,LINEAR_NVFP4,packed[0],scales,1.0f/256)) return 1;
+    for (int b=0;b<R*C/32;b++) {
+        unsigned char *p=mx+17*b;
+        p[0]=123+b%7;
+        for (int j=0;j<16;j++) {
+            int v=p[1+j]=(b+j*71)&255;
+            ref[b*32+j]=ldexp(fp4[v&15],p[0]-127);
+            ref[b*32+j+16]=ldexp(fp4[v>>4],p[0]-127);
+        }
+    }
+    if (compare(project,LINEAR_MXFP4,mx,NULL,1)) return 1;
+    for (int i=0;i<sizeof(q4);i++) q4[i]=i*79;
+    for (int i=0;i<sizeof(q6);i++) q6[i]=i*89;
+    for (int b=0;b<R*C/256;b++) {
+        q4[b*144+1]=0x1c;
+        q4[b*144+3]=0x24;
+        q6[b*210+209]=0x10;
+    }
+    if (gg_unpack(q4,GG_Q4_K,ref,R*C) || compare(project,LINEAR_Q4_K,q4,NULL,1)) return 1;
+    if (gg_unpack(q6,GG_Q6_K,ref,R*C) || compare(project,LINEAR_Q6_K,q6,NULL,1)) return 1;
+    if (!project(LINEAR_MXFP4,mx,NULL,1,R,48,x,out,N) ||
+        !project(LINEAR_NVFP4,packed[1],NULL,1,R,C,x,out,N)) return 1;
+    return 0;
+}
+
+// The final three rows have a different scale offset in the staging
+// buffer. A multi-token output must retain its full row stride across it.
+static int stream_rows(Linear multiply) {
+    enum { cols=2048, rows=SLAB/(cols/2+cols/16)+3 };
+    unsigned char *w=calloc(rows,cols/2), *sc=calloc(rows,cols/16);
+    float *result=malloc((2*rows+2)*sizeof(float));
+    if (!w || !sc || !result) return 1;
+    float input[2*cols]={0};
+    input[0]=1;
+    input[2*cols-1]=1;
+    for (int i=0;i<rows;i++) {
+        w[i*(cols/2)]=2;
+        w[(i+1)*(cols/2)-1]=0xa0;
+        sc[i*(cols/16)]=56+(i%8);
+        sc[(i+1)*(cols/16)-1]=64+((i+1)%8);
+    }
+    state.room=0;
+    result[0]=result[2*rows+1]=123;
+    int bad=multiply(LINEAR_NVFP4,w,sc,1,rows,cols,input,result+1,2);
+    for (int i=0;!bad && i<rows;i++)
+        bad=result[i+1]!=1+(i%8)/8.0f || result[rows+i+1]!=-2-((i+1)%8)/4.0f;
+    if (result[0]!=123 || result[2*rows+1]!=123) bad=1;
+    free(w);
+    free(sc);
+    free(result);
+    return bad;
+}
+
+int main(int argc,char **argv) {
+    if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
+    Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
+    if (!project || test(project) || stream_rows(project)) return 1;
+    linear_close();
+    printf("BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
+    return 0;
+}

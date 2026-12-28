@@ -121,10 +121,7 @@ static int open_device(int host_weights) {
         int pageable, tables;
         if (check(attribute(&pageable,88,device),"pageable access") ||
             check(attribute(&tables,100,device),"host page tables")) return 1;
-        if (!pageable || !tables) {
-            fprintf(stderr,"CUDA backend needs coherent pageable memory with host page tables\n");
-            return 1;
-        }
+        if (!pageable || !tables) return CUDA_NEEDS_STAGING;
     } else {
         BIND(upload,"cuMemcpyHtoD_v2")
         BIND(ink_send,"cuMemcpyHtoDAsync_v2")
@@ -192,8 +189,15 @@ int cuda_worker_start(void) {
     return 0;
 }
 
+int cuda_staged(void) {
+    const char *s=getenv("CFLLM_CUDA_STAGED");
+    return s && !strcmp(s,"1");
+}
+
 int cuda_start(void) {
-    if (open_device(1) || cuda_worker_start()) return 1;
+    int status=open_device(1);
+    if (status) return status;
+    if (cuda_worker_start()) return 1;
     for (int i=0; i<127; i++) {
         int e=i/8;
         fp8[i]=ldexp((i%8)+(e ? 8 : 0),e ? e-10 : -9);
@@ -970,3 +974,53 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
 
 #include "cuda/gemma4.inc"
 #include "cuda/flash.inc"
+
+// Synchronous driver for the portable projection path. All kernel parameters,
+// weights and activation buffers are device addresses even on discrete GPUs.
+#include "linear.h"
+static int (*linear_download)(void *,Address,size_t);
+static void *linear_fn,*linear_q4,*linear_q6;
+static Address linear_params;
+
+static int linear_activate(void) {
+    return check(current(ctx),"activate projection context");
+}
+static int linear_alloc(Address *p,unsigned long size) {
+    return check(alloc_device(p,size),"allocate projection buffer");
+}
+static void linear_release(Address p) { check(free_device(p),"release projection buffer"); }
+static int linear_upload(Address p,const void *src,unsigned long size) {
+    return check(upload(p,src,size),"upload projection");
+}
+static int linear_read(void *out,Address p,unsigned long size) {
+    return check(linear_download(out,p,size),"download projection");
+}
+static int linear_launch(int type,Address w,Address s,float factor,int rows,int cols,
+                         Address x,Address y,int n) {
+    unsigned bits;
+    memcpy(&bits,&factor,4);
+    Address args[]={w,s,bits,rows,cols,x,y,n,type};
+    Address gg[]={w,x,y,rows,cols,n};
+    void *fn=linear_fn;
+    int warps=rows*n;
+    if (type==LINEAR_Q4_K || type==LINEAR_Q6_K) {
+        fn=type==LINEAR_Q4_K ? linear_q4 : linear_q6;
+        warps=rows*((n+3)/4);
+        if (linear_upload(linear_params,gg,sizeof(gg))) return 1;
+    } else if (linear_upload(linear_params,args,sizeof(args))) return 1;
+    return enqueue(fn,(Address *)linear_params,(warps+3)/4,128,NULL);
+}
+
+int cuda_linear_driver(LinearDriver *d) {
+    if (open_device(0)) return 1;
+    void *lib=dlopen("libcuda.so.1",RTLD_NOW);
+    int (*info)(size_t *,size_t *);
+    BIND(info,"cuMemGetInfo_v2")
+    BIND(linear_download,"cuMemcpyDtoH_v2")
+    size_t available,total;
+    if (check(info(&available,&total),"query memory") ||
+        LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) || LOAD_KERNEL(linear_q6,ggq6) ||
+        (!linear_params && linear_alloc(&linear_params,9*sizeof(Address)))) return 1;
+    *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch};
+    return 0;
+}

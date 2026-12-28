@@ -39,3 +39,14 @@ static __device__ void grouped_grid(const HipGroup &group) {
 
 extern "C" __global__ void decode(HipGroup group) { grouped_grid<true>(group); }
 extern "C" __global__ void prefill(HipGroup group) { grouped_grid<false>(group); }
+
+// Compile the shared packed, GGUF and TinyStories grids for the same target.
+#define __shared__ __attribute__((shared))
+#define __syncthreads() __builtin_amdgcn_s_barrier()
+#define rsqrtf(x) __builtin_amdgcn_rsqf(x)
+#define exp2f(x) __builtin_exp2f(x)
+static __device__ float __shfl_xor(float x,int delta,int width) {
+    unsigned src=threadIdx.x%width ^ delta;
+    return __builtin_bit_cast(float,__builtin_amdgcn_ds_bpermute(src*4,__builtin_bit_cast(int,x)));
+}
+#include "hip-wave.h"

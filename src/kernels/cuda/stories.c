@@ -1,16 +1,20 @@
 // CFabric CUDA intrinsics for block barriers, shared storage and shuffles.
 // One 512-thread block owns a sequence. Eight adjacent threads reduce a row.
 // Every warp participates in its shuffles, including the padded FFN rows.
+#ifndef CFLLM_HIP_KERNELS
 #include "scratch.h"
+#define STORY_FN static
+#define STORY_GRID
+#endif
 
-static float reduce8(float z) {
+STORY_FN float reduce8(float z) {
     z+=cf_cuda_shuffle_xor(z,4);
     z+=cf_cuda_shuffle_xor(z,2);
     return z+cf_cuda_shuffle_xor(z,1);
 }
 
 // Issue the eight loads per lane together in both projections.
-static float partial64(const float *w, const float *x, int col, float z) {
+STORY_FN float partial64(const float *w, const float *x, int col, float z) {
     z+=w[col]*x[col];
     z+=w[col+8]*x[col+8];
     z+=w[col+16]*x[col+16];
@@ -22,11 +26,11 @@ static float partial64(const float *w, const float *x, int col, float z) {
     return z;
 }
 
-static float dot64(const float *w, const float *x, int col) {
+STORY_FN float dot64(const float *w, const float *x, int col) {
     return reduce8(partial64(w,x,col,0.0f));
 }
 
-static float dot172(const float *w, const float *x, int col) {
+STORY_FN float dot172(const float *w, const float *x, int col) {
     float z=partial64(w,x,col,0.0f);
     z=partial64(w+64,x+64,col,z);
     z+=w[col+128]*x[col+128];
@@ -38,7 +42,7 @@ static float dot172(const float *w, const float *x, int col) {
     return reduce8(z);
 }
 
-static void norm(const float *x, const float *w, float *y, int i) {
+STORY_FN void norm(const float *x, const float *w, float *y, int i) {
     if (i<32) {
         float a=x[i], b=x[i+32];
         float sum=cf_cuda_warp_sum(a*a+b*b);
@@ -52,7 +56,7 @@ static void norm(const float *x, const float *w, float *y, int i) {
 // One warp per head, with time contiguous in each KV channel. Keep the eight
 // weighted sums in registers and rescale when a later tile raises the peak.
 // Mask the tail after loading a valid slot so all lanes reach each shuffle.
-static void attend(const float *q, const float *k, const float *v,
+STORY_FN void attend(const float *q, const float *k, const float *v,
                    float *out, int pos, int lane) {
     float mass=0;
     float s0=0, s1=0, s2=0, s3=0, s4=0, s5=0, s6=0, s7=0;
@@ -116,14 +120,18 @@ static void attend(const float *q, const float *k, const float *v,
     }
 }
 
-void stories(const float *w, float *keys, float *values, float *logits,
+STORY_GRID void stories(const float *w, float *keys, float *values, float *logits,
              int *tokens, int start, int prompt, int end, int sample, int rows,
              const float *adapter) {
     const int attNorm=512*64, wq=attNorm+5*64, wk=wq+5*4096, wv=wk+5*2048;
     const int wo=wv+5*2048, ffnNorm=wo+5*4096, gate=ffnNorm+5*64;
     const int down=gate+5*11008, up=down+5*11008, finalNorm=up+5*11008;
     int i=cf_cuda_thread(), row=i/8, col=i%8;
+#ifdef CFLLM_HIP_KERNELS
+    __shared__ float x[64+64+96+64+172];
+#else
     float *x=SHARED_FLOATS(64+64+96+64+172);
+#endif
     float *y=x+64, *q=y+64, *ctx=q+96, *hidden=ctx+64;
     int next=0;
     for(int pos=start;pos<end;pos++) {

@@ -94,6 +94,9 @@ SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/
 SERVER += src/train/q3lora.c
 cfllm: src/train/q3lora.h
 SERVER += src/train/split.c
+SERVER += src/kernels/linear.c
+cfllm: src/kernels/linear.h
+$(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4chat.c
@@ -253,6 +256,7 @@ clean:
 	rm -f $(BUILD)/ink-pack $(BUILD)/ink-token $(BUILD)/ink-wave $(BUILD)/ink-cuda-sim $(BUILD)/ink-cuda-test $(BUILD)/ink-cuda-host
 	rm -f $(BUILD)/ink-cpu.txt $(BUILD)/ink-gfx1030.txt $(BUILD)/ink-cuda.txt
 	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
+	rm -f $(BUILD)/linear-test $(BUILD)/project-*.so $(BUILD)/project.so
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
@@ -326,7 +330,7 @@ $(BUILD)/qscore16.ptx $(BUILD)/qscoretile.ptx: src/kernels/cuda/qscore.h
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
-PTX := $(addprefix $(BUILD)/,inkproj.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
+PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
        fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx \
        ggq4.ptx ggq6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
 $(BUILD)/fproject.ptx: src/kernels/ggml.h
@@ -503,6 +507,19 @@ $(BUILD)/gfx1030.hsaco: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 $(BUILD)/embed-hsaco: tools/embed-hsaco.c $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<
 
+HIPCC ?= hipcc
+HIP_ARCH ?= gfx1030
+.PHONY: hip-plugin
+hip-plugin: cfllm $(BUILD)/project-$(HIP_ARCH).so
+	ln -sfn project-$(HIP_ARCH).so $(BUILD)/project.so
+ifneq ($(shell command -v $(HIPCC)),)
+hip: hip-plugin
+endif
+
+$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc \
+    src/models/formats.h src/kernels/linear.h src/kernels/hip-wave.h src/kernels/cuda/linear.c src/kernels/cuda/ggproject.c src/kernels/cuda/stories.c
+	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
+
 $(BUILD)/gfx1030.h: $(BUILD)/embed-hsaco $(BUILD)/gfx1030.hsaco
 	$< $(BUILD)/gfx1030.hsaco > $@.new && mv $@.new $@
 
@@ -647,3 +664,13 @@ check-qwen3-grad: $(BUILD)/q3grad-test
 .PHONY: check-qwen3-lora
 check-qwen3-lora: cfllm
 	./tests/q3lora.sh "$(QWEN3_DIR)"
+
+# Run the same independent projection checks on both GPU backends.
+$(BUILD)/linear-test: tests/linear.c src/kernels/linear.c src/kernels/linear.h src/kernels/ggml.c src/kernels/ggml.h src/config.h $(CUDA)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/kernels/linear.c,$^)
+
+.PHONY: check-linear-cuda check-linear-hip
+check-linear-cuda: $(BUILD)/linear-test
+	./$< --cuda
+check-linear-hip: $(BUILD)/linear-test hip-plugin
+	CFLLM_HIP_LIBRARY="$(abspath $(BUILD)/project.so)" ./$< --hip

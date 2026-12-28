@@ -1,4 +1,7 @@
+#ifndef CFLLM_HIP_KERNELS
 #include "cf_cuda.h"
+#define GG_GRID
+#endif
 
 // One warp per weight row and group of up to four input rows. A lane
 // expands eight of the 256 values in each block directly into registers.
@@ -13,7 +16,7 @@
                 ((p)[32]*w4+(p)[33]*w5)+((p)[34]*w6+(p)[35]*w7))
 #endif
 
-void ggproject(const unsigned char *weights,const float *x,float *y,
+GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
                unsigned rows,unsigned cols,unsigned n) {
     unsigned lane=cf_cuda_lane(), warp=__cf_tid()/32;
     unsigned groups=(n+3)/4, row=warp/groups;
