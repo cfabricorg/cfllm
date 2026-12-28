@@ -9,6 +9,7 @@ typedef struct {
     int max_reasoning_tokens;
     char reasoning_effort[8];
     int snapshot, token, threads, device, context, dflash, draft_vocab, mtp, cuda_blocking, expert_mass;
+    int tensor_cores;
     char draft[1024];
     char weights[1024], tokenizer[1024];
 } Config;

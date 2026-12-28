@@ -96,6 +96,9 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (budget && (cfg->draft_vocab=number(budget,2147483647))<4096) return 1;
         CfPkgTomlValue *mass=cfpkg_toml_table_get(snapshot,"expert_mass");
         if (mass && (cfg->expert_mass=number(mass,99))<50) return 1;
+        CfPkgTomlValue *tiles=cfpkg_toml_table_get(snapshot,"tensor_cores");
+        if (tiles && tiles->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->tensor_cores=tiles && tiles->as.boolean;
         CfPkgTomlValue *wait=cfpkg_toml_table_get(snapshot,"cuda_blocking");
         if (wait && wait->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->cuda_blocking=wait && wait->as.boolean;
@@ -104,7 +107,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->mtp=mtp && mtp->as.boolean;
         if (cfg->mtp && cfg->dflash) return 1;
         int keys=4+device+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
-                 (wait!=NULL)+(budget!=NULL)+(mass!=NULL);
+                 (wait!=NULL)+(budget!=NULL)+(mass!=NULL)+(tiles!=NULL);
         if (!cfg->context || snapshot->as.table.count!=keys) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
         if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||

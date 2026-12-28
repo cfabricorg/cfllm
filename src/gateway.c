@@ -368,6 +368,8 @@ static void show_usage(void) {
          "\n"
          "Qwen4 generation options\n"
          "  --dflash, --no-dflash    Use or disable the matching DFlash2 checkpoint\n"
+         "  --tensor-cores           Round selected CUDA projection inputs to BF16 (approximate)\n"
+         "  --no-tensor-cores        Keep FP32 projection inputs\n"
          "  --draft-vocab N          Limit only the DFlash2 proposal head (minimum 4096)\n"
          "  --mtp, --no-mtp          Use or disable MTP on the full target\n"
          "  --expert-mass P          Retain 50 to 99 percent of top-eight mass (approximate)\n"
@@ -384,7 +386,7 @@ int main(int argc, char **argv) {
     int port = 0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
-    int args=1, dflash=-1, mtp=-1, expert_mass=-1, warmup=0;
+    int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
             show_usage();
@@ -424,6 +426,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i],"--dflash") || !strcmp(argv[i],"--no-dflash")) {
             if (dflash>=0) { fprintf(stderr,"Specify only one DFlash2 override\n"); return 1; }
             dflash=!strcmp(argv[i],"--dflash");
+        }
+        else if (!strcmp(argv[i],"--tensor-cores") || !strcmp(argv[i],"--no-tensor-cores")) {
+            if (tensor_cores>=0) { fprintf(stderr,"Specify one Tensor Core override\n"); return 1; }
+            tensor_cores=!strcmp(argv[i],"--tensor-cores");
         }
         else if (!strcmp(argv[i],"--expert-mass") || !strcmp(argv[i],"--no-expert-mass")) {
             if (expert_mass>=0) { fprintf(stderr,"Specify only one expert mass override\n"); return 1; }
@@ -526,6 +532,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (device>=0) cfg.device=device;
+    if (tensor_cores>=0 && (!cfg.snapshot || inspect || (tensor_cores && cfg.device!=DEVICE_CUDA))) {
+        fprintf(stderr,"Tensor Core acceleration requires Qwen4 generation with CUDA\n");
+        return 1;
+    }
+    if (tensor_cores>=0) cfg.tensor_cores=tensor_cores;
+    if (cfg.device!=DEVICE_CUDA) cfg.tensor_cores=0;
     if (device>=0 && cfg.count) {
         fprintf(stderr,"Device selection requires a local model\n");
         return 1;
@@ -555,6 +567,8 @@ int main(int argc, char **argv) {
     if (cfg.snapshot) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
         if (!quiet) fprintf(stderr,"Qwen4 context: %d tokens\n",q_context);
+        if (!quiet && cfg.tensor_cores)
+            fprintf(stderr,"Qwen4 Tensor Cores: BF16 mixer and DeltaNet inputs, 1760 MiB of tiles. Answers can change.\n");
         if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
     }
     if (vocab) {
@@ -584,6 +598,10 @@ int main(int argc, char **argv) {
         if (cfg.device==DEVICE_CUDA) {
             cuda_set_blocking(cfg.cuda_blocking);
             if (q_cuda()) return 1;
+            if (cfg.tensor_cores && q_prepare_tiles()) {
+                fprintf(stderr,"Cannot prepare CUDA BF16 tiles. Use --no-tensor-cores for FP32 inputs.\n");
+                return 1;
+            }
             q_threads(cfg.threads);
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else {

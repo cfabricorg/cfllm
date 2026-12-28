@@ -6,7 +6,7 @@ profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
 help=$(./cfllm --help)
 test "$help" = "$(./cfllm -h)"
-for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab --expert-mass --no-expert-mass; do
+for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab --expert-mass --no-expert-mass --tensor-cores --no-tensor-cores; do
     printf '%s\n' "$help" | grep -q -- "$option"
 done
 write_profile() {
@@ -35,6 +35,22 @@ write_profile 'device = "metal"'
 expect 131072
 expect 131072 --cpu
 reject --metal --cuda
+write_profile 'device = "cuda"
+tensor_cores = true'
+expect 131072
+printf '%s\n' "$log" | grep -q '^Qwen4 Tensor Cores:'
+expect 131072 --no-tensor-cores
+if printf '%s\n' "$log" | grep -q '^Qwen4 Tensor Cores:'; then exit 1; fi
+expect 131072 --cpu
+if printf '%s\n' "$log" | grep -q '^Qwen4 Tensor Cores:'; then exit 1; fi
+reject --tensor-cores --cpu
+reject --tensor-cores --no-tensor-cores
+write_profile 'tensor_cores = false'
+expect 131072 --cuda --tensor-cores
+printf '%s\n' "$log" | grep -q '^Qwen4 Tensor Cores:'
+reject --tensor-cores
+write_profile 'tensor_cores = 1'
+reject
 write_profile 'cuda_blocking = true'
 expect 131072 --metal
 expect 131072
