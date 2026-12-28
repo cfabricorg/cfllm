@@ -14,7 +14,7 @@ extern float cf_dot(const float *,const float *,int);
 struct Q3State {
     const Q3Model *model;
     Q3Lora lora;
-    int pos,cap;
+    int pos,cap,depth;
     float *cache,*scores;
     float angles[Q3_TILE*Q3_HEAD],freq[Q3_HEAD/2];
     float x[Q3_TILE*Q3_D],h[Q3_TILE*Q3_D],q[Q3_TILE*Q3_D],a[Q3_TILE*Q3_D];
@@ -36,6 +36,7 @@ Q3State *q3_state(const Q3Model *m,int capacity) {
     memset(&s->lora,0,sizeof(s->lora));
     s->cap=capacity;
     s->pos=0;
+    s->depth=Q3_LAYERS;
     s->cache=malloc(sizeof(float)*capacity*Q3_KV*2*Q3_LAYERS);
     s->scores=malloc(sizeof(float)*capacity*16);
     if (!s->cache || !s->scores) { q3_free(s); return NULL; }
@@ -259,7 +260,9 @@ static int embed(Q3State *s,const int *ids,int n) {
 }
 
 const float *q3_forward(Q3State *s,const int *ids,int n) {
-    if (!s || !ids || n<1 || n>Q3_TILE || n>s->cap-s->pos || embed(s,ids,n)) return NULL;
+    if (!s || !ids || n<1 || n>Q3_TILE || n>s->cap-s->pos ||
+        (s->pos && s->depth!=Q3_LAYERS) || embed(s,ids,n)) return NULL;
+    s->depth=Q3_LAYERS;
     for (int i=0;i<Q3_LAYERS;i++) if (layer(s,i,n)) return NULL;
     norm(s->x,s->model->norm,s->h,n);
     for (int i=0;i<n*Q3_D;i++) if (!isfinite(s->h[i])) return NULL;
@@ -376,10 +379,10 @@ static int backward(Q3State *s,Tape *t,int length,float *grad) {
     return 0;
 }
 
-int q3_prefix(const Q3Model *m,const int *ids,int length,int first,float *out) {
-    if (!ids || !out || first<0 || first>=Q3_LAYERS) return 1;
-    Q3State *s=q3_state(m,length);
-    if (!s) return 1;
+int q3_prefix(Q3State *s,const int *ids,int length,int first,float *out) {
+    if (!s || !ids || !out || first<0 || first>=Q3_LAYERS || length<1 ||
+        length>s->cap || length<s->pos || s->lora.weights || (s->pos && s->depth!=first)) return 1;
+    s->depth=first;
     int bad=0;
     while (!bad && s->pos<length) {
         int n=length-s->pos;
@@ -389,7 +392,6 @@ int q3_prefix(const Q3Model *m,const int *ids,int length,int first,float *out) {
         if (!bad) memcpy(out+s->pos*Q3_D,s->x,n*Q3_D*sizeof(float));
         s->pos+=n;
     }
-    q3_free(s);
     return bad;
 }
 

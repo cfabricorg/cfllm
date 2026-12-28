@@ -156,7 +156,6 @@ typedef struct {
     Turn *first,*last;
     long rows,turns,calls,results,targets;
     Q3Id data;
-    size_t cached;
 } Dataset;
 
 static void release(Dataset *d) {
@@ -200,6 +199,40 @@ static int dataset(Dataset *d,const char *path) {
     return q3_dataset(path,collect,d) || !d->targets;
 }
 
+// Cache only inputs to the first trainable block. Consecutive turns can
+// share most of their history, but the formatter may change earlier calls.
+// Retain KV rows only while constructing this dataset's immutable inputs.
+static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d) {
+    int first=Q3_LAYERS-a->h.opt.layers;
+    if (!first) return 0;
+    int longest=0;
+    size_t cached=0;
+    for (Turn *t=d->first;t;t=t->next) {
+        int length=t->count-1;
+        size_t bytes=sizeof(float)*length*Q3_D;
+        if (bytes>PrefixBytes-cached) continue;
+        t->prefix=malloc(bytes);
+        if (!t->prefix) continue;
+        cached+=bytes;
+        if (length>longest) longest=length;
+    }
+    if (!longest) return 0;
+    Q3State *s=q3_state(m,longest);
+    if (!s) return 1;
+    Turn *prev=NULL;
+    int bad=0;
+    for (Turn *t=d->first;t && !bad;t=t->next) {
+        if (!t->prefix) continue;
+        int n=0;
+        while (prev && n<t->count-1 && n<prev->count-1 && t->ids[n]==prev->ids[n]) n++;
+        if (n) memcpy(t->prefix,prev->prefix,sizeof(float)*n*Q3_D);
+        bad=q3_rewind(s,n) || q3_prefix(s,t->ids,t->count-1,first,t->prefix);
+        prev=t;
+    }
+    q3_free(s);
+    return bad;
+}
+
 static int update(Adapter *a,float *grad,long labels) {
     int n=a->h.count;
     double sum=0;
@@ -229,15 +262,6 @@ static int pass(const Q3Model *m,Adapter *a,Dataset *d,float *grad,int base,Scor
     long labels=0;
     int pending=0;
     for (Turn *t=d->first;t;t=t->next) {
-        // Only layers below the first adapter are invariant across updates.
-        size_t bytes=sizeof(float)*(t->count-1)*Q3_D;
-        if (view.first && !t->prefix && bytes<=PrefixBytes-d->cached) {
-            t->prefix=malloc(bytes);
-            if (t->prefix) {
-                if (q3_prefix(m,t->ids,t->count-1,view.first,t->prefix)) return 1;
-                d->cached+=bytes;
-            }
-        }
         double loss=0;
         int exact=0;
         if (q3_objective(m,&view,t->ids,t->count,t->start,t->prefix,grad,&loss,&exact)) return 1;
@@ -284,7 +308,8 @@ int q3_fit_qv(const Q3Model *m,const char *dir,const char *data,const char *outp
     }
     a.h.data=d.data;
     grad=calloc(a.h.count,sizeof(float));
-    if (!grad || pass(m,&a,&held,NULL,0,&baseline)) goto done;
+    if (!grad || cache_prefix(m,&a,&d) || cache_prefix(m,&a,&held) ||
+        pass(m,&a,&held,NULL,0,&baseline)) goto done;
     // With only one update per epoch the first backward pass observes
     // every turn at the initial weights. Avoid a redundant forward pass.
     if (batches>1 && pass(m,&a,&d,NULL,0,&before)) goto done;
@@ -319,7 +344,8 @@ int q3_eval_qv(const Q3Model *m,const char *dir,const char *data,const char *pat
     Dataset d={0};
     Score base={0},adapted={0};
     int bad=1;
-    if (restore(&a,path,m,dir) || dataset(&d,data) || pass(m,&a,&d,NULL,1,&base) ||
+    if (restore(&a,path,m,dir) || dataset(&d,data) || cache_prefix(m,&a,&d) ||
+        pass(m,&a,&d,NULL,1,&base) ||
         pass(m,&a,&d,NULL,0,&adapted)) goto done;
     putchar('{');
     counts(&d);

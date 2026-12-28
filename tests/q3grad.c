@@ -71,8 +71,14 @@ int main(int argc,char **argv) {
     for (int i=0;i<N+1;i++) ids[i]=19+(i*17)%90;
     double loss=0;
     int exact=0;
-    if (q3_prefix(&m,ids,N,a.first,prefix) ||
-        q3_objective(&m,&a,ids,N+1,N-1,prefix,grad,&loss,&exact)) return 1;
+    Q3State *frozen=q3_state(&m,N);
+    ids[N-4]++;
+    if (!frozen || q3_prefix(frozen,ids,N-1,a.first,prefix) ||
+        q3_forward(frozen,ids,1) || !q3_prefix(frozen,ids,N,a.first-1,prefix)) return 1;
+    ids[N-4]--;
+    if (q3_rewind(frozen,N-4) || q3_prefix(frozen,ids,N,a.first,prefix)) return 1;
+    q3_free(frozen);
+    if (q3_objective(&m,&a,ids,N+1,N-1,prefix,grad,&loss,&exact)) return 1;
     printf("Two-block loss %.8f\n",loss);
     fflush(stdout);
     int q=Rank*Q3_D;
