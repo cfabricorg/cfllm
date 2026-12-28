@@ -14,8 +14,9 @@ $(BUILD)/qwen4.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 $(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(BUILD)/qwen4.o
 	$(CF) --link -o $@ tests/kernels.c src/kernels/qwen4.c $(BUILD)/qwen4.o
 
-kernels: $(BUILD)/kernel-test
+kernels: $(BUILD)/kernel-test $(BUILD)/exuo-test
 	./$<
+	./$(BUILD)/exuo-test
 
 CFPKG := $(dir $(CF))tools/cfpkg
 $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
@@ -74,6 +75,12 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
+
+$(BUILD)/exuo.o: src/kernels/exuo.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/exuo-test: tests/exuo.c src/kernels/exuo.h $(BUILD)/exuo.o
+	$(CF) --link -o $@ tests/exuo.c $(BUILD)/exuo.o
