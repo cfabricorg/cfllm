@@ -89,7 +89,7 @@ the server profile's listening port.
 | GGUF | Inspect v2/v3 metadata. Run the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) with embedded vocabulary and tied output. |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Use `etc/stories.toml`. |
-| Qwen4 NVFP4 | Generate text through all 40 layers on CPU or NVIDIA Thor. Inspect the DFlash2 draft separately. |
+| Qwen4 NVFP4 | Generate text through all 40 layers on CPU or NVIDIA Thor. Optional greedy DFlash2 decoding with a matching draft. |
 
 Paths inside profiles resolve relative to the TOML file. A leading `~/`
 uses the current home directory. The package manifest stays at the root.
@@ -142,7 +142,15 @@ the [local tokenizer](src/models/qtoken.c). CUDA handles BF16 projections,
 the eight selected NVFP4 experts and the recurrent state update. The CPU
 handles tokenization, routing, full-attention scoring, mixing and sampling.
 The target path uses FP32 activations and can choose different tokens from
-vLLM. DFlash2 draft generation is pending.
+vLLM.
+
+Add `--dflash` to a Qwen4 CLI or server command to use the matching
+five-layer DFlash2 checkpoint for greedy requests. For example, run
+`./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'`.
+The CUDA path verifies up to four positions together. CPU verification is
+serial. Sampled requests with more than one candidate stay on the ordinary
+target path. Draft overhead and rejected proposals can make short or
+unpredictable completions slower. See the [verification results](doc/qwen4-thor.md#dflash2-verification).
 
 ## Tests
 
@@ -153,6 +161,8 @@ make check-local check-gguf check-safe
 make check-stories-cuda  # requires a working NVIDIA driver and GPU
 make check-qwen4 check-qwen4-inference  # requires both cached snapshots above
 make check-qwen4-cuda  # numerical checks on Thor
+make check-qwen4-verify  # forced rejections, with the Exuo snapshot on Thor
+./tests/dflash.sh --cuda  # greedy text parity
 ```
 
 See the [implementation plan](doc/PLAN.md) and [documentation](doc/README.md).
