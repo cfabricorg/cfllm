@@ -1,0 +1,10 @@
+# ./cfllm etc/gemma4.toml serves gemma4:31b at http://127.0.0.1:8181/v1
+[server]
+port = 8181
+workers = 1
+max_body_bytes = 65536
+idle_seconds = 120
+
+[gemma4]
+weights = "gemma4:31b"
+device = "cuda"
