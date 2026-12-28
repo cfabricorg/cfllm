@@ -62,6 +62,27 @@ time from key and value projection to the next mixer fell from 6.02 to
 5.76 ms over 17 and 18 complete warm decodes. A separate convolution
 helper measured 5.73 ms. All 64 completions matched.
 
+For the [paired server trial](../thor-layer-pairs.csv), use one client
+on a four-worker Exuo server with all 142,742 target rows. A temporary
+build switched between the `7b0a1ca` code paths (A) and the three changes
+above (B) at request entry. Both paths used the same compiler, weights
+and workers. Repeat ABBA for 56 requests, restart and repeat BAAB for 56.
+Skip the first eight per launch. Every 48-token Fibonacci completion
+matched and accepted 40 of 45 proposals. No measured request incurred
+a major process page fault.
+
+| Order | Median decode A / B, tok/s | Median HTTP A / B, tok/s | Pooled HTTP A / B, tok/s |
+| --- | ---: | ---: | ---: |
+| ABBA | 108.75 / 110.86 | 95.16 / 96.96 | 94.40 / 91.92 |
+| BAAB | 85.09 / 80.26 | 70.80 / 69.94 | 69.34 / 68.51 |
+| Both | 100.63 / 100.13 | 86.78 / 87.68 | 79.95 / 78.51 |
+
+Other training and inference jobs shared the machine. The new paths
+won 24 of 48 decode pairs and 22 HTTP pairs. There was no consistent
+end-to-end gain. An earlier two-server test encountered heavy paging
+and was stopped during the four-client warmup. Keep the affected
+intervals separate from server throughput when evaluating these changes.
+
 ## Choose the loop index and load policy per projection on Thor
 
 CFabric `ccd2da924` follows a local write immediately consumed by a
