@@ -465,3 +465,37 @@ first on every token. After one warmup, 12 trials of 24 tokens gave
 The grouped kernel won 10 of 12 pairs and all hidden states and IDs
 matched. The two 2K runs disagree on throughput, so the more consistent
 finding is the reduction in GPU time for the attention operation.
+
+## Match the Chapel tile to the live batch
+
+CFabric `4767bd579` specializes the nested loops in
+[`gpt_batch.chpl`](../../src/kernels/gpt_batch.chpl) for one through
+four inputs. CFLLM `cc2d287` uses Metal function constants to select
+the two-, three- and four-input variants at pipeline creation. A single
+input still uses the dedicated linear and vocabulary paths. Rebuild the
+compiler and regenerate `build/gpt-batch.metal` together. An older
+compiler can fall back to a different dot reduction order at short widths.
+
+The [Metal tests](../../tests/gptoss-metal.m) compare each live Q, K, V,
+output and vocabulary projection to independent Chapel calls. Fill
+absent inputs with NaNs and check the unused output slots too. Comparing
+only live predictions would miss a write to the previous spare row.
+
+On an M1 Max we first compared the vocabulary kernels on all 201,088
+rows. Ten rotating trials of three dispatches after warmup gave median
+times of 7.93 ms for two independent inputs and 4.41 ms for the two-input
+tile. Three inputs took 5.28 ms padded to four and 4.87 ms directly.
+Every active logit matched.
+
+We then measured all 24 layers together on CFLLM `0aafa86`, alternating
+the old and new batch schedules in the same process. Each sample ran
+eight forward passes from position zero. Start with the first two or
+three IDs of `[42, 17, 81]`, predict every row and feed those predictions
+back into the next call. Every final hidden state and prediction matched.
+The table reports median evaluated rows/s and ranges across eight pairs
+after one warmup pair. Actual decoding also depends on draft acceptance.
+
+| Inputs | Previous | Exact width | Pairs faster |
+|---|---:|---:|---:|
+| 2 | 39.49 (31.77–46.11) | 45.23 (42.94–52.62) | 7/8 |
+| 3 | 44.59 (38.23–50.31) | 48.81 (45.38–57.82) | 8/8 |
