@@ -35,11 +35,13 @@ typedef struct {
 } PackedBatch;
 
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
-// Optional mixture borrows [rows,8] router weights, [rows,2048] shared
-// activations and one gate per token until the worker stream finishes.
+// The shared branch maps [rows,512] to [rows,2048] with BF16 weights.
+// Its output becomes the mixture destination after the last routed read.
+// Routing weights have eight entries per row and gate has one.
 typedef struct {
-    const float *weights, *shared, *gate;
+    const float *weights, *hidden, *gate;
     float *out;
+    const void *shared_weights;
 } ExpertMix;
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *scratch,const ExpertMix *mix);

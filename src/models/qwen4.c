@@ -455,7 +455,7 @@ static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *
 }
 
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
-                  const float *shared,const float *gate) {
+                  const void *shared,const float *hidden,const float *gate) {
     PackedBatch first, down;
     float weights[Q_TILE*8], output[Q_TILE*8*2048];
     if (n>EXPERT_ROWS) return 1;
@@ -477,7 +477,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         }
     }
     if (gpu) {
-        ExpertMix mix={weights,shared,gate,out};
+        ExpertMix mix={weights,hidden,gate,out,shared};
         return cuda_expert_mix(n,&first,&down,x,output,&mix);
     }
     memset(out,0,n*2048*sizeof(float));
@@ -497,14 +497,15 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
     float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512];
-    float y[Q_TILE*2048], logit[Q_TILE];
+    float logit[Q_TILE];
     Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
     if (projections(n,ops,4)) return 1;
     cf_swiglu(a,b,n*512);
-    if (project_tile(n,a,&down,y)) return 1;
     for (int t=0; t<n; t++) logit[t]=1.0/(1.0+exp(-logit[t]));
-    if (routed(n,f,router.shape[0],scores,x,out,y,logit)) return 1;
+    if (routed(n,f,router.shape[0],scores,x,out,down.data,a,logit)) return 1;
     if (gpu) return 0;
+    float y[Q_TILE*2048];
+    if (project_tile(n,a,&down,y)) return 1;
     for (int t=0; t<n; t++) {
         int base=t*2048;
         float weight=logit[t];

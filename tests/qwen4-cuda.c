@@ -152,7 +152,14 @@ static int experts(void) {
     float weights[32], gates[4], out_mix[4*2048+1];
     for (int i=0; i<32; i++) weights[i]=(i+1)/33.0f;
     for (int i=0; i<4; i++) gates[i]=(i+1)/7.0f;
-    ExpertMix mix={weights,inputs,gates,out_mix};
+    static unsigned short shared[2048*512];
+    float shared_out[4*2048];
+    for (int i=0; i<2048*512; i++) shared[i]=0x3b00+(i%321);
+    for (int t=0; t<4; t++)
+        if (cuda_bf16(shared,inputs+t*512,shared_out+t*2048,2048,512)) return 1;
+    ExpertMix mix={weights,inputs,gates,out_mix,NULL};
+    if (!cuda_expert_mix(1,&first,&down,inputs,batch,&mix)) return 1;
+    mix.shared_weights=shared;
     for (int n=1; n<=4; n++) {
         out_mix[n*2048]=17;
         if (cuda_expert_mix(n,&first,&down,inputs,batch,&mix) || out_mix[n*2048]!=17) return 1;
@@ -160,7 +167,7 @@ static int experts(void) {
             int t=i/2048;
             float expected=0;
             for (int k=0; k<8; k++) expected+=weights[t*8+k]*serial[(t*8+k)*2048+i%2048];
-            expected+=gates[t]*inputs[i];
+            expected+=gates[t]*shared_out[i];
             if (different(out_mix[i],expected)) return 1;
         }
     }

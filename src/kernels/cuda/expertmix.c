@@ -2,12 +2,12 @@
 
 // One channel per thread. Preserve router rank order and FP32 accumulation.
 // The last term belongs to the always-active shared expert.
-void expertmix(const float *rows,const float *weights,const float *shared,
+void expertmix(const float *rows,const float *weights,
                const float *gate,float *out) {
     unsigned i=__cf_tid();
     unsigned t=i/2048;
     const float *p=rows+t*16384+i%2048;
     float sum=0;
     for (unsigned j=0; j<8; j++) sum+=weights[t*8+j]*p[j*2048];
-    out[i]=sum+gate[t]*shared[i];
+    out[i]=sum+gate[t]*out[i];
 }

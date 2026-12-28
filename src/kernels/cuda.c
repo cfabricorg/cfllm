@@ -251,9 +251,14 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
         (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,1};
     if (!mix) return pair(experts,a,rows*1024,experts,b,rows*4096);
-    unsigned long c[]={(unsigned long)out,(unsigned long)mix->weights,(unsigned long)mix->shared,
+    if (!mix->hidden || !mix->weights || !mix->gate || !mix->out ||
+        !valid_dense(mix->shared_weights,2048,512)) return 1;
+    CudaOutput projection={mix->shared_weights,mix->out,2048,512};
+    unsigned long args[3][5];
+    unsigned long c[]={(unsigned long)out,(unsigned long)mix->weights,
                        (unsigned long)mix->gate,(unsigned long)mix->out};
-    if (enqueue(experts,a,rows*1024,128,WORKER_STREAM)) return finish(1);
+    if (enqueue_projection(rows,mix->hidden,&projection,args) ||
+        enqueue(experts,a,rows*1024,128,WORKER_STREAM)) return finish(1);
     return pair(experts,b,rows*4096,expertmix,c,rows*16);
 }
 
