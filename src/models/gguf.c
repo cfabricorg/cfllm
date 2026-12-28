@@ -1,11 +1,12 @@
 #include "gptoss.h"
+#include "gguf.h"
 #include "formats.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
-static int read_string(FILE *f, char *s, long cap) {
+int gguf_string(FILE *f, char *s, long cap) {
     long n;
     if (fread(&n,8,1,f)!=1 || n<0 || n>=cap || fread(s,1,n,f)!=n || memchr(s,0,n)) return 1;
     s[n]=0;
@@ -32,20 +33,44 @@ static int skip(FILE *f, unsigned type, long count) {
     return 0;
 }
 
-static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment, int gptoss, GptWeights *g) {
-    char key[512], arch[128]="";
+static int header(FILE *f,GgufInfo *info,StoryPack *p,int gptoss,GptWeights *g,
+                  GgufCheck check,void *arg) {
+    unsigned magic;
+    memset(info,0,sizeof(*info));
+    info->alignment=32;
+    if (fread(&magic,4,1,f)!=1 || magic!=0x46554747 || fread(&info->version,4,1,f)!=1 ||
+        info->version<2 || info->version>3 || fread(&info->tensors,8,1,f)!=1 ||
+        fread(&info->keys,8,1,f)!=1 || info->keys<0 || info->keys>100000 ||
+        info->tensors<0 || info->tensors>1000000) return 1;
+    char key[512];
+    unsigned *alignment=&info->alignment;
     int tokens=0, scores=0;
-    for (long i=0; i<count; i++) {
+    for (long i=0; i<info->keys; i++) {
         unsigned type;
-        if (read_string(f,key,sizeof(key)) || fread(&type,4,1,f)!=1) return 1;
+        if (gguf_string(f,key,sizeof(key)) || fread(&type,4,1,f)!=1) return 1;
+        if (check) {
+            int rc=check(f,key,type,arg);
+            if (rc<0) return 1;
+            if (rc) continue;
+        }
         if (!strcmp(key,"general.architecture")) {
-            if (type!=8 || read_string(f,arch,sizeof(arch))) return 1;
+            if (*info->arch || type!=8 || gguf_string(f,info->arch,sizeof(info->arch))) return 1;
         } else if (!strcmp(key,"general.alignment")) {
             if (type!=4 || fread(alignment,4,1,f)!=1 || !*alignment ||
                 *alignment>65536 || (*alignment & (*alignment-1))) return 1;
         } else if (type==9) {
             long n;
             if (fread(&type,4,1,f)!=1 || fread(&n,8,1,f)!=1) return 1;
+            if (type==8 && !strcmp(key,"tokenizer.ggml.tokens")) {
+                if (info->tokens) return 1;
+                info->tokens=ftell(f);
+                info->vocab=n;
+            }
+            if (type==8 && !strcmp(key,"tokenizer.ggml.merges")) {
+                if (info->merges) return 1;
+                info->merges=ftell(f);
+                info->pairs=n;
+            }
             if (g && !strcmp(key,"tokenizer.ggml.tokens")) {
                 if (type!=8 || n!=201088) return 1;
                 g->tokens_offset=ftell(f);
@@ -54,7 +79,7 @@ static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment, int 
                 if (type!=8 || n!=512) return 1;
                 for (int j=0; j<512; j++) {
                     char word[64];
-                    if (read_string(f,word,sizeof(word))) return 1;
+                    if (gguf_string(f,word,sizeof(word))) return 1;
                     char *marker;
                     while ((marker=strstr(word,"▁"))) {
                         *marker=' ';
@@ -74,10 +99,53 @@ static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment, int 
             if (type!=4 || fread(&heads,4,1,f)!=1 || heads!=(strstr(key,"_kv")?4:8)) return 1;
         } else if (skip(f,type,1)) return 1;
     }
-    if (gptoss) return strcmp(arch,"gptoss")!=0;
-    if (!p) printf("architecture=%s ",arch);
-    else if (!tokens || !scores || strcmp(arch,"llama")) return 1;
+    if (gptoss) return strcmp(info->arch,"gptoss")!=0;
+    return p && (!tokens || !scores || strcmp(info->arch,"llama"));
+}
+
+int gguf_header(FILE *f,GgufInfo *info,GgufCheck check,void *arg) {
+    return header(f,info,NULL,0,NULL,check,arg);
+}
+
+int gguf_tensor(FILE *f,unsigned alignment,GgufTensor *t) {
+    if (gguf_string(f,t->name,sizeof(t->name)) || !*t->name ||
+        fread(&t->rank,4,1,f)!=1 || !t->rank || t->rank>4 ||
+        fread(t->dim,8,t->rank,f)!=t->rank || fread(&t->type,4,1,f)!=1 ||
+        fread(&t->offset,8,1,f)!=1 || t->offset<0 || t->offset%alignment) return 1;
+    for (int i=0;i<t->rank;i++) if (t->dim[i]<1) return 1;
     return 0;
+}
+
+int gguf_magic(const char *path) {
+    FILE *f=fopen(path,"rb");
+    if (!f) return 0;
+    unsigned magic;
+    int yes=fread(&magic,4,1,f)==1 && magic==0x46554747;
+    fclose(f);
+    return yes;
+}
+
+// A download must contain a complete directory and data past every
+// declared start. Backends check exact byte spans for the types they use.
+int gguf_probe(const char *path,GgufInfo *info,int directory) {
+    FILE *f=fopen(path,"rb");
+    if (!f) { perror(path); return 1; }
+    int bad=gguf_header(f,info,NULL,NULL);
+    if (!bad && directory) {
+        long last=0;
+        for (long i=0;i<info->tensors;i++) {
+            GgufTensor t;
+            if (gguf_tensor(f,info->alignment,&t)) { bad=1; break; }
+            if (t.offset>last) last=t.offset;
+        }
+        long pos=ftell(f);
+        long pad=(-pos)&(info->alignment-1);
+        if (!info->tensors || !*info->arch || pos<0 || fseek(f,0,SEEK_END) ||
+            ftell(f)-pos-pad<=last) bad=1;
+    }
+    fclose(f);
+    if (bad) fprintf(stderr,"Invalid or incomplete GGUF in %s\n",path);
+    return bad;
 }
 
 // GGUF dimensions are listed fastest axis first. Type 30 is BF16, 39 is MXFP4.
@@ -106,7 +174,7 @@ static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g
         char name[256];
         unsigned rank, type;
         long dims[4], offset;
-        if (read_string(f,name,sizeof(name)) || fread(&rank,4,1,f)!=1 || !rank || rank>4 ||
+        if (gguf_string(f,name,sizeof(name)) || fread(&rank,4,1,f)!=1 || !rank || rank>4 ||
             fread(dims,8,rank,f)!=rank || fread(&type,4,1,f)!=1 || fread(&offset,8,1,f)!=1 ||
             offset<0 || offset%align) return 1;
         const char *suffix=name;
@@ -170,15 +238,14 @@ static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g
 }
 
 static int load(FILE *f, StoryPack *p, int gptoss, GptWeights *g) {
-    unsigned magic, version, align=32;
-    long tensors, keys;
-    if (fread(&magic,4,1,f)!=1 || magic!=0x46554747 || fread(&version,4,1,f)!=1 ||
-        version<2 || version>3 || fread(&tensors,8,1,f)!=1 || fread(&keys,8,1,f)!=1 ||
-        keys<0 || keys>100000 || tensors<0 || tensors>1000000 ||
-        metadata(f,p,keys,&align,gptoss,g)) return 1;
+    GgufInfo info;
+    if (header(f,&info,p,gptoss,g,NULL,NULL)) return 1;
+    long tensors=info.tensors;
+    unsigned align=info.alignment;
     if (gptoss) return expert_directory(f,tensors,align,g);
     if (!p) {
-        printf("GGUF v%u tensors=%ld metadata=%ld\n",version,tensors,keys);
+        printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
+               info.arch,info.version,tensors,info.keys);
         return 0;
     }
     if (tensors!=47 && tensors!=48) return 1;
@@ -187,7 +254,7 @@ static int load(FILE *f, StoryPack *p, int gptoss, GptWeights *g) {
     for (int i=0; i<tensors; i++) {
         unsigned rank, type;
         rows[i]=1;
-        if (read_string(f,names[i],128) || fread(&rank,4,1,f)!=1 || rank<1 || rank>2 ||
+        if (gguf_string(f,names[i],128) || fread(&rank,4,1,f)!=1 || rank<1 || rank>2 ||
             fread(cols+i,8,1,f)!=1 || (rank==2 && fread(rows+i,8,1,f)!=1) ||
             fread(&type,4,1,f)!=1 || type || fread(offsets+i,8,1,f)!=1 ||
             cols[i]<1 || cols[i]>512 || rows[i]<1 || rows[i]>512 ||

@@ -1,0 +1,166 @@
+// Download a single data file. No shell, repository checkout or model code.
+#include "pull.h"
+#include "models/gguf.h"
+#include "sha256.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define GEMMA_URL "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/" \
+    "c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf"
+#define GEMMA_SHA "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
+
+static void finish(CfPkgSha256 *s,char hex[65]) {
+    unsigned char digest[32];
+    cfpkg_sha256_final(s,digest);
+    cfpkg_sha256_hex(digest,hex);
+}
+
+static int verify(const char *path,const char *expected) {
+    if (!expected) return 0;
+    FILE *f=fopen(path,"rb");
+    if (!f) { perror(path); return 1; }
+    CfPkgSha256 s;
+    cfpkg_sha256_init(&s);
+    unsigned char buf[65536];
+    size_t n;
+    while ((n=fread(buf,1,sizeof(buf),f))) cfpkg_sha256_update(&s,buf,n);
+    int bad=ferror(f);
+    fclose(f);
+    char hex[65];
+    finish(&s,hex);
+    if (!bad && !strcasecmp(hex,expected)) return 0;
+    fprintf(stderr,"SHA-256 verification failed for %s\n",path);
+    return 1;
+}
+
+static int transfer(char *url,char *part,int resume) {
+    pid_t pid=fork();
+    if (pid<0) { perror("fork"); return 1; }
+    if (!pid) {
+        char *protocol=!strncmp(url,"https://",8) ? "=https" : "=http,https";
+        char *args[]={"curl","-q","--globoff","--proto",protocol,"--fail","--location",
+            "--connect-timeout","20","--retry","2","--speed-limit","1024","--speed-time","60",
+            isatty(2) ? "--progress-bar" : "-sS","--output",part,"--continue-at",resume ? "-" : "0","--",url,NULL};
+        execvp(args[0],args);
+        perror("curl");
+        _exit(1);
+    }
+    int status;
+    while (waitpid(pid,&status,0)<0) if (errno!=EINTR) return 1;
+    return !WIFEXITED(status) || WEXITSTATUS(status);
+}
+
+// Translate file views from GitHub and the Hub. Keep release URLs, raw
+// links and signed query parameters intact. Never use URL text as a path.
+static int normalize(const char *source,char url[8192]) {
+    if (strlen(source)>=8192 || strpbrk(source,"\r\n\t ")) return 1;
+    strcpy(url,source);
+    int github=!strncmp(url,"https://github.com/",19);
+    int hub=!strncmp(url,"https://huggingface.co/",23);
+    if (github || hub) {
+        char *owner=url+(github ? 19 : 23);
+        char *repo=strchr(owner,'/');
+        char *kind=repo ? strchr(repo+1,'/') : NULL;
+        if (kind && !strncmp(kind,"/blob/",6) && kind<url+strcspn(url,"?#")) {
+            int n=snprintf(url,8192,"https://%s/%.*s/%s%s",github ? "raw.githubusercontent.com" :
+                "huggingface.co",(int)(kind-owner),source+(owner-url),hub ? "resolve/" : "",
+                source+(kind-url)+6);
+            if (n<0 || n>=8192) return 1;
+        }
+    }
+    return strncmp(url,"https://",8) && strncmp(url,"http://",7);
+}
+
+static int download(const char *source,const char *sha,char *path) {
+    if (!strcmp(source,"gemma4:31b")) source=GEMMA_URL;
+    char url[8192],key[65],lock[1024],part[1024];
+    if (normalize(source,url)) {
+        fprintf(stderr,"Expected a direct HTTP(S) URL to a GGUF file\n");
+        return 1;
+    }
+    int gemma=!strcmp(url,GEMMA_URL);
+    if (gemma && sha && strcasecmp(sha,GEMMA_SHA)) {
+        fprintf(stderr,"Digest differs from pinned Gemma 4 31B\n");
+        return 1;
+    }
+    CfPkgSha256 hash;
+    cfpkg_sha256_init(&hash);
+    cfpkg_sha256_update(&hash,url,strlen(url));
+    finish(&hash,key);
+    snprintf(path,1024,"build/models/%s.gguf",key);
+    snprintf(lock,sizeof(lock),"%s.lock",path);
+    snprintf(part,sizeof(part),"%s.part",path);
+    if ((mkdir("build",0755) && errno!=EEXIST) ||
+        (mkdir("build/models",0700) && errno!=EEXIST)) { perror("build/models"); return 1; }
+    int fd=open(lock,O_CREAT|O_RDWR|O_NOFOLLOW,0600);
+    if (fd<0) { perror(lock); return 1; }
+    int bad=1;
+    if (flock(fd,LOCK_EX)) { perror(lock); goto done; }
+    GgufInfo info;
+    if (!access(path,F_OK)) {
+        bad=verify(path,sha) || gguf_probe(path,&info,1);
+        goto done;
+    }
+    if (gemma) sha=GEMMA_SHA;
+    // Resume only when the final digest is known. A changed URL must
+    // never splice two different revisions into a published model.
+    if (!sha) unlink(part);
+    int tmp=open(part,O_CREAT|O_WRONLY|O_NOFOLLOW,0600);
+    if (tmp<0) { perror(part); goto done; }
+    close(tmp);
+    if (transfer(url,part,sha!=NULL)) {
+        if (!sha) unlink(part);
+        fprintf(stderr,"GGUF download failed\n");
+        goto done;
+    }
+    if (verify(part,sha) || gguf_probe(part,&info,1)) { unlink(part); goto done; }
+    if (rename(part,path)) { perror(path); goto done; }
+    bad=0;
+done:
+    close(fd);
+    return bad;
+}
+
+const char *model_path(const char *source,char cache[1024]) {
+    if (strcmp(source,"gemma4:31b") && strncmp(source,"https://",8) &&
+        strncmp(source,"http://",7)) return source;
+    return download(source,NULL,cache) ? NULL : cache;
+}
+
+int pull_model(int argc,char **argv) {
+    char url[8192],path[1024];
+    const char *sha=NULL;
+    if (argc>=5 && !strcmp(argv[argc-2],"--sha256")) {
+        sha=argv[argc-1];
+        if (strlen(sha)!=64 || strspn(sha,"0123456789abcdefABCDEF")!=64) goto usage;
+        argc-=2;
+    }
+    if (argc!=3 && argc!=4) goto usage;
+    const char *source=argv[2];
+    if (argc==4) {
+        const char *rev=strchr(source,'@');
+        int n=rev ? rev-source : strlen(source);
+        const char *slash=strchr(source,'/');
+        if (!slash || slash==source || slash+1>=source+n || strchr(slash+1,'/') ||
+            strpbrk(source,"?#:") || (rev && !rev[1]) || !*argv[3] || *argv[3]=='/') goto usage;
+        int len=snprintf(url,sizeof(url),"https://huggingface.co/%.*s/resolve/%s/%s",
+                         n,source,rev ? rev+1 : "main",argv[3]);
+        if (len<0 || len>=sizeof(url)) goto usage;
+        source=url;
+    }
+    if (download(source,sha,path)) return 1;
+    puts(path);
+    return 0;
+usage:
+    fprintf(stderr,"cfllm pull URL|gemma4:31b [--sha256 HEX]\n"
+                   "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n");
+    return 1;
+}

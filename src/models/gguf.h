@@ -1,0 +1,25 @@
+#ifndef CFLLM_GGUF_H
+#define CFLLM_GGUF_H
+#include <stdio.h>
+
+typedef struct {
+    char arch[128];
+    unsigned version, alignment;
+    long tensors, keys, tokens, vocab, merges, pairs;
+} GgufInfo;
+
+typedef struct {
+    char name[256];
+    unsigned rank, type;
+    long dim[4], offset;
+} GgufTensor;
+
+// Optional model-specific metadata check. Return 0 to skip the value,
+// 1 after consuming it, or -1 on error.
+typedef int (*GgufCheck)(FILE *,const char *,unsigned,void *);
+int gguf_header(FILE *f,GgufInfo *info,GgufCheck check,void *arg);
+int gguf_tensor(FILE *f,unsigned alignment,GgufTensor *t);
+int gguf_string(FILE *f,char *s,long capacity);
+int gguf_probe(const char *path,GgufInfo *info,int directory);
+int gguf_magic(const char *path);
+#endif

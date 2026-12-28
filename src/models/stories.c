@@ -2,6 +2,7 @@
 #include "../train/lora.h"
 #include "../guide.h"
 #include "formats.h"
+#include "gguf.h"
 #include "../kernels/cuda.h"
 #include <stdlib.h>
 #include <math.h>
@@ -57,7 +58,7 @@ static int read_vocab(FILE *file) {
 
 int stories_load(const char *path, const char *tokenizer) {
     const char *ext=strrchr(path,'.');
-    if (ext && !strcmp(ext,".gguf")) {
+    if ((ext && !strcmp(ext,".gguf")) || (!*tokenizer && gguf_magic(path))) {
         StoryPack *pack=calloc(1,sizeof(StoryPack));
         if (!pack || gguf(path,pack)) { free(pack); return -1; }
         memcpy(vocab,pack->vocab,sizeof(vocab));

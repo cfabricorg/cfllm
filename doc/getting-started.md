@@ -119,6 +119,38 @@ and reciprocal square root instructions can change rounding near a tie.
 Use `make bench-stories` and `make bench-stories-cuda` to compare setup,
 the first request and repeated requests on your machine.
 
+## Pull a GGUF or use a local file
+
+`pull` prints a local path. Give it a Hugging Face repository and the exact
+file to choose a quantization. Append `@REV` to the repository to select
+a commit or tag. The default revision is `main`.
+
+```sh
+model=$(./cfllm pull ggml-org/models tinyllamas/stories260K.gguf \
+  --sha256 270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d)
+./cfllm inspect "$model"
+./cfllm -n 11 run "$model" 'Once upon a time'
+```
+
+`pull`, `inspect` and `run` also accept a direct HTTP(S) URL, a GitHub
+release asset, or a GitHub or Hugging Face file page containing `/blob/`.
+Quote URLs with query strings. To use a local file, pass its path to
+`inspect` or `run`. CFLLM recognizes the GGUF header even without a suffix.
+
+```sh
+url='https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf'
+./cfllm -n 11 run "$url" 'Once upon a time'
+./cfllm inspect /path/to/weights.gguf
+```
+
+The first download uses `curl`. CFLLM checks the GGUF header and directory
+before publishing a single file under `build/models/`. Use `pull URL --sha256 HEX`
+to verify the contents and enable
+resume. The cache key is the full download URL. Repeating the same URL
+works offline and keeps the cached version even if a branch moves.
+Choose a new revision to update. Only the download uses the network.
+Generation requires a supported architecture and weight layout.
+
 ## Model files
 
 | Input | Native support |

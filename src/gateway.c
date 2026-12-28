@@ -1,5 +1,7 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
+#include "pull.h"
+#include "models/gguf.h"
 #include "train/tune.h"
 #include "train/chat.h"
 #include "train/qwen3.h"
@@ -395,6 +397,8 @@ static void show_usage(void) {
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
          "cfllm inkling [--cpu|--hip|--cuda] [-n COUNT] MODEL PROMPT\n"
          "cfllm inkling [--cpu|--hip|--cuda] --port PORT MODEL\n"
+         "cfllm pull URL|gemma4:31b [--sha256 HEX]\n"
+         "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
          "cfllm inspect MODEL\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
          "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
@@ -405,6 +409,7 @@ static void show_usage(void) {
          "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
+         "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or gemma4:31b.\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
          "  --adapter FILE           Apply a trained CPU output adapter\n"
@@ -440,6 +445,7 @@ static void show_usage(void) {
 
 int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
+    if (argc>1 && !strcmp(argv[1],"pull")) return pull_model(argc,argv);
     if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
     if (argc>=3 && !strcmp(argv[1],"run") && !strcmp(argv[2],"qwen3")) return q3_run(argc,argv);
     if (argc>=3 && !strcmp(argv[1],"eval") && !strcmp(argv[2],"qwen3")) return q3_eval(argc,argv);
@@ -566,8 +572,22 @@ int main(int argc, char **argv) {
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
+    char cache[1024];
+    if ((run || inspect) && !(path=model_path(path,cache))) return 1;
     const char *ext = strrchr(path,'.');
-    if (ext && !strcmp(ext,".safetensors")) {
+    if ((ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path))) {
+        if (inspect) return gguf(path,NULL);
+        if (!run) { fprintf(stderr,"Use run or inspect with a GGUF file\n"); return 1; }
+        GgufInfo info;
+        if (gguf_probe(path,&info,0)) return 1;
+        if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
+            fprintf(stderr,"Unsupported GGUF for run (architecture=%s, tensors=%ld)\n",
+                    info.arch,info.tensors);
+            return 1;
+        }
+        if (strlen(path)>=sizeof(cfg.weights)) return 1;
+        strcpy(cfg.weights,path);
+    } else if (ext && !strcmp(ext,".safetensors")) {
         if (inspect) return safetensors(path,NULL);
         const char *slash=strrchr(path,'/');
         int dir=slash ? slash-path+1 : 0;
@@ -575,10 +595,6 @@ int main(int argc, char **argv) {
         strcpy(cfg.weights,path);
         memcpy(cfg.tokenizer,path,dir);
         strcpy(cfg.tokenizer+dir,"tok512.bin");
-    } else if (ext && !strcmp(ext,".gguf")) {
-        if (inspect) return gguf(path,NULL);
-        if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
-        strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
     if (workers) cfg.workers=workers;
     if (warmup<0) warmup=!run && !inspect && cfg.warmup;
