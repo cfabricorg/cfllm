@@ -81,6 +81,22 @@ CFLLM replies must match exactly and completion replay fails the run.
 Check `match` and `finish` before comparing timings. Different output
 lengths can dominate wall time and the engines count decode differently.
 
+To include reasoning and measure latency to the first visible answer, run
+
+```sh
+python3 tools/bench-gpt-decode.py --effort medium --turns 4 --tokens 2048 >build/reasoning.jsonl
+```
+
+With `--effort low`, `medium` or `high`, the benchmark streams from
+CFLLM's chat endpoint and Ollama's native chat endpoint. Both receive
+the same message history and effort setting. Each engine renders its own
+chat template. The default generation cap in these modes is 1,536 tokens.
+`first_s` starts before the HTTP request and ends at the first nonblank
+answer text. Role headers and reasoning chunks do not count. The client
+reports CFLLM's reasoning token count and keeps only visible replies in
+the conversation history. It fails on incomplete streams or missing
+answers. Run `python3 tests/bench-gpt-decode.py` for offline parser checks.
+
 For per-width costs, run a separate trace and summarize it.
 
 ```sh
