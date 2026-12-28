@@ -5,10 +5,10 @@ cd "$(dirname "$0")/.."
 device=${1:---cuda}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-sed '/^\[snapshot\]/a mtp = true' etc/qwen4.toml >"$dir/mtp.toml"
+sed 's/^dflash = true$/mtp = true/' etc/qwen4.toml >"$dir/mtp.toml"
 if ./cfllm --mtp --dflash -n 1 run etc/qwen4.toml hi 2>"$dir/err"; then exit 1; fi
 grep -q 'either --mtp or --dflash' "$dir/err"
-if ./cfllm --mtp -n 1 run etc/qwen4-exuo.toml hi 2>"$dir/err"; then exit 1; fi
+if ./cfllm "$device" --mtp -n 1 run etc/qwen4-exuo.toml hi 2>"$dir/err"; then exit 1; fi
 grep -q 'MTP requires' "$dir/err"
 compare() {
     ./cfllm "$device" --no-mtp -n "$1" run "$dir/mtp.toml" "$2" >"$dir/target" 2>"$dir/base"

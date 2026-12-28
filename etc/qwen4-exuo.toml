@@ -1,6 +1,11 @@
 # The compact Latin profile uses its own tokenizer and token IDs.
 [snapshot]
+device = "cuda"
 dflash = true
+# Limit proposals only. The target still scores every token.
+draft_vocab = 65536
+# Approximate routing can change answers. Use --no-expert-mass for all eight experts.
+expert_mass = 82
 # Set to true to sleep during GPU waits at the cost of wakeup latency.
 cuda_blocking = false
 target = "~/.cache/vllmqwen/qwen4-exuo/target"
@@ -11,7 +16,7 @@ threads = 8
 context = 131072
 
 [server]
-port = 8183
+port = 9999
 workers = 1
 idle_seconds = 300
 max_body_bytes = 16777216

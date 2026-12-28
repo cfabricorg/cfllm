@@ -1,5 +1,11 @@
 # Full RadixArk snapshots pinned by run-qwen4-good.sh.
 [snapshot]
+device = "cuda"
+dflash = true
+# Limit proposals only. The target still scores every token.
+draft_vocab = 65536
+# Approximate routing can change answers. Use --no-expert-mass for all eight experts.
+expert_mass = 82
 target = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/7d83fac3c8f038eebf69d6373e332853fb5001a7"
 draft = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-Dflash2/snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
 tokenizer = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/7d83fac3c8f038eebf69d6373e332853fb5001a7/tokenizer-compat"
@@ -8,7 +14,7 @@ threads = 8
 context = 131072
 
 [server]
-port = 8183
+port = 9999
 workers = 1
 idle_seconds = 300
 max_body_bytes = 16777216

@@ -6,8 +6,8 @@ port=$((30000 + $$ % 10000))
 base="http://127.0.0.1:$port/v1"
 request() { curl --noproxy '*' -fsS --max-time 180 "$@"; }
 
-test "$(./cfllm -q -n 2 run etc/qwen4.toml 'The capital of France is')" = 'The capital of France is Paris.'
-./cfllm --no-dflash -p "$port" etc/qwen4-exuo.toml &
+test "$(./cfllm --cpu --no-dflash --no-expert-mass -q -n 2 run etc/qwen4.toml 'The capital of France is')" = 'The capital of France is Paris.'
+./cfllm --cpu --no-dflash --no-expert-mass -p "$port" etc/qwen4-exuo.toml &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for attempt in $(seq 1 300); do

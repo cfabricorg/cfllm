@@ -112,4 +112,14 @@ for mass in 0 49 100 82.5 true '"82"'; do
     write_profile "expert_mass = $mass"
     reject
 done
-echo "Qwen4 context defaults, CLI precedence and bounds passed"
+# Exercise the shipped settings without needing the checkpoints or a GPU.
+for shipped in etc/qwen4.toml etc/qwen4-exuo.toml; do
+    sed 's|^target = .*|target = "missing-target"|' "$shipped" >"$profile"
+    expect 131072
+    printf '%s\n' "$log" | grep -q 'retains at least 82%'
+    # A CLI draft budget is only accepted when DFlash2 is active.
+    expect 131072 --draft-vocab 8192
+    expect 131072 --cpu --no-dflash --no-expert-mass
+    if printf '%s\n' "$log" | grep -q 'Adaptive Qwen4 routing'; then exit 1; fi
+done
+echo "Qwen4 profile defaults, CLI precedence and bounds passed"
