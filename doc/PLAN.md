@@ -8,7 +8,7 @@ CUDA C++ and separate shader toolchains out of the product build.
 
 The first useful release puts a stable OpenAI-compatible address in front of existing servers. Replace one model and device at a time behind that address. The first performance target is a real coding session on Jetson AGX Thor, including the first token after editing a long prompt.
 
-**Current CPU baseline.** The [build and test commands](README.md#experiments-you-can-run)
+**Current CPU baseline.** The [build and test commands](testing.md)
 exercise the C routing policy, C transport, all 15 effort cases, Chapel
 kernels, greedy verification and TinyStories decoding. The local HTTP test
 checks completions, streaming and isolation from other models. The

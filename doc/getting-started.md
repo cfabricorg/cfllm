@@ -1,0 +1,133 @@
+# Getting started
+
+Use TinyStories 260K to try the CLI and the local API on CPU. The model
+download is about 1.2 MB. Once you have the weights you can run it offline.
+
+## Build CFLLM
+
+Run the commands below from the CFLLM repository root. You need a C99
+compiler and Make to build [CFabric](https://github.com/lasarux/cfabric).
+Use CFabric `5021dcea1` or later for packed Chapel Tensor Core projections,
+BF16 mixer SIMD on ARM64 and CUDA E2M1 unpacking. On Apple silicon,
+install the Xcode command line tools. The TinyStories download uses
+`curl` and `sha256sum`.
+
+If you don't already have CFabric next to this checkout, clone it first.
+
+```sh
+git clone https://github.com/lasarux/cfabric.git ../cfabric
+```
+
+Build both projects.
+
+```sh
+make -C ../cfabric
+../cfabric/cfpkg build
+```
+
+CFLLM uses C for the service and storage, Chapel for model math and
+CFabric to compile both. The package manifest [cfpkg.toml](../cfpkg.toml)
+uses Make to order the build. With CFabric built, `make` also builds CFLLM.
+
+On Apple silicon, build `cfabric` and `libcfabric.dylib` from the same
+checkout. The build uses the library's Chapel frontend to generate C
+for CFabric's source-only Mach-O linker.
+
+## Generate a story
+
+```sh
+make fetch-gguf
+./cfllm run build/models/stories260K.gguf 'Once upon a time'
+```
+
+You can also pass a profile to `run`. Use `-n` to limit the number of new
+tokens. For example, this command generates the first sentence.
+
+```sh
+./cfllm -n 11 run etc/gguf.toml 'Once upon a time'
+```
+
+## Serve the same model
+
+```sh
+./cfllm -p 9000 etc/gguf.toml
+```
+
+Leave the server running and send a request from a second terminal.
+
+```sh
+curl -sS http://127.0.0.1:9000/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"stories260K","prompt":"Once upon a time","max_tokens":64,"temperature":0.8,"top_k":40,"top_p":0.95}'
+```
+
+Set `"stream":true` to receive server-sent events (SSE). TinyStories has
+a 512-token context and accepts one user message for chat. See the
+[API guide](api.md) for a streaming example.
+
+The [GGUF profile](../etc/gguf.toml) runs locally. Running `./cfllm` with
+no profile starts the [forwarding gateway](serving.md#forward-requests)
+instead. Stop the server with Ctrl+C before changing profiles.
+
+## Sampling
+
+Edit the existing section of [etc/gguf.toml](../etc/gguf.toml) or
+[etc/stories.toml](../etc/stories.toml) and restart the server. To use the same
+defaults for a CLI prompt, run `./cfllm run etc/gguf.toml 'Once upon a time'`.
+
+```toml
+[sampling]
+temperature = 0.8
+top_k = 40
+top_p = 0.95
+# seed = 42
+```
+
+HTTP fields override the local profile for one request. Temperature ranges
+from 0 to 2. Zero is the shipped greedy default and repeats the same answer.
+Positive temperatures sample from the top K logits (0 keeps all 512), then
+keep the smallest prefix reaching the selected probability mass
+(`0 < top_p <= 1`). A fixed seed from 0 to 2147483647 makes sampling
+repeatable. Without a seed each request starts with a fresh clock value.
+
+## Choose a device for TinyStories
+
+The following commands use the original checkpoint and its separate
+tokenizer. After `make fetch-stories`, choose the command for your device.
+
+```sh
+make fetch-stories
+./cfllm --cpu run etc/stories.toml hi
+./cfllm --cuda run etc/stories.toml hi
+./cfllm --hybrid -p 9000 etc/stories.toml
+```
+
+CPU is the default. The flags override `device = "cpu"`, `"cuda"` or
+`"hybrid"` in `[local]`. CUDA uses device 0 with one stream per worker.
+The hybrid server assigns one worker to CUDA and the rest to CPU, so it
+needs at least two workers. Each worker handles a whole request.
+
+CFabric embeds PTX in the executable. The build needs no CUDA toolkit or
+NVIDIA link libraries. Selecting CUDA loads `libcuda.so.1` with `dlopen`
+and the driver compiles the PTX. An unavailable device fails explicitly.
+For a short one-off prompt CPU can be faster, especially with a cold GPU.
+
+The GPU holds the FP32 weights and KV cache. Greedy generation runs in chunks
+of up to eight tokens while the CPU emits the previous chunk. Sampling uses
+the same CPU sampler on both paths. GPU reductions and hardware exponential
+and reciprocal square root instructions can change rounding near a tie.
+Use `make bench-stories` and `make bench-stories-cuda` to compare setup,
+the first request and repeated requests on your machine.
+
+## Model files
+
+| Input | Native support |
+|---|---|
+| GGUF | Inspect v2/v3 metadata. Run [GPT-OSS 20B on Metal](gpt-oss.md) or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) with embedded vocabulary and tied output. |
+| SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
+| Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Use `etc/stories.toml`. |
+| Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
+
+Use `./cfllm inspect build/models/stories260K.gguf` to read the model
+metadata. Paths inside profiles resolve relative to the TOML file.
+A leading `~/` uses the current home directory.

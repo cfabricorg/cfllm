@@ -1,0 +1,100 @@
+# Serving models
+
+Run `./cfllm PROFILE.toml` from the repository root. The server listens
+on `127.0.0.1`. Each local profile runs inference on your machine and
+never forwards a prompt.
+
+## Local profiles
+
+| Model | Profile | Default port | Default device |
+|---|---|---:|---|
+| [TinyStories 260K](getting-started.md#generate-a-story) | [etc/gguf.toml](../etc/gguf.toml) or [etc/stories.toml](../etc/stories.toml) | 8182 | CPU |
+| [GPT-OSS 20B](gpt-oss.md) | [etc/gptoss.toml](../etc/gptoss.toml) | 8184 | Apple Metal |
+| [Qwen4 Exuo](qwen4.md) | [etc/qwen4-exuo.toml](../etc/qwen4-exuo.toml) | 9999 | CUDA |
+| [Qwen4 full](qwen4.md) | [etc/qwen4.toml](../etc/qwen4.toml) | 9999 | CUDA |
+
+Use `-p PORT` to change the listening port for one launch. For example,
+after [downloading TinyStories](getting-started.md#generate-a-story),
+run `./cfllm -p 9000 etc/gguf.toml`. Connect your client to
+`http://127.0.0.1:9000/v1` and choose `stories260K`. See the
+[API guide](api.md) for requests and model IDs.
+
+## Forward requests
+
+Running `./cfllm` alone loads [etc/cfllm.toml](../etc/cfllm.toml). The
+gateway listens on port 8181 and forwards requests to a separately
+running server on port 8000. Set `upstream_ports` under `[qwen4]` to
+distribute requests across local servers offering the same models and API.
+
+For Ollama, `./cfllm etc/gptoss-ollama.toml` uses the
+[GPT-OSS proxy profile](../etc/gptoss-ollama.toml). It listens on 8185
+and forwards to Ollama on 11434. Use `./cfllm inspect etc/gptoss-ollama.toml`
+to inspect the [linked GPT-OSS weights](gpt-oss.md#build-and-link-the-model).
+
+## Server workers
+
+The server defaults to four workers. Set `workers` in `[server]` or use
+`-j COUNT` to override the profile for one launch. Both accept 1 through
+64. Each worker handles one request at a time. The flag applies only
+to the server. Native GPT-OSS on Metal requires its single-worker profile.
+TinyStories hybrid mode needs at least two workers.
+
+```sh
+./cfllm etc/qwen4-exuo.toml
+./cfllm -j 1 -p 9999 etc/qwen4-exuo.toml
+```
+
+Use the first command for concurrent requests or the second to keep
+one worker's prefix cache hot and limit memory for simultaneous sequences.
+The [Thor worker benchmark](qwen4-thor.md#concurrent-request-workers)
+compares aggregate throughput and checks the text for every prompt.
+
+## Warm up a local server
+
+Set `warmup = true` in `[server]` to run a short inference before the server
+starts listening. Both Qwen4 profiles enable it. Other profiles default
+to off. The CLI flags `--warmup` and `--no-warmup` override the profile.
+Warmup moves kernel initialization and initial weight reads to
+startup. The first request still has to process its own prompt. Warmup
+discards its output and leaves the conversation cache empty.
+
+The option works with native GPT-OSS, Qwen4 and TinyStories servers.
+Proxies reject warmup. One-shot commands ignore the server setting
+and reject explicit warmup flags. Wait for the listening message
+or a successful `GET /health` before sending requests.
+
+See the effects on [Qwen4 expert loading](qwen4.md#workers-and-warmup)
+and [GPT-OSS memory and follow-ups](gpt-oss.md#warmup).
+
+## Limit the output vocabulary
+
+Use `--vocab N` with a local server or `run` to score at most N output
+rows per prediction. The default scores every row. Values at or above
+the loaded vocabulary size select full scoring. The tokenizer still
+accepts all input IDs. Unless `-q` is set, startup prints the effective
+row count and the full size.
+
+```sh
+./cfllm --metal --warmup --vocab 32768 -p 9999 etc/gptoss.toml
+./cfllm --vocab 65536 etc/qwen4-exuo.toml
+```
+
+**Smaller budgets are approximate.** Omitting one winning token can
+change the rest of the answer, including code, tool calls and reasoning.
+In a [five-prompt test](rules/XP.md#profile-vocabulary-and-expert-reuse)
+32,768 rows changed 59 of 320 next-token choices. Omit the flag to
+keep every target token eligible.
+
+- GPT-OSS on Metal and Qwen4 on CPU or CUDA accept budgets from 4,096.
+  The shared Chapel selector drops whole 128-row pages until the head
+  fits, retaining the final control pages. Half the budget normally goes
+  to low merge ranks. The rest favors pages frequent in the prompt.
+  The original weights stay in place. MTP uses the target pages. DFlash2
+  can use a smaller draft budget. With Qwen4 Metal index scoring the
+  output head runs on CPU.
+- TinyStories on CPU or CUDA scores the first N rows. It needs at least
+  259 to keep its control and byte tokens. Values above 512 use all rows.
+- Forwarding profiles and `inspect` reject this local generation option.
+
+For Qwen4, you can [limit DFlash2 proposals](qwen4.md#limit-dflash2-proposals)
+independently while keeping the full vocabulary for the target model.

@@ -131,7 +131,7 @@ honor. A host task join cannot retire an outstanding device operation.
 
 ## Current evidence
 
-The [ReLU command](README.md#experiments-you-can-run) reported four active
+The [ReLU command](testing.md#chapel-and-numerical-references) reported four active
 workers and zero mismatches across 1,048,579 elements on Linux ARM64.
 The [Qwen4 kernels](../src/kernels/qwen4.chpl) and [TinyStories decoder](../src/models/stories.chpl)
 exercise C pointer interop in real code. The projection benchmark separately

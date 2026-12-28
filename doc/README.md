@@ -1,13 +1,24 @@
 # CFLLM documentation
 
-Start with the [implementation plan](PLAN.md) and its [delivery order](PLAN.md#delivery-order).
-The gateway can stream requests to a remote pool or run TinyStories locally.
-Local inference can replace additional routes as each model passes the same
-API and correctness tests.
+## User guides
 
-The roadmaps describe intended behavior. The [experiments](#experiments-you-can-run)
-below can run independently from the CFLLM repository root with CFabric in
-`../cfabric`.
+| I want to… | Guide |
+|---|---|
+| Build CFLLM and try a prompt on CPU | [Getting started with TinyStories](getting-started.md) |
+| Run GPT-OSS 20B on a Mac | [GPT-OSS on Apple silicon](gpt-oss.md) |
+| Run Qwen4 on CPU or NVIDIA Jetson AGX Thor | [Qwen4 setup and tuning](qwen4.md) · [Metal index scoring](qwen4.md#index-scoring-on-apple-silicon) |
+| Choose a profile, port, worker count or upstream | [Serving models](serving.md) |
+| Stream replies, call tools or request JSON | [HTTP API](api.md) |
+
+## Experiments you can run
+
+- [Run tests and benchmarks](testing.md), compare [Chapel implementations](testing.md#chapel-and-numerical-references)
+  or measure [chat latency](testing.md#measure-a-conversation).
+- [Apple M1 Max measurements](parallelism.md) cover GPT-OSS on Metal,
+  [coding conversations](parallelism.md#compare-coding-turns) and CPU/GPU waits.
+- [Jetson AGX Thor results](qwen4-thor.md) cover Qwen4 throughput,
+  [layer costs](thor-layers.md), [routing](thor-routing.md), [reuse](thor-reuse.md),
+  [attention](attention-cuda-thor.md) and [speculative decoding](speculation-thor.md).
 
 ## Engineering rules
 
@@ -15,10 +26,14 @@ Read [MUST](rules/MUST.md) and [DONT](rules/DONT.md) before implementing a
 kernel, optimizing a hot path or refactoring the compiler or runtime.
 [XP](rules/XP.md) records measured results and failed experiments.
 
-See the [inference wait and parallelism audit](parallelism.md) for per-kernel
-limits, measured Metal timings and the CUDA and CPU dependency maps.
+The [parallelism audit](parallelism.md) also maps dependencies across
+Metal, CUDA and CPU kernels.
 
 ## Roadmaps
+
+The [implementation plan](PLAN.md) and [delivery order](PLAN.md#delivery-order)
+describe intended behavior. Use the [user guides](#user-guides) for
+current features.
 
 | Where to start | What to build first |
 |---|---|
@@ -32,36 +47,6 @@ limits, measured Metal timings and the CUDA and CPU dependency maps.
 The plan also covers [model acquisition](PLAN.md#from-a-model-id-to-a-token),
 [hardware and the Thor migration](PLAN.md#hardware-and-kernel-roadmap),
 [fine-tuning](PLAN.md#fine-tuning) and [performance criteria](PLAN.md#how-to-earn-a-performance-claim).
-
-## Experiments you can run
-
-The [Thor routing and verification results](thor-routing.md) include
-paired HTTP samples, warm CUDA traces and offline assembly comparisons.
-The [Qwen4 speculation measurements](speculation-thor.md) compare DFlash2
-and MTP with their respective targets. The [attention measurements](attention-cuda-thor.md)
-cover Chapel scoring, emitted instructions and GPU attention.
-
-```sh
-# Build the gateway and check Qwen4 kernels, routing and greedy verification.
-make check
-
-# Fetch the pinned TinyStories weights and tokenizer, then test offline decoding and HTTP.
-make fetch-stories
-make check-local
-
-# Compile and check a Chapel ReLU in the sibling CFabric checkout.
-../cfabric/cfabric --parallel=4 --explain-parallel ../cfabric/examples/chapel/relu.chpl
-
-# Compare Chapel, C and Fab projections on Linux ARM64.
-./cfab/bench/run.sh
-
-# Check attention and packed arithmetic independently of the product build.
-python3 cfab/tests/reference.py -v
-```
-
-See the [CPU measurements](cfab/bench/README.md#shared-vector-lowering-on-thor)
-for the benchmark setup and before-and-after timings. The Python checks are a
-mathematical reference. They do not execute the model examples.
 
 ## Earlier designs
 

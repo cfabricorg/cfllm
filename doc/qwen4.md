@@ -1,0 +1,232 @@
+# Qwen4 on CPU and NVIDIA Jetson AGX Thor
+
+The [Exuo](../etc/qwen4-exuo.toml) and [full](../etc/qwen4.toml) profiles
+serve `qwen4` at `http://127.0.0.1:9999/v1`. Both default to CUDA. Use
+`--cpu` for CPU inference. On Apple silicon you can also
+[offload index scoring to Metal](#index-scoring-on-apple-silicon).
+
+## Check the model files
+
+[Build CFLLM](getting-started.md#build-cfllm) and install the PCRE2 8-bit
+runtime. The profiles expect existing weights. Inspect the profile for
+your checkpoint from the repository root.
+
+```sh
+./cfllm inspect etc/qwen4-exuo.toml
+./cfllm inspect etc/qwen4.toml
+```
+
+The [Exuo profile](../etc/qwen4-exuo.toml) reads the running container's
+host files under `~/.cache/vllmqwen/qwen4-exuo/{target,draft}`. The
+[full profile](../etc/qwen4.toml) pins the two RadixArk snapshots from
+`../../vllmqwen/run-qwen4-good.sh` in the Hugging Face cache. Exuo has its
+own tokenizer and a smaller vocabulary. Set `token` to an ID from the
+selected vocabulary. Inspection opens read-only mappings, validates index
+membership, shapes and byte ranges, checks the tokenizer file is readable
+and checks the draft projection shape. It leaves the running server alone.
+
+## Start the server
+
+For Exuo on Thor, run the following command.
+
+```sh
+./cfllm etc/qwen4-exuo.toml
+```
+
+Use `./cfllm etc/qwen4.toml` for the full checkpoint. Both profiles enable
+DFlash2 with a 65,536-row draft budget. **Adaptive expert routing and
+Exuo's Tensor Core mode can change answers.** Use
+`--no-tensor-cores --no-expert-mass` for the original target arithmetic
+and routing. [Learn how these settings work](#expert-routing-and-precision).
+
+Send a request from another terminal.
+
+```sh
+curl -sS -N http://127.0.0.1:9999/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":12,"stream":true}'
+```
+
+`run` and `/v1/completions` take a raw continuation prompt. Chat accepts
+text conversations with system, developer, user, assistant and tool roles.
+The CLI and server print prefill, decode and total output tok/s on stderr.
+
+Chat defaults to 512 output tokens and reasoning off. Set `max_tokens` for
+a longer answer. Explicit `reasoning_effort` levels are `none`, `off`, `low`,
+`high` and `xhigh`. For [tool calls](api.md#tool-calls), send the assistant
+calls and subsequent tool results back with the next request.
+Use `stream_options.include_usage` for a final SSE usage event.
+
+## Run a single prompt or switch to CPU
+
+The first command runs a single prompt with Exuo. The second serves the
+full model on CPU with all eight experts and no draft model. CLI settings
+override TOML. Use `-p PORT` to run a second server on a different port.
+
+```sh
+./cfllm -n 12 run etc/qwen4-exuo.toml 'The capital of France is'
+./cfllm --cpu --no-dflash --no-expert-mass -p 8184 etc/qwen4.toml
+```
+
+## Chat with pmai
+
+With the server running, open a second terminal.
+
+```sh
+pmai -q --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off 'What is 2+2? Answer with one digit.'
+```
+
+For interactive chat without project context or tools, run
+`pmai -i --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off`.
+Follow-up questions keep the chat history. Use `/new` to clear it.
+Normal mode can send thousands of tokens of tool definitions and project
+instructions before the first question. The target worker caches one
+matching tool template of up to 8,192 tokens. It keeps user messages out
+of this cache. DFlash2 reuses both models’ tool prefixes. MTP reuses its KV
+rows and recomputes its last tile using the new request’s first uncached ID.
+
+## Context size
+
+Both Qwen4 profiles default to 131,072 tokens. Set `context = 131072` in the
+existing `[snapshot]` section. The `-c` or `--context` flag overrides that
+value for either the server or a single `run`. Use a decimal token count up
+to the checkpoint limit of 1,048,576.
+
+```sh
+./cfllm --context 1048576 etc/qwen4-exuo.toml
+./cfllm -c 8192 -n 32 run etc/qwen4.toml 'The capital of France is'
+```
+
+The template, tool definitions and conversation all consume context. Oversize
+prompts return HTTP 400. The separate `[server].max_body_bytes` limit applies
+to the JSON request before tokenization and defaults to 16 MiB in these profiles.
+The ten attention layers grow their FP32 key, value and index caches on demand.
+They use about 5.2 GiB at 128K positions and 41.3 GiB at 1M, in addition to
+weights and other state. Allow time for prefill even with sparse attention.
+DFlash2 uses its own 2,048-token sliding window. MTP keeps one extra
+attention layer, adding about 0.52 GiB of live KV and index storage at
+128K or 4.13 GiB at 1M. The tokenizer and index tests cover both limits.
+Full-length generation at those limits has yet to be verified.
+
+## Workers and warmup
+
+Qwen4 workers share mapped weights, the CUDA context and packed tiles.
+Each has its own CUDA stream, temporary buffers and template cache.
+KV and recurrent state grow with the number of active sequences.
+The `threads` setting under `[snapshot]` controls CPU lanes **per worker**
+for parallel projections and expert evaluation. With CUDA,
+`threads` controls CPU page preparation on first use of newly routed
+experts. Warm routes skip the CPU worker pool. Set it to 1 to disable
+parallel page preparation.
+
+Both profiles enable [warmup](serving.md#warm-up-a-local-server). On CUDA,
+warmup also uses the configured CPU threads to read
+the target's routed experts in parallel. This reads about 16 GiB on
+Exuo before the server starts listening. The workers share the same
+read-only mappings. Sparse embedding tables and the MTP expert banks
+still load on demand.
+
+For lower CPU use, set `cuda_blocking = true` under `[snapshot]` before
+starting the CUDA server. By default the worker polls for GPU completion to
+minimize latency. Blocking lets the worker sleep, which can reduce throughput.
+
+## Expert routing and precision
+
+Both shipped profiles set `expert_mass = 82` under `[snapshot]`. The
+router keeps the shortest prefix of four, six or eight experts covering
+at least 82% of the top-eight probability mass, then renormalizes their
+weights. **This can change answers**, including with greedy decoding.
+Use `--expert-mass P` to override the percentage (50 to 99) or
+`--no-expert-mass` for the original eight-expert policy. A custom profile
+without the key keeps all eight experts unless overridden.
+
+Exuo enables `tensor_cores = true` under `[snapshot]`. CUDA packs 140
+weight matrices once at model load, using an extra 1,760 MiB. Mixer up
+projections and DeltaNet QKV and Z round their inputs to BF16 and
+accumulate in FP32. **This can change answers.** Use `--no-tensor-cores`
+to keep FP32 inputs or `--tensor-cores` to enable the same mode on the
+full checkpoint. The full profile and profiles without the key default
+to FP32 inputs. CPU and Metal ignore the TOML setting.
+
+## Greedy speculative decoding
+
+Both profiles set `dflash = true` under `[snapshot]`. Pass `--no-dflash`
+for target-only generation. The full checkpoint also supports its built-in
+BF16 prediction layer. Use `--mtp` to switch to it, or replace
+`dflash = true` with `mtp = true` in the full profile. Exuo has no MTP
+layer. Enable just one method at a time. An explicit enable flag overrides
+the other method in the profile. Both keys default to false when omitted.
+
+```sh
+./cfllm -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+./cfllm --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'
+./cfllm --mtp etc/qwen4.toml
+```
+
+CUDA normally checks four DFlash2 rows at a time. It can check the
+entire seven-token draft plus its anchor in one pass. It chooses the
+wider pass when estimated survival through four predictions reaches
+30% with packed Tensor Core projections or 60% with FP32 inputs. Once
+the draft cache is live, two or three remaining tokens can share one
+verification pass. MTP uses two rows. CPU verification is serial.
+
+The target decides every token. Sampled requests with multiple candidates
+and short requests skip speculation. Packed DFlash2 switches to target-only
+generation if a window of eight CUDA tiles commits at most 13 tokens.
+With FP32 inputs DFlash2 checks every four tiles and stops at ten or fewer
+tokens. MTP checks every four tiles and stops at five or fewer. These
+counts include corrections and bonuses. The next request starts fresh.
+Check the [paired timings and verification tests](speculation-thor.md)
+before choosing a mode for a workload.
+
+### Limit DFlash2 proposals
+
+Both Qwen4 profiles ship with `draft_vocab = 65536` under `[snapshot]`.
+Override it with `--draft-vocab N` (minimum 4,096). The draft uses
+the same page selection rule as [`--vocab`](serving.md#limit-the-output-vocabulary),
+rebuilding its list from the whole prompt on each request.
+The target still checks proposals against its full vocabulary unless you
+also set `--vocab`. In that case the draft budget cannot exceed the target
+budget. Omit the key and flag to share the target list.
+
+Exuo scores 65,430 draft rows and 142,742 target rows after page rounding.
+Full Qwen4 scores 65,536 draft rows and 248,320 target rows.
+A smaller draft saves projection work but can cause more rejections.
+Measure accepted tokens and total output time on representative prompts.
+A profile's `draft_vocab` has no effect with DFlash2 disabled.
+
+## CUDA on Thor
+
+CFabric emits and embeds PTX during the build. The NVIDIA driver compiles
+it at startup. This path requires coherent access to host page tables and
+was tested on Jetson AGX Thor. Device initialization errors stop the request.
+
+The [decoder](../src/models/qwen4.c) maps validated target shards and uses
+the [local tokenizer](../src/models/qtoken.c). CUDA handles BF16 projections,
+the selected NVFP4 experts, attention, mixing and recurrent state updates.
+The CPU handles tokenization, expert selection and sampling. On Thor,
+CUDA scores compressed keys from position 2,052, preserving the ARM64
+reduction order through 65,535 positions. Longer scans use the original
+warp reduction. Each launch shares keys across up to eight queries.
+The CPU selects the top 512 groups. See the [Thor timings](thor-routing.md).
+Token choices can differ from vLLM.
+
+See the [Thor benchmark and performance plan](qwen4-thor.md) and
+[ARM64 and CUDA disassembly with attention timings](attention-cuda-thor.md).
+
+## Index scoring on Apple silicon
+
+Run `make` and use `./cfllm --metal -n 12 run etc/qwen4.toml 'Hello'`
+or set `device = "metal"` under `[snapshot]` for the CLI or server.
+This keeps the CPU decoder and offloads compressed key scoring from 65,536
+tokens onward. Shorter scans stay on the CPU to avoid dispatch overhead.
+Use `--cpu` to override the profile or run without Metal.
+
+CFabric generates Metal source from the same Chapel `cf_qscore` used for
+CPU and CUDA. The decoder writes pooled keys directly into shared Metal
+buffers and selects the top 512 groups on the CPU. Floating-point reduction
+order can change close rankings. Run `make check-qscore-metal` on a Mac
+with GPU access to compare scores, selected rows and scan times through
+1,048,576 tokens. No Python or MLX installation is required.
+
+See [Qwen4 tests](testing.md#qwen4) for CPU and CUDA checks.
