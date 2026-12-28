@@ -1,0 +1,125 @@
+#include "fsession.h"
+#include "../kernels/fcuda.h"
+#include "../guide.h"
+#include "qwen4.h"
+#include <math.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+void fs_unload(FlashEngine *e) {
+    ft_close(e->tokens);
+    flash_close(&e->model);
+    e->tokens=NULL;
+}
+
+int fs_load(FlashEngine *e,const char *path,int cap,int cuda,long budget,int workers) {
+    memset(e,0,sizeof(*e));
+    Flash *m=&e->model;
+    if (flash_open(m,path)) return 1;
+    e->cap=cap ? cap : 8192;
+    e->cuda=cuda;
+    e->workers=workers;
+    if (e->cap>m->context || e->cap<1 || workers<1 || workers>64) {
+        fprintf(stderr,"Invalid Flash context or workers (maximum context %d)\n",m->context);
+        goto fail;
+    }
+    long cache=flash_cache(m->shape,e->cap);
+    // The four GB reserve includes one row workspace, tokenizer, driver,
+    // thread stacks and the OS. Charge each additional worker separately.
+    long extra=sizeof(FlashWork)+8L*e->cap+4L*m->shape->vocab+33554432L;
+    e->estimate=m->size+cache*workers+4000000000L+(workers-1)*extra;
+    if (!budget) budget=32000000000L;
+    if (e->estimate>budget) {
+        fprintf(stderr,"Flash estimated %ld bytes exceeds budget %ld (weights %ld, cache %ld x %d, reserve 4000000000)\n",
+                e->estimate,budget,m->size,cache,workers);
+        goto fail;
+    }
+    e->tokens=ft_open(m);
+    if (e->tokens) return 0;
+fail:
+    fs_unload(e);
+    return 1;
+}
+
+void fs_free(FlashSession *q) {
+    if (q->state.gpu) fg_close(&q->state);
+    else free(q->state.w);
+    free(q->prompt);
+    free(q->history);
+    free(q->scores);
+    memset(q,0,sizeof(*q));
+}
+
+int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
+    memset(q,0,sizeof(*q));
+    if (cap<1 || cap>e->cap) return 1;
+    q->engine=e;
+    FlashState *s=&q->state;
+    s->model=&e->model;
+    s->cap=cap;
+    long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
+    q->prompt=malloc(cap*sizeof(int));
+    q->history=malloc(cap*sizeof(int));
+    q->scores=malloc(e->model.shape->vocab*sizeof(float));
+    if (q->prompt && q->history && q->scores) {
+        if (e->cuda) {
+            if (!fg_open(s,bytes,peer ? &peer->state : NULL)) return 0;
+        } else if ((s->w=calloc(1,bytes))) return 0;
+    }
+    fs_free(q);
+    return 1;
+}
+
+int fs_bind(FlashSession *q) {
+    if (q->state.gpu) return fg_bind();
+    long cpus=sysconf(_SC_NPROCESSORS_ONLN)/q->engine->workers;
+    q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
+    return 0;
+}
+
+static const char *piece(void *t,int id,size_t *len) {
+    const char *p=ft_piece(t,id);
+    // Empty control strings must not satisfy a constrained JSON step.
+    if (!*p) p="\xff";
+    *len=strlen(p);
+    return p;
+}
+
+static int advance(FlashSession *q,int token,int predict) {
+    FlashState *s=&q->state;
+    if (s->pos>=s->cap) return 1;
+    q->history[s->pos]=token;
+    if (flash_step(s,token,predict ? &q->token : NULL)) return 1;
+    if (!predict || (!q->sampling.guide && (!q->sampling.temperature || q->sampling.top_k==1))) return 0;
+    float *scores=s->gpu ? q->scores : s->w->logits;
+    if (s->gpu && fg_scores(s,scores)) return 1;
+    q->token=sample_row(&q->sampling,&q->seed,scores,s->model->shape->vocab,piece,q->engine->tokens);
+    return q->token<0;
+}
+
+// At least the final prompt token is replayed to obtain fresh logits.
+// Recurrent layers may continue a prefix but cannot roll back their state.
+int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
+    FlashState *s=&q->state;
+    if (n<1 || n>s->cap) return 1;
+    q->sampling=*sampling;
+    q->seed=sampling->seed<0 ? 1 : sampling->seed;
+    int i=0;
+    while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
+    if (s->model->shape->family==FLASH_HYBRID && i<s->pos) i=0;
+    s->pos=q->cached=i;
+    for (;i<n;i++) {
+        struct pollfd fd={client,0,0};
+        if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return 2;
+        if (advance(q,q->prompt[i],i==n-1)) { s->pos=0; return 1; }
+    }
+    return 0;
+}
+
+int fs_next(FlashSession *q) {
+    if (!advance(q,q->token,1)) return 0;
+    q->state.pos=0;
+    return 1;
+}

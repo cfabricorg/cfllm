@@ -4,7 +4,9 @@
 
 enum { FPROJECT,FQ4,FQ6,FNORM,FROPE,FSTORE,FATTEND,FVEC,FROUTE,FPEAKS,FCONV,FDELTA,FKERNELS };
 typedef unsigned long FAddr;
-int fg_open(FlashState *s,long bytes);
+int fg_open(FlashState *s,long bytes,FlashState *peer);
+int fg_bind(void);
+int fg_scores(FlashState *s,float *out);
 void fg_close(FlashState *s);
 FAddr fg_weight(FlashState *s,const void *ptr);
 void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes);

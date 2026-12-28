@@ -11,7 +11,8 @@ struct FlashGpu {
     FlashControl *host,*device;
     FAddr weights;
     void *fn[FKERNELS];
-    int used,bad;
+    int used,bad,borrowed;
+    int (*read)(void *,FAddr,size_t);
 };
 
 void fg_close(FlashState *s) {
@@ -19,25 +20,43 @@ void fg_close(FlashState *s) {
     if (!g) return;
     if (g->used) check(sync_stream(WORKER_STREAM),"drain Flash");
     if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
-    if (g->weights) check(free_device(g->weights),"free Flash weights");
+    if (g->weights && !g->borrowed) check(free_device(g->weights),"free Flash weights");
     if (g->host) check(free_host(g->host),"free Flash controls");
     free(g);
     s->gpu=NULL;
     s->w=NULL;
 }
 
-int fg_open(FlashState *s,long bytes) {
-    if (open_device(0)) return 1;
+int fg_bind(void) { return check(current(ctx),"activate Flash worker"); }
+
+int fg_scores(FlashState *s,float *out) {
+    return check(s->gpu->read(out,(FAddr)s->w->logits,4L*s->model->shape->vocab),"Flash sampling");
+}
+
+int fg_open(FlashState *s,long bytes,FlashState *peer) {
+    if (!peer && open_device(0)) return 1;
     struct FlashGpu *g=calloc(1,sizeof(struct FlashGpu));
     if (!g) return 1;
     s->gpu=g;
-    if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
-        LOAD_KERNEL(g->fn[FQ6],ggq6) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
-        LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
-        LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
-        LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
-    if (s->model->shape->family==FLASH_HYBRID &&
-        (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
+    if (peer) {
+        memcpy(g->fn,peer->gpu->fn,sizeof(g->fn));
+        g->weights=peer->gpu->weights;
+        g->borrowed=1;
+        g->read=peer->gpu->read;
+    } else {
+        void *lib=dlopen("libcuda.so.1",RTLD_NOW);
+        if (!lib) return 1;
+        g->read=dlsym(lib,"cuMemcpyDtoH_v2");
+        dlclose(lib);
+        if (!g->read) return 1;
+        if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
+            LOAD_KERNEL(g->fn[FQ6],ggq6) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
+            LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
+            LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
+            LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
+        if (s->model->shape->family==FLASH_HYBRID &&
+            (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
+    }
     void *host;
     FAddr a;
     if (check(alloc_host(&host,sizeof(FlashControl),CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
@@ -47,6 +66,7 @@ int fg_open(FlashState *s,long bytes) {
     s->angles=g->device->angle;
     if (check(alloc_device(&a,bytes),"Flash workspace")) return 1;
     s->w=(FlashWork *)a;
+    if (peer) return 0;
     const Flash *m=s->model;
     int device,pageable=0,tables=0;
     if (check(device_get(&device,0),"Flash device")) return 1;
