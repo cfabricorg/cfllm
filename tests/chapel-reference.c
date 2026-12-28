@@ -1,0 +1,59 @@
+// Link chpl's library with a renamed CFabric build of the same Chapel source.
+#include "reference.h"
+#include <stdio.h>
+#include <string.h>
+
+extern int32_t cf_draft(const int32_t *, int32_t, int32_t *, int32_t);
+extern int32_t cf_verified(const int32_t *, const int32_t *, int32_t);
+
+extern void cf_head(const uint16_t *, const float *, float *, int32_t, int32_t);
+
+static unsigned seed = 41;
+static unsigned sample(void) {
+    seed = seed * 1664525u + 1013904223u;
+    return seed >> 8;
+}
+
+int main(int argc, char **argv) {
+    chpl_library_init(argc, argv);
+    chpl__init_gpt_draft(0, 0);
+    chpl__init_gpt_head(0, 0);
+    // Small binary fractions make the exact result independent of summation order.
+    uint16_t weights[2881];
+    float x[4*2880+1], a[4], b[4];
+    for (int i = 0; i < 2881; i++) weights[i] = 0x3f00 + i%17*8;
+    for (int i = 0; i < 4*2880+1; i++) x[i] = (i%13-6)*0.125f;
+    const int widths[] = {0, 1, 3, 4, 31, 32, 33, 127, 128, 129, 2880};
+    for (size_t i = 0; i < sizeof(widths)/sizeof(*widths); i++) {
+        gpt_head(weights+1, x+1, a, 4, widths[i]);
+        cf_head(weights+1, x+1, b, 4, widths[i]);
+        for (int j = 0; j < 4; j++) if (a[j] != b[j]) {
+            fprintf(stderr, "Projection mismatch at width %d, row %d\n", widths[i], j);
+            return 1;
+        }
+    }
+    puts("chpl and CFabric agree on BF16 projections at 11 widths");
+    int32_t history[4129];
+    for (int test = 0; test < 4096; test++) {
+        int n = test < 64 ? test : sample() % 4130;
+        int period = 1 + sample() % 8;
+        int capacity = sample() % 4;
+        for (int j = 0; j < n; j++) {
+            if (test % 3 == 0) history[j] = sample() % 7;
+            else if (test % 3 == 1) history[j] = 10000 + j % period - j / period;
+            else history[j] = (int32_t)sample();
+        }
+        int32_t ref[4] = {-1,-1,-1,-1}, got[4] = {-1,-1,-1,-1};
+        int count = gpt_draft(history, n, ref, capacity);
+        if (cf_draft(history, n, got, capacity) != count || memcmp(ref, got, sizeof(ref))) {
+            fprintf(stderr, "Draft mismatch in case %d (n=%d)\n", test, n);
+            return 1;
+        }
+        int32_t in[] = {42, ref[0], ref[1], ref[2]};
+        got[sample() % 4]++;
+        if (cf_verified(in, got, count+1) != gpt_verified(in, got, count+1)) return 1;
+    }
+    puts("chpl and CFabric agree on 4096 drafting and verification cases");
+    chpl_library_finalize();
+    return 0;
+}

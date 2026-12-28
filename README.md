@@ -5,8 +5,8 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 
 ## Run locally
 
-Use a sibling CFabric checkout at `e039f0cc` or later for the Chapel SIMD
-and CUDA reductions. On Apple silicon, build `cfabric` and `libcfabric.dylib`
+Use a sibling CFabric checkout with Chapel `foreach` and packed BF16
+reductions on either operand. On Apple silicon, build `cfabric` and `libcfabric.dylib`
 from the same checkout. The build uses the library's Chapel frontend to
 generate C for CFabric's source-only Mach-O linker.
 
@@ -38,6 +38,7 @@ From the repository root on Apple silicon, build the server and its Metal
 backend, then link the GPT-OSS 20B GGUF and start the native server.
 
 ```sh
+make -C ../cfabric cfabric libcfabric.dylib
 make cfllm
 make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
@@ -45,8 +46,9 @@ make fetch-gpt-oss
 ```
 
 CFabric compiles the BF16 attention projections and vocabulary head from
-`src/kernels/gptoss.chpl` to `build/gpt-linear.metal`. Rebuild the sibling
-CFabric compiler and library together for four-row Metal vectorization.
+`src/kernels/gptoss.chpl` and `src/kernels/gpt_head.chpl` to Metal. The
+four-token head shares one weight vector across four activations. CFabric
+also compiles `src/kernels/gpt_draft.chpl` directly to an ARM64 object.
 The native Metal backend binds the GGUF buffers directly. It shares input
 loads across two MXFP4 expert rows, computes attention in 128-position
 partitions and reduces the vocabulary to one candidate per 128 logits.
@@ -67,7 +69,12 @@ For a single prompt, use `./cfllm -n 256 run etc/gptoss.toml 'What is 2+2?'`.
 Both paths use greedy text generation with a 131072-token context.
 Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
 of KV storage, with 128 rolling positions on sliding-window layers.
-Prefill currently processes one token at a time, so long prompts can be slow.
+Prefill batches up to four tokens. A Chapel predictor looks for recurring
+suffixes and periodic patterns and proposes up to three more tokens per
+decode step. The full model checks each proposal against greedy decoding.
+Only the matching prefix and the model's next token are emitted. Set
+`CFLLM_GPT_SERIAL=1` before launch to disable batching, drafting and
+completion replay for comparison.
 The output budget includes reasoning. Only the final answer is displayed.
 The server uses one worker and supports chat completions with optional
 SSE streaming. Tool calls and nonzero temperature are unsupported.
@@ -82,10 +89,21 @@ The single worker retains the previous prompt's KV state. Repeated prompts
 and conversations extending the previous prompt can reuse it. Check
 `usage.prompt_tokens_details.cached_tokens` for the actual count.
 Global KV storage grows on demand from 1024 positions.
+An exact prompt match can replay the previous greedy response or resume
+it after a length limit. `usage.completion_tokens_details` reports replayed
+tokens in `cached_tokens` and shows accepted and rejected predictions.
+Exclude replays when measuring fresh throughput.
 
 Use `make check-gpt-oss-cpu` for the CPU expert reference,
 `make check-gpt-oss-metal` for projection timing and CPU/GPU comparisons,
+`make check-gpt-oss-verify` for speculative rollback and KV reuse,
 and `make check-gpt-oss` for native HTTP and streaming tests.
+
+With upstream Chapel installed, `make check-chapel-reference` compares
+CFabric and `chpl --fast` on drafting, verification and BF16 projections.
+The test supplies a bit-preserving reference for the CFabric BF16 builtin.
+On Apple silicon, `make inspect-chapel` writes ARM64 assembly, CUDA PTX
+and Metal AIR to `build/asm/after`. Set `METAL` to select the Metal compiler.
 
 Run `./tools/bench-gpt-oss.sh --only 8184` to check three integer
 sequences and measure warm end-to-end throughput including prefill.

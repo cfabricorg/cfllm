@@ -142,7 +142,10 @@ check-gpt-oss-cpu: $(BUILD)/gptoss-test
 $(BUILD)/gpt-linear.metal: src/kernels/gptoss.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_linear $< -o $@.new && mv $@.new $@
 
-$(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal: | $(BUILD)/gpt-linear.metal
+$(BUILD)/gpt-head.metal: src/kernels/gpt_head.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_head $< -o $@.new && mv $@.new $@
+
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify: | $(BUILD)/gpt-linear.metal $(BUILD)/gpt-head.metal
 
 $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD)
 	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
@@ -151,8 +154,8 @@ $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC
 check-gpt-oss-metal: $(BUILD)/gptoss-metal
 	./$< build/models/gpt-oss-20b.gguf
 
-$(BUILD)/gptoss.dylib: src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
-	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c,$^)
+$(BUILD)/gptoss.dylib: src/models/gptoss-metal.m $(BUILD)/gpt-draft.o src/kernels/gptoss-metal.h src/models/gptoss.h src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
+	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
 ifeq ($(shell uname -s),Darwin)
 cfllm: | $(BUILD)/gptoss.dylib
@@ -172,7 +175,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/gpt-linear.metal $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
+	rm -f $(BUILD)/gpt-head.metal $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/gpt-linear.metal $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
@@ -331,3 +334,29 @@ $(BUILD)/qscore-metal-test: tests/qscore-metal.c src/kernels/qscore-metal.h src/
 .PHONY: check-qscore-metal
 check-qscore-metal: $(BUILD)/qscore-metal-test $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 	./$<
+
+$(BUILD)/gpt-draft.o: src/kernels/gpt_draft.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/gptoss-verify: tests/gptoss-verify.m src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h $(BUILD)/gpt-draft.o src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
+	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
+
+.PHONY: check-gpt-oss-verify
+check-gpt-oss-verify: $(BUILD)/gptoss-verify
+	./$< build/models/gpt-oss-20b.gguf
+
+.PHONY: inspect-chapel
+inspect-chapel: cfllm $(BUILD)/gptoss.dylib $(BUILD)/qscore.ptx $(BUILD)/qscore.metal
+	sh tools/inspect-chapel.sh "$(CF)" "$(BUILD)"
+
+.PHONY: check-chapel-reference
+check-chapel-reference: $(BUILD)/chpl/libreference.a
+	sed -e 's/gpt_draft/cf_draft/g' -e 's/gpt_verified/cf_verified/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
+	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
+	sed 's/gpt_head/cf_head/g' src/kernels/gpt_head.chpl >$(BUILD)/chpl/head.chpl
+	$(CF) -c $(BUILD)/chpl/head.chpl -o $(BUILD)/chpl/head.o
+	$(MAKE) -f tests/chapel-reference.mk check-reference
+
+$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl tests/chapel-bf16.h | $(BUILD)
+	mkdir -p $(BUILD)/chpl
+	chpl --fast --library --library-makefile --library-dir $(BUILD)/chpl -o reference $^

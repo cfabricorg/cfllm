@@ -1,9 +1,12 @@
 #import "../kernels/gptoss-metal.h"
 
-enum { VOCAB=201088 };
+enum { VOCAB=201088, TILE=4 };
+extern int gpt_draft(const int *,int,int *,int);
+extern int gpt_verified(const int *,const int *,int);
+static int tileWidth=TILE;
 static int context;
 static GptWeights g;
-static Pipeline qkv, linear, winners, rope, attention, merge;
+static Pipeline qkv, linear, head4, winners4, winners, rope, attention, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
@@ -23,15 +26,25 @@ static void tensor(const void *p, size_t size, int slot) {
     [enc setBuffer:buf offset:offset atIndex:slot];
 }
 
-static void normalize(Buffer x,const float *w) {
-    [enc setBuffer:x offset:0 atIndex:0];
+static void grid(Pipeline p,int threads,int group,int batch) {
+    [enc setComputePipelineState:p];
+    [enc dispatchThreads:MTLSizeMake(threads,batch,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];
+}
+
+static void single_group(Pipeline p,int batch) {
+    int width=p.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256;
+    grid(p,width,width,batch);
+}
+
+static void normalize(Buffer x,const float *w,int batch,int first) {
+    [enc setBuffer:x offset:first*2880*4 atIndex:0];
     tensor(w,2880*4,1);
     [enc setBuffer:norm offset:0 atIndex:2];
-    dispatch(enc,rms,rms.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
+    single_group(rms,batch);
 }
 
 static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bias, Buffer skip,
-                   unsigned rows, unsigned cols) {
+                   unsigned rows, unsigned cols,int batch) {
     tensor(w,rows*cols*2,0);
     [enc setBuffer:x offset:0 atIndex:1];
     [enc setBuffer:y offset:0 atIndex:2];
@@ -39,12 +52,12 @@ static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bia
     else [enc setBuffer:zeros offset:0 atIndex:3];
     [enc setBuffer:skip offset:0 atIndex:4];
     [enc setBytes:&cols length:4 atIndex:5];
-    launch(enc,linear,rows/4);
+    grid(linear,rows*8,128,batch);
 }
 
-static void block(int l,unsigned pos) {
+static void block(int l,unsigned pos,int batch) {
     GptAttention *a=&g.attn[l];
-    normalize(state,a->norm);
+    normalize(state,a->norm,batch,0);
     [enc setBuffer:norm offset:0 atIndex:0];
     [enc setBuffer:zeros offset:0 atIndex:1];
     tensor(a->q,4096*2880*2,2);
@@ -56,33 +69,42 @@ static void block(int l,unsigned pos) {
     [enc setBuffer:q offset:0 atIndex:8];
     [enc setBuffer:k offset:0 atIndex:9];
     [enc setBuffer:v offset:0 atIndex:10];
-    launch(enc,qkv,(4096+512+512)/4);
-    bind_buffers(enc,@[q,k,v,keys[l],values[l]]);
-    unsigned position[]={pos,l%2 ? pos : pos%128};
-    [enc setBytes:position length:8 atIndex:5];
-    launch(enc,rope,72);
-    unsigned count=l%2 || pos<128 ? pos+1 : 128;
-    unsigned chunks=(count+127)/128;
-    bind_buffers(enc,@[q,keys[l],values[l]]);
-    tensor(a->sinks,64*4,3);
-    [enc setBuffer:chunks==1 ? mix : partials offset:0 atIndex:4];
-    [enc setBytes:&count length:4 atIndex:5];
-    launch(enc,attention,64*chunks*4);
-    if (chunks>1) {
-        bind_buffers(enc,@[partials,mix]);
-        [enc setBytes:&chunks length:4 atIndex:2];
-        launch(enc,merge,64);
+    grid(qkv,(4096+512+512)*8,128,batch);
+    // Commit one causal row at a time so the next row cannot evict
+    // a key still needed by this query at the sliding-window boundary.
+    for (int t=0;t<batch;t++,pos++) {
+        bind_buffers(enc,@[q,k,v,keys[l],values[l]]);
+        [enc setBufferOffset:t*4096*4 atIndex:0];
+        [enc setBufferOffset:t*512*4 atIndex:1];
+        [enc setBufferOffset:t*512*4 atIndex:2];
+        unsigned position[]={pos,l%2 ? pos : pos%128};
+        [enc setBytes:position length:8 atIndex:5];
+        launch(enc,rope,72);
+        unsigned count=l%2 || pos<128 ? pos+1 : 128;
+        unsigned chunks=(count+127)/128;
+        bind_buffers(enc,@[q,keys[l],values[l]]);
+        [enc setBufferOffset:t*4096*4 atIndex:0];
+        tensor(a->sinks,64*4,3);
+        [enc setBuffer:chunks==1 ? mix : partials offset:chunks==1 ? t*4096*4 : 0 atIndex:4];
+        [enc setBytes:&count length:4 atIndex:5];
+        launch(enc,attention,64*chunks*4);
+        if (chunks>1) {
+            bind_buffers(enc,@[partials,mix]);
+            [enc setBufferOffset:t*4096*4 atIndex:1];
+            [enc setBytes:&chunks length:4 atIndex:2];
+            launch(enc,merge,64);
+        }
     }
-    matvec(a->out,mix,residual,a->ob,state,2880,4096);
+    matvec(a->out,mix,residual,a->ob,state,2880,4096,batch);
 
     GptMoe *m=&g.layers[l];
-    normalize(residual,m->norm);
+    normalize(residual,m->norm,batch,0);
     [enc setBuffer:norm offset:0 atIndex:0];
     tensor(m->router,32*2880*4,1);
     tensor(m->router_bias,32*4,2);
     [enc setBuffer:ids offset:0 atIndex:3];
     [enc setBuffer:scores offset:0 atIndex:4];
-    dispatch(enc,route,route.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
+    single_group(route,batch);
     int matrix=GPT_ROW*2880*32;
     tensor(m->gate,matrix,0);
     tensor(m->up,matrix,1);
@@ -91,7 +113,7 @@ static void block(int l,unsigned pos) {
     [enc setBuffer:norm offset:0 atIndex:4];
     [enc setBuffer:ids offset:0 atIndex:5];
     [enc setBuffer:hidden offset:0 atIndex:6];
-    launch(enc,gate,2880*4/2);
+    grid(gate,2880*4/2*32,128,batch);
     tensor(m->down,matrix,0);
     tensor(m->down_bias,2880*32*4,1);
     [enc setBuffer:hidden offset:0 atIndex:2];
@@ -99,11 +121,11 @@ static void block(int l,unsigned pos) {
     [enc setBuffer:scores offset:0 atIndex:4];
     [enc setBuffer:residual offset:0 atIndex:5];
     [enc setBuffer:state offset:0 atIndex:6];
-    launch(enc,down,2880/2*4);
+    grid(down,2880/2*128,128,batch);
 }
 
 // Grow global KV only when a request reaches a new high-water mark.
-// step() waits for the previous command buffer before the CPU copies KV.
+// forward() waits for the previous command buffer before the CPU copies KV.
 static void reserve_kv(int pos) {
     size_t bytes=keys[1].length;
     if ((pos+1)*512*sizeof(float)<=bytes) return;
@@ -117,47 +139,97 @@ static void reserve_kv(int pos) {
     }
 }
 
-static int step(int token,int pos,int predict) {
+// Predict either the final prompt row, every verification row, or none.
+static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
     @autoreleasepool {
-        if (pos>=context || token<0 || token>=VOCAB) return -1;
-        reserve_kv(pos);
+        if (pos<0 || batch<1 || batch>TILE || pos+batch>context) return 1;
+        reserve_kv(pos+batch-1);
         uint32_t *dst=state.contents;
-        for (int i=0;i<2880;i++) dst[i]=(uint32_t)g.embedding[token*2880+i]<<16;
+        for (int t=0;t<batch;t++) {
+            int token=tokens[t];
+            if (token<0 || token>=VOCAB) return 1;
+            for (int i=0;i<2880;i++) dst[t*2880+i]=(uint32_t)g.embedding[token*2880+i]<<16;
+        }
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         enc=[cmd computeCommandEncoder];
-        for (int l=0;l<GPT_LAYERS;l++) block(l,pos);
+        for (int l=0;l<GPT_LAYERS;l++) block(l,pos,batch);
         if (predict) {
-            normalize(state,g.norm);
-            matvec(g.output,norm,logits,NULL,zeros,VOCAB,2880);
-            bind_buffers(enc,@[logits,candidates]);
-            launch(enc,winners,VOCAB/128);
+            normalize(state,g.norm,predict,batch-predict);
+            if (predict==TILE) {
+                tensor(g.output,VOCAB*2880*2,0);
+                [enc setBuffer:norm offset:0 atIndex:1];
+                [enc setBuffer:logits offset:0 atIndex:2];
+                launch(enc,head4,VOCAB);
+                bind_buffers(enc,@[logits,candidates]);
+                launch(enc,winners4,VOCAB/128);
+            } else {
+                matvec(g.output,norm,logits,NULL,zeros,VOCAB,2880,predict);
+                bind_buffers(enc,@[logits,candidates]);
+                grid(winners,VOCAB/4,128,predict);
+            }
         }
         [enc endEncoding];
         enc=nil;
         [cmd commit];
         [cmd waitUntilCompleted];
-        if (cmd.error) { NSLog(@"%@",cmd.error); return -1; }
-        if (!predict) return 0;
-        float *s=logits.contents;
-        int best=0;
-        uint32_t *ids=candidates.contents;
-        for (int i=0;i<VOCAB/128;i++) {
-            if (ids[i]>=VOCAB) return -1;
-            if (s[ids[i]]>s[best]) best=ids[i];
+        if (!cmd || cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+        for (int t=0;t<predict;t++) {
+            int stride=predict==TILE ? TILE : 1;
+            float *s=(float *)logits.contents+(predict==TILE ? t : t*VOCAB);
+            uint32_t *bestIds=(uint32_t *)candidates.contents+t*(VOCAB/128);
+            int best=0;
+            for (int i=0;i<VOCAB/128;i++) {
+                if (bestIds[i]>=VOCAB) return 1;
+                if (s[bestIds[i]*stride]>s[best*stride]) best=bestIds[i];
+            }
+            if (!isfinite(s[best*stride])) return 1;
+            out[t]=best;
         }
-        return isfinite(s[best]) ? best : -1;
+        return 0;
     }
+}
+
+// Global KV past the accepted prefix is unreachable. Local KV wraps,
+// so save the slots speculative rows could evict and restore rejected ones.
+static void ring_slots(int pos,int first,int count,BOOL restore) {
+    static float saved[TILE][GPT_LAYERS/2][2][512];
+    for (int t=first;t<count;t++) {
+        if (pos+t<128) continue;
+        int offset=((pos+t)%128)*512;
+        for (int l=0;l<GPT_LAYERS;l+=2) {
+            float *k=(float *)keys[l].contents+offset;
+            float *v=(float *)values[l].contents+offset;
+            float (*slot)[512]=saved[t][l/2];
+            if (restore) {
+                memcpy(k,slot[0],sizeof(slot[0]));
+                memcpy(v,slot[1],sizeof(slot[1]));
+            } else {
+                memcpy(slot[0],k,sizeof(slot[0]));
+                memcpy(slot[1],v,sizeof(slot[1]));
+            }
+        }
+    }
+}
+
+static int verify(const int *input,int pos,int count,int *output) {
+    if (count>1) ring_slots(pos,1,count,NO);
+    if (forward(input,pos,count,count,output)) return -1;
+    int used=count==1 ? 1 : gpt_verified(input,output,count);
+    if (used<count) ring_slots(pos,used,count,YES);
+    return used;
 }
 
 // The server has one worker. Global layers retain the prefix in place.
 // Preserve the local rings before generation overwrites their last 128 slots.
 static NSArray<NSNumber *> *cachedPrompt;
 static int cachedNext;
+static NSData *cachedOutput;
+static BOOL cachedStop;
 static unsigned char localKV[GPT_LAYERS/2][2][128*512*sizeof(float)];
 
-static void local_snapshot(BOOL restore) {
+static void local_snapshot(BOOL restore,int positions) {
+    size_t bytes=MIN(positions,128)*512*sizeof(float);
     for (int l=0;l<GPT_LAYERS;l+=2) {
-        size_t bytes=sizeof(localKV[0][0]);
         if (restore) {
             memcpy(keys[l].contents,localKV[l/2][0],bytes);
             memcpy(values[l].contents,localKV[l/2][1],bytes);
@@ -175,15 +247,29 @@ static int prefill(NSArray<NSNumber *> *tokens,int *cached) {
     // A long ring cannot rewind. A short one still has every earlier slot.
     if (pos<cachedPrompt.count && cachedPrompt.count>128) pos=0;
     if (pos==tokens.count && pos<cachedPrompt.count) pos--;
+    // The live ring ends just before the last returned token. An exact
+    // extension can use it in place. Otherwise restore the prompt snapshot.
+    int live=cachedOutput ? (int)(cachedOutput.length/sizeof(int))-1 : 0;
+    BOOL extend=live>0 && pos==cachedPrompt.count && pos+live<tokens.count;
+    if (extend) {
+        const int *prior=cachedOutput.bytes;
+        for (int i=0;i<live;i++) {
+            if (prior[i]!=tokens[pos+i].intValue) { extend=NO; break; }
+        }
+    }
+    if (extend) pos+=live;
+    else if (pos) local_snapshot(YES,pos);
     *cached=pos;
-    if (pos) local_snapshot(YES);
     if (pos==tokens.count) return next;
     cachedPrompt=nil;
-    for (;pos<tokens.count;pos++) {
-        next=step(tokens[pos].intValue,pos,pos+1==tokens.count);
-        if (next<0) return -1;
+    cachedOutput=nil;
+    while (pos<tokens.count) {
+        int input[TILE], n=MIN(tileWidth,tokens.count-pos);
+        for (int i=0;i<n;i++) input[i]=tokens[pos+i].intValue;
+        if (forward(input,pos,n,pos+n==tokens.count,&next)) return -1;
+        pos+=n;
     }
-    local_snapshot(NO);
+    local_snapshot(NO,pos);
     cachedPrompt=[tokens copy];
     cachedNext=next;
     return next;
@@ -204,16 +290,18 @@ static int setup(const char *path) {
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
     linear=pipeline(lib,@"linear");
+    head4=pipeline(lib,@"head4");
+    winners4=pipeline(lib,@"winners4");
     winners=pipeline(lib,@"winners");
-    candidates=alloc_buffer((VOCAB/128)*4);
+    candidates=alloc_buffer(TILE*(VOCAB/128)*4);
     rope=pipeline(lib,@"rope");
     attention=pipeline(lib,@"attention");
     merge=pipeline(lib,@"merge_attention");
     partials=alloc_buffer(((context+127)/128)*64*66*4);
-    state=alloc_buffer(2880*4); residual=alloc_buffer(2880*4); norm=alloc_buffer(2880*4);
-    q=alloc_buffer(4096*4); k=alloc_buffer(512*4); v=alloc_buffer(512*4); mix=alloc_buffer(4096*4);
-    ids=alloc_buffer(16); scores=alloc_buffer(16); hidden=alloc_buffer(4*2880*4);
-    logits=alloc_buffer(VOCAB*4); zeros=alloc_buffer(VOCAB*4);
+    state=alloc_buffer(TILE*2880*4); residual=alloc_buffer(TILE*2880*4); norm=alloc_buffer(TILE*2880*4);
+    q=alloc_buffer(TILE*4096*4); k=alloc_buffer(TILE*512*4); v=alloc_buffer(TILE*512*4); mix=alloc_buffer(TILE*4096*4);
+    ids=alloc_buffer(TILE*16); scores=alloc_buffer(TILE*16); hidden=alloc_buffer(TILE*4*2880*4);
+    logits=alloc_buffer(TILE*VOCAB*4); zeros=alloc_buffer(VOCAB*4);
     for (int l=0;l<GPT_LAYERS;l++) {
         int slots=l%2 ? MIN(context,1024) : 128;
         keys[l]=alloc_buffer(slots*512*4);
@@ -226,7 +314,12 @@ static NSMutableArray<NSData *> *pieces;
 static NSMutableDictionary<NSData *,NSNumber *> *ranks;
 static NSRegularExpression *split;
 
+// Token IDs follow merge frequency. Give canonical decimal pieces an
+// ordered representation for the draft predictor, never for the model.
+static int symbols[VOCAB], decimalToken[1000];
+
 static int vocabulary(void) {
+    for (int i=0;i<1000;i++) decimalToken[i]=-1;
     int decode[324];
     for (int i=0;i<324;i++) decode[i]=-1;
     int extra=256;
@@ -238,6 +331,7 @@ static int vocabulary(void) {
     pieces=[NSMutableArray array];
     long off=g.tokens_offset;
     for (int i=0;i<VOCAB;i++) @autoreleasepool {
+        symbols[i]=i;
         long len;
         if (off>g.size-8) return 1;
         memcpy(&len,(char *)g.mapping+off,8);
@@ -256,6 +350,17 @@ static int vocabulary(void) {
         NSData *p=[NSData dataWithBytes:bytes length:s.length];
         [pieces addObject:p];
         ranks[p]=@(i);
+        if (p.length && p.length<=3 && (p.length==1 || bytes[0]!='0')) {
+            int value=0;
+            for (int j=0;j<p.length;j++) {
+                if (bytes[j]<'0' || bytes[j]>'9') { value=-1; break; }
+                value=10*value+bytes[j]-'0';
+            }
+            if (value>=0) {
+                symbols[i]=VOCAB+value;
+                decimalToken[value]=i;
+            }
+        }
     }
     NSString *re=@"[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         @"[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
@@ -298,6 +403,7 @@ static BOOL silent;
 int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity) {
     @autoreleasepool {
         context=capacity;
+        if (getenv("CFLLM_GPT_SERIAL")) tileWidth=1;
         send_bytes=send_fn;
         silent=quiet;
         return setup(path) || vocabulary();
@@ -347,7 +453,15 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     if (tokens.count+limit>context) return 400;
     int pos=(int)tokens.count, cached=0;
-    int next=prefill(tokens,&cached);
+    // An exact hit leaves the live KV untouched. If a length-limited
+    // request resumes, its last emitted token becomes the next input.
+    NSData *prior=cachedOutput && [cachedPrompt isEqualToArray:tokens] ? cachedOutput : nil;
+    int replay=MIN(limit,prior.length/sizeof(int));
+    int next=0;
+    if (replay) {
+        cached=pos;
+        if (!cachedStop && replay<limit) cachedOutput=nil;
+    } else next=prefill(tokens,&cached);
     if (next<0) return 500;
     double decode=NSProcessInfo.processInfo.systemUptime;
     NSDictionary *base=@{@"id":[@"chatcmpl-" stringByAppendingString:NSUUID.UUID.UUIDString],
@@ -364,7 +478,23 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     int generated=0, visible=0, phase=direct ? 3 : 0;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
+    BOOL decoding=!replay || (!cachedStop && replay<limit);
+    // The suffix matcher needs at most 4096 previous positions plus 32 matches.
+    int prefix=MIN(pos,4128);
+    __attribute__((objc_precise_lifetime)) NSMutableData *storage=decoding && tileWidth>1 ?
+        [NSMutableData dataWithLength:(prefix+limit)*sizeof(int)] : nil;
+    int *history=storage.mutableBytes;
+    if (history) for (int i=0;i<prefix;i++) history[i]=symbols[[tokens[pos-prefix+i] intValue]];
+    NSMutableData *completion=history ? [NSMutableData dataWithLength:limit*sizeof(int)] : nil;
+    int *output=completion.mutableBytes;
+    if (replay) pos+=replay-1;
+    int ready[TILE], cursor=0, count=0, proposed=0, accepted=0, cooldown=0;
     while (generated<limit) {
+        if (generated<replay) next=((const int *)prior.bytes)[generated];
+        if (history) {
+            history[prefix+generated]=symbols[next];
+            output[generated]=next;
+        }
         generated++;
         if (next==200002 || next==199999 || (phase==3 && next==200007)) { stopped=YES; break; }
         // Only publish Harmony's final channel, never analysis or control tokens.
@@ -385,14 +515,39 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             }
         }
         if (generated==limit) break;
-        next=step(next,pos++,1);
-        if (next<0) return stream ? 0 : 500;
+        if (generated<replay) continue;
+        if (cursor==count) {
+            int input[TILE]={next};
+            int room=MIN(tileWidth,limit-generated);
+            int guesses=0;
+            if (cooldown) cooldown--;
+            else if (room>1) guesses=gpt_draft(history,prefix+generated,input+1,room-1);
+            for (int j=1;j<=guesses;j++) {
+                if (input[j]>=VOCAB && input[j]<VOCAB+1000) input[j]=decimalToken[input[j]-VOCAB];
+                if (input[j]<0 || input[j]>=199998) { guesses=j-1; break; }
+            }
+            count=verify(input,pos,1+guesses,ready);
+            if (count<1) return stream ? 0 : 500;
+            proposed+=guesses;
+            accepted+=count-1;
+            if (guesses && count==1) cooldown=8;
+            cursor=0;
+            pos+=count;
+        }
+        next=ready[cursor++];
     }
     double end=NSProcessInfo.processInfo.systemUptime;
-    if (!silent) fprintf(stderr,"Metal: %lu prompt (%d cached) in %.3fs, %d generated, "
+    if (completion) {
+        completion.length=generated*sizeof(int);
+        cachedOutput=completion;
+        cachedStop=stopped;
+    }
+    if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
+    if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);
+    if (!silent && decoding) fprintf(stderr,"Metal: %lu prompt (%d cached) in %.3fs, %d generated, "
         "%.2f decode tok/s, %d visible, %.2f visible tok/s end-to-end, first visible %.3fs\n",
         (unsigned long)tokens.count,cached,decode-start,generated,
-        end>decode ? (generated-1)/(end-decode) : 0,visible,visible/(end-start),first);
+        end>decode ? (generated-MAX(1,replay))/(end-decode) : 0,visible,visible/(end-start),first);
     NSString *answer=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] ?: @"";
     if (fd<0) {
         if (!answer.length) { fprintf(stderr,"No final answer within token budget\n"); return 400; }
@@ -401,6 +556,8 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     NSString *finish=stopped ? @"stop" : @"length";
     NSDictionary *counts=@{@"prompt_tokens":@(tokens.count),@"completion_tokens":@(generated),
+        @"completion_tokens_details":@{@"cached_tokens":@(replay),
+            @"accepted_prediction_tokens":@(accepted),@"rejected_prediction_tokens":@(proposed-accepted)},
         @"prompt_tokens_details":@{@"cached_tokens":@(cached)},
         @"total_tokens":@(tokens.count+generated)};
     if (!stream) {

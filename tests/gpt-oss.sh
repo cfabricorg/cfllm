@@ -23,9 +23,23 @@ events=$(request "$base/chat/completions" -d "$(echo "$body" | jq -c '.stream=tr
 printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
 printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
     ([.[].choices[].delta.content // empty] | join("")) == "7" and
-    (last.usage | .prompt_tokens > 0 and .prompt_tokens_details.cached_tokens == .prompt_tokens)' >/dev/null
+    (last.usage | .prompt_tokens > 0 and .prompt_tokens_details.cached_tokens == .prompt_tokens and
+        .completion_tokens_details.cached_tokens == .completion_tokens)' >/dev/null
 direct=$(echo "$body" | jq -c '.reasoning_effort="none" | .max_tokens=8')
 request "$base/chat/completions" -d "$direct" | jq -e '
     .choices[0].message.content == "7" and .choices[0].finish_reason == "stop" and
     .usage.prompt_tokens_details.cached_tokens == 1' >/dev/null
+# Replaying a shorter budget must preserve a resumable longer prefix.
+resume=$(echo "$direct" | jq -c '.messages[0].content="List the first ten positive integers separated by commas."')
+for count in 4 2 32; do
+    value=$(request "$base/chat/completions" -d "$(echo "$resume" | jq -c --argjson n "$count" '.max_tokens=$n')")
+    case $count in
+        4) prefix=$(echo "$value" | jq -er '.choices[0].message.content | select(length>0)')
+           echo "$value" | jq -e '.usage.completion_tokens_details.cached_tokens == 0' >/dev/null ;;
+        2) echo "$value" | jq -e '.usage.completion_tokens_details.cached_tokens == 2' >/dev/null ;;
+        32) echo "$value" | jq -e --arg p "$prefix" '
+            .usage.completion_tokens_details.cached_tokens == 4 and
+            (.choices[0].message.content | startswith($p) and length>($p|length))' >/dev/null ;;
+    esac
+done
 echo 'GPT-OSS model discovery, chat, cached prompt and streaming passed'

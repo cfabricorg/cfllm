@@ -29,7 +29,9 @@ inline float2 project(device const uchar *w, device const float *x, uint lane) {
 kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *up [[buffer(1)]],
     device const float *gb [[buffer(2)]], device const float *ub [[buffer(3)]],
     device const float *x [[buffer(4)]], device const uint *ids [[buffer(5)]],
-    device float *hidden [[buffer(6)]], uint tid [[thread_position_in_grid]]) {
+    device float *hidden [[buffer(6)]], uint3 gid [[thread_position_in_grid]]) {
+    uint tid=gid.x;
+    x+=gid.y*2880; ids+=gid.y*4; hidden+=gid.y*11520;
     uint i=tid/32*2, lane=tid%32, r=ids[i/2880]*2880+i%2880;
     float2 g=project(gate+r*1530,x,lane);
     float2 u=project(up+r*1530,x,lane);
@@ -43,8 +45,11 @@ kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *
 kernel void down_mix(device const uchar *down [[buffer(0)]], device const float *bias [[buffer(1)]],
     device const float *hidden [[buffer(2)]], device const uint *ids [[buffer(3)]],
     device const float *scores [[buffer(4)]], device const float *x [[buffer(5)]],
-    device float *out [[buffer(6)]], uint tid [[thread_position_in_threadgroup]],
-    uint pair [[threadgroup_position_in_grid]]) {
+    device float *out [[buffer(6)]], uint tid [[thread_index_in_threadgroup]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    uint pair=group.x;
+    hidden+=group.y*11520; ids+=group.y*4; scores+=group.y*4;
+    x+=group.y*2880; out+=group.y*2880;
     // All four selected experts contribute to the same pair of output rows.
     threadgroup float2 partial[4];
     uint i=pair*2, lane=tid%32, k=tid/32;
@@ -61,8 +66,11 @@ kernel void down_mix(device const uchar *down [[buffer(0)]], device const float 
 
 // Compute one sum per SIMD group, then combine the partials.
 kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buffer(1)]],
-    device float *y [[buffer(2)]],uint tid [[thread_position_in_threadgroup]],
-    uint width [[threads_per_threadgroup]]) {
+    device float *y [[buffer(2)]],uint tid [[thread_index_in_threadgroup]],
+    uint3 size [[threads_per_threadgroup]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    uint width=size.x;
+    x+=group.y*2880; y+=group.y*2880;
     threadgroup float parts[32];
     float sum=0;
     for (uint i=tid;i<2880;i+=width) sum+=x[i]*x[i];
@@ -77,8 +85,11 @@ kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buff
 
 kernel void route(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
     device const float *bias [[buffer(2)]],device uint *ids [[buffer(3)]],
-    device float *scores [[buffer(4)]],uint tid [[thread_position_in_threadgroup]],
-    uint width [[threads_per_threadgroup]]) {
+    device float *scores [[buffer(4)]],uint tid [[thread_index_in_threadgroup]],
+    uint3 size [[threads_per_threadgroup]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    uint width=size.x;
+    x+=group.y*2880; ids+=group.y*4; scores+=group.y*4;
     threadgroup float logits[32];
     uint lane=tid%32;
     for (uint e=tid/32;e<32;e+=width/32) {
@@ -105,12 +116,24 @@ kernel void route(device const float *x [[buffer(0)]], device const float *w [[b
     }
 }
 
+// Interleave token groups for the same weight tile. Adjacent threadgroups
+// read identical matrix rows while the activations stay token-specific.
+inline uint2 tile_position(uint3 gid,uint3 grid) {
+    uint flat=gid.y*grid.x+gid.x;
+    return uint2((flat/128/grid.y)*128+gid.x%128,flat/128%grid.y);
+}
+
 // Use the Chapel helper with native Metal buffer bindings. Each SIMD
 // group processes four rows. The generated grid loop handles scalar tails.
 kernel void linear(device const ushort *w [[buffer(0)]], device const float *x [[buffer(1)]],
     device float *y [[buffer(2)]], device const float *bias [[buffer(3)]],
     device const float *residual [[buffer(4)]], constant uint &cols [[buffer(5)]],
-    uint tid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {
+    uint2 tile=tile_position(gid,grid);
+    uint tid=tile.x, threads=grid.x;
+    uint rows=threads/32*4;
+    x+=tile.y*cols; y+=tile.y*rows;
+    if (cols==4096) residual+=tile.y*rows;
     uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(bias),uint64_t(residual),
                      uint64_t(y),threads/32*4,cols};
     cf_mlx_0(args,tid,threads,128,32);
@@ -123,7 +146,10 @@ kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[b
     device const ushort *vw [[buffer(4)]],device const float *qb [[buffer(5)]],
     device const float *kb [[buffer(6)]],device const float *vb [[buffer(7)]],
     device float *q [[buffer(8)]],device float *k [[buffer(9)]],device float *v [[buffer(10)]],
-    uint tid [[thread_position_in_grid]]) {
+    uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {
+    uint2 tile=tile_position(gid,grid);
+    uint tid=tile.x;
+    x+=tile.y*2880; q+=tile.y*4096; k+=tile.y*512; v+=tile.y*512;
     bool query=tid<4096*8, key=tid<4608*8;
     uint rows=query ? 4096 : 512;
     uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),uint64_t(query?qb:key?kb:vb),
@@ -131,9 +157,38 @@ kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[b
     cf_mlx_0(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
+// Keep four logits together for the entire reduction. The vocabulary
+// weights are read once per tile instead of once per predicted token.
+kernel void head4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *out [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32;
+    uint64_t args[]={uint64_t(w+row*2880),uint64_t(x),uint64_t(out+row*4),4,2880};
+    cf_head(args,tid%32,32,32,32);
+}
+
+kernel void winners4(device const float4 *logits [[buffer(0)]],device uint *ids [[buffer(1)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint lane=tid%32, start=(tid/32)*128;
+    uint4 best=uint4(start+lane);
+    float4 high=logits[start+lane];
+    for (uint j=32;j<128;j+=32) {
+        uint i=start+j+lane;
+        float4 value=logits[i];
+        best=select(best,uint4(i),value>high);
+        high=max(high,value);
+    }
+    for (uint t=0;t<4;t++) {
+        float top=simd_max(high[t]);
+        uint token=simd_min(high[t]==top ? best[t] : 0xffffffffu);
+        if (!lane) ids[t*(201088/128)+tid/32]=token;
+    }
+}
+
 // One winner per 128 logits. Break ties in favor of the lowest token ID.
 kernel void winners(device const float *logits [[buffer(0)]],device uint *ids [[buffer(1)]],
-    uint tid [[thread_position_in_grid]]) {
+    uint3 gid [[thread_position_in_grid]]) {
+    uint tid=gid.x;
+    logits+=gid.y*201088; ids+=gid.y*(201088/128);
     uint lane=tid%32, start=(tid/32)*128;
     uint best=start+lane;
     float high=logits[best];
