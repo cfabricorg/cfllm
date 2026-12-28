@@ -63,8 +63,8 @@ int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
 // Replace 1..8 FP32 rows in place after the last input read.
 int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
-// Retain the arguments for both packed DeltaNet projections through
-// the next worker stream wait. Each projection has six arguments.
+// Retain the packed DeltaNet projection arguments through the next
+// worker stream wait. A joined projection uses only the first slot.
 typedef struct {
     unsigned long qkv[6], z[6];
 } CudaDeltaInputs;
@@ -86,6 +86,9 @@ typedef struct {
     // With packed QKV and Z, return after the two small projections
     // are ready on the host. Rows and both large outputs remain in use.
     CudaDeltaInputs *pending;
+    // Join consecutive QKV and Z weights from one cuda_pack allocation.
+    // Outputs point to columns 0 and 8192 of one [n,12288] matrix.
+    int join_qkvz;
 } CudaMixer;
 float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
@@ -93,7 +96,7 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // Its slots and all GPU inputs/outputs must live to the next synchronous
 // worker call. Explicitly drain on validation failure before that call.
 typedef struct {
-    unsigned long conv[5], first[7], second[6], projection[5];
+    unsigned long conv[6], first[8], second[6], projection[5];
 } AttentionLaunch;
 int cuda_worker_wait(void);
 // 1..8 consecutive positions, 16 query/gate heads each at stride 512.
@@ -152,6 +155,8 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
                     float *scratch,const ExpertMix *mix);
 // A non-null [8192,4] BF16 filter convolves packed in place using
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
+// With z==NULL, packed holds [n,12288] joint QKV and Z rows. Otherwise
+// packed and z are separate [n,8192] and [n,4096] matrices.
 // Update 1..8 consecutive rows. Non-null steps commits only row zero and
 // receives update coefficients for the remaining rows in replay.h layout.
 // Optionally project the gated rows before the worker stream waits.

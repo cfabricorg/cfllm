@@ -142,11 +142,24 @@ static int tiled_projections(void) {
     if (cuda_pack(packing,3,&owner)) return 1;
     CudaMixer plain={down,down+256*8192,up,x,mixed,scales};
     int bad=0;
-    for (int n=1; n<=8; n++) {
+    for (int n=1; n<=8 && !bad; n++) for (int join=0; join<=1; join++) {
         CudaOutput ops[]={{qkv,out,8192,2048},{z,out+n*8192,4096,2048},
                           {z,out+n*12288,32,2048},{z+2048,out+n*12320,32,2048}};
         if (cuda_hc_project(n,&plain,ops,4)) { bad=1; break; }
         memcpy(ref,out,n*12352*sizeof(float));
+        m.join_qkvz=join;
+        if (join) {
+            // Interleave the two independent reference projections by token.
+            for (int t=0; t<n; t++) {
+                memcpy(ref+t*12288,out+t*8192,8192*sizeof(float));
+                memcpy(ref+t*12288+8192,ops[1].out+t*4096,4096*sizeof(float));
+            }
+            if (n>1 && !cuda_hc_project(n,&m,ops,4)) { bad=1; break; }
+            ops[1].out=out+8192;
+            CudaMixer invalid=m;
+            invalid.tiled_z=m.tiled_qkv;
+            if (!cuda_hc_project(n,&invalid,ops,4)) { bad=1; break; }
+        }
         memset(out,0xff,n*12352*sizeof(float));
         out[n*12352]=123;
         if (cuda_hc_project(n,&m,ops,4) || out[n*12352]!=123 ||
@@ -446,25 +459,31 @@ extern void cf_delta_conv(float *,const float *,float *);
 
 static int convolution(void) {
     static float state[524288], history[8192*3], cpu[8192*3];
-    static float packed[4*8192], ref[4*8192], filter[8192*4];
-    static float gate[4*4096], out[4*4096], alpha[4*32], beta[4*32], norm[128];
+    static float packed[8*8192], ref[8*8192], filter[8192*4];
+    static float gate[8*4096], out[8*4096], alpha[8*32], beta[8*32], norm[128];
+    static float joined[8*12288], joined_out[8*4096], joined_state[524288], joined_history[8192*3];
     static unsigned short w[8192*4];
     static float device_state[524288];
-    float result[4*8+1], expected[8], device[4*8];
+    float result[8*8+1], expected[8], device[8*8];
     CudaOutput direct={w,device,8,4096};
     CudaOutput proj={w,result,8,4096};
-    for (int i=0; i<128; i++) {
+    for (int i=0; i<8*32; i++) {
         alpha[i]=0.5f+(i%32)*0.01f;
         beta[i]=0.25f+(i%11)*0.05f;
-        norm[i]=1.0f;
+        if (i<128) norm[i]=1.0f;
     }
     for (int i=0; i<8192*4; i++) {
         w[i]=(i%2 ? 0x3e00 : 0xbe00)+i%421;
         unsigned bits=(unsigned)w[i]<<16;
         memcpy(filter+i,&bits,4);
     }
-    for (int n=1; n<=4; n++) {
+    for (int n=1; n<=8; n++) {
         for (int i=0; i<n*8192; i++) packed[i]=ref[i]=((i+13*n)%59-29)*0.03125f;
+        for (int i=0; i<n*4096; i++) gate[i]=(i%17-8)*0.125f;
+        for (int t=0; t<n; t++) {
+            memcpy(joined+t*12288,packed+t*8192,8192*sizeof(float));
+            memcpy(joined+t*12288+8192,gate+t*4096,4096*sizeof(float));
+        }
         for (int t=0; t<n; t++) cf_delta_conv(ref+t*8192,filter,cpu);
         result[n*8]=123;
         if (cuda_delta(n,packed,w,history,state,alpha,beta,gate,norm,out,NULL,&proj,NULL) ||
@@ -472,6 +491,12 @@ static int convolution(void) {
             memcmp(history,cpu,sizeof(cpu))) return 1;
         for (int i=0; i<n*8192; i++) if (different(packed[i],ref[i])) return 1;
         AttentionLaunch pending;
+        if (cuda_delta(n,joined,w,joined_history,joined_state,alpha,beta,NULL,norm,joined_out,NULL,NULL,&pending) ||
+            cuda_worker_wait() || memcmp(joined_out,out,n*4096*sizeof(float)) ||
+            memcmp(joined_history,history,sizeof(history)) || memcmp(joined_state,state,sizeof(state))) return 1;
+        for (int t=0; t<n; t++)
+            if (memcmp(joined+t*12288,packed+t*8192,8192*sizeof(float)) ||
+                memcmp(joined+t*12288+8192,gate+t*4096,4096*sizeof(float))) return 1;
         if (cuda_delta(n,packed,NULL,NULL,device_state,alpha,beta,gate,norm,NULL,NULL,&direct,&pending) ||
             cuda_worker_wait() ||
             memcmp(device,result,n*8*sizeof(float)) || memcmp(device_state,state,sizeof(state)) ||

@@ -487,9 +487,12 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
         if (!valid_group(n,rows,ops,count) || ops[0].cols!=2048) return 1;
     }
     if ((mix->tiled_up || mix->tiled_qkv) && !tiled) return 1;
-    if (mix->tiled_qkv || mix->tiled_z) {
+    if (mix->tiled_qkv || mix->tiled_z || mix->join_qkvz) {
         if (!mix->tiled_qkv || !mix->tiled_z || count!=4 ||
             ops[0].rows!=8192 || ops[1].rows!=4096) return 1;
+        if (mix->join_qkvz &&
+            ((unsigned long)mix->tiled_z-(unsigned long)mix->tiled_qkv!=8192UL*2048*2 ||
+             ops[1].out!=ops[0].out+8192)) return 1;
     }
     const float *normalized=mix->normalized;
     unsigned long residual[5];
@@ -524,8 +527,12 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
         // produces QKV and Z for the subsequent DeltaNet kernels.
         CudaDeltaInputs *slots=mix->pending ? mix->pending : &local;
         if (mix->pending && project_group(n,rows,ops+2,2)) return 1;
-        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,8192,2048,slots->qkv) ||
-            enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048,slots->z)) return finish(1);
+        // Both weights end on a complete tile and share the same K.
+        // The convolution and gate kernels consume the joined rows directly.
+        int width=mix->join_qkvz ? 12288 : 8192;
+        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,width,2048,slots->qkv) ||
+            (!mix->join_qkvz && enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048,slots->z)))
+            return finish(1);
         if (mix->pending) return 0;
         ops+=2;
         count-=2;
@@ -641,14 +648,18 @@ static int valid_projection(const CudaOutput *op) {
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                float *steps,const CudaOutput *projection,AttentionLaunch *launch) {
-    if (n<1 || n>8 || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
+    if (n<1 || n>8 || !packed || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
     if (projection && !valid_projection(projection)) return 1;
     if (!out && !projection) return 1;
     if (!out) out=scratch->hidden;
-    unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,(unsigned long)steps};
+    unsigned qkv_stride=z ? 8192 : 12288;
+    unsigned gate_stride=z ? 4096 : 12288;
+    if (!z) z=packed+8192;
+    unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,
+                          (unsigned long)steps,qkv_stride};
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
-                       (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps};
-    unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
+                       (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps,qkv_stride};
+    unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm,gate_stride};
     AttentionLaunch local;
     AttentionLaunch *slots=launch ? launch : &local;
     memcpy(slots->conv,conv,sizeof(conv));

@@ -4,14 +4,14 @@
 // One warp owns a value row. Each lane keeps four matrix entries live for
 // the whole tile. Retain the single-step accumulation order for replay.
 void delta(const float *packed, float *state, const float *decay, const float *beta,
-           float *out, unsigned count, float *steps) {
+           float *out, unsigned count, float *steps,unsigned stride) {
     unsigned row=__cf_tid()/32;
     unsigned h=row/128;
     unsigned lane=cf_cuda_lane();
     float *s=state+row*128+lane;
     float a=s[0], b=s[32], c=s[64], d=s[96];
     for (unsigned t=0; t<count; t++) {
-        const float *qkv=packed+t*8192;
+        const float *qkv=packed+t*stride;
         const float *q=qkv+(h/2)*128+lane;
         const float *k=q+2048;
         float q0=q[0], q1=q[32], q2=q[64], q3=q[96];

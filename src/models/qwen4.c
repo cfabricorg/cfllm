@@ -228,10 +228,9 @@ static int open_in(TensorFile *f, const char *dir, const char *name, int index) 
 typedef struct {
     AttentionLaunch launch;
     CudaDeltaInputs pending;
-    float packed[Q_TILE*8192];
     union {
-        struct { float gates[Q_TILE*4096], decay[Q_TILE*32], rate[Q_TILE*32]; } delta;
-        int selected[Q_TILE*ATTENTION_STRIDE];
+        struct { float qkvz[Q_TILE*12288], decay[Q_TILE*32], rate[Q_TILE*32]; } delta;
+        struct { float queries[Q_TILE*8192]; int selected[Q_TILE*ATTENTION_STRIDE]; } attention;
     } inputs;
 } AttentionWork;
 
@@ -365,6 +364,7 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
         f->mixer->tiled_up=m->packed;
         f->mixer->tiled_qkv=NULL;
         f->mixer->tiled_z=NULL;
+        f->mixer->join_qkvz=0;
         f->mixer->pending=NULL;
         f->mixer->rows=mix;
         f->mixer->scales=injection;
@@ -430,6 +430,7 @@ static int prepare_delta(Layer *f,DeltaWeights *p) {
 // One allocation per loaded checkpoint. Each of the 40 layers has two
 // mixers. The 30 recurrent layers also have QKV and Z projections.
 static void *tile_storage;
+static int parallel_decoders;
 
 int q_has_tiles(void) { return tile_storage!=NULL; }
 
@@ -462,13 +463,18 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     if ((f->file || !p->ready) && prepare_delta(f,p)) return 1;
     AttentionWork local;
     AttentionWork *work=f->attention ? f->attention : &local;
-    float *qkv_rows=work->packed, *gates=work->inputs.delta.gates;
+    // One stream saves a launch per layer with joined rows. Concurrent
+    // streams on Thor run faster with separate QKV and Z grids.
+    int joined=f->mixer && p->packed_qkv && !parallel_decoders;
+    float *qkv_rows=work->inputs.delta.qkvz;
+    float *gates=qkv_rows+(joined ? 8192 : n*8192);
     float *alphas=work->inputs.delta.decay, *betas=work->inputs.delta.rate;
     float outputs[Q_TILE*4096], filter[32768];
     Projection ops[]={{x,&p->qkv,qkv_rows},{x,&p->z,gates},{x,&p->a,alphas},{x,&p->b,betas}};
     if (f->mixer) {
         f->mixer->tiled_qkv=p->packed_qkv;
         f->mixer->tiled_z=p->packed_z;
+        f->mixer->join_qkvz=joined;
         if (p->packed_qkv && f->attention) f->mixer->pending=&work->pending;
     }
     if (projections(n,ops,4,f->mixer)) return 1;
@@ -492,7 +498,7 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     if (gpu) {
         CudaOutput projection={p->proj.data,out,2048,4096};
         return cuda_delta(n,qkv_rows,p->conv.data,state->history,state->memory,
-                          alphas,betas,gates,p->norm,NULL,
+                          alphas,betas,joined ? NULL : gates,p->norm,NULL,
                           record,&projection,f->attention ? &work->launch : NULL);
     }
     return project_tile(n,outputs,&p->proj,out);
@@ -892,6 +898,7 @@ static int target_check(const char *dir, long vocab, long token) {
         memset(&ple_weights,0,sizeof(ple_weights));
         cuda_free_tiles(tile_storage);
         tile_storage=NULL;
+        parallel_decoders=0;
         memset(mixers,0,sizeof(mixers));
         memset(recurrent,0,sizeof(recurrent));
         model=idx;
@@ -1283,12 +1290,12 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     AttentionWork local;
     AttentionWork *work=l->attention ? l->attention : &local;
-    float *queries=work->packed, all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
+    float *queries=work->inputs.attention.queries, all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
     Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     // MTP prefill only needs the keys and values used by future proposals.
     int first=out ? 0 : 1;
     if (projections(n,ops+first,(kv->index ? 4 : 3)-first,l->mixer)) return 1;
-    int *selected=work->inputs.selected;
+    int *selected=work->inputs.attention.selected;
     if (kv->index) for (int r=0; r<n; r++)
         pool_key(kv,index+(r+1)*stride-128,ik,pos+r);
     if (search && select_rows(kv,index,iq,pos,n,selected)) return 1;
@@ -1483,6 +1490,7 @@ int q_prepare_workers(void) {
         if (i>=0 && i%4!=3 && !recurrent[i].ready && prepare_delta(&l,recurrent+i)) return 1;
         if (i==1 && prepare_ple(&l,&ple_weights)) return 1;
     }
+    parallel_decoders=1;
     return 0;
 }
 
