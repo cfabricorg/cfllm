@@ -127,8 +127,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     return n;
 }
 
-// A full tile checks three candidate inputs after the committed anchor.
-// The fourth prediction either verifies the next candidate or is a bonus.
+// Only a fresh, confident seven-token draft can use all eight rows.
+// Otherwise verify up to four at a time and skip the tail on rejection.
 // Drain only target-selected IDs and never stage beyond the request budget.
 static int verify_next(QGeneration *g,int anchor) {
     if (g->delivered<g->queued) return g->ready[g->delivered++];
@@ -144,6 +144,7 @@ static int verify_next(QGeneration *g,int anchor) {
         g->serial++;
         return id;
     }
+    int wide=0;
     if (!g->width) {
         double start=seconds();
         int count=1;
@@ -154,7 +155,7 @@ static int verify_next(QGeneration *g,int anchor) {
             // The final row can supply the bonus token.
             if (g->batch && remaining<2*VERIFY_ROWS)
                 count=remaining>=VERIFY_ROWS+2 ? remaining-1 : VERIFY_ROWS-1;
-            if (dflash_propose(g->draft,g->state,anchor,count,g->guesses,g->scores)) return -1;
+            if (dflash_propose(g->draft,g->state,anchor,count,g->guesses,g->scores,&wide)) return -1;
         }
         g->draft_time+=seconds()-start;
         g->width=count;
@@ -167,7 +168,7 @@ static int verify_next(QGeneration *g,int anchor) {
     int n=1;
     if (g->batch && remaining>1 && g->cursor<g->width) {
         int rows=g->width-g->cursor+1;
-        if (rows>VERIFY_ROWS) rows=VERIFY_ROWS;
+        if (!wide && rows>VERIFY_ROWS) rows=VERIFY_ROWS;
         if (rows>remaining) rows=remaining;
         int ids[Q_TILE];
         ids[0]=anchor;

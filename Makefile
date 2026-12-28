@@ -70,8 +70,8 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST)
-cfllm: src/speculative.h src/vocab.h
+OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO)
+cfllm: src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
@@ -301,7 +301,7 @@ $(BUILD)/qtopk-test: tests/qtopk.c src/models/qroute.h src/models/qtopk.h $(CF) 
 $(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
 	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
-$(BUILD)/dflash-window-test: tests/dflash-window.c src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
+$(BUILD)/dflash-window-test: tests/dflash-window.c src/kernels/exuo.h src/models/dflash.h $(EXUO) src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-dflash-window

@@ -5,6 +5,7 @@
 #include "../kernels/qwen4.h"
 #include "../kernels/cuda.h"
 #include "../kernels/draft.h"
+#include "../kernels/exuo.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -329,7 +330,7 @@ static int run_block(DFlash *d,int layer,int rows) {
 
 // Evaluate just the predecessor row selected by the greedy path through
 // the 16 candidates. Other rows of the 16 by 16 edge matrix are unused.
-static int select_id(const QState *target,const float *scores,float *h,int previous,const float *maxima) {
+static int select_id(const QState *target,const float *scores,float *h,int previous,const float *maxima,float *corrected) {
     float pred[256];
     int ids[16]={0};
     float logits[16];
@@ -361,13 +362,14 @@ static int select_id(const QState *target,const float *scores,float *h,int previ
     for (int j=0; j<16; j++) {
         int token=q_output_token(target,ids[j]);
         float score=logits[j]+cf_bf16_dot(h,table+token*256,256);
+        corrected[j]=score;
         if (score>high) { high=score; best=token; }
     }
     return best;
 }
 
-int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,float *scores) {
-    if (!d || !ids || !scores || anchor<0 || anchor>=q_vocab() ||
+int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,float *scores,int *wide) {
+    if (!d || !ids || !scores || !wide || anchor<0 || anchor>=q_vocab() ||
         count<1 || count>DFLASH_STEPS || d->pos+count>q_context) return 1;
     unpack(d->x,model.embed.data+anchor*H*2,H);
     unpack(d->x+H,model.embed.data+model.mask*H*2,H);
@@ -381,10 +383,12 @@ int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,
     int gpu=q_on_cuda();
     int rows=q_output_rows(target);
     if (q_project_head(target,count,&model.head,hidden,scores,NULL,gpu ? peaks : NULL)) return 1;
+    float corrected[DFLASH_STEPS*16];
     for (int j=0; j<count; j++) {
-        anchor=select_id(target,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL);
+        anchor=select_id(target,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL,corrected+j*16);
         if (anchor<0) return 1;
         ids[j]=anchor;
     }
+    *wide=gpu && count==DFLASH_STEPS && cf_dflash_wide(corrected);
     return 0;
 }

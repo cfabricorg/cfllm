@@ -7,10 +7,10 @@
 #include <string.h>
 
 static int compare(DFlash *a,DFlash *b,float *x,float *y) {
-    int first[DFLASH_STEPS],second[DFLASH_STEPS];
-    if (dflash_propose(a,NULL,42,DFLASH_STEPS,first,x) ||
-        dflash_propose(b,NULL,42,DFLASH_STEPS,second,y)) return 1;
-    return memcmp(first,second,sizeof(first)) ||
+    int first[DFLASH_STEPS],second[DFLASH_STEPS],wide_a,wide_b;
+    if (dflash_propose(a,NULL,42,DFLASH_STEPS,first,x,&wide_a) ||
+        dflash_propose(b,NULL,42,DFLASH_STEPS,second,y,&wide_b)) return 1;
+    return wide_a!=wide_b || memcmp(first,second,sizeof(first)) ||
            memcmp(x,y,Q_TILE*q_vocab()*sizeof(float));
 }
 
