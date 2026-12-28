@@ -7,7 +7,7 @@
     unsigned j=(I); \
     const float *p=x+4*j; \
     float x0,x1,x2,x3; \
-    if ((unsigned long)p&7) { x0=p[0]; x1=p[1]; x2=p[2]; x3=p[3]; } \
+    if (!down && ((unsigned long)p&7)) { x0=p[0]; x1=p[1]; x2=p[2]; x3=p[3]; } \
     else { \
         unsigned long long l=cf_cuda_load_f32x2(p), h=cf_cuda_load_f32x2(p+2); \
         x0=cf_cuda_uint_as_float(l); x1=cf_cuda_uint_as_float(l>>32); \
@@ -35,7 +35,6 @@ void experts(const unsigned short **weights, const unsigned char **scales,
 #endif
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
-    unsigned cols=down ? 512 : 2048;
     unsigned expert=down ? idx/2048 : idx/512;
     unsigned keep=(widths>>((expert/8)*8))&255;
     if (expert%8>=keep) return;
@@ -50,7 +49,14 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     }
     x+=offset;
     float a=0, b=0;
-    for (unsigned i=lane; i<cols/4; i+=128) {
+    // The aligned down input comes from scratch->hidden. Four 128-column
+    // stripes cover it exactly. No loop test or second iteration is needed.
+#ifdef EXPERT_DOWN
+    {
+        unsigned i=lane;
+#else
+    for (unsigned i=lane; i<512; i+=128) {
+#endif
         STRIPE(i);
         STRIPE(i+32);
         STRIPE(i+64);
