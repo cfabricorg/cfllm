@@ -100,10 +100,37 @@ identical results. Real activations require separate quality checks.
 python3 bench/chapel_cuda_tiles.py --rows 2048 12288 142742 --prefill8 ../cfllm/build/prefill8.ptx
 ```
 
+## Follow a direct conversation across the small cache limit
+
+On M1 Max on 2026-12-28, turn 11 of the [coding benchmark](../parallelism.md#compare-coding-turns)
+had 837 input tokens and a 192-token budget. Their sum crossed 1,024.
+CFLLM selected an empty chat cache and recomputed the entire prompt.
+With `dab1ff3` the caches exchanged roles and reused 810 tokens.
+Adaptive turn 11 fell from 9.622 to 1.047 s. Greedy turn 11 fell
+from 12.636 to 0.927 s. This requires an unused main slot at its
+initial capacity and an exact extension of the short prompt.
+
+The [per-turn CSV](../gpt-decode-m1-max.csv) records the original
+assignment (`fixed`) and the handoff (`promote`). Each run warmed
+one engine at a time in the order below. Results include prefill
+and local HTTP overhead and exclude startup. The final run measured
+
+| Engine | Tokens | Total seconds | Tokens/s | Replies matching greedy |
+|---|---:|---:|---:|---:|
+| CFLLM greedy | 754 | 22.241 | 33.90 | 12/12 |
+| CFLLM adaptive | 754 | 20.596 | 36.61 | 12/12 |
+| Ollama | 756 | 35.792 | 21.12 | 11/12 |
+
+Adaptive accepted 234 of 293 guesses. Both CFLLM modes reproduced
+all earlier reply hashes. Ollama differed on turn 3. Every engine hit
+the 192-token cap on turn 2. These are direct answers with a fixed
+history, one run per configuration. Decode times varied between runs.
+Use more rounds and separate reasoning workloads before generalizing.
+
 ## Reuse packed conversions in Chapel matrix projections
 
-On M1 Max on 2026-12-28, CFabric `002acf5f1` extended the aligned
-single-row BF16 conversion to batched projections. Split each pair of
+On M1 Max on 2026-12-28, CFabric `bb7819514` extended the aligned
+single-token BF16 conversion to batched projections. Split each pair of
 32-bit words once per weight vector, restore column order and reuse the
 four FP32 values across the live inputs. Keep the unaligned fallback.
 With 16 inputs and the 24 GPT-OSS QKV and output projections, the new
