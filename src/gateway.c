@@ -490,6 +490,7 @@ static void show_usage(void) {
          "  -j COUNT                 Set server workers (1 to 64, default 4)\n"
          "  -n COUNT                 Limit generated tokens for run\n"
          "  --think, --no-think      Flash thinking mode where supported (default off)\n"
+         "  --image FILE --mmproj FILE  One image and GLM-4.6V F16 projector (CUDA)\n"
          "  --memory-bytes N         Flash estimated memory limit (default 32000000000)\n"
          "  -q                       Silence timing reports\n"
          "  -h, --help               Show this help\n"
@@ -550,6 +551,7 @@ int main(int argc, char **argv) {
     const char *effort=NULL;
     int reasoning_cap=-1;
     long flash_budget=0;
+    const char *image=NULL,*projector=NULL;
     int thinking=-1;
     int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
     for (int i=1; i<argc; i++) {
@@ -561,6 +563,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i],"--think") || !strcmp(argv[i],"--no-think")) {
             if (thinking>=0) { fprintf(stderr,"Specify one thinking mode\n"); return 1; }
             thinking=!strcmp(argv[i],"--think");
+        } else if (!strcmp(argv[i],"--image") || !strcmp(argv[i],"--mmproj")) {
+            const char **dest=!strcmp(argv[i],"--image") ? &image : &projector;
+            if (*dest || !argv[++i] || !*argv[i]) {
+                fprintf(stderr,"Specify one image and one projector path\n");
+                return 1;
+            }
+            *dest=argv[i];
         } else if (!strcmp(argv[i],"--memory-bytes")) {
             const char *s=argv[++i];
             if (flash_budget || !s || !*s || strlen(s)>18 || strspn(s,"0123456789")!=strlen(s) ||
@@ -683,6 +692,14 @@ int main(int argc, char **argv) {
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     char cache[1024];
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
+    if (image || projector) {
+        GgufInfo probe;
+        if (!image || !projector || !run || device!=DEVICE_CUDA || !gguf_magic(path) ||
+            gguf_probe(path,&probe,0) || strcmp(probe.arch,"glm4") || !flash_candidate(&probe)) {
+            fprintf(stderr,"Use --cuda --image FILE --mmproj FILE run with a GLM-4.6V-Flash GGUF\n");
+            return 1;
+        }
+    }
     if ((thinking>=0 || flash_budget) && (!strrchr(path,'.') || strcmp(strrchr(path,'.'),".toml"))) {
         GgufInfo probe;
         if (!run || !gguf_magic(path) || gguf_probe(path,&probe,0) || !flash_candidate(&probe)) {
@@ -778,7 +795,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
             }
-            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA);
+            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA,image,projector);
         }
         if (!strcmp(info.arch,"gemma4")) {
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || context || vocab || draft_vocab || effort ||
@@ -833,7 +850,7 @@ int main(int argc, char **argv) {
         if (!(path=model_path(cfg.weights,cache))) return 1;
         if (inspect) return flash_inspect(path,cfg.context);
         if (run) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
-                                  cfg.memory_bytes,cfg.device==DEVICE_CUDA);
+                                  cfg.memory_bytes,cfg.device==DEVICE_CUDA,NULL,NULL);
         return serve_flash(path,warmup>=0 ? warmup : cfg.warmup);
     }
     if (thinking>=0 || flash_budget) {

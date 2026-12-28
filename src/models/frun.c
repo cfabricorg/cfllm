@@ -1,8 +1,10 @@
 #include "fsession.h"
 #include "../timing.h"
 #include <stdlib.h>
+#include <string.h>
 
-int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda) {
+int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
+              const char *image,const char *projector) {
     double start=seconds();
     FlashEngine e;
     if (!context) context=8192;
@@ -13,6 +15,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     if (fs_load(&e,path,context,cuda,budget,1)) return 1;
     FlashSession q={0};
     int bad=1;
+    float *embeddings=NULL;
     int *ids=malloc(context*sizeof(int));
     if (!ids) goto done;
     int n=ft_prompt(e.tokens,user,think,ids,context-limit);
@@ -20,7 +23,23 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
         fprintf(stderr,"Invalid prompt or prompt plus -n exceeds context %d\n",context);
         goto done;
     }
+    if (image) {
+        // [gMASK] <sop> <|user|> newline, then one delimited image.
+        if (n<4 || n+FV_TOKENS+2>context-limit) {
+            fprintf(stderr,"Image plus text and -n exceed context %d\n",context);
+            goto done;
+        }
+        embeddings=flash_image(&e,image,projector,budget);
+        if (!embeddings) goto done;
+        memmove(ids+4+FV_TOKENS+2,ids+4,(n-4)*sizeof(int));
+        ids[4]=151339;
+        for (int i=0;i<FV_TOKENS;i++) ids[5+i]=151363;
+        ids[5+FV_TOKENS]=151340;
+        n+=FV_TOKENS+2;
+    }
     if (fs_allocate(&q,&e,n+limit-1,NULL) || fs_bind(&q)) goto done;
+    q.state.image=embeddings;
+    q.state.image_start=5;
     for (int i=0;i<n;i++) q.prompt[i]=ids[i];
     double ready=seconds();
     if (!quiet) fprintf(stderr,"%s %s %d prompt tokens, estimated %ld bytes at context %d\n",
@@ -42,6 +61,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
 done:
     if (bad && q.state.w) fprintf(stderr,"Flash generation failed at position %d\n",q.state.pos);
     fs_free(&q);
+    free(embeddings);
     free(ids);
     fs_unload(&e);
     return bad;

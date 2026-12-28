@@ -356,10 +356,16 @@ int flash_step(FlashState *s,int token,int *best) {
     const unsigned char *embed=m->embed.data+(long)token*m->embed.stride;
     float input[6144];
     float *x=s->gpu ? input : w->x;
-    if (m->embed.type==GG_F32) memcpy(x,embed,4*p->width);
+    int patch=s->pos-s->image_start;
+    int visual=s->image && patch>=0 && patch<FV_TOKENS;
+    if (visual) memcpy(x,s->image+patch*FV_WIDTH,FV_WIDTH*sizeof(float));
+    else if (m->embed.type==GG_F32) memcpy(x,embed,4*p->width);
     else if (gg_unpack(embed,m->embed.type,x,p->width)) return 1;
     for (int i=0;i<p->rot/2;i++) {
-        double a=s->pos*pow(p->base,-2.0*i/p->rot);
+        int pos=s->pos;
+        if (visual) pos=s->image_start+(i<8 ? 0 : i<20 ? patch/12 : patch%12);
+        else if (s->image && patch>=FV_TOKENS) pos-=FV_TOKENS-12;
+        double a=pos*pow(p->base,-2.0*i/p->rot);
         s->angle[i]=cos(a); s->angle[i+p->rot/2]=sin(a);
     }
     if (s->gpu) fg_begin(s,x);
