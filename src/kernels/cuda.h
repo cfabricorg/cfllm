@@ -63,6 +63,12 @@ int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
 // Replace 1..8 FP32 rows in place after the last input read.
 int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
+// Retain the arguments for both packed DeltaNet projections through
+// the next worker stream wait. Each projection has six arguments.
+typedef struct {
+    unsigned long qkv[6], z[6];
+} CudaDeltaInputs;
+
 // Keep the mixed rows live through their consumers on the single Qwen4
 // stream. The next mixer may reuse this device buffer after the last read.
 typedef struct {
@@ -77,6 +83,9 @@ typedef struct {
     // Packed alternatives for the 8192x256 mixer and the two large
     // DeltaNet projections. All other matrices keep FP32 activations.
     const void *tiled_up, *tiled_qkv, *tiled_z;
+    // With packed QKV and Z, return after the two small projections
+    // are ready on the host. Rows and both large outputs remain in use.
+    CudaDeltaInputs *pending;
 } CudaMixer;
 float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);

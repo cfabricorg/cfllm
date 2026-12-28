@@ -518,10 +518,15 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
         enqueue(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
     // Consume the same packed matrices for every width including
     // one-token decode. The two 32-row projections remain grouped.
-    unsigned long qkv[6], z[6];
+    CudaDeltaInputs local;
     if (mix->tiled_qkv) {
-        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,8192,2048,qkv) ||
-            enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048,z)) return finish(1);
+        // The CPU can compute decay and rate while this same stream
+        // produces QKV and Z for the subsequent DeltaNet kernels.
+        CudaDeltaInputs *slots=mix->pending ? mix->pending : &local;
+        if (mix->pending && project_group(n,rows,ops+2,2)) return 1;
+        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,8192,2048,slots->qkv) ||
+            enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048,slots->z)) return finish(1);
+        if (mix->pending) return 0;
         ops+=2;
         count-=2;
     }
