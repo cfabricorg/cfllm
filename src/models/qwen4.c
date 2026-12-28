@@ -5,6 +5,7 @@
 #include "qroute.h"
 #include "dflash.h"
 #include "../speculative.h"
+#include "../vocab.h"
 #include "../kernels/cuda.h"
 #include "../kernels/cuda/replay.h"
 #include "../kernels/qwen4.h"
@@ -768,10 +769,31 @@ struct QState {
     float ple[9][8192];
     int pos, previous[2];
     Verification *trial;
+    // Built once per request. A cached prompt can have a different suffix.
+    int output_rows, pages[248320/VOCAB_PAGE];
 };
 
 int q_vocab(void) { return vocab_size; }
 int q_eos(void) { return eos_id; }
+int q_vocab_limit;
+
+int q_select_vocab(QState *s,const int *ids,int count) {
+    s->output_rows=0;
+    if (!q_vocab_limit || q_vocab_limit>=vocab_size) return 0;
+    int hits[248320/VOCAB_PAGE]={0};
+    for (int i=0;i<count;i++) {
+        if (ids[i]<0 || ids[i]>=vocab_size) return 1;
+        hits[ids[i]/VOCAB_PAGE]++;
+    }
+    if (vocab_select(hits,vocab_size,eos_id,q_vocab_limit,s->pages)) return 1;
+    s->output_rows=q_vocab_limit;
+    return 0;
+}
+
+int q_output_rows(const QState *s) { return s && s->output_rows ? s->output_rows : vocab_size; }
+int q_output_token(const QState *s,int row) {
+    return s && s->output_rows ? vocab_token(s->pages,row) : row;
+}
 
 QState *q_new(void) {
     QState *s=calloc(1,sizeof(QState));
@@ -1159,17 +1181,45 @@ int q_mtp_append(QState *s,const int *next,int rows) {
     return 0;
 }
 
-static int head_ids(int n,Tensor *head,float *x,float *logits,int *best) {
-    if (gpu) return cuda_head(n,head->data,x,vocab_size,logits,best,NULL);
-    if (project_tile(n,x,head,logits)) return 1;
+typedef struct {
+    const QState *state;
+    const unsigned short *weights;
+    const float *x;
+    float *out;
+} SelectedHead;
+
+static void selected_rows(void *data,int lane,int count) {
+    SelectedHead *h=data;
+    int n=h->state->output_rows;
+    for (int i=n*lane/count;i<n*(lane+1)/count;i++) {
+        int id=vocab_token(h->state->pages,i);
+        h->out[i]=cf_bf16_dot(h->x,h->weights+(long)id*2048,2048);
+    }
+}
+
+int q_project_head(const QState *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima) {
+    int rows=q_output_rows(s);
+    const int *pages=s && s->output_rows ? s->pages : NULL;
+    if (gpu) {
+        if (cuda_head(n,head->data,x,rows,logits,best,maxima,pages)) return 1;
+        if (pages && best) for (int r=0;r<n;r++) best[r]=vocab_token(pages,best[r]);
+        return 0;
+    }
+    if (pages) {
+        for (int r=0;r<n;r++) {
+            SelectedHead h={s,(const unsigned short *)head->data,x+r*2048,logits+r*rows};
+            parallel(selected_rows,&h);
+        }
+    } else if (project_tile(n,x,head,logits)) return 1;
+    if (!best) return 0;
     for (int r=0; r<n; r++) {
-        const float *scores=logits+r*vocab_size;
+        const float *scores=logits+r*rows;
         int id=0;
-        for (int i=0; i<vocab_size; i++) {
+        for (int i=0; i<rows; i++) {
             if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
             if (scores[i]>scores[id]) id=i;
         }
-        best[r]=id;
+        best[r]=q_output_token(s,id);
     }
     return 0;
 }
@@ -1187,7 +1237,7 @@ int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
     cf_hc_add(x,out,inject);
     if (mix_streams(1,&l,"mlp",x,mix,inject) || moe(1,&l,mix,out)) return 1;
     cf_hc_add(x,out,inject);
-    if (mix_streams(1,&l,NULL,x,mix,NULL) || head_ids(1,&mtp.head,mix,logits,guess)) return 1;
+    if (mix_streams(1,&l,NULL,x,mix,NULL) || q_project_head(s,1,&mtp.head,mix,logits,guess,NULL)) return 1;
     d->pos++;
     return 0;
 }
@@ -1239,7 +1289,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     int single, *best=predictions ? predictions : &single;
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
-        head_ids(rows,&head,mix,logits,best)) return -1;
+        q_project_head(s,rows,&head,mix,logits,best,NULL)) return -1;
     return best[rows-1];
 }
 

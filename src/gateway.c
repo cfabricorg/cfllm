@@ -1,6 +1,8 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
 #include "timing.h"
+#include "vocab.h"
+#include "models/gptoss.h"
 #include "local.h"
 #include "kernels/cuda.h"
 #include "models/formats.h"
@@ -28,14 +30,14 @@ static int (*metal_chat)(int,const char *,int);
 static int (*metal_warmup)(void);
 static int (*prepare_next)(void);
 
-static int metal_open(int warmup) {
+static int metal_open(int warmup,int rows) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend: %s\n",dlerror()); return 1; }
-    int (*init)(const char *,int (*)(int,const char *,int),int,int)=dlsym(lib,"gpt_metal_init");
+    int (*init)(const char *,int (*)(int,const char *,int),int,int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_chat");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
     if (warmup) prepare_next=dlsym(lib,"gpt_metal_prepare");
-    if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context)) {
+    if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context,rows)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
     }
@@ -332,6 +334,7 @@ static void show_usage(void) {
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
          "  --warmup                 Run inference before the server starts listening\n"
+         "  --vocab N                Score at most N output rows (approximate below full size)\n"
          "  -p PORT                  Set the server port\n"
          "  -n COUNT                 Limit generated tokens for run\n"
          "  -q                       Silence timing reports\n"
@@ -350,7 +353,7 @@ static void show_usage(void) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0, limit=0, device=-1, context=0;
+    int port = 0, limit=0, device=-1, context=0, vocab=0;
     int args=1, dflash=-1, mtp=-1, warmup=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
@@ -359,6 +362,15 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
         else if (!strcmp(argv[i],"--warmup")) warmup=1;
+        else if (!strcmp(argv[i],"--vocab")) {
+            const char *s=argv[++i];
+            long n=s ? strtol(s,NULL,10) : 0;
+            if (vocab || n<=0 || strspn(s,"0123456789")!=strlen(s)) {
+                fprintf(stderr,"Specify --vocab once with a positive row limit\n");
+                return 1;
+            }
+            vocab=n>2147483647 ? 2147483647 : (int)n;
+        }
         else if (!strcmp(argv[i],"--mtp") || !strcmp(argv[i],"--no-mtp")) {
             if (mtp>=0) { fprintf(stderr,"Specify only one MTP override\n"); return 1; }
             mtp=!strcmp(argv[i],"--mtp");
@@ -414,6 +426,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (warmup && (inspect || run)) { fprintf(stderr,"--warmup requires a server\n"); return 1; }
+    if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
@@ -433,6 +446,10 @@ int main(int argc, char **argv) {
     } else if (read_config(path,&cfg)) return 1;
     if (warmup && cfg.count) {
         fprintf(stderr,"--warmup requires a local model\n");
+        return 1;
+    }
+    if (vocab && cfg.count && !(cfg.gptoss && run)) {
+        fprintf(stderr,"--vocab requires local generation\n");
         return 1;
     }
     if (q_expert_mass && !cfg.snapshot) { fprintf(stderr,"--expert-mass requires a Qwen4 profile\n"); return 1; }
@@ -472,6 +489,20 @@ int main(int argc, char **argv) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
         if (!quiet) fprintf(stderr,"Qwen4 context: %d tokens\n",q_context);
         if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
+    }
+    if (vocab) {
+        int width=cfg.snapshot ? q_vocab() : cfg.gptoss ? GPT_VOCAB : 512;
+        vocab=vocab_budget(vocab,width);
+        if (!vocab) {
+            fprintf(stderr,"--vocab requires at least %d rows for this profile\n",width==512 ? 259 : 4096);
+            return 1;
+        }
+        if (!quiet) fprintf(stderr,"Output vocabulary: %d/%d rows%s\n",vocab,width,
+            vocab<width ? " (approximate, answers can change)" : "");
+        if (cfg.snapshot) q_vocab_limit=vocab;
+        else if (!cfg.gptoss) story_vocab=vocab;
+    }
+    if (cfg.snapshot) {
         if (qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
             return 1;
@@ -511,7 +542,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Native GPT-OSS requires Metal and one worker\n");
                 return 1;
             }
-            if (metal_open(warmup)) return 1;
+            if (metal_open(warmup,vocab)) return 1;
             if (run) return metal_chat(-1,argv[3],limit ? limit : 512)!=0;
             if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, %d tokens\n",cfg.context);
         } else if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);

@@ -117,7 +117,7 @@ static void attend(const float *q, const float *k, const float *v,
 }
 
 void stories(const float *w, float *keys, float *values, float *logits,
-             int *tokens, int start, int prompt, int end, int sample) {
+             int *tokens, int start, int prompt, int end, int sample, int rows) {
     const int attNorm=512*64, wq=attNorm+5*64, wk=wq+5*4096, wv=wk+5*2048;
     const int wo=wv+5*2048, ffnNorm=wo+5*4096, gate=ffnNorm+5*64;
     const int down=gate+5*11008, up=down+5*11008, finalNorm=up+5*11008;
@@ -180,12 +180,15 @@ void stories(const float *w, float *keys, float *values, float *logits,
         if(pos+1<prompt) continue;
         norm(x,w+finalNorm,y,i);
 
-        // Each group owns eight vocabulary rows. The first warp merges
+        // Each group owns up to eight vocabulary rows. The first warp merges
         // their winners, breaking ties in favor of the lowest token ID.
         float high=-3.4e38f;
         int best=row;
-        for(int j=row;j<512;j+=64) {
-            float score=dot64(w+j*64,y,col);
+        // All four eight-lane groups in a warp must reach reduce8, even
+        // when only part of the final warp has live vocabulary rows.
+        for(int j=row;j<((rows+3)&~3);j+=64) {
+            float score=dot64(w+(j<rows ? j : 0)*64,y,col);
+            if(j>=rows) continue;
             if(sample && !col) logits[j]=score;
             if(score>high) {
                 high=score;

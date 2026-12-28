@@ -327,12 +327,12 @@ static int run_block(DFlash *d,int layer,int rows) {
 
 // Evaluate just the predecessor row selected by the greedy path through
 // the 16 candidates. Other rows of the 16 by 16 edge matrix are unused.
-static int select_id(const float *scores,float *h,int previous,const float *maxima) {
+static int select_id(const QState *target,const float *scores,float *h,int previous,const float *maxima) {
     float pred[256];
     int ids[16]={0};
     float logits[16];
     for (int j=0; j<16; j++) logits[j]=-1e30f;
-    int vocab=q_vocab();
+    int vocab=q_output_rows(target);
     for (int i=0; i<vocab; i++) {
         // Later equal scores cannot displace an earlier candidate.
         if (maxima && !(i%HEAD_SLICE) && maxima[i/HEAD_SLICE]<=logits[15]) {
@@ -357,13 +357,14 @@ static int select_id(const float *scores,float *h,int previous,const float *maxi
     float high=-1e30f;
     const unsigned short *table=(const unsigned short *)model.successor.data;
     for (int j=0; j<16; j++) {
-        float score=logits[j]+cf_bf16_dot(h,table+ids[j]*256,256);
-        if (score>high) { high=score; best=ids[j]; }
+        int token=q_output_token(target,ids[j]);
+        float score=logits[j]+cf_bf16_dot(h,table+token*256,256);
+        if (score>high) { high=score; best=token; }
     }
     return best;
 }
 
-int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
+int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,float *scores) {
     if (!d || !ids || !scores || anchor<0 || anchor>=q_vocab() ||
         count<1 || count>DFLASH_STEPS || d->pos+count>q_context) return 1;
     unpack(d->x,model.embed.data+anchor*H*2,H);
@@ -379,11 +380,10 @@ int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
         int n=count-r<Q_TILE ? count-r : Q_TILE;
         float peaks[Q_TILE*HEAD_PARTS];
         int gpu=q_on_cuda();
-        if (gpu) {
-            if (cuda_head(n,model.head.data,hidden+r*H,q_vocab(),scores,NULL,peaks)) return 1;
-        } else if (project_rows(hidden+r*H,&model.head,scores,n)) return 1;
+        int rows=q_output_rows(target);
+        if (q_project_head(target,n,&model.head,hidden+r*H,scores,NULL,gpu ? peaks : NULL)) return 1;
         for (int j=0; j<n; j++) {
-            anchor=select_id(scores+j*q_vocab(),d->q+(r+j)*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL);
+            anchor=select_id(target,scores+j*rows,d->q+(r+j)*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL);
             if (anchor<0) return 1;
             ids[r+j]=anchor;
         }

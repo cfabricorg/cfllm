@@ -17,6 +17,7 @@ typedef struct {
     int last, ready, pending;
 } Story;
 
+extern int story_vocab;
 int stories_load(const char *weights, const char *tokenizer);
 int stories_enable_cuda(void);
 int stories_begin(Story *s, const char *prompt);

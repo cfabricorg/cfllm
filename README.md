@@ -50,6 +50,35 @@ change the next answer. The worker checks for incoming requests between
 tiles and verifies the returned token IDs before reusing any prepared
 state. This costs extra GPU work when the client never follows up.
 
+### Limit the output vocabulary
+
+Use `--vocab N` with a local server or `run` to score at most N output
+rows per prediction. The default scores every row. Values at or above
+the loaded vocabulary size select full scoring. The tokenizer still
+accepts all input IDs. Unless `-q` is set, startup prints the effective
+row count and the full size.
+
+```sh
+./cfllm --metal --warmup --vocab 32768 -p 9999 etc/gptoss.toml
+./cfllm --cuda --vocab 65536 -p 9999 etc/qwen4-exuo.toml
+```
+
+**Smaller budgets are approximate.** Omitting one winning token can
+change the rest of the answer, including code, tool calls and reasoning.
+In a [five-prompt test](doc/rules/XP.md#profile-vocabulary-and-expert-reuse)
+32,768 rows changed 59 of 320 next-token choices. Omit the flag for
+full accuracy.
+
+- GPT-OSS on Metal and Qwen4 on CPU or CUDA accept budgets from 4,096.
+  The shared Chapel selector drops whole 128-row pages until the head
+  fits, retaining the final control pages. Half the budget normally goes
+  to low merge ranks. The rest favors pages frequent in the prompt.
+  The original weights stay in place. Target, MTP and DFlash2 score the
+  same pages. With Qwen4 Metal index scoring the output head runs on CPU.
+- TinyStories on CPU or CUDA scores the first N rows. It needs at least
+  259 to keep its control and byte tokens. Values above 512 use all rows.
+- Forwarding profiles and `inspect` reject this local generation option.
+
 ### Measure prompt and decode time separately
 
 Local generation responses include a top-level `timings` object alongside
@@ -150,17 +179,7 @@ and can reduce answer quality. Omit it for normal reasoning. The server
 reports prefill time, generated tokens/s and visible tokens/s separately.
 The visible rate includes time spent on the prompt and reasoning.
 
-For an **approximate** vocabulary experiment, run
-`CFLLM_VOCAB_ROWS=32768 ./cfllm --warmup -p 9999 etc/gptoss.toml`.
-The default scores all 201,088 rows. The optional budget must be a
-multiple of 128 from 4,096 through 201,088. A Chapel selector reserves
-half the budget for low merge ranks, keeps all control pages, and
-prioritizes pages frequent in the prompt. The projection reads selected
-rows in place. A missing winner can change the entire answer, including
-code and non-English text. Draft verification also uses the reduced set.
-Use the full vocabulary for exact results.
-
-Run `make profile-decode` with the same environment variable to measure
+Run `make profile-decode VOCAB=32768` to measure
 how often the shortlist misses the full winner in five workloads. This
 opt-in diagnostic defaults to 32,768 rows. It alternates both projections
 at the same positions, feeds back the full winner, and records expert

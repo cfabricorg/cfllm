@@ -10,8 +10,9 @@
 #include <unistd.h>
 
 extern long long cf_stories_step(const float *, float *, float *, float *,
-                                 long long, long long, long long);
+                                 long long, long long, long long, long long);
 
+int story_vocab=512;
 static const float *weights;
 static char vocab[512][8];
 static float scores[512];
@@ -154,13 +155,13 @@ static int descending(const void *left, const void *right) {
 
 static int sample_token(Story *s, const float *logits) {
     int n=s->sampling.top_k;
-    if (!n) n=512;
+    if (!n || n>story_vocab) n=story_vocab;
     Candidate choices[512];
     double cumulative[512];
     if (n<=64) {
         // Keep only the best K. Insert after equal scores (IDs arrive in order).
         int used=0;
-        for (int i=0; i<512; i++) {
+        for (int i=0; i<story_vocab; i++) {
             float score=logits[i];
             if (used==n && score<=choices[n-1].score) continue;
             int lo=0, hi=used<n ? used : n-1;
@@ -175,11 +176,11 @@ static int sample_token(Story *s, const float *logits) {
             choices[lo].id=i;
         }
     } else {
-        for (int i=0; i<512; i++) {
+        for (int i=0; i<story_vocab; i++) {
             choices[i].score=logits[i];
             choices[i].id=i;
         }
-        qsort(choices,512,sizeof(Candidate),descending);
+        qsort(choices,story_vocab,sizeof(Candidate),descending);
     }
     double mass=0;
     for (int i=0; i<n; i++) {
@@ -203,7 +204,7 @@ static int submit(Story *s, int start, int prompt, int sample) {
     if (end>s->last) end=s->last;
     if (!start || sample)
         memcpy(s->cuda->tokens+start,s->tokens+start,(prompt-start)*sizeof(int));
-    if (cuda_story_launch(s->cuda,start,prompt,end,sample)) return 1;
+    if (cuda_story_launch(s->cuda,start,prompt,end,sample,story_vocab)) return 1;
     s->pending=end;
     return 0;
 }
@@ -212,9 +213,9 @@ static int predict(Story *s, int start, int prompt) {
     int sample=s->sampling.temperature>0 && s->sampling.top_k!=1;
     if (!s->cuda) {
         for (int i=start; i<prompt-1; i++)
-            cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[i],i,0);
+            cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[i],i,0,story_vocab);
         int best=cf_stories_step(weights,s->keys,s->values,s->scratch,
-                                 s->tokens[prompt-1],prompt-1,sample ? 2 : 1);
+                                 s->tokens[prompt-1],prompt-1,sample ? 2 : 1,story_vocab);
         return sample ? sample_token(s,s->scratch+600) : best;
     }
     if (prompt<=s->ready) return s->tokens[prompt];

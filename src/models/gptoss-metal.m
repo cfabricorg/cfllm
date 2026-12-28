@@ -1,10 +1,10 @@
 #import "../kernels/gptoss-metal.h"
 #include "../timing.h"
 #include "../speculative.h"
+#include "../vocab.h"
 
-enum { VOCAB=201088, TILE=4, LOCAL_SLOTS=256 };
+enum { VOCAB=GPT_VOCAB, TILE=4, LOCAL_SLOTS=256 };
 extern int gpt_draft(const int *,int,int *,int);
-extern int cf_vocab_pages(const int *,int,int,int,int,int *);
 static int vocabRows=VOCAB;
 static Buffer vocabPages;
 static Pipeline pagedHead[TILE+1];
@@ -23,8 +23,7 @@ static int shortlist(NSArray<NSNumber *> *tokens) {
             if (token) hits[token.intValue/128]=-1;
         }
     }
-    int pages=vocabRows/128;
-    return cf_vocab_pages(hits,VOCAB/128,pages/2,199998/128,pages,vocabPages.contents)!=pages;
+    return vocab_select(hits,VOCAB,199998,vocabRows,vocabPages.contents);
 }
 static int tileWidth=TILE;
 static int context;
@@ -267,7 +266,7 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
                 if (s[bestIds[i]]>s[best]) best=bestIds[i];
             }
             if (!isfinite(s[best])) return 1;
-            out[t]=vocabRows==VOCAB ? best : ((int *)vocabPages.contents)[best/128]*128+best%128;
+            out[t]=vocabRows==VOCAB ? best : vocab_token(vocabPages.contents,best);
         }
         return 0;
     }
@@ -521,21 +520,11 @@ typedef int (*Send)(int,const char *,int);
 static Send send_bytes;
 static BOOL silent;
 
-int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity) {
+int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity,int budget) {
     @autoreleasepool {
         context=capacity;
-        const char *limit=getenv("CFLLM_VOCAB_ROWS");
-        if (limit) {
-            char *end;
-            long rows=strtol(limit,&end,10);
-            if (*end || rows<4096 || rows>VOCAB || rows%128) {
-                fprintf(stderr,"CFLLM_VOCAB_ROWS expects a multiple of 128 from 4096 to %d\n",VOCAB);
-                return 1;
-            }
-            vocabRows=(int)rows;
-            if (vocabRows<VOCAB)
-                fprintf(stderr,"Experimental approximate vocabulary: %d/%d rows, answers can change\n",vocabRows,VOCAB);
-        }
+        vocabRows=vocab_budget(budget,VOCAB);
+        if (!vocabRows) return 1;
         if (getenv("CFLLM_GPT_SERIAL")) tileWidth=1;
         send_bytes=send_fn;
         silent=quiet;

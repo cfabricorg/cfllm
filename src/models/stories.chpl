@@ -64,7 +64,7 @@ proc residual(x: c_ptr(real(32)), update: c_ptrConst(real(32))) {
 // Scratch layout: x, norm, query, context, gate, up, scores.
 export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
                             values: c_ptr(real(32)), buf: c_ptr(real(32)),
-                            token: int, pos: int, sample: int): int {
+                            token: int, pos: int, sample: int, rows: int): int {
     const attNorm = 512*64;
     const wq = attNorm + 5*64;
     const wk = wq + 5*64*64;
@@ -109,12 +109,12 @@ export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
     rms(buf,w + finalNorm,buf + 64);
     // After attention the 512 score slots can hold sampling logits.
     if sample == 2 {
-        forall id in 0..<512 do buf[600+id] = dot(buf + 64,w + id*64,64);
+        forall id in 0..<rows do buf[600+id] = dot(buf + 64,w + id*64,64);
         return 0;
     }
     var best = 0;
     var high = dot(buf + 64,w,64);
-    for id in 1..<512 {
+    for id in 1..<rows {
         const score = dot(buf + 64,w + id*64,64);
         if score > high {
             high = score;

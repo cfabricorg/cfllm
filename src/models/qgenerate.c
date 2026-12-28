@@ -11,7 +11,7 @@
 
 static int choose(QGeneration *g,int best) {
     if (best<0 || !g->sampling.temperature || g->sampling.top_k==1) return best;
-    int vocab=q_vocab(), count=g->sampling.top_k;
+    int vocab=q_output_rows(g->state), count=g->sampling.top_k;
     if (!count || count>vocab) count=vocab;
     Choice local[512];
     Choice *c=count<=512 ? local : malloc(count*sizeof(Choice));
@@ -27,7 +27,7 @@ static int choose(QGeneration *g,int best) {
     double draw=(double)g->rng/4294967296.0*c[count-1].mass;
     int i=0;
     while (i+1<count && c[i].mass<=draw) i++;
-    int token=c[i].id;
+    int token=q_output_token(g->state,c[i].id);
     if (c!=local) free(c);
     return token;
 }
@@ -68,10 +68,15 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->cached=g->state ? prefix : 0;
     if (!g->state) g->state=q_new();
     g->batch=speculate && q_on_cuda();
-    g->scores=malloc((speculate ? Q_TILE : 1)*q_vocab()*sizeof(float));
+    int width=q_vocab_limit ? q_vocab_limit : q_vocab();
+    g->scores=malloc((speculate ? Q_TILE : 1)*width*sizeof(float));
     g->draft=NULL;
     if (speculate && !g->mtp) g->draft=g->cached ? dflash_clone_prefix(draft_cache) : dflash_new();
     if (!g->state || !g->scores || (speculate && !g->mtp && !g->draft)) {
+        q_end(g);
+        return -2;
+    }
+    if (q_select_vocab(g->state,ids,n)) {
         q_end(g);
         return -2;
     }
@@ -145,7 +150,7 @@ static int verify_next(QGeneration *g,int anchor) {
             // The final row can supply the bonus token.
             if (g->batch && remaining<2*Q_TILE)
                 count=remaining>=Q_TILE+2 ? remaining-1 : Q_TILE-1;
-            if (dflash_propose(g->draft,anchor,count,g->guesses,g->scores)) return -1;
+            if (dflash_propose(g->draft,g->state,anchor,count,g->guesses,g->scores)) return -1;
         }
         g->draft_time+=seconds()-start;
         g->width=count;

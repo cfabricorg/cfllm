@@ -618,6 +618,47 @@ and baseline times almost doubled. Exclude those pairs from performance
 claims. Keep the original schedule until representative prompts show
 a repeatable gain with stable memory use.
 
+## Profile vocabulary and expert reuse
+
+Use `make profile-decode VOCAB=32768` on an otherwise idle Metal device.
+This M1 Max experiment alternated full and reduced scoring at each
+position on five direct prompts in English, C, Spanish, Chinese and
+Arabic. Each pair used the same input and KV position. The full answer
+determined the next input. Each case measured 64 predictions following
+the first token. The profiler checks that retaining the router and
+neuron buffers leaves all four rows of full logits unchanged.
+
+| Output rows | Full tok/s | Reduced tok/s | Fixed prefix misses | Prompt-aware misses |
+|---:|---:|---:|---:|---:|
+| 32,768 | 41.59 | 48.12 | 79 | 59 |
+| 65,536 | 35.96 | 40.01 | 43 | 31 |
+| 131,072 | 35.42 | 37.71 | 13 | 7 |
+
+Rates divide all 320 steps by their summed forward time. Compare within
+a row because device speed varied across runs. Each miss means the
+selected greedy ID differed from the full head. A fixed prefix also kept
+the control tail. BPE rank is a rough frequency proxy. Adding prompt
+pages helped, especially when a prompt reused uncommon words. For the
+32,768-row run, the misses by case were 10, 5, 11, 17 and 16 respectively.
+This only measures next-token agreement on those particular prompts.
+
+Keep channel names such as `analysis` and `final` even when the tokenizer
+stores them as ordinary pieces. Without them, the 32,768-row pmai run
+silently skipped reasoning. After reserving their pages, the five-case
+run measured 39.76 versus 45.87 tok/s and still had 59 misses. A separate
+three-turn pmai conversation with low effort, four seconds between turns,
+`--warmup` and `--vocab 32768` generated 6, 26 and 18 reasoning tokens.
+On the third turn, the server decoded at 48.36 tok/s and delivered 27.16
+visible tok/s end to end. The client reported 38.78 completion tok/s.
+
+Per layer the eight busiest experts out of 32 accounted for 62.87% of the
+selected slots. Consecutive tokens shared 44.08% of expert selections.
+Only 1.87% of the gated activations had absolute value below 0.001 and
+no complete 32-value block satisfied that threshold. These samples
+support investigating locality across shared experts. They give little
+reason to skip contiguous activation blocks. Keep all selected experts
+and FP32 activations in the exact path.
+
 ## Separate GPU execution from CPU waits
 
 The [parallelism audit](../parallelism.md) compares ordinary command

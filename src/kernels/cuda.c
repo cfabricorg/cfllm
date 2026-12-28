@@ -183,11 +183,13 @@ static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned thread
     return check(launch(fn,blocks,1,1,threads,1,1,0,stream,params,NULL),"launch");
 }
 
-int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample) {
+int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows) {
+    if (rows<259 || rows>512) return 1;
     gpu->args[5]=start;
     gpu->args[6]=prompt;
     gpu->args[7]=end;
     gpu->args[8]=sample;
+    gpu->args[9]=rows;
     return enqueue(story,(unsigned long *)gpu->address,1,512,WORKER_STREAM);
 }
 
@@ -260,14 +262,24 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,
 }
 
 int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
-              int *best,float *maxima) {
+              int *best,float *maxima,const int *pages) {
     if (n<1 || n>4 || !x || !logits || vocab>HEAD_SLICE*HEAD_PARTS ||
         !valid_dense(weights,vocab,2048)) return 1;
     CudaOutput projection={weights,logits,vocab,2048};
     unsigned long args[2][5];
     float winners[2*4*HEAD_PARTS];
     unsigned long b[]={(unsigned long)logits,(unsigned long)winners,vocab};
-    if (enqueue_projection(n,x,&projection,args)) return finish(1);
+    // All descriptors stay live until the peak reduction drains the stream.
+    unsigned long selected[]={(unsigned long)weights,(unsigned long)logits,(unsigned long)pages};
+    if (pages) {
+        unsigned long *a=args[0];
+        a[0]=(unsigned long)selected;
+        a[1]=(unsigned long)x;
+        a[2]=0;
+        a[3]=vocab;
+        a[4]=0;
+        if (enqueue(projection_kernel(n),a,(vocab+3)/4,128,WORKER_STREAM)) return finish(1);
+    } else if (enqueue_projection(n,x,&projection,args)) return finish(1);
     if (run(peaks,b,n*(HEAD_PARTS/4),128)) return 1;
     int count=(vocab+HEAD_SLICE-1)/HEAD_SLICE;
     for (int r=0; r<n; r++) {

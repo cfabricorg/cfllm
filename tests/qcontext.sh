@@ -6,7 +6,7 @@ profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
 help=$(./cfllm --help)
 test "$help" = "$(./cfllm -h)"
-for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash; do
+for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab; do
     printf '%s\n' "$help" | grep -q -- "$option"
 done
 write_profile() {
@@ -24,6 +24,13 @@ reject() {
 }
 write_profile ''
 expect 131072
+expect 131072 --vocab 32768
+reject --vocab 0
+reject --vocab 1x
+reject --vocab -1
+reject --vocab 32768 --vocab 65536
+./cfllm --vocab 32768 inspect "$profile" 2>&1 | grep -q 'requires local generation'
+./cfllm --vocab 32768 etc/cfllm.toml 2>&1 | grep -q 'requires local generation'
 write_profile 'device = "metal"'
 expect 131072
 expect 131072 --cpu

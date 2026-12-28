@@ -414,7 +414,7 @@ static int head(int vocab,int n,int bench) {
             int device=(r+j)%2;
             double start=micros();
             if (device) {
-                if (cuda_head(n,w,x,vocab,scores,best,peaks)) return 1;
+                if (cuda_head(n,w,x,vocab,scores,best,peaks,NULL)) return 1;
             } else {
                 if (cuda_project_group(n,x,&projection,1)) return 1;
                 for (int t=0; t<n; t++) {
@@ -441,8 +441,22 @@ static int head(int vocab,int n,int bench) {
             if (peaks[r*HEAD_PARTS+i/HEAD_SLICE]!=high) return 1;
         }
     }
+    // Drop the second page and keep an incomplete final one. Each
+    // compact row must match its original logit, including batch tails.
+    if (!bench) {
+        int pages[]={0,2,3,4,5,6,7,8};
+        int rows=vocab-128;
+        float *compact=malloc(n*rows*sizeof(float));
+        if (!compact || cuda_head(n,w,x,rows,compact,best,NULL,pages)) return 1;
+        for (int r=0;r<n;r++) {
+            if (best[r]!=ref[r]) return 1;
+            for (int j=0;j<rows;j++)
+                if (compact[r*rows+j]!=scores[r*vocab+j+(j>=128 ? 128 : 0)]) return 1;
+        }
+        free(compact);
+    }
     w[(vocab-1)*2048]=0x7fc0;
-    int bad=!cuda_head(n,w,x,vocab,scores,best,NULL);
+    int bad=!cuda_head(n,w,x,vocab,scores,best,NULL,NULL);
     free(scores);
     free(w);
     return bad;

@@ -6,9 +6,11 @@
 void cuda_set_blocking(int enabled);
 int cuda_start(void);
 // BF16 [vocab,2048] head on 1..4 rows. Return all logits and optional
-// greedy IDs and/or per-slice maxima at HEAD_PARTS stride.
+// greedy IDs and/or per-slice maxima at HEAD_PARTS stride. Pass NULL for
+// the full head or sorted 128-row pages with an optional short final page.
+// Winners index the compact logits. The caller maps them back to token IDs.
 int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
-              int *best,float *maxima);
+              int *best,float *maxima,const int *pages);
 // Gather eight of 256 BF16 matrices. Gate/up uses [1024,2048] per expert
 // and one input. Down uses [2048,512] and eight inputs at stride 1024.
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down);
@@ -23,7 +25,7 @@ typedef struct StoryCuda {
 } StoryCuda;
 int cuda_story_start(const float *weights, unsigned long bytes);
 StoryCuda *cuda_story_open(void);
-int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample);
+int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows);
 int cuda_story_wait(void);
 void cuda_story_close(StoryCuda *gpu);
 // Five draft layers can append their keys and values together.

@@ -108,9 +108,9 @@ static int profile(const char *label,NSString *request,int rows) {
 
 int main(int argc,char **argv) {
     @autoreleasepool {
-        if (argc!=2) return 1;
-        vocabRows=32768;
-        if (gpt_metal_init(argv[1],NULL,1,2048) || vocabRows==VOCAB) return 1;
+        if (argc!=2 && argc!=3) return 1;
+        long limit=argc==3 ? strtol(argv[2],NULL,10) : 32768;
+        if (limit<4096 || limit>=VOCAB || gpt_metal_init(argv[1],NULL,1,2048,(int)limit)) return 1;
         int rows=vocabRows;
         vocabRows=VOCAB;
         if (retain_layers()) return 1;

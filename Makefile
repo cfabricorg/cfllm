@@ -12,6 +12,7 @@ CFPKG := $(dir $(CF))tools/cfpkg
 LSP := $(dir $(CF))src/lsp
 QWEN4 := $(BUILD)/qwen4.o
 VERIFY := $(BUILD)/verify.o
+SHORTLIST := $(BUILD)/shortlist.o
 EXUO := $(BUILD)/exuo.o
 STORIES := $(BUILD)/stories.o
 JSON := $(BUILD)/json.o
@@ -26,6 +27,7 @@ CHAPEL := $(dir $(CF))src/frontend/chapel
 LIBCF := $(dir $(CF))libcfabric.dylib
 QWEN4 := $(BUILD)/qwen4.chpl.c
 VERIFY := $(BUILD)/verify.chpl.c
+SHORTLIST := $(BUILD)/shortlist.chpl.c
 EXUO := $(BUILD)/exuo.chpl.c
 STORIES := $(BUILD)/stories.chpl.c
 JSON := $(LSP)/json.c $(LSP)/json.h
@@ -41,7 +43,7 @@ cfllm: $(CFPKG)/toml.h | $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 $(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CF) $(LIBCF) | $(BUILD)
 	$(CF) -I$(CHAPEL) --link -o $@ $<
 
-$(QWEN4) $(VERIFY) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
+$(QWEN4) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 
 $(STORIES): src/models/stories.chpl $(BUILD)/chapel-c
@@ -68,8 +70,8 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY)
-cfllm: src/speculative.h
+OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST)
+cfllm: src/speculative.h src/vocab.h
 cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
@@ -77,12 +79,13 @@ cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflas
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE)
 	$(CF) $(LINK_FLAGS) --link -o $@ $^
 
-check: cfllm kernels $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test
+check: cfllm kernels $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
 	./tests/qcontext.sh
 	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
 	./$(BUILD)/effort-test
 	./$(BUILD)/speculative-test
+	./$(BUILD)/vocab-test
 
 $(BUILD)/qwen4-scalar.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --no-simd -c -o $@ $<
@@ -153,7 +156,7 @@ $(BUILD)/gpt-batch.metal: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
 $(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: | $(BUILD)/gpt-batch.metal $(BUILD)/gpt-linear.metal $(BUILD)/gpt-head.metal $(BUILD)/gpt-vocab.metal
-$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: src/timing.h $(BUILD)/shortlist.o src/speculative.h $(BUILD)/verify.o
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: src/timing.h src/vocab.h $(BUILD)/shortlist.o src/speculative.h $(BUILD)/verify.o
 
 $(BUILD)/shortlist.o: src/kernels/shortlist.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
@@ -186,6 +189,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
+	rm -f $(BUILD)/vocab-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-decode $(BUILD)/profile-waits
 	rm -f $(BUILD)/gpt-batch.metal $(BUILD)/gpt-vocab.metal $(BUILD)/gpt-head.metal $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/gpt-linear.metal $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
@@ -226,7 +230,10 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
 	cmp build/reference.txt build/safe.txt
 
-$(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test: src/speculative.h $(VERIFY)
+$(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test: src/speculative.h src/vocab.h $(VERIFY) $(SHORTLIST)
+
+$(BUILD)/vocab-test: tests/vocab.c src/models/qwen4.c src/models/qwen4.h src/vocab.h src/speculative.h src/kernels/cuda/projection.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4) $(SHORTLIST) $(VERIFY)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/qwen4.c,$^)
 
 $(BUILD)/qwen4-test: $(CUDA) src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
@@ -362,7 +369,7 @@ $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: $(BUILD)/
 
 .PHONY: profile-decode profile-waits
 profile-decode profile-waits: %: $(BUILD)/%
-	./$< build/models/gpt-oss-20b.gguf
+	./$< build/models/gpt-oss-20b.gguf $(if $(filter profile-decode,$@),$(VOCAB))
 
 .PHONY: check-gpt-oss-verify
 check-gpt-oss-verify: $(BUILD)/gptoss-verify
