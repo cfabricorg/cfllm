@@ -225,6 +225,17 @@ kernel void vocab_batch(device const ushort *w [[buffer(0)]],device const float 
     cf_batch(args,tid,201088*8,128,32);
 }
 
+// Keep weights in place. Each group projects four-row tiles from a single
+// selected page. Sorted source indices make the offset nonnegative.
+kernel void vocab_pages(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *out [[buffer(2)]],device const uint *pages [[buffer(3)]],
+    uint tid [[thread_position_in_grid]],uint threads [[threads_per_grid]]) {
+    uint page=tid/(128*8);
+    uint offset=(pages[page]-page)*128*2880;
+    uint64_t args[]={uint64_t(x),uint64_t(w+offset),uint64_t(out),threads/8,2880,batchWidth};
+    cf_batch(args,tid,threads,128,32);
+}
+
 // Reference for testing the token-major Chapel projection. The vocabulary
 // weights are read once per tile instead of once per predicted token.
 kernel void head4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
@@ -236,9 +247,9 @@ kernel void head4(device const ushort *w [[buffer(0)]],device const float *x [[b
 
 // One winner per 128 logits. Break ties in favor of the lowest token ID.
 kernel void winners(device const float *logits [[buffer(0)]],device uint *ids [[buffer(1)]],
-    uint3 gid [[thread_position_in_grid]]) {
+    uint3 gid [[thread_position_in_grid]],uint3 grid [[threads_per_grid]]) {
     uint tid=gid.x;
-    logits+=gid.y*201088; ids+=gid.y*(201088/128);
+    logits+=gid.y*grid.x*4; ids+=gid.y*(grid.x/32);
     uint lane=tid%32, start=(tid/32)*128;
     uint best=start+lane;
     float high=logits[best];

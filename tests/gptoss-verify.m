@@ -1,6 +1,42 @@
 // Exercise the decoder's actual KV buffers without a second copy of the GGUF.
 #import "../src/models/gptoss-metal.m"
 
+// Exercise the real page map, reduction strides and conversion back to
+// tokenizer IDs. Re-evaluating the same positions overwrites all live KV.
+static int check_shortlist(void) {
+    int input[]={90133,173971,52489,55}, full[TILE], reduced[TILE];
+    if (shortlist(@[@90133,@173971,@52489,@55])) return 1;
+    int rows=vocabRows, *pages=vocabPages.contents;
+    for (int p=0;p<rows/128;p++)
+        if (pages[p]>=VOCAB/128 || pages[p]<0 || (p && pages[p]<=pages[p-1])) return 1;
+    for (int j=0;j<TILE+1;j++) {
+        int id=j<TILE ? input[j] : 200002, found=0;
+        for (int i=0;i<rows/128;i++) found|=pages[i]==id/128;
+        if (!found) return 1;
+    }
+    for (int n=1;n<=TILE;n++) {
+        vocabRows=VOCAB;
+        if (forward(input,0,n,n,full)) return 1;
+        NSData *copy=[NSData dataWithBytes:logits.contents length:n*VOCAB*sizeof(float)];
+        vocabRows=rows;
+        if (forward(input,0,n,n,reduced)) return 1;
+        for (int t=0;t<n;t++) {
+            const float *ref=(const float *)copy.bytes+t*VOCAB;
+            const float *got=(const float *)logits.contents+t*rows;
+            int best=0;
+            for (int j=0;j<rows;j++) {
+                int id=pages[j/128]*128+j%128;
+                if (got[j]!=ref[id]) return 1;
+                if (ref[id]>ref[best]) best=id;
+            }
+            if (best!=reduced[t]) return 1;
+        }
+    }
+    vocabRows=VOCAB;
+    puts("Shortlisted logits and winners match the selected rows at all batch widths");
+    return 0;
+}
+
 static int check_tile(int start) {
     int expected[TILE+1], actual[TILE], input[TILE];
     expected[0]=42;
@@ -98,7 +134,8 @@ static int check_prefix(void) {
 int main(int argc,char **argv) {
     @autoreleasepool {
         context=2048;
-        if (argc!=2 || setup(argv[1])) return 1;
+        vocabRows=32768;
+        if (argc!=2 || setup(argv[1]) || check_shortlist()) return 1;
         int pattern[]={20,50,21,50,22,50,23,50}, predicted[3];
         if (gpt_draft(pattern,8,predicted,3)!=3 || predicted[0]!=24 ||
             predicted[1]!=50 || predicted[2]!=25) return 1;

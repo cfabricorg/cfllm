@@ -4,6 +4,19 @@
 enum { VOCAB=201088, TILE=4, LOCAL_SLOTS=256 };
 extern int gpt_draft(const int *,int,int *,int);
 extern int gpt_verified(const int *,const int *,int);
+extern int cf_vocab_pages(const int *,int,int,int,int,int *);
+static int vocabRows=VOCAB;
+static Buffer vocabPages;
+static Pipeline pagedHead[TILE+1];
+
+// The final pages include Harmony controls, which must always be scored.
+static int shortlist(NSArray<NSNumber *> *tokens) {
+    if (vocabRows==VOCAB) return 0;
+    int hits[VOCAB/128]={0};
+    for (NSNumber *token in tokens) hits[token.intValue/128]++;
+    int pages=vocabRows/128;
+    return cf_vocab_pages(hits,VOCAB/128,pages/2,199998/128,pages,vocabPages.contents)!=pages;
+}
 static int tileWidth=TILE;
 static int context;
 static GptWeights g;
@@ -223,10 +236,13 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
             bind_args(&finalRms,3);
             single_group(rms,predict);
             bind_args(&head,3);
-            if (matrix_tile(predict,g.output)) launch(enc,vocabBatch[predict],VOCAB/4);
+            if (vocabRows!=VOCAB) {
+                [enc setBuffer:vocabPages offset:0 atIndex:3];
+                launch(enc,pagedHead[predict],vocabRows/4);
+            } else if (matrix_tile(predict,g.output)) launch(enc,vocabBatch[predict],VOCAB/4);
             else grid(vocab,VOCAB*8,128,predict);
             bind_args(&winnersArgs,2);
-            grid(winners,VOCAB/4,128,predict);
+            grid(winners,vocabRows/4,128,predict);
         }
         [enc endEncoding];
         enc=nil;
@@ -234,15 +250,15 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         [cmd waitUntilCompleted];
         if (!cmd || cmd.error) { NSLog(@"%@",cmd.error); return 1; }
         for (int t=0;t<predict;t++) {
-            float *s=(float *)logits.contents+t*VOCAB;
-            uint32_t *bestIds=(uint32_t *)candidates.contents+t*(VOCAB/128);
+            float *s=(float *)logits.contents+t*vocabRows;
+            uint32_t *bestIds=(uint32_t *)candidates.contents+t*(vocabRows/128);
             int best=0;
-            for (int i=0;i<VOCAB/128;i++) {
-                if (bestIds[i]>=VOCAB) return 1;
+            for (int i=0;i<vocabRows/128;i++) {
+                if (bestIds[i]>=vocabRows) return 1;
                 if (s[bestIds[i]]>s[best]) best=bestIds[i];
             }
             if (!isfinite(s[best])) return 1;
-            out[t]=best;
+            out[t]=vocabRows==VOCAB ? best : ((int *)vocabPages.contents)[best/128]*128+best%128;
         }
         return 0;
     }
@@ -379,6 +395,12 @@ static int setup(const char *path) {
     qkvBias=pipeline(lib,@"qkv_bias");
     outBias=pipeline(lib,@"out_bias");
     vocab=pipeline(lib,@"vocab");
+    if (vocabRows!=VOCAB) {
+        if ((uintptr_t)g.output & 7) return 1;
+        vocabPages=alloc_buffer((VOCAB/128)*sizeof(int));
+        for (int b=1;b<=TILE;b++) pagedHead[b]=make_pipeline(lib,@"vocab_pages",b);
+        if (shortlist(nil)) return 1;
+    }
     linear=pipeline(lib,@"linear");
     winners=pipeline(lib,@"winners");
     candidates=alloc_buffer(TILE*(VOCAB/128)*4);
@@ -493,6 +515,18 @@ static BOOL silent;
 int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity) {
     @autoreleasepool {
         context=capacity;
+        const char *limit=getenv("CFLLM_VOCAB_ROWS");
+        if (limit) {
+            char *end;
+            long rows=strtol(limit,&end,10);
+            if (*end || rows<4096 || rows>VOCAB || rows%128) {
+                fprintf(stderr,"CFLLM_VOCAB_ROWS expects a multiple of 128 from 4096 to %d\n",VOCAB);
+                return 1;
+            }
+            vocabRows=(int)rows;
+            if (vocabRows<VOCAB)
+                fprintf(stderr,"Experimental approximate vocabulary: %d/%d rows, answers can change\n",vocabRows,VOCAB);
+        }
         if (getenv("CFLLM_GPT_SERIAL")) tileWidth=1;
         send_bytes=send_fn;
         silent=quiet;
@@ -554,6 +588,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         [tokens addObject:@200008];
     }
     if (tokens.count+limit>context) return 400;
+    if (shortlist(tokens)) return 500;
     int pos=(int)tokens.count, cached=0;
     // An exact hit leaves the live KV untouched. If a length-limited
     // request resumes, its last emitted token becomes the next input.

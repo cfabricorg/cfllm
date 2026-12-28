@@ -150,6 +150,23 @@ and can reduce answer quality. Omit it for normal reasoning. The server
 reports prefill time, generated tokens/s and visible tokens/s separately.
 The visible rate includes time spent on the prompt and reasoning.
 
+For an **approximate** vocabulary experiment, run
+`CFLLM_VOCAB_ROWS=32768 ./cfllm --warmup -p 9999 etc/gptoss.toml`.
+The default scores all 201,088 rows. The optional budget must be a
+multiple of 128 from 4,096 through 201,088. A Chapel selector reserves
+half the budget for low merge ranks, keeps all control pages, and
+prioritizes pages frequent in the prompt. The projection reads selected
+rows in place. A missing winner can change the entire answer, including
+code and non-English text. Draft verification also uses the reduced set.
+Use the full vocabulary for exact results.
+
+Run `make profile-decode` with the same environment variable to measure
+how often the shortlist misses the full winner in five workloads. This
+opt-in diagnostic defaults to 32,768 rows. It alternates both projections
+at the same positions, feeds back the full winner, and records expert
+reuse and activation sparsity. It measures single-token decoding after
+the first prediction and excludes prompt time.
+
 The single worker retains the previous prompt's KV state. Repeated prompts
 and conversations extending the previous prompt can reuse it. For prompts
 over 128 tokens, one extra local KV snapshot (up to 6 MiB) lets a changed
