@@ -693,6 +693,7 @@ int main(int argc, char **argv) {
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     char cache[1024];
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
+    char projector_path[1024];
     if (image || projector) {
         GgufInfo probe;
         if (!image || !projector || !run || device!=DEVICE_CUDA || !gguf_magic(path) ||
@@ -700,6 +701,8 @@ int main(int argc, char **argv) {
             fprintf(stderr,"Use --cuda --image FILE --mmproj FILE run with a GLM-4.6V-Flash GGUF\n");
             return 1;
         }
+        projector=model_path(projector,projector_path);
+        if (!projector) return 1;
     }
     if ((thinking>=0 || flash_budget) && (!strrchr(path,'.') || strcmp(strrchr(path,'.'),".toml"))) {
         GgufInfo probe;

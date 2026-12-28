@@ -21,6 +21,16 @@ static const struct { const char *name,*url,*sha; } pins[]={
     {"gemma4:31b",GEMMA_URL,GEMMA_SHA},
     {"glm-4.7-flash","https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/0d32489ecb9db6d2a4fc93bd27ef01519f95474d/GLM-4.7-Flash-Q4_K_M.gguf",
      "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174"},
+    {"glm-4.6v-flash","https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/resolve/c78a0727cb5ee489db2f218a212f613943023ee8/GLM-4.6V-Flash-Q4_K_M.gguf",
+     "4f06cac67c0ad96cabe4b6a99123f02393e63a4aaacc03486e0939dac0df0f31"},
+    {"glm-4.6v-flash:mmproj","https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/resolve/c78a0727cb5ee489db2f218a212f613943023ee8/mmproj-F16.gguf",
+     "cbdf92acdfd2cbe3db4a94141d5e9dc60aa39bd7d365da5b3e3bc7366b007761"},
+    {"copaw-flash:9b","https://huggingface.co/bartowski/agentscope-ai_CoPaw-Flash-9B-GGUF/resolve/347aa7b9575ddcb8773381c9604d7b5327e42121/agentscope-ai_CoPaw-Flash-9B-Q4_K_M.gguf",
+     "b52f47b86b7287c63c19379530a4021ed4c50de35be13b81deb655fd73b49329"},
+    {"sky-t1-flash:32b","https://huggingface.co/bartowski/Sky-T1-32B-Flash-GGUF/resolve/e79cdba26f7426e62952450066f5709e05cae36a/Sky-T1-32B-Flash-Q4_K_M.gguf",
+     "ab0cd5e7898d841131b3f2ea2197ab8b7bbfb0b4f2846d32798fd725c63d845f"},
+    {"reka-flash:3","https://huggingface.co/bartowski/RekaAI_reka-flash-3-GGUF/resolve/02951df8711b30e85faaa672a4ec4c3c3c6c0e37/RekaAI_reka-flash-3-Q4_K_M.gguf",
+     "8a32d0c9edb872d812223e1f64695fe4fbc2fe143f07e81aa4527003c5e505e0"},
     {"sophon:4b","https://huggingface.co/Xylolabs/Sophon-Realtime-4B-Flash-GGUF/resolve/baf989385031c4fb4d0d7abb0a74465447cd56d7/Sophon-Realtime-4B-Flash-Q4_K_M.gguf",
      "c01eac9a05ec3ad98766110ef317da4d80a900305ec21098f13f6cbaffea7936"}
 };
