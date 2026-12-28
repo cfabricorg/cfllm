@@ -109,8 +109,8 @@ basic CJK ideographs and selected punctuation and symbol blocks. Other
 characters fail preparation. Treat a nonzero exit as invalidating the
 entire stream. Use a temporary file before publishing tokenized output.
 
-Qwen3 preparation and the CPU Stories optimizer exercise separate stages.
-The Qwen3 decoder, backward pass and adapter loading still need implementation.
+Use the same JSONL input for [Qwen3 training](#tune-a-qwen3-output-adapter).
+The trainer prepares the token IDs and loss boundaries internally.
 
 ## Merge chat sources
 
@@ -177,6 +177,7 @@ assistant message and the matching result before the next request.
 
 ```sh
 ./cfllm tune qwen3 "$QWEN3" train.jsonl build/q3.adapter --eval dev.jsonl --epochs 8 --threads 12
+./cfllm eval qwen3 "$QWEN3" dev.jsonl --adapter build/q3.adapter --threads 12
 ./cfllm run qwen3 "$QWEN3" --adapter build/q3.adapter --threads 12 --chat prompt.json
 ./cfllm tune qwen3 "$QWEN3" train.jsonl build/more.adapter --resume build/q3.adapter --epochs 2
 make check-qwen3-tune QWEN3_DIR="$QWEN3"
@@ -188,6 +189,16 @@ MLP projections frozen. Use it for small supervised experiments. Start
 with one verified conversation, then compare against a separate set of
 development tasks. Token loss, exact greedy turns and actual completion of
 multi-step tasks answer different questions.
+
+Use `eval` to score a saved adapter against the base on any compatible
+JSONL file, or supply `-` to read stdin. Omit `--adapter` for the base
+alone. Both scores use the same frozen features and reference history.
+The command writes a single JSON record without changing the model or
+checkpoint. Loss is mean cross-entropy in nats per target token.
+`exact_call_turns` counts whole assistant turns that match greedily,
+including any text before the call. A different explanation can lower
+this score even when the command matches. Check actual tool use in a
+live session as well.
 
 - Each assistant turn reuses only the common token prefix of the last KV
   cache. The normalized hidden row at position i predicts token i+1.

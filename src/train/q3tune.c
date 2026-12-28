@@ -318,3 +318,52 @@ usage:
     fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n");
     return 1;
 }
+
+// Compare an optional adapter to the untouched head using the same frozen
+// features. No optimizer steps, checkpoint writes or model-generated history.
+int q3_eval(int argc,char **argv) {
+    int threads=0;
+    const char *path=NULL;
+    if (argc<5) goto usage;
+    for (int i=5;i<argc;i+=2) {
+        if (i+1>=argc) goto usage;
+        const char *v=argv[i+1];
+        if (!strcmp(argv[i],"--adapter") && !path) path=v;
+        else if (!strcmp(argv[i],"--threads") && !threads && strlen(v)<=2 &&
+                 strspn(v,"0123456789")==strlen(v) && atoi(v)>0 && atoi(v)<=16) threads=atoi(v);
+        else goto usage;
+    }
+    q_threads(threads ? threads : 8);
+    Q3Model m;
+    if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
+    Q3Adapter *base=calloc(1,sizeof(Q3Adapter));
+    Q3Adapter *a=path ? q3_adapter(path,&m,argv[3]) : NULL;
+    Samples *d=calloc(1,sizeof(Samples));
+    Work *w=calloc(1,sizeof(Work));
+    int bad=1;
+    if (!base || (path && !a) || !d || !w || features(d,&m,argv[4])) goto done;
+    Metrics raw={0},adapted={0};
+    double initial=pass(base,&m,d,w,0,&raw);
+    double final=0.0;
+    if (a) final=pass(a,&m,d,w,0,&adapted);
+    if (!isfinite(initial) || !isfinite(final) || initial<0 || final<0) goto done;
+    printf("{\"rows\":%ld,\"turns\":%ld,\"calls\":%ld,\"results\":%ld,\"targets\":%ld,",
+           d->rows,d->turns,d->calls,d->results,d->targets);
+    printf("\"base\":{\"loss\":%.8f,\"exact_turns\":%ld,\"exact_call_turns\":%ld}",
+           initial,raw.exact,raw.calls);
+    if (a) printf(",\"adapter\":{\"loss\":%.8f,\"exact_turns\":%ld,\"exact_call_turns\":%ld}",
+                   final,adapted.exact,adapted.calls);
+    puts("}");
+    bad=fflush(stdout) || ferror(stdout);
+done:
+    if (d) release(d);
+    free(d);
+    free(base);
+    free(a);
+    free(w);
+    q3_close(&m);
+    return bad;
+usage:
+    fprintf(stderr,"cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N]\n");
+    return 1;
+}

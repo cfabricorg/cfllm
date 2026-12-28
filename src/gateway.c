@@ -401,6 +401,7 @@ static void show_usage(void) {
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
+         "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N]\n"
          "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
@@ -441,6 +442,7 @@ int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
     if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
     if (argc>=3 && !strcmp(argv[1],"run") && !strcmp(argv[2],"qwen3")) return q3_run(argc,argv);
+    if (argc>=3 && !strcmp(argv[1],"eval") && !strcmp(argv[2],"qwen3")) return q3_eval(argc,argv);
     if (argc>=3 && !strcmp(argv[1],"tune") && !strcmp(argv[2],"qwen3")) return q3_tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);

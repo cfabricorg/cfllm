@@ -25,6 +25,14 @@ awk -F'[,{}]' '{
     }
 } END { if(n!=4 || loss["\"train_loss\""]>=loss["\"initial_loss\""]) exit 1 }' "$tmp/report"
 cmp "$tmp/two" "$tmp/full"
+PATH="" ./cfllm eval qwen3 "$model" - --adapter "$tmp/full" --threads 12 <"$tmp/other" >"$tmp/score"
+initial=$(sed -n 's/.*"initial_eval_loss":\([0-9.]*\),.*/\1/p' "$tmp/report")
+final=$(sed -n 's/.*"eval_loss":\([0-9.]*\),.*/\1/p' "$tmp/report")
+grep -Fq "\"base\":{\"loss\":$initial," "$tmp/score"
+grep -Fq "\"adapter\":{\"loss\":$final," "$tmp/score"
+./cfllm eval qwen3 "$model" "$tmp/other" --threads 12 >"$tmp/base"
+sed 's/,"adapter":.*/}/' "$tmp/score" | cmp - "$tmp/base"
+reject ./cfllm eval qwen3 "$model" "$tmp/other" --threads 0
 reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/full"
 reject ./cfllm tune qwen3 "$model" "$tmp/other" "$tmp/bad" --resume "$tmp/one" --threads 12
 test ! -f "$tmp/bad"

@@ -16,6 +16,9 @@ on NVIDIA or `./cfllm inkling --hip MODEL PROMPT` on Radeon RX 6800.
 See [Inkling setup and verification](doc/radeon.md) for the tokenizer,
 standalone chat server and CPU reference path.
 
+For local Qwen3-8B NVFP4 and TinyStories experiments, see
+[CPU inference, tool conversations and output adapter training](doc/tune.md).
+
 ## Try it on CPU
 
 With [CFabric built in `../cfabric`](doc/getting-started.md#build-cfllm),
