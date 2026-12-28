@@ -11,7 +11,9 @@ compiled by [CFabric](https://github.com/lasarux/cfabric). Tested configurations
 include [GPT-OSS 20B on Apple M1 Max](doc/gpt-oss.md) and
 [Qwen4 on NVIDIA Jetson AGX Thor](doc/qwen4.md).
 
-For Radeon RX 6800 experiments, see [Inkling SQ15 and Qwen4 on HIP](doc/radeon.md).
+Run SC117 Inkling 2 Mini SQ15 directly with `./cfllm inkling --hip MODEL PROMPT`.
+See [Radeon RX 6800 setup and verification](doc/radeon.md) for the tokenizer,
+standalone chat server, CPU reference path and Qwen4 support.
 
 ## Try it on CPU
 

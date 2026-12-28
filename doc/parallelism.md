@@ -354,8 +354,18 @@ precede copying to the CPU consumers. No device-wide wait is requested.
 The [Radeon checks](radeon.md) include group wall time. GPU execution
 and CPU wait still need separate profiling on hardware.
 
-Inkling SQ15 uses Strata's separate engine. Its HTTP benchmark reports
-server decode timing and client wall time independently.
+Inkling SQ15 groups Q, K, V, relative position and attention gate
+matrices into a single launch. A three-bit selector per matrix picks the
+corresponding input row after cross-pass control. All 48 visits use one
+more launch each for the output projection. Resident SF4, S3 and S4
+experts share two launches per visit for gate/up and down. An indexed
+projection loads a lookup table into wave registers, reads four codes per
+lane and applies BF16 scales per 16 or 64 elements. The CPU runs routing,
+activation, residuals, attention and the three S5 experts. Up to eight
+workers pack newly selected experts concurrently. Once the device cache
+reaches its budget, remaining experts execute on CPU. The model reserves
+2560 MiB of initial free VRAM for dense projections and runtime overhead.
+Cold transfers and prefill are included in time to first token.
 
 The HIP cache publishes immutable spans through an atomic index after
 the upload completes. Readers probe a fixed table without taking the upload

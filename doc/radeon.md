@@ -1,50 +1,84 @@
 # Radeon RX 6800
 
-## Inkling 2 Mini SQ15 on RX 6800
+## Standalone Inkling 2 Mini SQ15
 
-CFLLM can serve the [SC117 abliterated SQ15 pack](https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata)
-through a local Strata engine. Strata handles all Inkling inference. CFLLM
-passes the JSON body and streamed replies through unchanged. The native CFabric kernels below apply to Qwen4.
+CFLLM reads the [SC117 abliterated SQ15 pack](https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata)
+in place. The file extension identifies the checkpoint format. Neither
+the Strata engine nor its Python environment is required.
 
-If Strata already serves that model on loopback port 8102, run
-`./cfllm etc/inkling-sq15.toml`. Change `upstream_ports` for another port.
-To measure the current server directly, use its port and model ID from
-`/v1/models` (the example uses the SC117 config).
-
-```sh
-python3 tools/inkling.py --running-port 8102 --model-id inkling-2-mini-sq-15-abliterated
-```
-
-To start both processes together on Linux, first install the
-[Strata HIP runtime](https://github.com/Niko1221/Strata/blob/main/docs/AMD_HIP.md)
-and the [Inkling engine component](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#inkling-2-mini).
-Use Strata's Python environment. The RX 6800 package is experimental.
-Set these paths for your installation, then run from the CFLLM root.
+Build with sibling CFabric `88f88be4d` or later. CFabric compiles the host
+and Chapel kernels and embeds the gfx1030 code object. On Linux install
+the HIP runtime (`libamdhip64.so`) and PCRE2 8-bit runtime for Unicode BPE.
+The GPU needs no compiler at runtime. Start with the device checks.
 
 ```sh
-make
-export STRATA_DIR=/path/to/Strata
-export STRATA_PYTHON=/path/to/strata-environment/bin/python
+make -j4 hip check-hip-wave
+make check-hip
 model=/path/to/Inkling-2-Mini-SQ-15-abliterated.strata
-python3 tools/inkling.py "$model" --fetch-tokenizer --verify --check
-python3 tools/inkling.py "$model"
+./cfllm inkling --hip -n 32 "$model" 'What is the capital of France?'
+./cfllm inkling --hip --context 8192 --port 8181 "$model"
 ```
 
-Without a local pack, `python3 tools/inkling.py --fetch` downloads the
-14.35 GB model and tokenizer under `build/models`, verifies SHA-256 and
-starts both processes. For an existing file, normal startup checks size,
-the 4 KiB header and all five adjacent `strata-tokenizer` files.
-Use `--verify` to recheck the full checkpoint. The launcher defaults to
-text only, 8192 tokens, one slot, FP8 KV and drafting off. Set
-`--context N` to change capacity. Query the gateway from another terminal.
+Keep `vocab.json` and `merges.txt` under `strata-tokenizer/` next to the file,
+or pass `--tokenizer DIR`. Use `--cpu` to run the reference path without HIP.
+Use `--raw` for direct completion. All options precede the model path.
+The native engine supports greedy text inference and one active request.
+The server accepts `/v1/completions` and `/v1/chat/completions` with optional
+SSE streaming. Chat supports system, user and assistant text. Default
+reasoning effort is none. This opens the answer channel directly.
+Images, tool calls, nonzero temperatures and speculative decoding are
+outside the native path.
 
 ```sh
 curl -sS http://127.0.0.1:8181/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"inkling-2-mini-sq-15-abliterated","messages":[{"role":"user","content":"Hello"}],"stream":true}'
+  -d '{"model":"inkling-2-mini-sq-15-abliterated","messages":[{"role":"user","content":"Hello"}],"max_tokens":64,"stream":true}'
 ```
 
-### Tune DFlash 2 on the RX 6800
+The optional Python helper uses curl for downloads. It checks all five
+published tokenizer files. Use the first command for an existing pack,
+or the second to download the 14.35 GB pack under `build/models`.
+
+```sh
+python3 tools/inkling.py "$model" --fetch-tokenizer --verify --download-only
+python3 tools/inkling.py --fetch --download-only
+```
+
+The reader pins the SC117 revision in `tools/inkling.py`. Layout checks
+cover the header, compressed manifest and expert directory. Run the
+full SHA-256 verification before using a new file. The runtime skips
+decompression by using the matching section offsets in `ink-layout.h`.
+
+### Verify inference and measure performance
+
+```sh
+make check-inkling INK_MODEL="$model"
+make check-inkling INK_MODEL="$model" INK_DEVICE=--cpu
+python3 tools/inkling.py --running-port 8181 --tokens 128
+```
+
+The integration test starts its own server, checks a factual completion,
+repeats it via streaming, and asks a short arithmetic question in chat.
+For a slow hardware-free check, `make check-ink-wave INK_MODEL="$model"`
+compares the first greedy token for `Hello` on CPU and the Radeon
+instruction simulator using real weights. This tests
+addressing and arithmetic. Device scheduling, HIP loading and throughput
+still need an RX 6800.
+
+The engine maps the checkpoint, expands dense Q8 matrices and the S6
+output head once to BF16, and keeps independent FP32 KV and convolution
+state for 48 visits. The default 8192 context reserves about 832 MiB for
+KV. Local layers retain 1024 positions. Global layers retain the full
+context. Raise `--context` up to 32768 if host memory allows.
+
+### Optional comparisons with Strata
+
+The relay profile `etc/inkling-sq15.toml` is only for comparing with a
+separate server on port 8102. To launch the reference engine, install
+its [HIP runtime](https://github.com/Niko1221/Strata/blob/main/docs/AMD_HIP.md)
+and Inkling component. Set `STRATA_DIR` and `STRATA_PYTHON` for that
+installation and pass `--strata` to the helper. DFlash options also
+select this external engine.
 
 Stop any server using port 8102. To measure and then serve the selected
 configuration, run
@@ -78,10 +112,10 @@ adds 552 MB on disk. Check the engine log for actual drafting and expert
 residency. Strata can disable speculation when memory is tight.
 
 ```sh
-python3 tools/inkling.py "$model" --bench --kv fp8
-python3 tools/inkling.py "$model" --bench --kv fp16
-python3 tools/inkling.py "$model" --bench --kv fp8 --fetch-draft --draft dflash2
-python3 tools/inkling.py "$model" --bench --kv fp16 --draft dflash2
+python3 tools/inkling.py "$model" --strata --bench --kv fp8
+python3 tools/inkling.py "$model" --strata --bench --kv fp16
+python3 tools/inkling.py "$model" --strata --bench --kv fp8 --fetch-draft --draft dflash2
+python3 tools/inkling.py "$model" --strata --bench --kv fp16 --draft dflash2
 ```
 
 Repeat in reverse order. Compare message hashes and completion counts
