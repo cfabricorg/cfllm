@@ -332,15 +332,12 @@ int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
     for (int i=0; i<count; i++) norm(hidden+i*H,model.norm,H);
     if (project_rows(hidden,&model.hidden,d->q,count)) return 1;
     // The target does not need its logits during greedy drafting. Reuse
-    // those four rows. With three masks remaining, include the preceding
-    // row in one CUDA tile to stream the vocabulary weights only once.
+    // those four rows. Each tail streams the vocabulary weights once.
     for (int r=0; r<count; r+=Q_TILE) {
         int n=count-r<Q_TILE ? count-r : Q_TILE;
-        int pad=n==Q_TILE-1 && q_on_cuda();
-        const float *input=d->x+(r+1-pad)*H;
-        if (project_rows(input,&model.head,scores,n+pad)) return 1;
+        if (project_rows(hidden+r*H,&model.head,scores,n)) return 1;
         for (int j=0; j<n; j++) {
-            anchor=select_id(scores+(j+pad)*q_vocab(),d->q+(r+j)*256,anchor);
+            anchor=select_id(scores+j*q_vocab(),d->q+(r+j)*256,anchor);
             if (anchor<0) return 1;
             ids[r+j]=anchor;
         }

@@ -106,7 +106,10 @@ static int project(const float *x, Tensor *w, float *y) {
 // are independent, but each stateful operation consumes rows in time order.
 static int project_tile(int n,const float *x,Tensor *w,float *y) {
     if (n==1) return project(x,w,y);
-    if (n==Q_TILE && gpu) return cuda_bf16_four(w->data,x,y,w->shape[0],w->shape[1]);
+    if (gpu) {
+        CudaOutput op={w->data,y,w->shape[0],w->shape[1]};
+        return cuda_project_group(n,x,&op,1);
+    }
     for (int t=0; t<n; t++)
         if (project(x+t*w->shape[1],w,y+t*w->shape[0])) return 1;
     return 0;

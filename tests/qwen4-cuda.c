@@ -49,9 +49,14 @@ static int dense(void) {
             }
         }
         if (!cuda_project_group(9,x,group,10) || !cuda_project_group(8,x,group,11)) return 1;
-        group[3].cols=255;
+        // Validate every group before the first launch, even for an
+        // invalid span in the third grid or an overflowing row offset.
+        group[9].cols=255;
         outputs[0][0]=42;
-        if (!cuda_project_group(4,x,group,4) || outputs[0][0]!=42) return 1;
+        if (!cuda_project_group(7,x,group,10) || outputs[0][0]!=42) return 1;
+        group[9].cols=cols;
+        group[9].rows=0x7fffffff;
+        if (!cuda_project_group(8,x,group,10) || outputs[0][0]!=42) return 1;
         for (int r=0; r<9; r++) {
             double sum=0;
             for (int j=0; j<cols; j++) {
