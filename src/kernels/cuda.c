@@ -88,6 +88,10 @@ static int run(void *fn, unsigned long *args,unsigned blocks,unsigned threads) {
 }
 
 int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
+    if (rows<=0 || cols<=0 || cols%256 || ((unsigned long)w&3)) {
+        fprintf(stderr,"CUDA BF16 requires 4-byte alignment and a multiple of 256 columns\n");
+        return 1;
+    }
     unsigned long args[]={(unsigned long)w,(unsigned long)x,(unsigned long)y,rows,cols};
     return run(dense,args,(rows+3)/4,128);
 }
