@@ -51,6 +51,21 @@ Use `make check-gpt-oss-cpu` for the CPU expert reference,
 `make check-gpt-oss-verify` for speculative rollback and KV reuse,
 and `make check-gpt-oss` for native HTTP and streaming tests.
 
+## Qwen3-8B
+
+Set `QWEN3` to the local two-shard ModelOpt NVFP4 directory used for
+[Qwen3 training](tune.md#tune-qwen3-query-and-value-projections).
+
+```sh
+make check-qwen3 check-qwen3-tune QWEN3_DIR="$QWEN3"
+make check-qwen3-grad check-qwen3-lora QWEN3_DIR="$QWEN3"
+```
+
+The first command checks decoding and output-head training. The second
+compares Q/V gradients with central differences, checks the loss against
+split-prompt inference and verifies that resumed training produces the
+same checkpoint bytes as an uninterrupted run. Both use local weights.
+
 ## Qwen4
 
 For the CPU and HTTP tests, prepare [both cached checkpoints](qwen4.md#check-the-model-files).

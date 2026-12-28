@@ -253,9 +253,11 @@ includes the following allocations in addition to the base model.
   per adapted layer and gradient storage uses another 24 KiB. At full
   depth this totals 888 KiB per position before tile scratch. The
   training sequence has one position fewer than the rendered token count.
-- With a frozen prefix, at most 512 MiB per dataset is used to cache
-  the residuals entering the first adapted block across updates. Later
-  turns recompute those rows when necessary. Token IDs remain resident.
+- With fewer than 36 adapted layers, the trainer caches up to
+  512 MiB of residuals per dataset at the input to the first adapted block.
+  While building this cache, consecutive turns reuse the frozen layers'
+  KV and residuals up to the first differing token ID. Turns that do
+  not fit are recomputed on each pass. Token IDs remain resident.
   No activation from an adapted block is reused after an update.
 
 The local `CFQ3QVA1` checkpoint stores Q then V in ascending layer order.
