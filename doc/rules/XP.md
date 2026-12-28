@@ -1,5 +1,44 @@
 # XP — lessons from inference experiments
 
+## Reuse a query load across four compressed keys
+
+CFLLM `4bacf5e` scores four adjacent keys per warp in `qscore16` and
+`qscoretile`. Each 128-thread block covers 16 groups. Load the keys
+once before the row loop. At a partial block clamp unused key reads to
+the last valid key. Skip a query when the whole block is outside its
+prefix, then guard each store against that query's own limit. Preserve
+the half-warp ARM64 reduction order for the shorter sparse prefixes.
+The single-row Chapel path for long prefixes keeps its original grid.
+
+Moving only the [write mask](../thor-index-blocks.csv) out of the
+reduction removed WARPSYNC instructions but wasted work on uneven
+prefixes. With eight rows increasing from 4,096 to 32,768 groups,
+one trial took 227 µs originally, 363 µs with a store mask and 225 µs
+with a block skip as well. Computing [four keys independently](../thor-index-keys.csv)
+still loaded query elements four times. Save each element in a scalar
+and feed all four dot products before advancing.
+
+These are median kernel times in microseconds from two
+[query reuse traces](../thor-index-reuse.csv). Each group represents
+four tokens. The input lengths below are the last row's limits.
+
+| Lanes per head | Rows | Groups | Original | Two keys | Four keys |
+|---|---:|---:|---:|---:|---:|
+| 16 | 1 | 4,096 | 11.6 / 20.9 | 8.1 / 17.4 | 6.4 / 15.6 |
+| 16 | 8 | 4,096 | 55.2 / 62.8 | 37.2 / 45.8 | 28.0 / 36.0 |
+| 32 | 2 | 32,768 | 111.4 / 111.5 | 86.9 / 87.7 | 88.2 / 90.7 |
+| 32 | 8 | 32,768 | 370.8 / 370.5 | 288.2 / 288.4 | 279.4 / 279.3 |
+
+Use Nsight Systems with repeated synthetic inputs. Rotate the original
+and two candidates, then reverse each round. Discard two warmups and
+measure twelve rounds. Check the last result of each batch against
+the original bytes, including untouched padding. The two-key variant
+won the two-row 32,768-group case. Four keys won every measured shape
+against the original in both runs. The 16-lane trial at 16,384 groups
+probes the upper boundary directly. Production switches to the
+32-lane tree at that length. Use `make check-qwen4-cuda` to compare
+against the CPU and single-query reductions, including partial blocks.
+
 ## Tune route selection and stripe iteration together on Thor
 
 The native grouped down projection writes four channels per warp.
