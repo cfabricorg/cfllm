@@ -5,7 +5,7 @@
 // Dense 31B text decoder. Every sixth layer has global attention, wider
 // heads and a shared K/V projection. The others have separate K and V.
 enum { G4_D=5376, G4_FF=21504, G4_LAYERS=60, G4_HEADS=32, G4_VOCAB=262144,
-       G4_WINDOW=1024, G4_CONTEXT=1024, G4_TILE=32 };
+       G4_WINDOW=1024, G4_CONTEXT=1024, G4_TILE=32, G4_PIECE=96 };
 typedef struct {
     const unsigned char *data;
     int type,cols,rows,stride;
@@ -31,6 +31,7 @@ void g4_tokenizer_free(G4Tokenizer *t);
 enum { G4_TOOL=46, G4_END_TOOL, G4_CALL, G4_END_CALL, G4_RESPONSE, G4_END_RESPONSE, G4_QUOTE };
 int g4_text(const G4Tokenizer *t,const char *text,size_t len,int *ids,int cap);
 int g4_prompt(const G4Tokenizer *t,const char *user,int *ids);
+int g4_piece(const G4Tokenizer *t,int id,char *out);
 int g4_write(const G4Tokenizer *t,int id,FILE *out);
 int g4_open(G4Model *m,const char *path);
 void g4_close(G4Model *m);

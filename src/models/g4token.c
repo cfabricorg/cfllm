@@ -7,7 +7,7 @@
 enum { WORDS=524288, PAIRS=1048576, MAX_BYTES=8192, BYTE0=238 };
 typedef struct { int a,b,id,rank; } Pair;
 struct G4Tokenizer {
-    char word[G4_VOCAB][96];
+    char word[G4_VOCAB][G4_PIECE];
     int index[WORDS];
     Pair pairs[PAIRS];
 };
@@ -141,15 +141,27 @@ int g4_prompt(const G4Tokenizer *t,const char *user,int *ids) {
     return n+13;
 }
 
-int g4_write(const G4Tokenizer *t,int token,FILE *out) {
-    if (token<0 || token>=G4_VOCAB) return 1;
-    if (token>=BYTE0 && token<BYTE0+256) return fputc(token-BYTE0,out)==EOF;
+int g4_piece(const G4Tokenizer *t,int token,char *out) {
+    if (token<0 || token>=G4_VOCAB) return -1;
+    if (token>=BYTE0 && token<BYTE0+256) {
+        out[0]=token-BYTE0;
+        out[1]=0;
+        return 1;
+    }
     const char *p=t->word[token];
+    int n=0;
     while (*p) {
         if (!strncmp(p,"▁",3)) {
-            if (fputc(' ',out)==EOF) return 1;
+            out[n++]=' ';
             p+=3;
-        } else if (fputc((unsigned char)*p++,out)==EOF) return 1;
+        } else out[n++]=*p++;
     }
-    return 0;
+    out[n]=0;
+    return n;
+}
+
+int g4_write(const G4Tokenizer *t,int token,FILE *out) {
+    char piece[G4_PIECE];
+    int n=g4_piece(t,token,piece);
+    return n<0 || fwrite(piece,1,n,out)!=n;
 }
