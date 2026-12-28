@@ -49,3 +49,28 @@ with HTTPServer(("127.0.0.1", 0), Echo) as upstream, tempfile.TemporaryDirectory
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+# Keep server timings separate from the (much faster) local mock transport.
+class Timed(BaseHTTPRequestHandler):
+    samples = [90, 28, 35, 32]
+
+    def do_POST(self):
+        import json
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert req["temperature"] == 0 and req["model"] == "sq15"
+        n = req["max_tokens"]
+        timing = {"predicted_n": n, "predicted_ms": 1000*n/self.samples.pop(0)}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"timings": timing, "usage": {"completion_tokens": n},
+                                    "choices": [{"message": {"content": "test"}}]}).encode())
+
+
+with HTTPServer(("127.0.0.1", 0), Timed) as upstream:
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    try:
+        log = subprocess.check_output(["python3", root/"tools/inkling.py", "--running-port",
+                                       str(upstream.server_port), "--model-id", "sq15"], text=True)
+        assert "Median decode 32.00 tok/s (31.25 ms/token)" in log
+    finally:
+        upstream.shutdown()
