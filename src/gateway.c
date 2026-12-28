@@ -671,10 +671,7 @@ int main(int argc, char **argv) {
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else {
             if (cfg.device==DEVICE_HIP) {
-                void *lib=dlopen("build/project.so",RTLD_NOW);
-                if (!lib) { fprintf(stderr,"Cannot load HIP backend (make hip): %s\n",dlerror()); return 1; }
-                HipProject (*init)(void)=dlsym(lib,"cfllm_hip_init");
-                if (!init || q_hip(init())) {
+                if (q_hip(cfllm_hip_init())) {
                     fprintf(stderr,"Cannot initialize Qwen4 HIP projections\n");
                     return 1;
                 }

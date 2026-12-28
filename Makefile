@@ -40,7 +40,8 @@ SCALAR := $(QWEN4)
 $(BUILD)/bench-scalar: SCALAR_FLAGS := --no-simd
 LINK_FLAGS := --grow-buffers -I$(BUILD)
 cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
-cfllm: $(CFPKG)/toml.h | $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
+cfllm: $(CFPKG)/toml.h
+metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 
 $(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CHAPEL)/chapel.h $(CF) $(LIBCF) | $(BUILD)
 	$(CF) -I$(CHAPEL) $(shell grep -q ChapelOptions $(CHAPEL)/internal.h && echo -DCFLLM_CHAPEL_OPTIONS) --link -o $@ $<
@@ -73,13 +74,14 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
-SERVER := src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
+SERVER := src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/train/tune.c src/train/qwen3.c src/train/chat.c
 OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
 cfllm: src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
-cfllm: src/kernels/hip.h src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
-	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
+cfllm: $(HIP_HEADERS) src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
 
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE) $(JSON)
@@ -195,7 +197,8 @@ $(BUILD)/gptoss.dylib: src/models/gptoss-metal.m $(BUILD)/gpt-draft.o src/kernel
 	xcrun clang -I$(LSP) -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
 ifeq ($(shell uname -s),Darwin)
-cfllm: | $(BUILD)/gptoss.dylib
+.PHONY: metal
+metal: cfllm $(BUILD)/gptoss.dylib
 endif
 
 .PHONY: fetch-gpt-oss
@@ -212,7 +215,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/batch.hip.inc $(BUILD)/project-*.so $(BUILD)/project.so $(BUILD)/hip-test-* $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s
+	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
@@ -443,38 +446,39 @@ $(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.ch
 $(BUILD)/ane-project: tools/ane-project.m | $(BUILD)
 	xcrun clang -O3 -fobjc-arc -framework Foundation -framework CoreML -o $@ $<
 
-HIPCC ?= hipcc
-HIP_ARCH ?= gfx1030
-.PHONY: hip
-hip: cfllm $(BUILD)/project-$(HIP_ARCH).so
-	ln -sfn project-$(HIP_ARCH).so $(BUILD)/project.so
+.PHONY: hip check-hip bench-hip check-hip-wave
+hip: cfllm
 
-$(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
-	$(CF) --gpu=hip --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
+$(BUILD)/gfx1030.hsaco: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=gfx1030 --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
-$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc
-	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
+$(BUILD)/embed-hsaco: tools/embed-hsaco.c $(CF) | $(BUILD)
+	$(CF) --link -o $@ $<
 
-.PHONY: check-hip bench-hip
-$(BUILD)/hip-test-$(HIP_ARCH): tests/hip-project.cpp $(BUILD)/project-$(HIP_ARCH).so
-	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -o $@ $^
+$(BUILD)/gfx1030.h: $(BUILD)/embed-hsaco $(BUILD)/gfx1030.hsaco
+	$< $(BUILD)/gfx1030.hsaco > $@.new && mv $@.new $@
 
-check-hip: $(BUILD)/hip-test-$(HIP_ARCH)
+$(BUILD)/hip-test: tests/hip-project.c src/kernels/hip.c $(HIP_HEADERS)
+	$(CF) -I$(BUILD) --link -o $@ $(filter %.c,$^)
+
+check-hip: $(BUILD)/hip-test
 	./$<
 
-bench-hip: $(BUILD)/hip-test-$(HIP_ARCH)
+bench-hip: $(BUILD)/hip-test
 	./$< bench
 
-.PHONY: check-hip-wave
 check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache
 	./$<
 	./$(BUILD)/hip-cache
 
-$(BUILD)/hip-wave: tests/hip-wave.cpp tests/hip-project.cpp $(BUILD)/batch.hip.inc src/kernels/hip-group.h src/kernels/hip.h
-	$(CXX) -O2 -std=c++17 -I$(BUILD) -o $@ $(filter %.cpp,$^)
+$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c $(HIP_HEADERS)
+	$(CF) -I$(BUILD) --link -o $@ $(filter %.c,$^)
 
-$(BUILD)/hip-cache: tests/hip-cache.cpp src/kernels/hip-cache.h | $(BUILD)
-	$(CXX) -O2 -pthread -std=c++17 -o $@ $<
+$(BUILD)/hip-cache: tests/hip-cache.c src/kernels/hip-cache.h $(CF) | $(BUILD)
+	$(CF) --link -o $@ $<
+
+$(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=hip --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
 # Standalone Clang with the AMDGPU target, no ROCm SDK needed.
 HIP_CLANG ?= clang++
