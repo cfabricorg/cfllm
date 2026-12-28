@@ -45,6 +45,20 @@ static void g4_touch(const G4Matrix *w,long page) {
     if (bytes) (void)p[bytes-1];
 }
 
+// Limit the amount of pageable file data the driver has to stage in one
+// call. The last chunk can end at any byte, including inside a K block.
+static int g4_upload(unsigned long dst,const unsigned char *src,size_t bytes) {
+    const size_t chunk=32*1024*1024;
+    while (bytes) {
+        size_t n=bytes<chunk ? bytes : chunk;
+        if (check(upload(dst,src,n),"upload Gemma weights")) return 1;
+        src+=n;
+        dst+=n;
+        bytes-=n;
+    }
+    return check(sync_stream(NULL),"finish Gemma weight upload");
+}
+
 static int g4_setup(G4Cuda *g) {
     if (open_device(0) || LOAD_KERNEL(g->q4,ggq4) || LOAD_KERNEL(g->q6,ggq6) ||
         LOAD_KERNEL(g->norm,g4norm) || LOAD_KERNEL(g->rope,g4rope) ||
@@ -85,8 +99,7 @@ static int g4_setup(G4Cuda *g) {
     }
     if (check(alloc_device(&address,m->size),"allocate packed Gemma weights")) return 1;
     g->weights=address;
-    return check(upload(address,m->mapping,m->size),"upload Gemma weights") ||
-           check(sync_stream(NULL),"finish Gemma weight upload");
+    return g4_upload(address,m->mapping,m->size);
 }
 
 G4Cuda *cuda_g4_open(const G4Model *m,int cap) {

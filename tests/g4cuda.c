@@ -27,6 +27,31 @@ static int compare(float actual,float ref,int i) {
     return 1;
 }
 
+// Exercise the separate-memory path even on a coherent GPU. A Q6_K
+// row straddles the last upload boundary and ends at the file limit.
+static int uploaded_row(void *fn,unsigned long weights) {
+    RUN(fn,1,128,weights,ADDR(x),ADDR(y),1,256,1);
+    return compare(cpu->y[0],-32.0f,0);
+}
+
+static int separate_memory(void *fn) {
+    size_t offset=32*1024*1024-194, size=offset+210;
+    unsigned long address;
+    unsigned char *file=calloc(1,size);
+    if (!file) return 1;
+    file[offset+192]=1;
+    file[offset+209]=0x3c; // FP16 1.0
+    memset(cpu->x,0,256*sizeof(float));
+    cpu->x[0]=1;
+    int bad=check(alloc_device(&address,size),"test weight allocation");
+    if (!bad) {
+        bad=g4_upload(address,file,size) || uploaded_row(fn,address+offset);
+        if (check(free_device(address),"free test weights")) bad=1;
+    }
+    free(file);
+    return bad;
+}
+
 static int projection(void *fn,int type,int cols) {
     int rows=7, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
     for (int i=0;i<rows*stride;i++) cpu->weights[i]=i*79+i/11;
@@ -133,6 +158,7 @@ int main(void) {
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
         gpu=(Data *)address;
+        bad=separate_memory(q6);
         int widths[]={256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<5 && !bad;i++)
             bad=projection(q4,GG_Q4_K,widths[i]) || projection(q6,GG_Q6_K,widths[i]);
