@@ -63,6 +63,11 @@ Current builds name the embedded PTX entries automatically. Use
 kernel costs and gaps after the first greedy head reduction. This tool
 expects one CUDA stream and reports synchronization counts for the whole
 trace, including prefill. Omit `--decode` to include prompt kernels.
+For a long-lived server, use `-j 1` and check that the export contains
+`CUPTI_ACTIVITY_KIND_KERNEL`. If stopping the server loses buffered
+events, try `nsys profile --cuda-flush-interval=1000` and leave the
+server running for another interval after the last request. Periodic
+flushing can affect timings.
 
 For repeated requests in one trace, use `--skip` and `--take` to isolate
 a request before removing prefill. For example, an Exuo Tensor Core trace
@@ -87,6 +92,13 @@ Nsight Systems runtime table. The tool uses correlation IDs because
 the host can enter a wait before the last grid starts. Filtering selects
 waits by that last grid and includes the entire host call. Graph
 submissions and waits without a matching launch are excluded.
+
+For adjacent grids with a matched wait and a new direct launch on the
+same host thread, the report also splits the device gap at four points.
+These are entry to and return from the wait, then entry to and return
+from the launch. Each interval is clipped to the gap. A large interval
+after the launch returned means the host already submitted that grid.
+Check other GPU activity and scheduling before changing host code.
 
 Host wait time overlaps GPU execution. The tail column counts only
 the part of the call after the last grid finished. A single wait

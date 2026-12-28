@@ -150,16 +150,19 @@ def main():
     if args.skip < 0 or args.top < 1 or (args.take is not None and args.take < 1):
         parser.error("expected a nonnegative skip count and positive take and top counts")
     with sqlite3.connect(args.trace.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master")}
+        if "CUPTI_ACTIVITY_KIND_KERNEL" not in tables:
+            parser.error("no CUDA kernels in this export, check --trace=cuda and capture buffer flushing")
         streams = db.execute("""SELECT DISTINCT globalPid,deviceId,contextId,streamId
                                 FROM CUPTI_ACTIVITY_KIND_KERNEL""").fetchall()
         if len(streams) != 1:
             parser.error("profile one worker on a single CUDA stream")
         rows = db.execute("""SELECT k.start,k.end,s.value,k.gridX FROM CUPTI_ACTIVITY_KIND_KERNEL k
                              JOIN StringIds s ON k.shortName=s.id ORDER BY k.start""").fetchall()
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='CUPTI_ACTIVITY_KIND_SYNCHRONIZATION'").fetchone():
+        if "CUPTI_ACTIVITY_KIND_SYNCHRONIZATION" in tables:
             count, = db.execute("SELECT count(*) FROM CUPTI_ACTIVITY_KIND_SYNCHRONIZATION").fetchone()
             print(f"Whole trace has {len(rows)} kernels and {count} synchronization records")
-        if args.waits and not db.execute("SELECT 1 FROM sqlite_master WHERE name='CUPTI_ACTIVITY_KIND_RUNTIME'").fetchone():
+        if args.waits and "CUPTI_ACTIVITY_KIND_RUNTIME" not in tables:
             parser.error("--waits needs CUDA API events in CUPTI_ACTIVITY_KIND_RUNTIME")
         launches = {}
         waits = stream_waits(db, launches) if args.waits else None

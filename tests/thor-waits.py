@@ -1,4 +1,6 @@
 """Check wait attribution without a GPU or a saved Nsight Systems trace."""
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import runpy
 import sqlite3
@@ -19,6 +21,15 @@ rows = [
     (101, 102, "cf_attention", 16), (103, 105, "cf_prefill", 2336),
 ]
 assert list(tools["attention_intervals"](rows)) == [(15, 0), (10, 5), (20, 11), (1, 0)]
+# The mixer up projection and QKV can both use a 128-block packed grid.
+for producer in ("cf_hcdown", "cf_hcdown8"):
+    trace = [(0, 1, producer, 260), (2, 3, "cf_tiled", 128),
+             (4, 5, "cf_hcmix", 128), (6, 7, "cf_split8", 32),
+             (8, 9, "cf_tiled", 128), (10, 11, "cf_tiled", 64)]
+    with redirect_stdout(StringIO()) as output:
+        tools["report"](trace, 10)
+    for label in ("mixer-up", "qkv", "z"):
+        assert f"cf_tiled[{label}]" in output.getvalue()
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
         CREATE TABLE StringIds(id, value);
