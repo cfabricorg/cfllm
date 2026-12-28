@@ -1,6 +1,6 @@
 # Memory and numerical safety
 
-These are requirements for [the gateway](v.md), [runtime](runtime.md) and
+These are requirements for [the gateway](server.md), [runtime](runtime.md) and
 [model library](chapel.md). The current compiler enforces only a subset.
 Reject statically invalid uses at compilation. Keep checks for dynamic inputs
 in release builds. Remove a check only when its preconditions hold on every
@@ -102,5 +102,5 @@ Clang with normal compilation, `--no-simd` and `--overflow-checks`. See
 
 A temporary Rust validator using `checked_mul` and `checked_add` passed the
 six range cases above, both standalone and from C with explicit panic
-runtime support. Repeat them in V and the C ABI before accepting those
+runtime support. Repeat them in Chapel and the C ABI before accepting those
 implementations. See [compiler work](cfabric.md#shared-verification).

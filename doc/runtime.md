@@ -1,7 +1,7 @@
 # C99 runtime and hardware interfaces
 
 Keep a small C ABI for applications and for the boundary between the
-[V service](v.md) and [Chapel operations](chapel.md). C99 owns the resources
+[C service](server.md) and [Chapel operations](chapel.md). C99 owns the resources
 whose lifetime depends on the OS or a driver. It also supplies independent
 scalar reference kernels for numerical tests.
 
@@ -15,8 +15,8 @@ unwinding across the ABI.
 
 | Boundary | Data passed | Lifetime |
 |---|---|---|
-| Transport to V | Request ID, generation and bounded byte spans | Copy or transfer ownership before queuing data that outlives the read callback. |
-| V to device worker | Model and adapter IDs, token spans, deadline and cancellation handle | Transfer an owned job descriptor on successful admission. Rejection leaves ownership with the caller. |
+| Transport to scheduler | Request ID, generation and bounded byte spans | Copy or transfer ownership before queuing data that outlives the read callback. |
+| Scheduler to device worker | Model and adapter IDs, token spans, deadline and cancellation handle | Transfer an owned job descriptor on successful admission. Rejection leaves ownership with the caller. |
 | Runtime to Chapel | Allocation identity, offset, byte extent, element type, shape, strides, alignment, memory space and access mode | Bind a checked view for each reader or exclusive writer. Retain the backing allocation until its last use. |
 | Device to runtime | Completion handle, generation and status | Consume each completion once, retire its leases and discard stale output. |
 

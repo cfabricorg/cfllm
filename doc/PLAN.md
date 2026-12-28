@@ -1,21 +1,21 @@
 # CFLLM implementation plan
 
 Build one `cfllm` executable for serving, pulling, running, training and benchmarking.
-Use **V for the application, Chapel for models and kernels, and C99 for the
-runtime and reference implementations**. Compile project sources with CFabric.
+Use **C99 for the service, storage and reference implementations, and
+Chapel for model math and kernels**. Compile project sources with CFabric.
 Expose one small C ABI for applications. Keep Python, PyTorch, Triton, Cargo,
 CUDA C++ and separate shader toolchains out of the product build.
 
 The first useful release puts a stable OpenAI-compatible address in front of existing servers. Replace one model and device at a time behind that address. The first performance target is a real coding session on Jetson AGX Thor, including the first token after editing a long prompt.
 
 **Current CPU baseline.** The [build and test commands](README.md#experiments-you-can-run)
-exercise the V routing callback, C transport, all 15 effort cases, Chapel
+exercise the C routing policy, C transport, all 15 effort cases, Chapel
 kernels, greedy verification and TinyStories decoding. The local HTTP test
 checks completions, streaming and isolation from other models. The
 [projection comparison](cfab/bench/README.md#shared-vector-lowering-on-thor)
 measures a single CPU kernel. Measure full requests separately.
 
-**Next checks.** Extend the CPU suite with the capacity-one V queue and
+**Next checks.** Extend the CPU suite with the capacity-one C queue and
 [negative safety cases](safety.md#acceptance-tests). Trace compiler processes
 and pin the toolchain. Keep GPU tests in a separate `make check-cuda` target
 so CPU checks work without a driver. The [delivery order](#delivery-order)
@@ -34,22 +34,20 @@ Strict GPU support requires CFabric to produce directly loadable device binaries
 
 ## Language choices
 
-V schedules requests and owns their deadlines. Chapel describes the model and
+C schedules requests and owns their deadlines. Chapel describes the model and
 how to compute each operation. C99 owns the storage, worker pools and device
 queues. A request can end while a submitted kernel still has live inputs.
 
 | Responsibility | Target | First proof |
 |---|---|---|
-| CLI, HTTP API, SSE, routing, deadlines, downloads and job supervision | [V](v.md) | Run two remote pools through the C transport and cancel a stream under load. |
-| Tokenization, chat rendering and model file parsing | [V with checked arithmetic](safety.md) | Validate shard metadata against read-only mappings before creating views. Keep checked C helpers until V passes the same tests. |
+| CLI, HTTP API, SSE, routing, deadlines, downloads and job supervision | [C](server.md) | Run two remote pools through the C transport and cancel a stream under load. |
+| Tokenization, chat rendering and model file parsing | [C with checked arithmetic](safety.md) | Validate shard metadata against read-only mappings before creating views. |
 | Model definitions, forward and backward passes, sampling and optimization | [Standard Chapel](chapel.md) | Compare a complete decoder block with a C reference, including its cache updates. |
 | Portable and specialized CPU and GPU kernels | [Chapel](chapel.md#specialized-kernels) | Check tiled and scalar projections on identical layouts, then inspect generated instructions and memory traffic. |
-| Networking primitives, file mapping, C ABI, batches, KV pages, device submission and completion | [C99](runtime.md) | Stream through a V callback and retain a cancelled request’s buffers until the final reader completes. |
+| Networking primitives, file mapping, C ABI, batches, KV pages, device submission and completion | [C99](runtime.md) | Stream through a C callback and retain a cancelled request’s buffers until the final reader completes. |
 | Compiler and target support | [CFabric](cfabric.md) | Trace mixed links and verify the checks, code generation and execution of each supported path. |
 
-Fab remains useful for generator experiments and [comparison kernels](cfab/bench/README.md).
-Keep Rust and Typed Forth as optional comparisons for validation and ownership.
-None is required to define a model or build the service.
+Other languages appear only in historical experiments and compiler comparisons.
 
 ### Chapel pilot and remaining gaps
 
@@ -97,14 +95,14 @@ Check these rules at the shared runtime boundary and statically in each frontend
 Start with ordinary bounded queues using mutexes and condition variables. Protect predicates with the same mutex, recheck after waking and wake blocked senders and receivers on close. Hold no locks over I/O, device waits or callbacks. Only replace a measured bottleneck with atomics. Document publication and reuse ordering and test on ARM64 and x64. Keep a single-threaded executor for deterministic replay.
 
 See the [runtime ownership rules](runtime.md#ownership-and-completion) and
-[server shutdown sequence](v.md#cancellation-and-shutdown). The [compiler
+[server shutdown sequence](server.md#cancellation-and-shutdown). The [compiler
 roadmap](cfabric.md#earlier-compiler-probes) records the earlier language and
 linker experiments.
 
 ### Acceptance tests for the language work
 
 1. Write one projection and one decoder block with a C oracle. Run single-thread, pooled and device schedules against identical inputs. Include odd dimensions, empty batches, aliasing and repeated page IDs. Verify rejection of invalid programs as well as numerical output.
-2. Run the V pool with queues of capacity one, slow consumers, producer failure and cancellation at every handoff. Compare exact ID sets with a serial run. A count and checksum can miss duplicate work. Require bounded shutdown, no lost wakeups, no residual handles and stable memory across repeated cycles.
+2. Run the C pool with queues of capacity one, slow consumers, producer failure and cancellation at every handoff. Compare exact ID sets with a serial run. A count and checksum can miss duplicate work. Require bounded shutdown, no lost wakeups, no residual handles and stable memory across repeated cycles.
 3. Inject late and out-of-order completions, queue closure and device failure. Require one terminal event per request, zero premature page reuse and matching lease counts after drain. Replay recorded schedules with one worker and stress with many.
 4. Compare generated code, allocations, thread creation, queue wait, actual worker utilization and p99 latency. Promote a language abstraction only when it preserves the tuned kernel choice and meets the same end-to-end gates. Keep failed cases as compiler regression tests.
 
@@ -160,7 +158,7 @@ At the C ABI, use ordinary functions, typed structs and explicit lifetimes. One 
 4. **Filter, then score.** Filter by requested model, tenant policy, adapter, tools, effort, context and live capacity. Estimate finish time from queue delay, network round trip, uncached prompt tokens divided by prefill rate and expected generated tokens divided by decode rate. Maintain rates per model, device and length bucket. Prefer a reusable prefix when that reduces predicted time. Bound queues, enforce fairness and deadlines, and return overload with retry guidance.
 5. **Protect the stream.** Pin the chosen worker for the request. Retry only when the upstream has demonstrably declined the request or the connection failed before submission. Never splice generations. Propagate disconnects, cap slow-client buffers and open a circuit breaker on repeated upstream failures. Test fragmented SSE, split UTF-8, remote 429s, stalled streams, partial tool calls and cancellation during prefill.
 
-Keep request policy in [V](v.md) and socket I/O in the [C transport](runtime.md#network-io). Use nonblocking sockets with epoll on Linux and kqueue on macOS. CFabric's `src/runtime/http/http_core.c` currently returns a complete string per handler. Reuse its routing ideas where useful, with an incremental response writer for SSE. Bind to loopback by default, support API keys and a TLS termination point, verify [outbound certificates and hostnames](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html), and keep credentials and prompt bodies out of logs.
+Keep request policy in [C](server.md) and socket I/O in the [C transport](runtime.md#network-io). Use nonblocking sockets with epoll on Linux and kqueue on macOS. CFabric's `src/runtime/http/http_core.c` currently returns a complete string per handler. Reuse its routing ideas where useful, with an incremental response writer for SSE. Bind to loopback by default, support API keys and a TLS termination point, verify [outbound certificates and hostnames](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html), and keep credentials and prompt bodies out of logs.
 
 ## From a model ID to a token
 
@@ -225,7 +223,7 @@ Historical context from `kernels/qwen4/exuo/TRIALS.md` illustrates the risk of o
 
 | Milestone | What ships | Exit test |
 |---|---|---|
-| 0. Reproducible build | Pinned compiler, trace audit, C ABI, V worker pool, Chapel and C projection, safety tests and replay format | Rebuild without host compilers, reproduce the CPU fixtures and mark each platform as emitted, run or benchmarked. |
+| 0. Reproducible build | Pinned compiler, trace audit, C ABI, C worker pool, Chapel and C projection, safety tests and replay format | Rebuild without host compilers, reproduce the CPU fixtures and mark each platform as emitted, run or benchmarked. |
 | 1. Gateway | `cfllm serve` with two remote pools and the current Thor server behind a model alias | Stream, cancel, handle overload and exercise every effort mapping without leaking a local-only request. |
 | 2. First local model | `pull`, `inspect`, `run` and CPU serving for the tiny fixture and Qwen2.5 | Pull once, restart offline and match token IDs, per-layer reference values and greedy output through the API. |
 | 3. Local performance | Specialized Chapel kernels, persistent pool, continuous batching, paged KV, CPU SIMD, CUDA execution and `cfllm bench` | Run the same model on CPU and GPU, report warm and cold results, and prove steady-state allocation and transfer budgets. |
@@ -235,5 +233,5 @@ Historical context from `kernels/qwen4/exuo/TRIALS.md` illustrates the risk of o
 ### Changes worth making in `../cfabric`
 
 Follow the [compiler roadmap](cfabric.md) alongside these milestones. Start
-with mixed linking, checked views and V resource lifetimes. Keep the model
+with mixed linking, checked views and C resource lifetimes. Keep the model
 formats, provider policies and tuning data in CFLLM.

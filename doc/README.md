@@ -13,7 +13,7 @@ below can run independently from the CFLLM repository root with CFabric in
 
 | Where to start | What to build first |
 |---|---|
-| [V server and scheduling](v.md) | Route a request to one of two providers, stream tokens and handle cancellation. |
+| [C server and scheduling](server.md) | Route a request to one of two providers, stream tokens and handle cancellation. |
 | [Chapel models and kernels](chapel.md) | Express one decoder block and verify both a portable and a tiled projection. |
 | [Target-dependent parallelism](chapel.md#target-dependent-parallelism) | Compare CPU and GPU schedules for prompt processing and single-token generation. |
 | [C99 runtime](runtime.md) | Connect the network loop, read-only model mappings and device workers through a small C ABI. |

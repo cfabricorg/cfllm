@@ -1,7 +1,7 @@
-# V server and request scheduling
+# C server and request scheduling
 
 The first service milestone is a gateway with two remote pools behind one
-OpenAI-compatible address. V owns the CLI, API semantics, request lifetimes,
+OpenAI-compatible address. C owns the CLI, API semantics, request lifetimes,
 routing, download jobs and training supervision. A [C99 transport](runtime.md#network-io)
 owns sockets, TLS integration and incremental I/O. The same request interface
 will later accept local model workers.
@@ -16,7 +16,7 @@ will later accept local model workers.
    retry guidance. A local-only request must stay local even under overload.
 3. **Dispatch.** A remote job gets one upstream connection. A local job goes
    to the selected device worker, which owns batch formation and the KV cache.
-   Carry IDs and owned descriptors through channels. Keep model storage in the
+   Carry IDs and owned descriptors through bounded queues. Keep model storage in the
    runtime. Use a fixed set of joined workers.
 4. **Stream.** Decode fragmented upstream events, preserve tool deltas and
    usage, and cap per-client queued bytes. Pause reads where supported or
@@ -49,27 +49,10 @@ frontend or separate VM is unnecessary for this first deployment.
 | Local dispatch | Compare one-worker replay with concurrent execution. Cancel during prefill and after submission. Require one terminal outcome and no premature page reuse. |
 | Long-running service | Repeat overload, cancellation and shutdown. Track queued bytes, open files, outstanding jobs, retained memory and time to drain. Set limits before the run. |
 
-## Why V is the first candidate
+## Current implementation
 
-V expresses the queue and worker flow directly with `chan`, `select`, `spawn`
-and `.wait()`. The choice depends on CFabric's implementation. The upstream
-[V web framework](https://modules.vlang.io/veb.html) and Rust's
-[Tokio stack](https://tokio.rs/) cannot be assumed to work with this compiler.
-
-Disposable Linux ARM64 tests with CFabric 1.6.0 established the following.
-
-- A producer and two joined V workers delivered all 32,768 IDs once through
-  capacity-one queues. A separate `select` test observed a full queue and
-  resumed after a receive.
-- A C libevent server invoked a V callback for 4,096- and 4,097-byte POSTs.
-  It returned the expected pool ID for each and sent a separate SSE completion
-  about 100 ms later. This tested the callback boundary with a synthetic
-  routing rule. It did not contact a model provider.
-- The local V `net.http` client failed on `RTLD_NODELETE`. The `veb` SSE example
-  failed on the C ABI for Zstandard's `Bounds` type. Keep the C transport
-  available while these imports and the [V lifetime checks](cfabric.md#v-and-the-service-runtime)
-  are developed.
-- CFabric's Rust frontend accepted a `TcpListener` example through placeholders.
-  The process opened no socket. A bounded-channel test failed the full,
-  drain and resume sequence. Strict shim checking rejected both examples.
-  These results concern the tested frontend only.
+The [C server](../src/gateway.c) starts a fixed number of POSIX threads.
+Each thread serves one connection at a time. In local mode a thread reuses
+its own KV cache and scratch storage. The [routing policy](../src/route.c)
+runs only when the profile selects a remote pool. The [compiler notes](cfabric.md#earlier-compiler-probes)
+record earlier experiments with other languages.

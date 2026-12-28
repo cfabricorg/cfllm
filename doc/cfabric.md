@@ -9,9 +9,9 @@ Keep model-specific formats, thresholds and routing policies in CFLLM.
 Start with the [strict build](PLAN.md#what-only-cfabric-means). Pin the
 compiler and runtime together. Add a compiler mode that refuses delegation
 to external tools. Until then, trace child processes and repeat the build
-with an empty tool search path. Include V's C helpers in the audit.
+with an empty tool search path.
 
-1. Compile V and Chapel objects with `-c`, then use `--link` with a C caller.
+1. Compile C and Chapel objects with `-c`, then use `--link` with a C caller.
    Test both directions of callbacks and check array descriptors against
    the actual host ABI. Track emitted, linked and executed results separately
    for Linux and macOS on ARM64 and x86-64.
@@ -20,25 +20,13 @@ with an empty tool search path. Include V's C helpers in the audit.
    executable lacked the libcurl dependency. Verify a real transfer at run
    time. Typed `dlopen` bindings worked with installed libevent and libcurl.
 3. Diagnose missing symbols and unimplemented operations at build time.
-   If testing Rust, run with `CFABRIC_RS_STRICT_SHIMS=1` and check behavior.
-   A mixed C and Rust link required explicit panic runtime functions. Require
-   thread-local handling and defined C boundary behavior before concurrent use.
 
-## V and the service runtime
+## Service runtime
 
-Use `src/frontend/v/ROADMAP.md` and the [gateway tests](v.md#delivery-and-tests)
-to prioritize the service subset.
-
-- Verify queue capacity, timeout, closure, cancellation and joins. Reclaim
-  backing storage for arrays transferred through channels and results returned
-  by workers once the final owner releases them. Track retained bytes across
-  repeated runs.
-- Test foreign callbacks, header constants and by-value structures with
-  `--v-cc=cfabric`. Reduce the `net.http` and `veb` failures to compiler
-  fixtures. The initial V gateway can call the C transport independently.
-- Add an optional strict verification mode for the V subset. Diagnose
-  unsupported constructs explicitly. Validate resource transfers and
-  checked size calculations before moving parsers into the service.
+Verify queue capacity, timeout, closure, cancellation and joins in the
+[C service](server.md#delivery-and-tests). Exercise foreign callbacks,
+header constants and by-value structures. Track retained bytes after
+workers drain and release queued requests.
 
 ## Shared verification
 
@@ -108,7 +96,7 @@ Linux ARM64 probes against `../cfabric` 1.6.0 used disposable sources. These wer
 | Ada task body | Host concurrency, `job.adb` | 10 lines | The numeric example ran. The task-body probe failed compilation. That build used the legacy MicroAda translator. Borrow the idea of protected state and guarded operations. Defer an Ada runtime. |
 | C `--parallel=4` | Loop extraction, `tests/core/parallel_alias.c` | Four reported loops | Serial and parallel checksums matched, but all four loops were reported serial on this build. Correct output alone does not demonstrate parallel execution. |
 
-V's direct executable command tried to invoke `cc`. Compiling with `cfabric -c -o stress.o stress.v` then `cfabric --link -o stress stress.o` worked with an empty PATH. This proves a standalone Linux ARM64 path. Before adoption, exercise C interop on every host and measure long-running memory use. CFabric's `src/frontend/v/ROADMAP.md` describes retained worker results. Avoid spawning a thread per request. Keep the C queue implementation available until V passes.
+V's direct executable command tried to invoke `cc`. Compiling with `cfabric -c -o stress.o stress.v` then `cfabric --link -o stress stress.o` worked with an empty PATH. This proves a standalone Linux ARM64 path. CFLLM now uses a fixed C worker pool.
 
 CFabric's `src/ir/parallel_dispatch.inc` in the tested build created and joined pthreads per parallel invocation and ran competing work inline when its global lock was busy. Add an executor interface that accepts an existing pool and a bounded thread budget. Compare it with the current dispatcher on tiny decode, large prefill and concurrent requests. Keep Rust on the parser shortlist if its runtime costs improve. A new frontend must demonstrate a clearer implementation or catch a failure that the current options miss.
 
