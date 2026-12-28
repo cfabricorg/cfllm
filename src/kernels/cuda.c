@@ -31,7 +31,7 @@ static int (*upload)(unsigned long,const void *,size_t);
 static int (*alloc_host)(void **,size_t,unsigned);
 static int (*free_host)(void *);
 static int (*map_host)(unsigned long *,void *,unsigned);
-static unsigned long story_weights;
+static unsigned long story_weights, story_adapter;
 static void *ctx;
 static int blocking_wait;
 
@@ -144,11 +144,14 @@ static int open_device(int host_weights) {
     return check(retain(&ctx,device),"context") || check(current(ctx),"activate");
 }
 
-int cuda_story_start(const float *weights, unsigned long bytes) {
+int cuda_story_start(const float *weights, unsigned long bytes,
+                     const float *adapter, unsigned long adapter_bytes) {
     if (open_device(0) || LOAD_KERNEL(story,stories) ||
-        check(alloc_device(&story_weights,bytes),"allocate weights")) return 1;
+        check(alloc_device(&story_weights,bytes+adapter_bytes),"allocate weights")) return 1;
+    story_adapter=adapter ? story_weights+bytes : 0;
     // Publish the model to all worker streams only after the upload finishes.
     if (!check(upload(story_weights,weights,bytes),"upload weights") &&
+        (!adapter || !check(upload(story_adapter,adapter,adapter_bytes),"upload Stories adapter")) &&
         !check(sync_gpu(),"finish weight upload")) return 0;
     free_device(story_weights);
     return 1;
@@ -169,6 +172,7 @@ StoryCuda *cuda_story_open(void) {
     gpu->args[2]=gpu->args[1]+span;
     gpu->args[3]=gpu->address+offsetof(StoryCuda,logits);
     gpu->args[4]=gpu->address+offsetof(StoryCuda,tokens);
+    gpu->args[10]=story_adapter;
     return gpu;
 }
 

@@ -117,7 +117,8 @@ static void attend(const float *q, const float *k, const float *v,
 }
 
 void stories(const float *w, float *keys, float *values, float *logits,
-             int *tokens, int start, int prompt, int end, int sample, int rows) {
+             int *tokens, int start, int prompt, int end, int sample, int rows,
+             const float *adapter) {
     const int attNorm=512*64, wq=attNorm+5*64, wk=wq+5*4096, wv=wk+5*2048;
     const int wo=wv+5*2048, ffnNorm=wo+5*4096, gate=ffnNorm+5*64;
     const int down=gate+5*11008, up=down+5*11008, finalNorm=up+5*11008;
@@ -179,6 +180,14 @@ void stories(const float *w, float *keys, float *values, float *logits,
         }
         if(pos+1<prompt) continue;
         norm(x,w+finalNorm,y,i);
+        // Reuse the finished FFN workspace for the eight LoRA activations.
+        if(adapter) {
+            if(i<64) {
+                float z=dot64(adapter+row*64,y,col);
+                if(!col) hidden[row]=z;
+            }
+            cf_cuda_barrier();
+        }
 
         // Each group owns up to eight vocabulary rows. The first warp merges
         // their winners, breaking ties in favor of the lowest token ID.
@@ -187,7 +196,9 @@ void stories(const float *w, float *keys, float *values, float *logits,
         // All four eight-lane groups in a warp must reach reduce8, even
         // when only part of the final warp has live vocabulary rows.
         for(int j=row;j<((rows+3)&~3);j+=64) {
-            float score=dot64(w+(j<rows ? j : 0)*64,y,col);
+            int token=j<rows ? j : 0;
+            float score=dot64(w+token*64,y,col);
+            if(adapter) score+=reduce8(adapter[8*64+token*8+col]*hidden[col]);
             if(j>=rows) continue;
             if(sample && !col) logits[j]=score;
             if(score>high) {

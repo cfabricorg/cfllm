@@ -12,6 +12,7 @@ fail_if_accepted() {
 printf '%s\n' '{"messages":[{"role":"user","content":"Print four bytes as hex\n"},{"role":"assistant","content":"p8 4"}]}' >"$tmp/train"
 echo '{"messages":[{"role":"user","content":"Show two bytes in hex"},{"role":"assistant","content":"p8 2"}]}' >"$tmp/eval"
 profile=etc/stories.toml
+device=${1:---cpu}
 PATH="" ./cfllm prepare stories - --profile "$profile" <"$tmp/train" >"$tmp/stats"
 grep -q '"rows":1,"turns":1,"tokens":[0-9]*,"targets":5,"max_tokens":' "$tmp/stats"
 awk 'BEGIN { for (i=0;i<600;i++) printf "z" }' >"$tmp/long"
@@ -26,7 +27,7 @@ cmp "$tmp/full" "$tmp/resumed"
 printf 'Print four bytes as hex\np8 4\n' >"$tmp/expected"
 prompt='Print four bytes as hex
 '
-./cfllm -q -n 8 --adapter "$tmp/full" run "$profile" "$prompt" >"$tmp/result"
+./cfllm "$device" -q -n 8 --adapter "$tmp/full" run "$profile" "$prompt" >"$tmp/result"
 cmp "$tmp/expected" "$tmp/result"
 ./cfllm -q -n 8 run "$profile" "$prompt" >"$tmp/base"
 if cmp -s "$tmp/expected" "$tmp/base"; then exit 1; fi
@@ -36,7 +37,7 @@ fail_if_accepted ./cfllm tune "$profile" "$tmp/eval" "$tmp/bad" --resume "$tmp/f
 fail_if_accepted ./cfllm tune "$profile" "$tmp/train" "$tmp/full"
 cmp "$tmp/full" "$tmp/resumed"
 fail_if_accepted ./cfllm --adapter "$tmp/train" run "$profile" hi
-fail_if_accepted ./cfllm --cuda --adapter "$tmp/full" run "$profile" hi
+fail_if_accepted ./cfllm --cuda --adapter "$tmp/full" run etc/qwen4.toml hi
 fail_if_accepted ./cfllm tune etc/qwen4.toml "$tmp/train" "$tmp/bad"
 fail_if_accepted ./cfllm tune "$profile" "$tmp/train" "$tmp/bad" --epochs 0
 for row in '{}' 'not JSON' '{"messages":[{"role":"user","content":"a"},{"role":"assistant","content":" "}]}' \
@@ -85,7 +86,7 @@ A:"
         target=ff00
     fi
     printf '%s%s\n' "$prompt" "$target" >"$tmp/expected"
-    ./cfllm -q -n 100 --adapter "$tmp/overfit" run "$profile" "$prompt" >"$tmp/actual"
+    ./cfllm "$device" -q -n 100 --adapter "$tmp/overfit" run "$profile" "$prompt" >"$tmp/actual"
     cmp "$tmp/expected" "$tmp/actual"
 done
 echo "Exact assistant and function-call counts matched greedy continuation"

@@ -416,7 +416,7 @@ static void show_usage(void) {
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or gemma4:31b.\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
-         "  --adapter FILE           Apply a trained CPU output adapter\n"
+         "  --adapter FILE           Apply a trained output adapter\n"
          "  --hip                    Use HIP for Qwen4 BF16 projections\n"
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
@@ -687,8 +687,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (device>=0) cfg.device=device;
-    if (adapter && (cfg.count || cfg.gptoss || cfg.snapshot || cfg.device!=DEVICE_CPU)) {
-        fprintf(stderr,"--adapter requires a local CPU Stories profile\n");
+    if (adapter && (cfg.count || cfg.gptoss || cfg.snapshot ||
+                    (cfg.device!=DEVICE_CPU && cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HYBRID))) {
+        fprintf(stderr,"--adapter requires local CPU, CUDA or hybrid Stories\n");
         return 1;
     }
     if (tensor_cores>=0 && (!cfg.snapshot || inspect || (tensor_cores && cfg.device!=DEVICE_CUDA))) {

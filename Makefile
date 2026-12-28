@@ -178,6 +178,8 @@ bench-stories-cuda: $(BUILD)/bench-stories
 
 check-stories-cuda: $(BUILD)/story-test cfllm
 	./$< --cuda
+	./$< --cuda-adapter
+	./tests/tune.sh --cuda
 	./tests/local-http.sh --cuda
 	./tests/local-http.sh --hybrid
 

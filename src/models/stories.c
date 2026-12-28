@@ -23,7 +23,8 @@ static float scores[512];
 static int words[512];
 
 int stories_enable_cuda(void) {
-    return cuda_story_start(weights,sizeof(((StoryPack *)0)->data));
+    return cuda_story_start(weights,sizeof(((StoryPack *)0)->data),
+                            adapter,adapter ? STORY_PARAMS*sizeof(float) : 0);
 }
 
 // Keep the first ID for duplicate pieces, as in the original linear search.

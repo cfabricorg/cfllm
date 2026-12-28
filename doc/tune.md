@@ -24,6 +24,9 @@ The newline is part of the prompt. With the reference checkpoint the
 continuation is `p8 4`. This is a memorization test. Use a separate set of
 questions to measure transfer. Serve the result with
 `./cfllm --adapter build/demo.adapter etc/stories.toml`.
+Add `--cuda` to either generation command to apply the trained adapter
+on the GPU. Training stays on the CPU. Run `make check-stories-cuda`
+to compare CUDA completions with the expected training targets.
 
 ## Data and checkpoints
 

@@ -81,5 +81,11 @@ int main(int argc, char **argv) {
         if (stories_next(&s,piece)) return 9;
     }
     if (argc==2 && !strcmp(argv[1],"--cuda")) return check_cuda();
+    if (argc==2 && !strcmp(argv[1],"--cuda-adapter")) {
+        static float factors[STORY_PARAMS];
+        for (int i=0;i<STORY_PARAMS;i++) factors[i]=(i*17%43-21)*0.004f;
+        stories_adapter(factors);
+        return check_cuda();
+    }
     return 0;
 }

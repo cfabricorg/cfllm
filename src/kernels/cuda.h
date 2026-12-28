@@ -43,7 +43,8 @@ typedef struct StoryCuda {
     int tokens[513];
     float logits[512];
 } StoryCuda;
-int cuda_story_start(const float *weights, unsigned long bytes);
+int cuda_story_start(const float *weights, unsigned long bytes,
+                     const float *adapter, unsigned long adapter_bytes);
 StoryCuda *cuda_story_open(void);
 int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows);
 int cuda_story_wait(void);
