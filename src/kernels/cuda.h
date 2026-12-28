@@ -99,6 +99,7 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 // Host slots read by the four grids of an in-flight expert layer.
 typedef struct {
     unsigned long first[7], down[7], shared[5], mix[5];
+    unsigned short pairs[EXPERT_ROWS*8];
 } ExpertLaunch;
 // The shared branch maps [rows,512] to [rows,2048] with BF16 weights.
 // Its output becomes the mixture destination after the last routed read.
@@ -119,6 +120,9 @@ typedef struct {
     // these slots, both packed batches, x, hidden, weights, gate and output
     // until the next synchronous CUDA call or explicit cuda_worker_wait.
     ExpertLaunch *launch;
+    // Optional host-only route IDs [rows,8]. Equal IDs share the same
+    // matrices, scales and factors in all three projections.
+    const int *ids;
 } ExpertMix;
 // With a mix, NULL scratch keeps the routed outputs on device.
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,

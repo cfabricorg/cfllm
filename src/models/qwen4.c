@@ -584,12 +584,12 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     PackedBatch *down=f->queued ? &f->queued->down : &local_down;
     ExpertReads reads;
     reads.count=0;
-    int widths[Q_TILE];
+    int widths[Q_TILE], ids[Q_TILE*8];
     float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
     float *weights=f->queued ? f->queued->weights : local_weights;
     if (n>EXPERT_ROWS || n>Q_TILE) return 1;
     for (int t=0; t<n; t++) {
-        int top[8];
+        int *top=ids+t*8;
         int keep=select_experts(q_expert_mass,count,scores+t*count,top,weights+t*8);
         if (!keep) return 1;
         widths[t]=keep;
@@ -613,6 +613,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         else if (reads.count) warm_experts(&reads,0,1);
         ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
         if (f->queued) mix.launch=&f->queued->launch;
+        mix.ids=ids;
         return cuda_expert_mix(n,first,down,x,NULL,&mix);
     }
     memset(out,0,n*2048*sizeof(float));

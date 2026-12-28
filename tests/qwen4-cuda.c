@@ -226,13 +226,16 @@ static int experts(void) {
     if (cuda_experts(1,&test,&last,cancel,out) || !(out[0]>1.19e-7f && out[0]<1.20e-7f)) return 1;
     free(probe);
     free(one);
+    int ids[8*8];
     // Rotate the experts and vary the activation for every token.
-    float inputs[8*2048], batch[8*8*2048+1], serial[8*8*2048];
+    float storage[8*2048+1], batch[8*8*2048+1], serial[8*8*2048];
+    float *inputs=storage+(((unsigned long)storage&7)!=0);
     for (int t=0; t<8; t++) {
         for (int j=0; j<2048; j++) inputs[t*2048+j]=x[(j+17*t)%2048];
         PackedBatch pair, proj;
         for (int k=0; k<8; k++) {
             int id=(k+t)%8;
+            ids[t*8+k]=id;
             for (int i=0; i<2; i++) {
                 int slot=2*k+i;
                 copy_matrix(&pair,slot,&first,2*id+i);
@@ -262,9 +265,14 @@ static int experts(void) {
     ExpertMix mix={weights,inputs,gates,out_mix,NULL,NULL,NULL,NULL};
     if (!cuda_expert_mix(1,&first,&down,inputs,batch,&mix)) return 1;
     mix.shared_weights=shared;
+    mix.ids=ids;
+    ids[1]=256;
+    if (!cuda_expert_mix(2,&first,&down,inputs,batch,&mix)) return 1;
+    ids[1]=1;
     for (int n=1; n<=8; n++) {
         out_mix[n*2048]=17;
-        if (cuda_expert_mix(n,&first,&down,inputs,batch,&mix) || out_mix[n*2048]!=17) return 1;
+        if (cuda_expert_mix(n,&first,&down,inputs,batch,&mix) || out_mix[n*2048]!=17 ||
+            memcmp(batch,serial,n*8*2048*sizeof(float))) return 1;
         for (int i=0; i<n*2048; i++) {
             int t=i/2048;
             float expected=0;
@@ -273,6 +281,18 @@ static int experts(void) {
             if (different(out_mix[i],expected)) return 1;
         }
     }
+    // All singleton routes and a mixture of singles and pairs exercise
+    // both branches. A unique ID can still refer to a shared test matrix.
+    int distinct[64];
+    for (int i=0; i<64; i++) distinct[i]=255-i;
+    mix.ids=distinct;
+    for (int i=0; i<2; i++) {
+        memset(batch,0,sizeof(batch));
+        if (cuda_expert_mix(8,&first,&down,inputs,batch,&mix) ||
+            memcmp(batch,serial,sizeof(serial))) return 1;
+        for (int j=0; j<29; j++) distinct[j]=ids[j];
+    }
+    mix.ids=ids;
     // Poison unused views. Rejected ranks must neither load a pointer nor
     // write the routed scratch slot. Each row makes an independent decision.
     int widths[8]={4,6,8,4,8,4,6,5};
@@ -284,6 +304,7 @@ static int experts(void) {
             int j=t*8+k;
             first.weights[j*2]=first.weights[j*2+1]=down.weights[j]=NULL;
             batch[j*2048]=123;
+            ids[j]=-1;
         }
     }
     if (cuda_expert_mix(8,&first,&down,inputs,batch,&mix)) return 1;

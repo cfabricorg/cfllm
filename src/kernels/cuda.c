@@ -35,7 +35,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *tiles[9], *hcres, *hcdown, *hcmix;
-static void *experts, *expertdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
+static void *experts, *expertdown, *expertpair, *pairdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *swiglu;
 // Qwen4 has one worker. Each chain drains its stream before the next
@@ -182,6 +182,7 @@ int cuda_start(void) {
            LOAD_KERNEL(hcdown,hcdown) ||
            LOAD_KERNEL(experts,experts) ||
            LOAD_KERNEL(expertdown,expertdown) ||
+           LOAD_KERNEL(expertpair,expertpair) || LOAD_KERNEL(pairdown,pairdown) ||
            LOAD_KERNEL(expertmix,expertmix) ||
            LOAD_KERNEL(deltaconv,deltaconv) ||
            LOAD_KERNEL(delta,delta) || LOAD_KERNEL(replay,replay) ||
@@ -474,6 +475,29 @@ int cuda_worker_wait(void) {
     return finish(0);
 }
 
+// Group equal expert IDs in pairs. A group stores its original slot
+// and optionally a second slot plus one in the high byte. Keep all
+// outputs in router order so the final weighted sum is unchanged.
+static int pair_experts(int rows,unsigned widths,const int *ids,unsigned short *pairs) {
+    unsigned char pending[256]={0};
+    int count=0;
+    for (int i=0; i<rows; i++) {
+        int keep=(widths>>(i*4))&15;
+        for (int k=0; k<keep; k++) {
+            int slot=i*8+k, id=ids[slot];
+            if (id<0 || id>=256) return 0;
+            if (pending[id]) {
+                pairs[pending[id]-1]|=(slot+1)<<8;
+                pending[id]=0;
+            } else {
+                pairs[count++]=slot;
+                pending[id]=count;
+            }
+        }
+    }
+    return count;
+}
+
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *out,const ExpertMix *mix) {
     if (rows<1 || rows>EXPERT_ROWS || (!out && !mix)) return 1;
@@ -508,8 +532,17 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     slots->mix[2]=(unsigned long)mix->gate;
     slots->mix[3]=(unsigned long)mix->out;
     slots->mix[4]=widths;
-    if (enqueue(experts,slots->first,rows*1024,128,WORKER_STREAM) ||
-        enqueue(expertdown,slots->down,rows*4096,128,WORKER_STREAM)) return finish(1);
+    int groups=rows*8;
+    void *first_fn=experts, *down_fn=expertdown;
+    if (rows>1 && mix->ids && !((unsigned long)x&7)) {
+        groups=pair_experts(rows,widths,mix->ids,slots->pairs);
+        if (!groups) return 1;
+        slots->first[6]=slots->down[6]=(unsigned long)slots->pairs;
+        first_fn=expertpair;
+        down_fn=pairdown;
+    }
+    if (enqueue(first_fn,slots->first,groups*128,128,WORKER_STREAM) ||
+        enqueue(down_fn,slots->down,groups*512,128,WORKER_STREAM)) return finish(1);
     if (mix->activate) mix->activate(mix->hidden,mix->up,rows*512);
     if (enqueue_projection(rows,mix->hidden,&projection,slots->shared) ||
         enqueue(expertmix,slots->mix,rows*16,128,WORKER_STREAM)) return finish(1);
