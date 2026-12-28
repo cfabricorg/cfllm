@@ -29,9 +29,9 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
-SERVER := src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+SERVER := src/models/qtoken.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
-cfllm: $(SERVER) src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+cfllm: $(SERVER) src/models/qtoken.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 
@@ -79,7 +79,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/qwen4-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -114,7 +114,11 @@ $(BUILD)/qwen4-test: src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/mo
 	$(CF) -I$(LSP) --link -o $@ $^
 
 .PHONY: check-qwen4
-check-qwen4: cfllm $(BUILD)/qwen4-test
+check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
+	./$(BUILD)/qtoken-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target"
 	./cfllm inspect etc/qwen4-exuo.toml
 	./cfllm inspect etc/qwen4.toml
 	./$(BUILD)/qwen4-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target/model-00006-of-00011.safetensors"
+
+$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
+	$(CF) -I$(LSP) --link -o $@ $^

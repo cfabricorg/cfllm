@@ -1,0 +1,226 @@
+// Qwen4 byte-level BPE. The two RadixArk snapshots use different vocabulary IDs.
+#include "qtoken.h"
+#include "qwen4.h"
+#include "safetensors.h"
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { int a,b,id; } Pair;
+static Pair *pairs;
+static char **pieces;
+static int byte_ids[256], end_text, num_tokens, think, end_think;
+static void *pattern;
+static void *(*match_new)(void *,void *);
+static void (*match_free)(void *);
+static int (*match)(void *,const char *,size_t,size_t,unsigned,void *,void *);
+static size_t *(*bounds)(void *);
+
+static int init_pattern(void) {
+    // PCRE2 UTF and Unicode properties, using the snapshot's Split pattern.
+    void *lib=dlopen("libpcre2-8.so.0",RTLD_NOW);
+    if (!lib) lib=dlopen("libpcre2-8.dylib",RTLD_NOW);
+    if (!lib) return 1;
+    void *(*compile)(const char *,size_t,unsigned,int *,size_t *,void *);
+    compile=dlsym(lib,"pcre2_compile_8");
+    match_new=dlsym(lib,"pcre2_match_data_create_from_pattern_8");
+    match_free=dlsym(lib,"pcre2_match_data_free_8");
+    match=dlsym(lib,"pcre2_match_8");
+    bounds=dlsym(lib,"pcre2_get_ovector_pointer_8");
+    if (!compile || !match_new || !match_free || !match || !bounds) return 1;
+    const char *re="(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+    int code;
+    size_t off;
+    pattern=compile(re,strlen(re),0xa0000,&code,&off,NULL);
+    return !pattern;
+}
+
+#define MASK 524287
+static Pair *pair(int a,int b) {
+    unsigned i=((unsigned)a*2654435761u+(unsigned)b*7919u)&MASK;
+    while (pairs[i].id && (pairs[i].a!=a || pairs[i].b!=b)) i=(i+1)&MASK;
+    return pairs+i;
+}
+
+typedef struct { char *key; int id; } Symbol;
+static Symbol *symbol(Symbol *table, const char *s) {
+    unsigned h=0;
+    for (int i=0; s[i]; i++) h=h*31+(unsigned char)s[i];
+    h&=MASK;
+    while (table[h].key && strcmp(table[h].key,s)) h=(h+1)&MASK;
+    return table+h;
+}
+
+static int merges(const char *path, Symbol *table) {
+    FILE *f=fopen(path,"rb");
+    if (!f) return 1;
+    char line[1024], key[1024];
+    int last=255;
+    while (fgets(line,sizeof(line),f)) {
+        if (!strncmp(line,"#version:",9)) continue;
+        line[strcspn(line,"\r\n")]=0;
+        char *sep=strchr(line,' ');
+        if (!sep) break;
+        *sep++=0;
+        Symbol *a=symbol(table,line), *b=symbol(table,sep);
+        strcpy(key,line);
+        strcat(key,sep);
+        Symbol *ab=symbol(table,key);
+        if (!a->key || !b->key || !ab->key || ab->id<=last) break;
+        Pair *p=pair(a->id,b->id);
+        p->a=a->id;
+        p->b=b->id;
+        p->id=last=ab->id;
+    }
+    int bad=!feof(f) || last<=255;
+    fclose(f);
+    return bad;
+}
+
+static int vocab(const char *dir, Symbol *table) {
+    int decode[324];
+    for (int i=0; i<324; i++) decode[i]=-1;
+    int extra=256;
+    for (int i=0; i<256; i++) {
+        int direct=(i>=33 && i<=126) || (i>=161 && i<=172) || i>=174;
+        int code=direct ? i : extra++;
+        decode[code]=i;
+        byte_ids[i]=-1;
+    }
+    TensorFile f;
+    char path[1200];
+    snprintf(path,sizeof(path),"%s/vocab.json",dir);
+    if (tensor_open(&f,path,1)) return 1;
+    Json *j=&f.json;
+    for (size_t i=2; i<j->count; i+=2) {
+        char *s=json_string(j,i);
+        long id=json_integer(j,i+1);
+        if (!s || id<0 || id>=end_text || pieces[id]) return 1;
+        Symbol *sym=symbol(table,s);
+        if (sym->key) return 1;
+        sym->key=s;
+        sym->id=id;
+        char *p=malloc(strlen(s)+1);
+        if (!p) return 1;
+        pieces[id]=p;
+        int n=0;
+        while (*s) {
+            unsigned c=(unsigned char)*s++;
+            if (c>=128) {
+                if (c<194 || c>197 || (*s&192)!=128) return 1;
+                c=(c&31)*64+(*s++&63);
+            }
+            if (c>=324 || decode[c]<0 || n>=128) return 1;
+            p[n++]=decode[c];
+        }
+        p[n]=0;
+        if (n==1) byte_ids[(unsigned char)p[0]]=id;
+    }
+    tensor_close(&f);
+    for (int i=0; i<256; i++) if (byte_ids[i]<0) return 1;
+    snprintf(path,sizeof(path),"%s/merges.txt",dir);
+    if (merges(path,table)) return 1;
+    snprintf(path,sizeof(path),"%s/tokenizer_config.json",dir);
+    if (tensor_open(&f,path,1)) return 1;
+    size_t added=json_get(j,1,"added_tokens_decoder");
+    if (!json_is(j,added,'{')) return 1;
+    for (size_t i=added+1; i<j->tokens[added].next; i=j->tokens[i+1].next) {
+        char *key=json_string(j,i);
+        if (!key) return 1;
+        int id=atoi(key);
+        free(key);
+        char *word=json_string(j,json_get(j,i+1,"content"));
+        if (!word || strlen(word)>128 || id<end_text || id>=num_tokens) return 1;
+        pieces[id]=word;
+        if (!strcmp(word,"<think>")) think=id;
+        if (!strcmp(word,"</think>")) end_think=id;
+    }
+    tensor_close(&f);
+    return !think || !end_think;
+}
+
+int qtoken_load(const char *dir, int count, int eos) {
+    end_text=eos;
+    num_tokens=count;
+    pieces=calloc(count,sizeof(char *));
+    pairs=calloc(MASK+1,sizeof(Pair));
+    Symbol *table=calloc(MASK+1,sizeof(Symbol));
+    if (!pieces || !pairs || !table || init_pattern()) return 1;
+    int bad=vocab(dir,table);
+    for (int i=0; i<=MASK; i++) free(table[i].key);
+    free(table);
+    return bad;
+}
+
+const char *q_piece(int id) {
+    if (id<0 || id>=num_tokens || !pieces[id] || !pieces[id][0]) return "\xef\xbf\xbd";
+    return pieces[id];
+}
+
+static int encode_span(const char *s,int len,int *out,int cap) {
+    if (len>8192) return -1;
+    int ids[8192];
+    for (int i=0; i<len; i++) ids[i]=byte_ids[(unsigned char)s[i]];
+    while (len>1) {
+        int rank=end_text, best=-1;
+        for (int i=0; i<len-1; i++) {
+            int id=pair(ids[i],ids[i+1])->id;
+            if (id && id<rank) { best=i; rank=id; }
+        }
+        if (best<0) break;
+        ids[best]=rank;
+        len--;
+        memmove(ids+best+1,ids+best+2,(len-best-1)*sizeof(int));
+    }
+    if (len>cap) return -1;
+    memcpy(out,ids,len*sizeof(int));
+    return len;
+}
+
+static int encode_text(const char *s,int *out,int n,void *data) {
+    size_t pos=0, len=strlen(s);
+    while (pos<len) {
+        if (match(pattern,s,len,pos,0x80000000u,data,NULL)<1) return -1;
+        size_t *range=bounds(data);
+        if (range[0]!=pos || range[1]<=pos || range[1]>len) return -1;
+        int count=encode_span(s+pos,range[1]-pos,out+n,Q_CONTEXT-n);
+        if (count<0) return -1;
+        n+=count;
+        pos=range[1];
+    }
+    return n;
+}
+
+int q_encode(const char *prompt,int chat,int *out) {
+    void *data=match_new(pattern,NULL);
+    if (!data) return -1;
+    int n=0;
+    if (chat) {
+        out[n++]=end_text+1;
+        n=encode_text("system\nReasoning effort is set to off.",out,n,data);
+        if (n<0 || n>Q_CONTEXT-3) goto fail;
+        out[n++]=end_text+2;
+        out[n++]=byte_ids[10];
+        out[n++]=end_text+1;
+        n=encode_text("user\n",out,n,data);
+        if (n<0) goto fail;
+    }
+    n=encode_text(prompt,out,n,data);
+    if (n<0) goto fail;
+    if (chat) {
+        if (n>Q_CONTEXT-3) goto fail;
+        out[n++]=end_text+2;
+        out[n++]=byte_ids[10];
+        out[n++]=end_text+1;
+        n=encode_text("assistant\n",out,n,data);
+        if (n<0 || n>Q_CONTEXT-2) goto fail;
+        out[n++]=think;
+        out[n++]=end_think;
+    }
+    match_free(data);
+    return n;
+fail:
+    match_free(data);
+    return -1;
+}
