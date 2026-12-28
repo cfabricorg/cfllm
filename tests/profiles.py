@@ -51,6 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
         profile.write_text(source.replace(before, after).replace("gemma4:31b", "absent.gguf"))
         assert "Invalid settings" in invoke("inspect", profile)
 
+    assert "one worker" in invoke("-j", "2", gpu/"qwen3.toml")
+    assert "absent.json" in invoke("--hip", "run", gpu/"qwen3.toml", "--chat", "absent.json")
     for name in ("qwen3", "gemma4"):
         source = (gpu/(name+".toml")).read_text().replace("gemma4:31b", "missing.gguf")
         profile.write_text(source.replace('"cuda"', '"hip"'))

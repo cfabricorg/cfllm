@@ -2,6 +2,7 @@
 #include "local.h"
 #include "models/g4chat.h"
 #include "models/gptrun.h"
+#include "models/qwen3.h"
 #include "guide.h"
 #include "timing.h"
 #include "models/qgenerate.h"
@@ -171,6 +172,7 @@ static void finish_reply(Output *o,int prompt,int generated,int reasoning,const 
 }
 
 static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Request *req,int prompt,double start) {
+    int qwen3=req->model==LOCAL_QWEN3;
     int gpt=req->model==LOCAL_GPT;
     int gemma=req->model==LOCAL_GEMMA4;
     int qwen=req->model==LOCAL_QWEN;
@@ -190,14 +192,14 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     char raw[136];
     int generated=0, pending=0, reasoning=0;
     const char *finish="\"length\"";
-    int limit=ink || gpt || gemma ? req->limit : (s ? 512 : q_context)+1-prompt;
+    int limit=ink || gpt || gemma || qwen3 ? req->limit : (s ? 512 : q_context)+1-prompt;
     if (limit>req->limit) limit=req->limit;
     while (generated<limit) {
         char buffer[G4_PIECE];
         const char *piece=buffer;
         int marker=-1;
         int token=ink ? ink_next(&piece,&marker) : gemma ? g4_next_id() : gpt ? gpt_next(&piece) :
-                  s ? stories_next(s,buffer) : q_next(g,&piece);
+                  qwen3 ? q3_next(&piece) : s ? stories_next(s,buffer) : q_next(g,&piece);
         if (gemma) {
             char *call=NULL;
             int kind=token>0 ? g4_chat_token(gc,token,1,o->stream,&call) : 0;
@@ -284,7 +286,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (qwen) q_report(g,label);
     else report_rate(label,start,generated);
     GenerationTiming timing;
-    generation_timing(&timing,prompt,qwen ? g->cached : 0,generated,0,start,
+    generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : 0,generated,0,start,
                       qwen ? g->first : first,qwen ? g->last : last);
     if (deferred && send_text(o->fd,headers)) return;
     finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
@@ -306,6 +308,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     G4Chat gc={0};
     int prompt;
     if (model==LOCAL_GEMMA4) prompt=g4_begin_chat(&gc,req.prompt,req.limit);
+    else if (model==LOCAL_QWEN3) prompt=q3_begin(req.prompt,req.limit,&req.sampling);
     else if (model==LOCAL_GPT) prompt=gpt_begin(req.prompt,chat,req.limit,&req.sampling);
     else if (s) {
         s->sampling=req.sampling;
@@ -336,6 +339,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     if (prompt==-2) fail(client,500,"Model evaluation failed");
     else if (prompt==-1) fail(client,400,s ? "Invalid prompt or context exceeds 512 tokens" :
                             model==LOCAL_GEMMA4 ? "Invalid Gemma 4 messages, tools or context exceeds 1024 tokens" :
+                            model==LOCAL_QWEN3 ? "Invalid Qwen3 messages or context limit exceeded" :
                             model==LOCAL_GPT ? "Invalid GPT-OSS prompt or context limit exceeded" : "Empty Qwen4 prompt");
     else if (prompt>0) {
         Output o={0};

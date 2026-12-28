@@ -28,6 +28,10 @@ int main(void) {
         !parse_local(history,0,&gpt)) return 12;
     memcpy(strstr(history,"none"),"high",4);
     if (!parse_local(history,1,&gpt)) return 13;
+    char q3body[]="{\"model\":\"qwen3-8b\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"stream\":true}";
+    Request q3={.model=LOCAL_QWEN3};
+    if (parse_local(q3body,1,&q3) || q3.prompt!=q3body || !q3.stream ||
+        !parse_local(q3body,0,&q3)) return 14;
     char tools[]="{\"model\":\"gemma4:31b\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],"
                  "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"ping\"}}],"
                  "\"tool_choice\":\"required\",\"stream\":true,\"max_completion_tokens\":20}";

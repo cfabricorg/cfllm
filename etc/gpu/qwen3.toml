@@ -5,3 +5,9 @@ device = "cuda"
 threads = 8
 # Set to true for text completion without the user chat template.
 raw = false
+
+[server]
+port = 8183
+workers = 1
+idle_seconds = 120
+max_body_bytes = 8388608

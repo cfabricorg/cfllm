@@ -1,6 +1,8 @@
-// Local greedy Qwen3 inference. The caller handles all function execution.
+// Local Qwen3 inference. The caller handles all function execution.
 #include "qwen3.h"
 #include "../config.h"
+#include "../guide.h"
+#include <time.h>
 #include "../timing.h"
 #include "qwen4.h"
 #include "../train/qwen3.h"
@@ -72,45 +74,112 @@ static int reply(TrainChat *chat,char *text) {
     return bad;
 }
 
-typedef struct {
+// Both the JSONL CLI and the single HTTP worker keep one decoder. Only
+// token IDs in the common prefix can be reused after a tool observation.
+static struct {
+    Q3Model model;
     Q3State *state;
-    int ids[Q3_CONTEXT],count;
-} Session;
+    Q3Adapter *adapter;
+    Q3Lora view;
+    float *qv,*scores;
+    int ids[Q3_CONTEXT],count,previous,cached;
+    const float *hidden;
+    Sampling sampling;
+    unsigned rng;
+} decoder;
 
-static int decode(Session *session,const Q3Model *m,const QTokens *t,int limit,TrainChat *chat,const Q3Adapter *adapter) {
-    Q3State *s=session->state;
-    // History can be re-rendered after a tool call. Match actual token IDs,
-    // and always run the last prompt position to recover its hidden row.
+int q3_start(const char *dir,int device,int threads,const char *path) {
+    Q3Model *m=&decoder.model;
+    if (q3_tokenizer(dir) || q3_open(m,dir)) return 1;
+    q_threads(threads);
+    decoder.scores=malloc(sizeof(float)*Q3_VOCAB);
+    if (!decoder.scores) return 1;
+    if (path) {
+        if (q3_is_qv(path)) decoder.qv=q3_load_qv(path,m,dir,&decoder.view);
+        else decoder.adapter=q3_adapter(path,m,dir);
+        if (!decoder.adapter && !decoder.qv) return 1;
+    }
+    if (device>DEVICE_CPU) {
+        m->linear=linear_open(device,0);
+        if (!m->linear) return 1;
+        if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
+                             device==DEVICE_HIP ? "HIP" : "CUDA");
+    }
+    return 0;
+}
+
+static int prefill(const QTokens *t,int capacity,const Sampling *sampling) {
+    if (!decoder.state) {
+        decoder.state=q3_state(&decoder.model,capacity);
+        if (!decoder.state || (decoder.qv && q3_attach(decoder.state,&decoder.view))) return -2;
+    }
+    // Always run the last prompt position to recover its hidden row.
     int pos=0;
-    while (pos<session->count && pos<t->count-1 && t->ids[pos]==session->ids[pos]) pos++;
-    if (q3_rewind(s,pos)) return 1;
-    memcpy(session->ids+pos,t->ids+pos,(t->count-pos)*sizeof(int));
-    session->count=t->count;
-    float *scores=malloc(sizeof(float)*Q3_VOCAB);
+    while (pos<decoder.count && pos<t->count-1 && t->ids[pos]==decoder.ids[pos]) pos++;
+    if (q3_rewind(decoder.state,pos)) return -2;
+    decoder.cached=decoder.count=pos;
+    while (pos<t->count) {
+        int n=t->count-pos;
+        if (n>Q3_TILE) n=Q3_TILE;
+        const float *batch=q3_forward(decoder.state,t->ids+pos,n);
+        if (!batch) return -2;
+        decoder.hidden=batch+(n-1)*Q3_D;
+        memcpy(decoder.ids+pos,t->ids+pos,n*sizeof(int));
+        pos+=n;
+        decoder.count=pos;
+    }
+    decoder.previous=-1;
+    decoder.sampling=*sampling;
+    decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
+    return t->count;
+}
+
+int q3_cached(void) { return decoder.cached; }
+
+int q3_begin(const char *json,int limit,const Sampling *sampling) {
+    QTokens t={0};
+    if (q_tokens(&t,Q3_CONTEXT)) return -2;
+    int bad=q3_history(&t,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
+    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,sampling);
+    q_tokens_free(&t);
+    return prompt;
+}
+
+static const char *q3_piece(void *unused,int row,size_t *len) {
+    if (row>=151643) return NULL;
+    const char *s=q_piece(row);
+    *len=strlen(s);
+    return s;
+}
+
+int q3_next(const char **piece) {
+    if (decoder.previous>=0) {
+        decoder.hidden=q3_forward(decoder.state,&decoder.previous,1);
+        if (!decoder.hidden) return -1;
+        decoder.ids[decoder.count++]=decoder.previous;
+    }
+    if (q3_head(&decoder.model,decoder.hidden,decoder.scores,1) ||
+        (decoder.adapter && q3_apply(decoder.adapter,decoder.hidden,decoder.scores))) return -1;
+    int best=sample_row(&decoder.sampling,&decoder.rng,decoder.scores,Q3_VOCAB,q3_piece,NULL);
+    if (best<0) return -1;
+    if (best==151643 || best==151645) return 0;
+    decoder.previous=best;
+    *piece=q_piece(best);
+    return 1;
+}
+
+static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
+    Sampling greedy={0};
+    if (prefill(t,reuse ? Q3_CONTEXT : t->count+limit-1,&greedy)<0) return 1;
     char *text=NULL;
     size_t size=0;
     FILE *f=chat ? open_memstream(&text,&size) : stdout;
-    int bad=!scores || !f,stop=0;
-    const float *h=NULL;
-    for (int i=pos;i<t->count && !bad;) {
-        int n=t->count-i;
-        if (n>Q3_TILE) n=Q3_TILE;
-        const float *batch=q3_forward(s,t->ids+i,n);
-        if (!batch) { bad=1; break; }
-        h=batch+(n-1)*Q3_D;
-        i+=n;
-    }
+    int bad=!f,stop=0;
     for (int i=0;i<limit && !bad;i++) {
-        if (q3_head(m,h,scores,1) || (adapter && q3_apply(adapter,h,scores))) { bad=1; break; }
-        int best=0;
-        for (int k=1;k<Q3_VOCAB;k++) if (scores[k]>scores[best]) best=k;
-        if (best==151643 || best==151645) { stop=1; break; }
-        if (fputs(q_piece(best),f)<0 || (!chat && fflush(f))) { bad=1; break; }
-        if (i+1<limit) {
-            h=q3_forward(s,&best,1);
-            if (!h) bad=1;
-            else session->ids[session->count++]=best;
-        }
+        const char *piece;
+        int rc=q3_next(&piece);
+        if (!rc) { stop=1; break; }
+        if (rc<0 || fputs(piece,f)<0 || (!chat && fflush(f))) bad=1;
     }
     if (chat) {
         if (f && fclose(f)) bad=1;
@@ -120,7 +189,6 @@ static int decode(Session *session,const Q3Model *m,const QTokens *t,int limit,T
         }
     } else if (!bad) putchar('\n');
     free(text);
-    free(scores);
     return bad || fflush(stdout) || ferror(stdout);
 }
 
@@ -130,7 +198,6 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
         fprintf(stderr,"Invalid Qwen3 token limit or thread count\n");
         return 1;
     }
-    if (q3_tokenizer(dir)) return 1;
     QTokens t={0};
     FILE *in=NULL;
     if (json) {
@@ -139,50 +206,28 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
     }
     char line[65536];
     long number=0;
-    Q3Model m={0};
-    Session session={0};
-    q_threads(threads);
-    int bad=q_tokens(&t,Q3_CONTEXT) || q3_open(&m,dir);
-    Q3Adapter *adapter=NULL;
-    Q3Lora view={0};
-    float *qv=NULL;
-    if (!bad && path) {
-        if (q3_is_qv(path)) qv=q3_load_qv(path,&m,dir,&view);
-        else adapter=q3_adapter(path,&m,dir);
-        if (!adapter && !qv) bad=1;
-    }
-    if (!bad && device>DEVICE_CPU) {
-        m.linear=linear_open(device,0);
-        if (!m.linear) bad=1;
-        else if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
-                     device==DEVICE_HIP ? "HIP" : "CUDA");
-    }
+    int bad=q3_start(dir,device,threads,path) || q_tokens(&t,Q3_CONTEXT);
     while (!bad) {
         TrainChat chat={0};
         if (json) {
             int rc=training_line(in,line,sizeof(line),&number);
-            if (!rc && session.state) break;
+            if (!rc && decoder.state) break;
             bad=rc!=1 || (json==1 && trailing_input(in)) || q3_prompt(&t,&chat,line);
         } else bad=raw ? q_text(&t,input) : q3_user(&t,input);
         if (bad || !t.count || t.count>Q3_CONTEXT-limit+1) {
             fprintf(stderr,"Invalid Qwen3 prompt or context limit exceeded at request line %ld\n",number);
             bad=1;
-        } else {
-            if (!session.state) {
-                session.state=q3_state(&m,json==2 ? Q3_CONTEXT : t.count+limit-1);
-                bad=!session.state || (qv && q3_attach(session.state,&view));
-            }
-            if (!bad) bad=decode(&session,&m,&t,limit,json ? &chat : NULL,adapter);
-        }
+        } else bad=decode(&t,limit,json ? &chat : NULL,json==2);
         train_chat_free(&chat);
         if (json!=2) break;
     }
     if (in && in!=stdin) fclose(in);
-    q3_free(session.state);
-    free(qv);
-    free(adapter);
-    if (m.linear) linear_close();
-    q3_close(&m);
+    q3_free(decoder.state);
+    free(decoder.qv);
+    free(decoder.scores);
+    free(decoder.adapter);
+    if (decoder.model.linear) linear_close();
+    q3_close(&decoder.model);
     q_tokens_free(&t);
     return bad;
 }

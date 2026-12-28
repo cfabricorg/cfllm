@@ -243,6 +243,18 @@ int q3_prompt(QTokens *t,TrainChat *chat,const char *line) {
     return chat_prompt(chat,line) || conversation(NULL,NULL,t,chat,0);
 }
 
+// HTTP tool instructions and results have already been rendered as text.
+// The CLI and supervised data continue to use the native tool markers.
+static int text_turn(QTokens *t,const char *role,const char *content) {
+    if (!strcmp(role,"user")) return observation(t,content,0);
+    if (!strcmp(role,"assistant")) return assistant(t,NULL,content,0,NULL);
+    return system_turn(t,NULL,content,0);
+}
+
+int q3_history(QTokens *t,const char *json) {
+    return q_history(t,json,text_turn) || generation(t);
+}
+
 int q3_user(QTokens *t,const char *user) {
     return !*user || observation(t,user,0) || generation(t);
 }

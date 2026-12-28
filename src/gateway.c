@@ -253,14 +253,15 @@ static void serve(int client, Story *state) {
     }
     int local=!cfg.count;
     int gemma=cfg.profile==PROFILE_GEMMA4;
-    int model=ink_context ? LOCAL_INK : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
+    int qwen3=cfg.profile==PROFILE_QWEN3;
+    int model=ink_context ? LOCAL_INK : qwen3 ? LOCAL_QWEN3 : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
     if (local && get) {
         char models[384];
         int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
             "\"max_model_len\":%d}]}\n",cfg.flash ? "flash" : local_name(model),
-            ink_context ? ink_context : gemma ? G4_CONTEXT : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
+            ink_context ? ink_context : qwen3 ? Q3_CONTEXT : gemma ? G4_CONTEXT : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
         return;
@@ -284,8 +285,9 @@ static void serve(int client, Story *state) {
             if (!error && is_chat && !ink_context && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
             // Consume the bounded POST body before closing so a late body packet
             // cannot reset the connection while the client reads the 404.
-            if (!is_chat && (cfg.gptoss || gemma))
-                fail(client,404,gemma ? "Gemma 4 supports chat completions" : "GPT-OSS supports chat completions");
+            if (!is_chat && (cfg.gptoss || gemma || qwen3))
+                fail(client,404,qwen3 ? "Qwen3 supports chat completions" :
+                     gemma ? "Gemma 4 supports chat completions" : "GPT-OSS supports chat completions");
             else if (!strcmp(buf,"POST /v1/responses HTTP/1.1"))
                 fail(client,404,"Local model supports completions and chat completions");
             else if (error) fail(client,400,error);
@@ -370,7 +372,7 @@ static void *worker(void *gpu) {
         flash_session=gpu;
         if (fs_bind(flash_session)) exit(1);
     }
-    int story=!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && cfg.profile!=PROFILE_GEMMA4;
+    int story=!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && !cfg.profile;
     Story *state = story ? calloc(1,sizeof(Story)) : NULL;
     if (story && !state) exit(1);
     if (state && gpu) {
@@ -460,6 +462,7 @@ static void show_usage(void) {
          "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
          "cfllm inspect MODEL\n"
          "cfllm run gemma4:31b [--chat FILE | --chat-stream FILE | USER]\n"
+         "cfllm [options] run etc/gpu/qwen3.toml [--chat FILE | --chat-stream FILE | USER]\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
          "cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
@@ -658,10 +661,10 @@ int main(int argc, char **argv) {
             if (args==3 && !strcmp(argv[1],"run") && i+1<argc) argv[args++]=argv[++i];
         }
     }
-    int g4chat=0;
+    int chat_mode=0;
     if (args==5 && !strcmp(argv[1],"run") &&
         (!strcmp(argv[3],"--chat") || !strcmp(argv[3],"--chat-stream"))) {
-        g4chat=!strcmp(argv[3],"--chat-stream") ? 2 : 1;
+        chat_mode=!strcmp(argv[3],"--chat-stream") ? 2 : 1;
         argv[3]=argv[4];
         args--;
     }
@@ -694,20 +697,36 @@ int main(int argc, char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     if (!inkling && !gguf && !story_file) {
         if (read_config(path,&cfg)) return 1;
-        if (g4chat && cfg.profile!=PROFILE_GEMMA4) {
-            fprintf(stderr,"Use a Gemma 4 profile with --chat or --chat-stream\n");
+        if (chat_mode && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
+            fprintf(stderr,"Use a Qwen3 or Gemma 4 profile with --chat or --chat-stream\n");
             return 1;
         }
         if (cfg.profile && device<0) device=cfg.device;
         if (cfg.profile==PROFILE_QWEN3) {
-            if ((!run && !inspect) || (device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
+            if ((device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
                 context || vocab || draft_vocab || effort || reasoning_cap>=0 || mtp>=0 ||
-                dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
-                fprintf(stderr,"Qwen3 profiles support run or inspect, --cpu, --cuda, --hip, --adapter, -q and -n\n");
+                dflash>=0 || expert_mass>=0 || tensor_cores>=0 || thinking>=0 || flash_budget) {
+                fprintf(stderr,"Unsupported option for Qwen3 profile\n");
                 return 1;
             }
             if (inspect) return q3_inspect(cfg.weights);
-            return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,cfg.threads,adapter,cfg.raw,0);
+            if (run) return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,
+                                        cfg.threads,adapter,cfg.raw,chat_mode);
+            if (workers) cfg.workers=workers;
+            if (!cfg.port || cfg.workers!=1) {
+                fprintf(stderr,"Qwen3 requires [server] with one worker\n");
+                return 1;
+            }
+            if (port) cfg.port=port;
+            if (q3_start(cfg.weights,device,cfg.threads,adapter)) return 1;
+            const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
+            const char *piece;
+            if ((warmup>=0 ? warmup : cfg.warmup) &&
+                (q3_begin(hello,1,&cfg.sampling)<0 || q3_next(&piece)<0)) {
+                fprintf(stderr,"Qwen3 warmup failed\n");
+                return 1;
+            }
+            return start_server(0);
         }
         if (cfg.profile==PROFILE_GEMMA4) {
             if (!run && !inspect) {
@@ -727,7 +746,7 @@ int main(int argc, char **argv) {
             if (dflash<0) dflash=cfg.dflash;
         }
     }
-    if (g4chat && !gguf) return 1;
+    if (chat_mode && !gguf) return 1;
     if (inkling) {
         if (workers || warmup>=0 || adapter || vocab || draft_vocab || effort ||
             reasoning_cap>=0 || mtp>=0 || expert_mass>=0 || tensor_cores>=0) {
@@ -743,7 +762,7 @@ int main(int argc, char **argv) {
         }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
-        if ((g4chat || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
+        if ((chat_mode || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
             fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
             return 1;
         }
@@ -768,8 +787,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q and -n for greedy text generation\n");
                 return 1;
             }
-            if (g4chat) return g4_chat_cli(path,argv[3],limit ? limit : 128,
-                                            device<0 ? DEVICE_CPU : device,g4chat==2);
+            if (chat_mode) return g4_chat_cli(path,argv[3],limit ? limit : 128,
+                                            device<0 ? DEVICE_CPU : device,chat_mode==2);
             if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);
             if (g4_start(path,device)) return 1;
             const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";

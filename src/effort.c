@@ -149,6 +149,7 @@ int qwen4_chat(char *body, int length) {
 #include <stdlib.h>
 
 const char *local_name(int model) {
+    if (model==LOCAL_QWEN3) return "qwen3-8b";
     if (model==LOCAL_QWEN) return "qwen4";
     if (model==LOCAL_GPT) return "gpt-oss:20b";
     if (model==LOCAL_GEMMA4) return "gemma4:31b";
@@ -169,7 +170,8 @@ int parse_local(char *json, int chat, Request *req) {
     if (has && !req->stream && !match(f.start,f.end,"false")) return -1;
     req->limit = req->model==LOCAL_STORY || req->model==LOCAL_GEMMA4 ? 64 : chat ? 512 : 16;
     has = find_field(json,"\"max_tokens\"",&f);
-    if (req->model==LOCAL_GPT || req->model==LOCAL_GEMMA4) {
+    int direct=req->model==LOCAL_GPT || req->model==LOCAL_GEMMA4 || req->model==LOCAL_QWEN3;
+    if (direct) {
         int newer=find_field(json,"\"max_completion_tokens\"",&f);
         if (newer<0 || (has && newer)) return -1;
         if (newer) has=1;
@@ -210,7 +212,6 @@ int parse_local(char *json, int chat, Request *req) {
     }
     if (req->model!=LOCAL_GEMMA4 && find_field(json,"\"tools\"",&f)) return -1;
     has=find_field(json,"\"reasoning_effort\"",&f);
-    int direct=req->model==LOCAL_GPT || req->model==LOCAL_GEMMA4;
     if (has<0 || (has && (!direct ||
         (!match(f.start,f.end,"\"none\"") && !match(f.start,f.end,"\"off\""))))) return -1;
     if (direct) {

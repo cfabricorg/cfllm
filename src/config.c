@@ -87,14 +87,14 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (table) {
             cfg->profile=i;
             if (checkpoint(table,cfg,config)) return 1;
-            if (i==PROFILE_GEMMA4 && server) break;
+            if (i!=PROFILE_INKLING && server) break;
             return root->as.table.count!=1;
         }
     }
     CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
-    cfg->workers=cfg->profile==PROFILE_GEMMA4 ? 1 : DEFAULT_WORKERS;
+    cfg->workers=cfg->profile ? 1 : DEFAULT_WORKERS;
     CfPkgTomlValue *flash=cfpkg_toml_table_get(root,"flash");
     if (flash) cfg->workers=1;
     if ((snapshot || flash) && !server) {
@@ -130,7 +130,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     }
-    if (cfg->profile==PROFILE_GEMMA4) return 0;
+    if (cfg->profile) return 0;
     CfPkgTomlValue *gptoss=cfpkg_toml_table_get(root,"gptoss");
     if (flash) {
         if (flash->kind!=CFPKG_TOML_TABLE) return 1;
