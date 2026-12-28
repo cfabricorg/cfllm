@@ -440,3 +440,15 @@ $(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.ch
 # Optional standalone background worker. The server has no Core ML dependency.
 $(BUILD)/ane-project: tools/ane-project.m | $(BUILD)
 	xcrun clang -O3 -fobjc-arc -framework Foundation -framework CoreML -o $@ $<
+
+HIPCC ?= hipcc
+HIP_ARCH ?= gfx1030
+.PHONY: hip
+hip: cfllm $(BUILD)/project-$(HIP_ARCH).so
+	ln -sfn project-$(HIP_ARCH).so $(BUILD)/project.so
+
+$(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=hip --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
+
+$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc
+	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
