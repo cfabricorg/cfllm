@@ -1,5 +1,6 @@
 #include "qgenerate.h"
 #include "../guide.h"
+#include "../speculative.h"
 #include "qtoken.h"
 #include "../timing.h"
 #include <stdio.h>
@@ -165,14 +166,8 @@ static int verify_next(QGeneration *g,int anchor) {
         n=q_verify_tile(g->state,ids,rows,g->scores,taps,g->ready);
         if (n<1) return -1;
         g->tiles++;
-        // On Thor a verification pass plus drafting costs roughly three
-        // scalar steps. Check four tiles at a time to tolerate a bad guess.
         // Drain all committed IDs before switching to the same target state.
-        g->tile_tokens+=n;
-        if (g->tiles%4==0) {
-            g->fallback=g->tile_tokens<=(g->mtp ? 5 : 10);
-            g->tile_tokens=0;
-        }
+        g->fallback=q_verify_fallback(g->mtp,q_has_tiles(),g->tiles,n,&g->tile_tokens);
     } else {
         g->ready[0]=q_step_tapped(g->state,anchor,1,g->scores,taps);
         if (g->ready[0]<0) return -1;

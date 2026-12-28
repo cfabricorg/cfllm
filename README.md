@@ -652,9 +652,11 @@ wider pass when estimated survival through four predictions reaches
 the draft cache is live, two or three remaining tokens can share one
 verification pass. MTP uses two rows. CPU verification is serial.
 The target decides every token. Sampled requests with multiple candidates
-and short requests skip speculation. After each four CUDA tiles,
-generation switches to target-only if those tiles committed at most ten
-tokens for DFlash2 or five for MTP. The next request starts fresh.
+and short requests skip speculation. Packed DFlash2 switches to target-only
+generation if a window of eight CUDA tiles commits at most 13 tokens.
+With FP32 inputs DFlash2 checks every four tiles and stops at ten or fewer
+tokens. MTP checks every four tiles and stops at five or fewer. These
+counts include corrections and bonuses. The next request starts fresh.
 Check the [paired timings and verification tests](doc/speculation-thor.md)
 before choosing a mode for a workload.
 

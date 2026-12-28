@@ -1,6 +1,34 @@
 #include "../src/speculative.h"
 #include <stdio.h>
+
+static int check_fallback(void) {
+    int committed=0;
+    // Six tokens in the first four tiles, then a highly predictable run.
+    int used[]={1,2,1,2,4,4,8,4};
+    for (int i=0;i<8;i++)
+        if (q_verify_fallback(0,1,i+1,used[i],&committed)) return 1;
+    if (committed) return 1;
+    for (int mtp=0;mtp<=1;mtp++) {
+        for (int packed=0;packed<=1;packed++) {
+            int window=mtp || !packed ? 4 : 8;
+            int limit=mtp ? 5 : packed ? 13 : 10;
+            // The first window barely passes. The second stops at equality.
+            for (int pass=0;pass<2;pass++) {
+                int total=limit+1-pass;
+                for (int i=1;i<=window;i++) {
+                    int n=total/window+(i<=total%window);
+                    int stop=q_verify_fallback(mtp,packed,pass*window+i,n,&committed);
+                    if (stop!=(pass && i==window)) return 1;
+                }
+                if (committed) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    if (check_fallback()) return 6;
     int cost[9]={0};
     if (cf_draft_delay(cost,1,1,20000) || cost[1]!=20000) return 5;
     // 30 ms buys one prediction after a miss but two on a hit.

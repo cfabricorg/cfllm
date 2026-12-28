@@ -27,6 +27,11 @@ if [ "$device" = --cuda ] && [ "$method" = DFlash2 ]; then
     # One prefill token, up to eight verified tokens, then a short final tile.
     limits="11 12 14 15 16 $limits"
     blocks=7
+    if [ "$profile" = etc/qwen4-exuo.toml ]; then
+        # A low acceptance opening followed by predictable C code.
+        limits="48 $limits"
+        blocks=$((blocks+1))
+    fi
 fi
 for mode in target draft; do
     set -- --no-dflash --no-mtp
@@ -47,12 +52,14 @@ for mode in target draft; do
         sleep 0.1
     done
     for limit in $limits; do
+        prompt='def fibonacci(n):'
+        if [ "$limit" = 48 ]; then prompt='int main(int argc, char **argv) {'; fi
         stream=false
         temperature=0
         if [ "$limit" = 7 ]; then stream=true; fi
         if [ "$limit" = 3 ]; then temperature=0.65; fi
         request "$base/completions" -H 'Content-Type: application/json' \
-            -d "{\"model\":\"qwen4\",\"prompt\":\"def fibonacci(n):\",\"seed\":12,\"top_k\":10,\"temperature\":$temperature,\"stream\":$stream,\"max_tokens\":$limit}" >"$dir/body"
+            -d "{\"model\":\"qwen4\",\"prompt\":\"$prompt\",\"seed\":12,\"top_k\":10,\"temperature\":$temperature,\"stream\":$stream,\"max_tokens\":$limit}" >"$dir/body"
         if [ "$stream" = true ]; then
             grep -Fq 'data: [DONE]' "$dir/body"
             sed -n 's/^data: \({.*}\)$/\1/p' "$dir/body" |

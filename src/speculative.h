@@ -5,6 +5,22 @@
 // Return the number of usable target rows, including any correction.
 int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int alternate);
 
+// Count all committed target IDs, including corrections and bonuses.
+// Packed DFlash2 costs about 1.6 serial steps per tile on Thor. Give it
+// eight tiles so a difficult opening can recover before disabling drafts.
+static inline int q_verify_fallback(int mtp,int packed,int tiles,int used,int *committed) {
+    int window=4, limit=mtp ? 5 : 10;
+    if (!mtp && packed) {
+        window=8;
+        limit=13;
+    }
+    *committed+=used;
+    if (tiles%window) return 0;
+    int stop=*committed<=limit;
+    *committed=0;
+    return stop;
+}
+
 // cost[1..max_rows] starts at zero. Delay only this width, in tokens.
 int cf_draft_delay(int *cost,int rows,int useful,int micros);
 

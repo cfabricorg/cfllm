@@ -1,5 +1,34 @@
 # XP — lessons from inference experiments
 
+## Reprice the fallback window after speeding up verification
+
+On Thor, one warm four-row Exuo verification took about 43–45 ms.
+Drafting added 9–11 ms and a serial step cost 32–34 ms. Packed DFlash2
+can therefore pay for itself around 1.6 committed tokens per pass.
+Count the target correction and bonus. Recheck after eight passes and
+stop at 13 or fewer tokens. Keep separate thresholds for MTP and FP32.
+
+The C prompt `int main(int argc, char **argv) {` committed 1, 2, 1, 2
+tokens in its first four passes, then 4, 4, 8, 4. A permanent cutoff at
+ten tokens after four passes forced 41 serial steps. Test a difficult
+opening followed by a predictable continuation alongside low acceptance
+prose and easy code. The [HTTP parity test](../../tests/dflash-http.sh)
+compares this continuation with the serial target.
+
+Across 12 greedy prompts at 48 tokens, the change reduced total warm
+loopback HTTP time from 62.29 to 51.74 seconds. All 48 pairs matched
+text. Each launch measured two pairs per prompt in alternating order
+after a warmup. The second launch reversed server order. Median output
+rates in tokens/s were 28.34 → 58.94 for C, 30.05 → 45.33 for the
+largest planet, 29.51 → 52.48 for the rainbow and 29.42 → 29.36 for
+the sea poem. Only 25 of the 48 pairs improved.
+
+Check timing drift on prompts with identical work. Fibonacci, GCD and
+quicksort were 3–5% slower in that comparison despite identical passes
+and draft decisions. Alternating both policies inside a single process
+for four warm pairs per prompt gave 83.32 → 82.58, 73.55 → 75.50 and
+86.62 → 89.31 tokens/s respectively. C still rose from 27.99 to 58.67.
+
 ## Measure the distance between two reads of a projection
 
 On Thor, one warp handling eight tokens uses 96 registers in `prefill8`.
