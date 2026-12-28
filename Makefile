@@ -212,7 +212,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/batch.hip.inc $(BUILD)/project-*.so $(BUILD)/project.so $(BUILD)/hip-test-* $(BUILD)/hip-wave $(BUILD)/hip-cache
+	rm -f $(BUILD)/batch.hip.inc $(BUILD)/project-*.so $(BUILD)/project.so $(BUILD)/hip-test-* $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
@@ -475,3 +475,12 @@ $(BUILD)/hip-wave: tests/hip-wave.cpp tests/hip-project.cpp $(BUILD)/batch.hip.i
 
 $(BUILD)/hip-cache: tests/hip-cache.cpp src/kernels/hip-cache.h | $(BUILD)
 	$(CXX) -O2 -pthread -std=c++17 -o $@ $<
+
+# Standalone Clang with the AMDGPU target, no ROCm SDK needed.
+HIP_CLANG ?= clang++
+.PHONY: inspect-gfx1030
+inspect-gfx1030: $(BUILD)/batch.hip.inc
+	$(HIP_CLANG) -O3 -std=c++17 -x hip -nogpuinc -nogpulib --offload-arch=gfx1030 --cuda-device-only \
+		-I$(BUILD) -Isrc/kernels -S tests/hip-isa.hip -o $(BUILD)/gfx1030.s
+	grep -E '[.](name|private_segment_fixed_size|vgpr_count|wavefront_size):' $(BUILD)/gfx1030.s
+	awk '/^decode:/{d=1} /^prefill:/{d=0} d && /global_load/{n++; if(n>peak) peak=n} /vmcnt\(/{n=0} END{print "Peak decode global loads between waits:",peak+0}' $(BUILD)/gfx1030.s

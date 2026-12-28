@@ -356,3 +356,10 @@ and CPU wait still need separate profiling on hardware.
 
 Inkling SQ15 uses Strata's separate engine. Its HTTP benchmark reports
 server decode timing and client wall time independently.
+
+The HIP cache publishes immutable spans through an atomic pointer after
+the upload completes. Readers probe a fixed table without taking the upload
+mutex. A miss takes the mutex and repeats the lookup before allocating.
+`make check-hip-wave` covers simultaneous readers, a blocked upload,
+budget and capacity limits, and 515-column projections across unrolled
+iterations and a partial wave.

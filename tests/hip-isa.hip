@@ -1,0 +1,27 @@
+// Device-only LLVM probe for the generated grid without ROCm headers.
+// Supply only the HIP builtins used by this kernel. This approximates the
+// runtime's shuffle lowering and does not check the HIP host launch ABI.
+#define __global__ __attribute__((global))
+#define __device__ __attribute__((device))
+struct Dim { unsigned x; };
+#define threadIdx Dim{__builtin_amdgcn_workitem_id_x()}
+#define blockIdx Dim{__builtin_amdgcn_workgroup_id_x()}
+#define blockDim Dim{__builtin_amdgcn_workgroup_size_x()}
+#define gridDim Dim{__builtin_amdgcn_grid_size_x()/blockDim.x}
+#define __uint_as_float(x) __builtin_bit_cast(float,(unsigned)(x))
+static __device__ float __shfl_down(float x,int delta,int width) {
+    unsigned lane=threadIdx.x%width;
+    unsigned src=lane+delta<(unsigned)width ? lane+delta : lane;
+    return __builtin_bit_cast(float,__builtin_amdgcn_ds_bpermute(src*4,__builtin_bit_cast(int,x)));
+}
+
+#include "hip.h"
+#include "hip-group.h"
+
+extern "C" __global__ void decode(HipGroup group,const float *x,float *out,int cols) {
+    grouped_grid<true>(group,x,out,cols,1);
+}
+
+extern "C" __global__ void prefill(HipGroup group,const float *x,float *out,int cols,int n) {
+    grouped_grid<false>(group,x,out,cols,n);
+}

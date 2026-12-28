@@ -24,7 +24,8 @@ int main(int argc,char **) {
     HipProject run=cfllm_hip_init();
     if (!run) return 1;
     const bool bench=argc>1;
-    int rows=bench ? 8192 : 19, cols=bench ? 2048 : 67;
+    // Four unrolled wave strides repeated four times plus three tail lanes.
+    int rows=bench ? 8192 : 19, cols=bench ? 2048 : 515;
     std::vector<unsigned short> w(rows*cols), z((rows/2)*cols);
     std::vector<float> x(8*cols), a(8*rows+1), b(8*(rows/2)+1);
     for (size_t i=0;i<w.size();i++) w[i]=bf16(sinf(i*0.131f)*0.1f);

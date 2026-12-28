@@ -94,7 +94,7 @@ No RX 6800 results have been measured here.
 
 ## Qwen4 on HIP
 
-With sibling CFabric `885624224` or later, Linux and a ROCm toolchain
+With sibling CFabric `dd83d5265` or later, Linux and a ROCm toolchain
 targeting gfx1030, run the following from the CFLLM root.
 
 ```sh
@@ -110,3 +110,19 @@ Attention, routed experts, compact vocabulary selection and sampling stay
 on CPU. Use `make check-hip-wave` for a CPU simulation of the emitted
 grid without ROCm. The device benchmark reports the average of 100 warm
 projection groups per batch size, including staging, transfers and wait.
+
+### Inspect RX 6800 code generation without a GPU
+
+Run `make inspect-gfx1030 HIP_CLANG=/path/to/clang++` with an AMDGPU-enabled
+LLVM build. The probe compiles the grouped Chapel kernels to
+`build/gfx1030.s` using device builtins for the grid and wave operations.
+The runtime's shuffle implementation and host launch code are outside this
+probe. The load count is a static count between VM waits in assembly.
+
+| Clang 23.1.8 on gfx1030 | Peak decode global loads between waits | Decode VGPRs | Prefill VGPRs | Private bytes |
+|---|---:|---:|---:|---:|
+| Original loop | 2 | 22 | 30 | 0 |
+| Four-way unroll | 8 | 34 | 36 | 0 |
+
+More loads can overlap at the cost of higher register use. Compare
+`make bench-hip` on hardware before drawing throughput conclusions.
