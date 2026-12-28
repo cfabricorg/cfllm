@@ -17,4 +17,5 @@ compare() {
 compare 2 'The capital of France is'
 compare 16 'def fibonacci(n):'
 grep -Eq 'accepted=[1-9]' "$dir/times"
+if [ "$device" = "--cuda" ]; then grep -Eq 'tiles=[1-9]' "$dir/times"; fi
 echo "DFlash2 greedy parity passed"

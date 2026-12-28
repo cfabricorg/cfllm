@@ -38,7 +38,7 @@ typedef struct {
 struct DFlash {
     int pos;
     Cache kv[5];
-    float taps[DFLASH_FEATURES];
+    float taps[Q_TILE*DFLASH_FEATURES];
     float x[B*H], tmp[B*H], coeff[B*512];
     float q[B*H], y[B*H], gate[B*6144], up[B*6144];
     float *scores;
@@ -210,13 +210,13 @@ static int store(Block *b,Cache *cache,int pos,const float *x,int count) {
     return 0;
 }
 
-int dflash_append(DFlash *d,const float *taps) {
-    float x[H];
-    if (!d || !taps || d->pos>=Q_CONTEXT || q_project_rows(taps,&model.fc,x,1)) return 1;
-    norm(x,model.context,H);
+int dflash_append(DFlash *d,int rows) {
+    if (!d || rows<1 || rows>Q_TILE || d->pos>Q_CONTEXT-rows ||
+        q_project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
+    for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
     for (int i=0; i<5; i++)
-        if (store(model.layer+i,d->kv+i,d->pos,x,1)) return 1;
-    d->pos++;
+        if (store(model.layer+i,d->kv+i,d->pos,d->tmp,rows)) return 1;
+    d->pos+=rows;
     return 0;
 }
 

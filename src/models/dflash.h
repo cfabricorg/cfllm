@@ -12,7 +12,7 @@ int dflash_enabled(void);
 DFlash *dflash_new(void);
 void dflash_free(DFlash *d);
 float *dflash_taps(DFlash *d);
-int dflash_append(DFlash *d,const float *taps);
+int dflash_append(DFlash *d,int rows);
 int dflash_propose(DFlash *d, int anchor, int count, int *ids);
 
 // Borrow the target's validated mappings and projection executor.
