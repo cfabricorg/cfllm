@@ -68,10 +68,15 @@ def measure(port, ollama, prompt):
                 done = choice.get("finish_reason") == "stop"
             if event.get("usage"):
                 usage = event["usage"]
-                if usage["completion_tokens_details"]["cached_tokens"]:
+                details = usage["completion_tokens_details"]
+                if details["cached_tokens"]:
                     raise RuntimeError("completion replay")
                 stats = dict(prompt=usage["prompt_tokens"], completion=usage["completion_tokens"],
-                             cached=usage["prompt_tokens_details"]["cached_tokens"])
+                             cached=usage["prompt_tokens_details"]["cached_tokens"],
+                             accepted=details["accepted_prediction_tokens"],
+                             rejected=details["rejected_prediction_tokens"],
+                             prefill_s=round(event["timings"]["prompt_ms"]/1000, 3),
+                             decode_s=round(event["timings"]["predicted_ms"]/1000, 3))
         if text:
             if first is None and text.strip():
                 first = time.monotonic()-start
