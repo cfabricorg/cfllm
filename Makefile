@@ -611,3 +611,7 @@ $(BUILD)/q3grad-test: tests/q3grad.c src/models/q3ops.h src/models/q3decode.c sr
 .PHONY: check-qwen3-grad
 check-qwen3-grad: $(BUILD)/q3grad-test
 	./$(BUILD)/q3grad-test "$(QWEN3_DIR)"
+
+.PHONY: check-qwen3-lora
+check-qwen3-lora: cfllm
+	./tests/q3lora.sh "$(QWEN3_DIR)"
