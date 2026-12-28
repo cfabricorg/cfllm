@@ -21,7 +21,8 @@ generate() {
     printf '%s passed\n' "$backend"
 }
 
-for model in etc/stories.toml build/models/stories260K.gguf build/models/stories260K.safetensors; do
+for model in etc/stories.toml etc/gguf.toml build/models/stories260K.bin \
+             build/models/stories260K.gguf build/models/stories260K.safetensors; do
     generate 'TinyStories FP32 on CUDA' 'Once upon a time, there was a' -n 4 run "$model" 'Once upon a time'
 done
 prompt='The capital of France is'

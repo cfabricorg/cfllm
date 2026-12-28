@@ -641,7 +641,7 @@ int main(int argc, char **argv) {
         }
         if (strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
-    } else if (ext && !strcmp(ext,".safetensors")) {
+    } else if (ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")))) {
         if (inspect) return safetensors(path,NULL);
         const char *slash=strrchr(path,'/');
         int dir=slash ? slash-path+1 : 0;

@@ -12,6 +12,8 @@ sed -e '/^\[local\]$/a\
 device = "cuda"
 ' -e 's|\.\./build/models/|../models/|g' etc/stories.toml >"$tmp/cuda.toml"
 ./cfllm -q run etc/stories.toml hi >"$tmp/default"
+./cfllm -q run build/models/stories260K.bin hi >"$tmp/bin"
+cmp "$tmp/default" "$tmp/bin"
 ./cfllm --cpu -q run "$tmp/cuda.toml" hi >"$tmp/cpu"
 cmp "$tmp/default" "$tmp/cpu"
 if ./cfllm -q run "$tmp/cuda.toml" hi 2>"$tmp/error"; then exit 1; fi

@@ -189,7 +189,7 @@ The user text limit is 8,192 bytes. `-n` defaults to 64 new tokens.
 |---|---|
 | GGUF | Inspect v2/v3 metadata. Run [Gemma 4 31B on CPU or CUDA](#gemma-4-31b), [GPT-OSS 20B on Metal](gpt-oss.md) through its profile, or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas). |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
-| Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Use `etc/stories.toml`. |
+| Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Run `etc/stories.toml` or pass `build/models/stories260K.bin` directly with `tok512.bin` in the same directory. |
 | Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
 
 Use `./cfllm inspect build/models/stories260K.gguf` to read the model
