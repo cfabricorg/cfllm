@@ -38,7 +38,7 @@ struct Pool {
     pthread_mutex_t lock;
     pthread_cond_t ready, done;
     unsigned generation;
-    int lanes, pending;
+    int requested, lanes, pending;
     ParallelFn task;
     void *data;
     Lane lane[16];
@@ -61,15 +61,18 @@ static void *compute(void *arg) {
     return NULL;
 }
 
+// A CUDA decoder with prebound experts never dispatches CPU work. Leave
+// its pool empty until the owner actually submits a parallel job.
 void q_threads(int count) {
-    Pool *p=&pool;
-    if (!p->lanes) {
-        pthread_mutex_init(&p->lock,NULL);
-        pthread_cond_init(&p->ready,NULL);
-        pthread_cond_init(&p->done,NULL);
-        p->lanes=1;
-    }
-    while (p->lanes<count && p->lanes<16) {
+    pool.requested=count;
+}
+
+static void start_lanes(Pool *p) {
+    pthread_mutex_init(&p->lock,NULL);
+    pthread_cond_init(&p->ready,NULL);
+    pthread_cond_init(&p->done,NULL);
+    p->lanes=1;
+    while (p->lanes<p->requested && p->lanes<16) {
         pthread_t id;
         Lane *lane=p->lane+p->lanes;
         lane->pool=p;
@@ -81,6 +84,7 @@ void q_threads(int count) {
 
 static void parallel(ParallelFn fn, void *data) {
     Pool *p=&pool;
+    if (!p->lanes && p->requested>1) start_lanes(p);
     if (p->lanes<2) { fn(data,0,1); return; }
     pthread_mutex_lock(&p->lock);
     p->task=fn;

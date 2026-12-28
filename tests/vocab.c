@@ -41,11 +41,15 @@ int main(void) {
     x[6144]=2;
     int best[Q_TILE];
     if (q_project_head(q_target_vocab(s),Q_TILE,&head,x,full,best,NULL) || best[0]!=7000 || best[1]!=8202) return 1;
+    // Compare the serial head above with the first dispatch on a new
+    // worker. Configuring the worker alone must not start any helpers.
+    q_threads(2);
+    if (pool.lanes) return 1;
     q_vocab_limit=vocab_budget(4300,vocab_size);
     int n=q_vocab_limit;
     if (n!=4235 || q_select_vocab(s,prompt,4) || q_output_rows(q_target_vocab(s))!=n ||
         q_project_head(q_target_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
-        best[0]!=6001 || best[1]!=8202 || best[2]!=0 || best[3]!=6001) return 1;
+        pool.lanes!=2 || best[0]!=6001 || best[1]!=8202 || best[2]!=0 || best[3]!=6001) return 1;
     int prev=-1;
     for (int i=0;i<n;i++) {
         int id=q_output_token(q_target_vocab(s),i);
