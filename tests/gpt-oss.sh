@@ -19,6 +19,9 @@ done
 request "$base/models" | jq -e '.data[0] | .id == "gpt-oss:20b" and .owned_by == "cfllm" and .max_model_len == 131072' >/dev/null
 body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_tokens":256}'
 request "$base/chat/completions" -d "$body" | jq -e '.choices[0].message.content == "7" and .usage.completion_tokens > 0' >/dev/null
-events=$(request "$base/chat/completions" -d "$(echo "$body" | jq -c '.stream=true')")
+events=$(request "$base/chat/completions" -d "$(echo "$body" | jq -c '.stream=true | .stream_options={include_usage:true}')")
 printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
-echo 'GPT-OSS model discovery, chat and streaming passed'
+printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
+    ([.[].choices[].delta.content // empty] | join("")) == "7" and
+    (last.usage | .prompt_tokens > 0 and .prompt_tokens_details.cached_tokens == .prompt_tokens)' >/dev/null
+echo 'GPT-OSS model discovery, chat, cached prompt and streaming passed'

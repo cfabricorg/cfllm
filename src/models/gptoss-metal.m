@@ -93,9 +93,25 @@ static void block(int l,unsigned pos) {
     launch(enc,down,2880);
 }
 
+// Grow global KV only when a request reaches a new high-water mark.
+// step() waits for the previous command buffer before the CPU copies KV.
+static void reserve_kv(int pos) {
+    size_t bytes=keys[1].length;
+    if ((pos+1)*512*sizeof(float)<=bytes) return;
+    size_t size=MIN(context*512*sizeof(float),bytes*2);
+    for (int l=1;l<GPT_LAYERS;l+=2) {
+        Buffer nextKeys=alloc_buffer(size), nextValues=alloc_buffer(size);
+        memcpy(nextKeys.contents,keys[l].contents,bytes);
+        memcpy(nextValues.contents,values[l].contents,bytes);
+        keys[l]=nextKeys;
+        values[l]=nextValues;
+    }
+}
+
 static int step(int token,int pos,int predict) {
     @autoreleasepool {
         if (pos>=context || token<0 || token>=VOCAB) return -1;
+        reserve_kv(pos);
         uint32_t *dst=state.contents;
         for (int i=0;i<2880;i++) dst[i]=(uint32_t)g.embedding[token*2880+i]<<16;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
@@ -116,6 +132,46 @@ static int step(int token,int pos,int predict) {
         for (int i=1;i<VOCAB;i++) if (s[i]>s[best]) best=i;
         return isfinite(s[best]) ? best : -1;
     }
+}
+
+// The server has one worker. Global layers retain the prefix in place.
+// Preserve the local rings before generation overwrites their last 128 slots.
+static NSArray<NSNumber *> *cachedPrompt;
+static int cachedNext;
+static unsigned char localKV[GPT_LAYERS/2][2][128*512*sizeof(float)];
+
+static void local_snapshot(BOOL restore) {
+    for (int l=0;l<GPT_LAYERS;l+=2) {
+        size_t bytes=sizeof(localKV[0][0]);
+        if (restore) {
+            memcpy(keys[l].contents,localKV[l/2][0],bytes);
+            memcpy(values[l].contents,localKV[l/2][1],bytes);
+        } else {
+            memcpy(localKV[l/2][0],keys[l].contents,bytes);
+            memcpy(localKV[l/2][1],values[l].contents,bytes);
+        }
+    }
+}
+
+static int prefill(NSArray<NSNumber *> *tokens,int *cached) {
+    int pos=0, next=cachedNext;
+    while (pos<tokens.count && pos<cachedPrompt.count &&
+           tokens[pos].intValue==cachedPrompt[pos].intValue) pos++;
+    // A long ring cannot rewind. A short one still has every earlier slot.
+    if (pos<cachedPrompt.count && cachedPrompt.count>128) pos=0;
+    if (pos==tokens.count && pos<cachedPrompt.count) pos--;
+    *cached=pos;
+    if (pos) local_snapshot(YES);
+    if (pos==tokens.count) return next;
+    cachedPrompt=nil;
+    for (;pos<tokens.count;pos++) {
+        next=step(tokens[pos].intValue,pos,pos+1==tokens.count);
+        if (next<0) return -1;
+    }
+    local_snapshot(NO);
+    cachedPrompt=[tokens copy];
+    cachedNext=next;
+    return next;
 }
 
 static int setup(const char *path) {
@@ -143,7 +199,7 @@ static int setup(const char *path) {
     ids=alloc_buffer(16); scores=alloc_buffer(16); hidden=alloc_buffer(4*2880*4);
     logits=alloc_buffer(VOCAB*4); zeros=alloc_buffer(VOCAB*4);
     for (int l=0;l<GPT_LAYERS;l++) {
-        int slots=l%2 ? context : 128;
+        int slots=l%2 ? MIN(context,1024) : 128;
         keys[l]=alloc_buffer(slots*512*4);
         values[l]=alloc_buffer(slots*512*4);
     }
@@ -240,6 +296,7 @@ static int emit(int fd,NSDictionary *event,BOOL stream) {
 }
 
 static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort) {
+    double start=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *tokens=[NSMutableArray array];
     if (effort) {
         [tokens addObject:@200006];
@@ -265,13 +322,10 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     [tokens addObject:@200006];
     if (encode(@"assistant",tokens) || tokens.count+limit>context) return 400;
-    int pos=0, next=0;
-    double start=NSProcessInfo.processInfo.systemUptime;
-    for (NSNumber *t in tokens) {
-        next=step(t.intValue,pos,pos+1==tokens.count);
-        if (next<0) return 500;
-        pos++;
-    }
+    int pos=(int)tokens.count, cached=0;
+    int next=prefill(tokens,&cached);
+    if (next<0) return 500;
+    double decode=NSProcessInfo.processInfo.systemUptime;
     NSDictionary *base=@{@"id":[@"chatcmpl-" stringByAppendingString:NSUUID.UUID.UUIDString],
         @"model":@"gpt-oss:20b",@"created":@((long)NSDate.date.timeIntervalSince1970),
         @"object":stream ? @"chat.completion.chunk" : @"chat.completion"};
@@ -282,8 +336,8 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         event[@"choices"]=@[@{@"index":@0,@"delta":@{@"role":@"assistant"},@"finish_reason":NSNull.null}];
         if (emit(fd,event,YES)) return 0;
     }
-    double decode=NSProcessInfo.processInfo.systemUptime;
-    int generated=0, phase=0;
+    double first=0;
+    int generated=0, visible=0, phase=0;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
     while (generated<limit) {
@@ -295,6 +349,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         else if (phase==1) phase=[p isEqual:[@"final" dataUsingEncoding:NSUTF8StringEncoding]] ? 2 : 0;
         else if (phase==2) phase=next==200008 ? 3 : 0;
         else if (phase==3 && next<199998) {
+            if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
             [text appendData:p];
             if (stream) {
                 NSString *chunk=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding];
@@ -310,8 +365,10 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (next<0) return stream ? 0 : 500;
     }
     double end=NSProcessInfo.processInfo.systemUptime;
-    if (!silent) fprintf(stderr,"Metal: %lu prompt, %d generated, %.2f decode tok/s, %.2f end-to-end tok/s\n",
-        (unsigned long)tokens.count,generated,(generated-1)/(end-decode),generated/(end-start));
+    if (!silent) fprintf(stderr,"Metal: %lu prompt (%d cached) in %.3fs, %d generated, "
+        "%.2f decode tok/s, %d visible, %.2f visible tok/s end-to-end, first visible %.3fs\n",
+        (unsigned long)tokens.count,cached,decode-start,generated,
+        end>decode ? (generated-1)/(end-decode) : 0,visible,visible/(end-start),first);
     NSString *answer=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] ?: @"";
     if (fd<0) {
         if (!answer.length) { fprintf(stderr,"No final answer within token budget\n"); return 400; }
@@ -320,6 +377,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     NSString *finish=stopped ? @"stop" : @"length";
     NSDictionary *counts=@{@"prompt_tokens":@(tokens.count),@"completion_tokens":@(generated),
+        @"prompt_tokens_details":@{@"cached_tokens":@(cached)},
         @"total_tokens":@(tokens.count+generated)};
     if (!stream) {
         const char *header="HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n";
