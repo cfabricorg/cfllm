@@ -499,3 +499,50 @@ after one warmup pair. Actual decoding also depends on draft acceptance.
 |---|---:|---:|---:|
 | 2 | 39.49 (31.77–46.11) | 45.23 (42.94–52.62) | 7/8 |
 | 3 | 44.59 (38.23–50.31) | 48.81 (45.38–57.82) | 8/8 |
+
+## Compare the same checked answers over HTTP
+
+We ran CFLLM `cc2d287` with CFabric's Chapel tiles from `4767bd579`
+and Ollama on the same M1 Max using the local GPT-OSS 20B weights.
+Each round used temperature zero and one warmup followed by three
+requests for 40 integers. We checked every answer after removing
+whitespace. We ran the servers separately to limit memory use. These
+are sequential measurements on a shared machine. The chat templates,
+reasoning lengths and formatting can differ.
+
+Reproduce the low reasoning rounds with
+`./tools/bench-gpt-oss.sh --only 8184` for CFLLM and
+`./tools/bench-gpt-oss.sh --only 11434` for Ollama. The direct CFLLM
+rounds use `./tools/bench-gpt-oss.sh --direct 8184`, which starts in the
+final channel. CFLLM reused 14 of 33 prompt tokens in low mode and
+6 of 28 in direct mode. No CFLLM completion was replayed.
+
+Each round rate divides three requests' completion tokens, including
+reasoning and control tokens, by the sum of their HTTP durations. The
+aggregate includes every measured request. Warmup is excluded.
+
+| Server and effort | Tokens per round | Seconds per round | Aggregate tok/s |
+|---|---:|---|---:|
+| CFLLM low | 725 | 30.115, 18.817, 18.069, 18.869 | 33.77 |
+| Ollama low | 397 | 16.427, 17.741, 15.266, 15.753 | 24.36 |
+| CFLLM direct | 357 | 8.298, 7.982 | 43.86 |
+
+The first two CFLLM prompt passes in the first low round took 3.528
+and 2.894 seconds. Later low rounds took 0.217–0.329 seconds per prompt.
+A higher completion rate can still mean waiting longer for the answer.
+Compare the wall times too. The fastest single CFLLM direct decode
+reached 54.87 tokens/s after prefill. Across the six direct requests,
+708 visible tokens took 16.280 seconds, or 43.49 visible tokens/s.
+
+### Experiments we left out
+
+- Sharing eight MXFP4 rows across activation loads increased median
+  layer-zero time from 378 to 606 microseconds in 18 rotating trials
+  with 32 repeats per sample. All mixed outputs matched. Combining the
+  gate and up loops at width four also slowed the projection.
+- ARM64 disassembly shows the BF16 matrix loop using `shll`, `shll2`
+  and vector `fmla`. The Metal AIR still has local accumulator arrays
+  and a call to the matrix helper. Those instructions alone cannot
+  establish a hardware spill. Forcing the helper inline or expanding
+  the accumulator loops by hand gave inconsistent results across
+  widths in 12 rotating trials. Keep the structured Chapel loops.
