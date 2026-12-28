@@ -1,3 +1,4 @@
+#include "gptoss.h"
 #include "formats.h"
 #include <stdio.h>
 #include <string.h>
@@ -66,11 +67,12 @@ static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment, int 
     return 0;
 }
 
-// The Ollama 20B GGUF packs 32 MXFP4 values into 16 bytes plus a shared exponent.
-static int expert_directory(FILE *f, long tensors, unsigned align) {
-    unsigned seen[24]={0};
-    long last=0;
-    const long bytes=2880L/32*17*2880*32;
+// Validate the tensors used by the 20B feed-forward blocks before mapping.
+static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g) {
+    const char *names[]={"gate_exps.weight","up_exps.weight","down_exps.weight",
+        "gate_exps.bias","up_exps.bias","down_exps.bias","gate_inp.weight","gate_inp.bias","norm.weight"};
+    long offsets[GPT_LAYERS][9], sizes[9]={0};
+    unsigned seen[GPT_LAYERS]={0};
     for (long i=0; i<tensors; i++) {
         char name[256];
         unsigned rank, type;
@@ -78,42 +80,65 @@ static int expert_directory(FILE *f, long tensors, unsigned align) {
         if (read_string(f,name,sizeof(name)) || fread(&rank,4,1,f)!=1 || !rank || rank>4 ||
             fread(dims,8,rank,f)!=rank || fread(&type,4,1,f)!=1 || fread(&offset,8,1,f)!=1 ||
             offset<0 || offset%align) return 1;
-        if (type!=39) continue;
-        if (rank!=3 || dims[0]!=2880 || dims[1]!=2880 || dims[2]!=32) return 1;
-        const char *parts[]={"gate","up","down"};
-        int matched=0;
-        for (int layer=0; layer<24; layer++) {
-            for (int j=0; j<3; j++) {
-                char key[64];
-                snprintf(key,sizeof(key),"blk.%d.ffn_%s_exps.weight",layer,parts[j]);
-                if (!strcmp(name,key)) {
-                    if (seen[layer] & (1u<<j)) return 1;
-                    seen[layer] |= 1u<<j;
-                    matched=1;
-                }
-            }
+        if (!strstr(name,".ffn_")) continue;
+        int layer=0;
+        char prefix[32];
+        for (;layer<GPT_LAYERS;layer++) {
+            snprintf(prefix,sizeof(prefix),"blk.%d.ffn_",layer);
+            if (!strncmp(name,prefix,strlen(prefix))) break;
         }
-        if (!matched) return 1;
-        if (offset>last) last=offset;
+        if (layer==GPT_LAYERS) return 1;
+        int j=0;
+        while (j<9 && strcmp(name+strlen(prefix),names[j])) j++;
+        if (j==9 || (seen[layer] & (1u<<j))) return 1;
+        seen[layer] |= 1u<<j;
+        offsets[layer][j]=offset;
+        if (j<3) {
+            if (type!=39 || rank!=3 || dims[0]!=GPT_WIDTH || dims[1]!=GPT_WIDTH ||
+                dims[2]!=GPT_EXPERTS) return 1;
+            sizes[j]=GPT_ROW*GPT_WIDTH*GPT_EXPERTS;
+        } else {
+            if (type || rank!=(j<7 ? 2 : 1) || dims[0]!=(j==7 ? GPT_EXPERTS : GPT_WIDTH) ||
+                (rank==2 && dims[1]!=GPT_EXPERTS)) return 1;
+            sizes[j]=4*dims[0]*(rank==2 ? GPT_EXPERTS : 1);
+        }
     }
-    for (int i=0; i<24; i++) if (seen[i]!=7) return 1;
     long pos=ftell(f);
     if (pos<0 || fseek(f,0,SEEK_END)) return 1;
     long base=(pos+align-1)/align*align;
     long end=ftell(f);
-    if (end<base || last>end-base-bytes) return 1;
-    printf("GPT-OSS 20B layers=24 experts=32 MXFP4 tensors=72 expert_bytes=%ld\n",72*bytes);
+    if (end<base) return 1;
+    for (int l=0;l<GPT_LAYERS;l++) {
+        if (seen[l]!=511) return 1;
+        for (int j=0;j<9;j++) if (offsets[l][j]>end-base-sizes[j]) return 1;
+    }
+    if (!g) {
+        printf("GPT-OSS 20B layers=24 experts=32 MXFP4 tensors=72 expert_bytes=%ld\n",72*sizes[0]);
+        return 0;
+    }
+    void *map=mmap(NULL,end,PROT_READ,MAP_PRIVATE,fileno(f),0);
+    if (map==MAP_FAILED) return 1;
+    g->mapping=map;
+    g->size=end;
+    for (int l=0;l<GPT_LAYERS;l++) {
+        const void *p[9];
+        for (int j=0;j<9;j++) p[j]=(const char *)map+base+offsets[l][j];
+        GptMoe *m=&g->layers[l];
+        m->gate=p[0]; m->up=p[1]; m->down=p[2];
+        m->gate_bias=p[3]; m->up_bias=p[4]; m->down_bias=p[5];
+        m->router=p[6]; m->router_bias=p[7]; m->norm=p[8];
+    }
     return 0;
 }
 
-static int load(FILE *f, StoryPack *p, int gptoss) {
+static int load(FILE *f, StoryPack *p, int gptoss, GptWeights *g) {
     unsigned magic, version, align=32;
     long tensors, keys;
     if (fread(&magic,4,1,f)!=1 || magic!=0x46554747 || fread(&version,4,1,f)!=1 ||
         version<2 || version>3 || fread(&tensors,8,1,f)!=1 || fread(&keys,8,1,f)!=1 ||
         keys<0 || keys>100000 || tensors<0 || tensors>1000000 ||
         metadata(f,p,keys,&align,gptoss)) return 1;
-    if (gptoss) return expert_directory(f,tensors,align);
+    if (gptoss) return expert_directory(f,tensors,align,g);
     if (!p) {
         printf("GGUF v%u tensors=%ld metadata=%ld\n",version,tensors,keys);
         return 0;
@@ -147,18 +172,28 @@ static int load(FILE *f, StoryPack *p, int gptoss) {
     return bad;
 }
 
-static int read_gguf(const char *path, StoryPack *pack, int gptoss) {
+static int read_gguf(const char *path, StoryPack *pack, int gptoss, GptWeights *g) {
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
-    int rc=load(f,pack,gptoss);
+    int rc=load(f,pack,gptoss,g);
     fclose(f);
     return rc;
 }
 
 int gguf(const char *path, StoryPack *pack) {
-    return read_gguf(path,pack,0);
+    return read_gguf(path,pack,0,NULL);
 }
 
 int inspect_gptoss(const char *path) {
-    return read_gguf(path,NULL,1);
+    return read_gguf(path,NULL,1,NULL);
+}
+
+int gpt_open(const char *path, GptWeights *weights) {
+    memset(weights,0,sizeof(*weights));
+    return read_gguf(path,NULL,1,weights);
+}
+
+void gpt_close(GptWeights *weights) {
+    if (weights->mapping) munmap(weights->mapping,weights->size);
+    memset(weights,0,sizeof(*weights));
 }
