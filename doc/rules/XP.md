@@ -1,5 +1,70 @@
 # XP — lessons from inference experiments
 
+## Share FP32 loads across two BF16 output channels
+
+For eight tokens on Thor, give each warp four tokens and two adjacent
+outputs. Use the same FP32 pair twice and preserve the eight accumulators
+and reduction order of each dot product. In CFLLM `4e820da`, 16 blocks
+of 128 threads cover 128 outputs. The next 16 reuse those weights for
+the other four tokens. Keep the original kernel on misaligned inputs,
+odd matrix boundaries and grids outside 64–12,288 outputs. A pair
+must fit in the same matrix even when the total output count is even.
+
+The [strip sweep](../thor-channel-strips.csv) rotated six prototypes
+forward and backward on one CUDA worker with the Exuo profile. The
+prompt `def fibonacci(n):` produced the same 48 tokens and 40 accepted
+proposals out of 45 in all 66 completions. Discard the first 12 and
+use only complete 5,859-kernel windows from the prompt peak through
+the seventh replay. Across 52 windows the median sum of eight-token
+projection times was 97.40 ms originally, 93.08 / 91.50 / 91.62 /
+103.33 ms at widths 64 / 128 / 256 / 512 and 96.54 ms for two passes
+over the inputs with all eight tokens. At width 128 the target head
+rose from 18.41 to 19.10 ms. Leave that head on the original path.
+
+These are median kernel µs in two [Nsight runs](../thor-channel-reuse.csv)
+on repeated synthetic weights. Rotate and reverse variants, discard two
+warmups and keep 16 rounds of 3–10 launches. Compare the first batch
+with the original outputs byte for byte and guard the output tail.
+The old path used one output per warp with four tokens on the first
+two shapes and all eight tokens elsewhere.
+
+| Outputs × inputs | Old path | Paired outputs | NVCC adapter |
+|---|---:|---:|---:|
+| 2,048 × 4,096 | 103.5 / 121.3 | 98.0 / 103.0 | 210.1 / 230.1 |
+| 2,048 × 6,144 | 167.4 / 170.2 | 149.0 / 151.1 | 327.3 / 334.3 |
+| 12,288 × 2,048 | 298.2 / 296.5 | 288.0 / 286.2 | 599.8 / 604.5 |
+| 9,344 × 2,048 | 234.7 / 227.6 | 218.7 / 216.5 | 502.0 / 458.7 |
+| 2,048 × 512 | 17.5 / 18.0 | 15.1 / 15.5 | 18.5 / 21.7 |
+| 1,280 × 2,048 | 37.2 / 37.3 | 30.0 / 28.2 | 61.3 / 54.4 |
+
+Inspect the final assembly with `tools/thor-codegen.py`. The CFabric
+and NVCC versions use 128 and 96 registers respectively. Both have
+64 FFMA, 40 shuffles and zero spill bytes. Capping the CFabric kernel
+at 112 registers slowed all six shapes. Even a wide induction variable
+variant with no spills at 96 registers took 276 / 293 µs at 2,048 × 6,144.
+Measure the final schedule before choosing a register limit.
+
+## Separate host work from queued CUDA work
+
+Run `tools/thor-waits.py TRACE.sqlite --waits` on a single-worker
+trace. Match a stream wait to the last submitted grid and the next
+launch on the same thread. Clip the intervals to the gap between GPU
+kernels because both calls can overlap execution. Time after launch
+return includes scheduling and any device work outside this trace.
+
+Two 48-token Exuo windows had 643 such gaps each. The wait tails took
+0.67 / 0.66 ms, host work 11.07 / 11.60 ms and launch calls 1.95 /
+2.02 ms. Time after launch return jumped from 13.97 to 1,611.08 ms.
+A trace of this process alone cannot identify what occupied the device.
+Check other loads before spending time removing host locks.
+
+On a shared Thor, the [four-worker comparison](../thor-channel-pairs.csv)
+alternated the old and paired projection paths in ABBA then BAAB order.
+Each server handled 36 serial requests. All outputs matched. Drop eight
+warmups per server. Paired outputs won 17 of 28 decode pairs and 14 of
+28 HTTP pairs. The two servers saw very different loads. Repeat under
+stable conditions before extrapolating kernel savings to request rates.
+
 ## Reuse a query load across four compressed keys
 
 CFLLM `4bacf5e` scores four adjacent keys per warp in `qscore16` and
