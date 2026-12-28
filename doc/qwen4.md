@@ -140,6 +140,13 @@ Use `--expert-mass P` to override the percentage (50 to 99) or
 `--no-expert-mass` for the original eight-expert policy. A custom profile
 without the key keeps all eight experts unless overridden.
 
+On Thor, CFLLM automatically selects native FP4 weight and FP8 scale
+conversion for grouped experts. Build with CFabric `495f41279` or later
+for the optimized PTX. The portable kernels remain available when the
+compiler lacks the conversion, the GPU is outside compute capability
+11.0 or the driver rejects PTX 9.0. Both paths use the same FP32 dot
+products. The build needs no CUDA toolkit or NVIDIA link libraries.
+
 Exuo enables `tensor_cores = true` under `[snapshot]`. CUDA packs 140
 weight matrices once at model load, using an extra 1,760 MiB. Mixer up
 projections and DeltaNet QKV and Z round their inputs to BF16 and

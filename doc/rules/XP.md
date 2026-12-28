@@ -1,5 +1,87 @@
 # XP — lessons from inference experiments
 
+## Decode both NVFP4 weights and scales in registers on Thor
+
+CFLLM `a787aeb` selects `expertgroup110` and `groupdown110` at startup
+on compute capability 11.0. Keep the portable pair for other devices
+and for drivers that reject the native modules. Confirm selection by
+kernel name in the CUDA trace. The native kernels use CFabric
+`fa9b9280d` to convert each E4M3 scale byte through FP16 to FP32.
+Apply it to the same group of four products as before. Preserve the
+odd product's rounding and the even product's fused add. Map codes
+127 through 255 to NaN just as the lookup table does.
+
+Isolate weight and scale conversion before adopting either. A temporary
+server cycled portable, native weights only, both native and native
+scales only, then reversed the order. Under Nsight Systems, median
+grouped expert time per 48-token Fibonacci decode was 119.88, 118.66,
+107.55 and 118.80 ms respectively across 9–10 complete warm requests
+per path. Removing the dependent table load helped most when combined
+with hardware weight unpacking.
+
+CFabric `495f41279` selects half lane zero directly and recognizes
+unsigned clamps when the input fits in 32 bits and the comparison and
+selection constants match. The gate/up kernel gets 16 `min.u32`
+instructions. The down kernel reloads the value from a local slot and
+keeps the wider comparisons. Run `python3 tools/thor-codegen.py` after
+building to reproduce the [offline SASS counts](../thor-native-codegen.csv).
+Use `-arch=sm_110a` with the native modules. Both native kernels lost
+their remaining `PRMT` instructions and neither spilled.
+
+| Native kernel | CFabric before, instructions | CFabric after | NVCC | Registers, CFabric / NVCC |
+| --- | ---: | ---: | ---: | ---: |
+| Gate/up | 1,399 | 1,341 | 1,349 | 64 / 56 |
+| Down | 2,137 | 2,093 | 1,861 | 72 / 72 |
+
+These are static counts excluding NOPs. The offline NVCC adapters
+failed a bytewise comparison with CFabric on synthetic inputs in both
+kernels. Keep them out of inference. Use `make check-qwen4-cuda` to
+compare each grouped kernel with portable serial results at all tile
+widths, including every valid scale and invalid down scale.
+
+For the [device measurements](../thor-expert-trace.csv), a temporary
+one-worker server switched only the two grouped kernels per request.
+Cycle portable, native, lowered, lowered, native, portable. Discard
+the first cycle and incomplete requests, leaving 11, 12 and 12 samples.
+Each decode starts after the prefill peak reduction and has 5,789
+grids. All 43 requests returned identical text and accepted 40 of 45
+proposals. Medians are in milliseconds.
+
+| Kernels | Gate/up | Down | Both | QKVZ | All kernels | Decode span |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Portable | 80.54 | 39.31 | 119.81 | 44.30 | 367.32 | 406.38 |
+| Native | 74.57 | 35.18 | 109.72 | 43.98 | 357.25 | 400.21 |
+| Lowered | 72.85 | 34.07 | 106.89 | 43.97 | 353.30 | 395.54 |
+
+At 150 tok/s the 47 decode tokens have 313.33 ms. Even if every gap
+could be removed, this trace needs another 40 ms of device savings.
+
+For the [single-client pairs](../thor-expert-http.csv) and
+[four-client rounds](../thor-expert-clients.csv), launch two servers
+with `./cfllm -p PORT etc/qwen4-exuo.toml`. Keep all 142,742 target
+rows. Compare `8af2ce3` with `a787aeb` in the first run (`speed`) and
+with `b44ea7b` built using CFabric `495f41279` in the second (`all`).
+Use `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2` followed by
+`tools/bench-qwen4-workers.py --clients 4 --rounds N PORT1 PORT2`.
+Restart in reverse order and repeat. Exclude rounds zero through three
+for one client and round zero for four clients. All texts matched.
+
+| Run | N | Median decode, tok/s | Median HTTP, tok/s | HTTP wins | Pooled four clients, tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native | 2 | 96.51 → 100.49 | 89.44 → 92.28 | 16/24 | 66.49 → 67.18 |
+| Native with compiler changes | 1 | 110.14 → 114.89 | 101.50 → 104.98 | 16/24 | 72.01 → 74.41 |
+
+Compare within each run. Clocks and competing work varied, including
+offline compilation during the first run. In the second run, the
+single-client HTTP median fell slightly in the first launch order and
+rose in the second. Both four-client launch orders improved.
+
+A [single-worker repeat](../thor-native-vocab.csv) of the vocabulary
+test below used the final build and 82% routing. `--vocab 8192`
+raised median Fibonacci decode from 113.00 to 128.33 tok/s. The other
+eleven prompts went from 55.74 to 57.27 pooled HTTP tok/s, with ten
+changed answers. Keep this approximation opt-in.
+
 ## Count changed answers and extra tiles when cutting expert work
 
 On Thor with `3e9a563`, lowering the expert mass from 82% to 50%,
