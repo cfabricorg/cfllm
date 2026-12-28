@@ -35,6 +35,16 @@ void cuda_g4_close(G4Cuda *g) {
     free(g);
 }
 
+// On shared page tables, resolve first-touch faults on the CPU before
+// launching dense reads. Skip unrelated vision tensors and file padding.
+extern int getpagesize(void);
+static void g4_touch(const G4Matrix *w,long page) {
+    const volatile unsigned char *p=w->data;
+    long bytes=(long)w->rows*w->stride;
+    for (long i=0;i<bytes;i+=page) (void)p[i];
+    if (bytes) (void)p[bytes-1];
+}
+
 static int g4_setup(G4Cuda *g) {
     if (open_device(0) || LOAD_KERNEL(g->q4,ggq4) || LOAD_KERNEL(g->q6,ggq6) ||
         LOAD_KERNEL(g->norm,g4norm) || LOAD_KERNEL(g->rope,g4rope) ||
@@ -58,7 +68,21 @@ static int g4_setup(G4Cuda *g) {
     int device,pageable=0,tables=0;
     if (check(device_get(&device,0),"Gemma device")) return 1;
     if (!attribute(&pageable,88,device) && pageable &&
-        !attribute(&tables,100,device) && tables) return 0;
+        !attribute(&tables,100,device) && tables) {
+        long page=getpagesize();
+        g4_touch(&m->embed,page);
+        for (int i=0;i<G4_LAYERS;i++) {
+            const G4Layer *b=m->layers+i;
+            g4_touch(&b->q,page);
+            g4_touch(&b->k,page);
+            g4_touch(&b->v,page);
+            g4_touch(&b->o,page);
+            g4_touch(&b->gate,page);
+            g4_touch(&b->up,page);
+            g4_touch(&b->down,page);
+        }
+        return 0;
+    }
     if (check(alloc_device(&address,m->size),"allocate packed Gemma weights")) return 1;
     g->weights=address;
     return check(upload(address,m->mapping,m->size),"upload Gemma weights") ||
