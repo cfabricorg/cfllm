@@ -83,7 +83,7 @@ cfllm: src/kernels/hip.h src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER
 	mv $@.new $@
 
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE) $(JSON)
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $^
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 $(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/models/qtopk.h $(JSON) | $(BUILD)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
