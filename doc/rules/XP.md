@@ -73,3 +73,41 @@ Run `make check-gpt-oss-verify` to compare greedy continuations after
 each rejection length at positions 0 and 127 and test KV growth.
 Use the [engineering checklist](MUST.md) and [review notes](DONT.md)
 when adding measurements for another device.
+
+## Batch causal attention up to the next boundary
+
+The M1 Max expert experiment tried unrolling the 90-block MXFP4 loop
+and peeling its final two blocks. The tested first-layer outputs agreed
+bit for bit. No variant gave a consistent improvement across runs, so
+the expert loop stayed unchanged.
+
+The [decoder](../../src/models/gptoss-metal.m) can schedule several
+queries together when their key/value writes occupy distinct free slots.
+Each query still needs its own prefix length. At position 127, for
+example, the first query sees 128 keys. The next global query needs a
+second chunk, and the next local write would evict slot zero. Split the
+batch before either event. Once the local ring fills, advance it one row
+at a time. For global layers, limit concurrent rows to the number that
+fit the existing partial reduction buffer.
+
+A four-row batch entirely within the first 128 positions now needs one
+rotary and one attention dispatch per layer, down from four of each.
+We compared the same kernels with the row count forced to one and with
+batching enabled. Each pass evaluated 12 four-token batches of IDs
+`[42, 17, 81, 39]` starting at position zero, with a 2,048-token context
+and no vocabulary projection. We alternated order, discarded the warmup
+pair and compared the final hidden states byte for byte after every batch.
+
+| Attention schedule | Median prefill rows/s | Range over six runs |
+|---|---:|---:|
+| One row per dispatch | 44.33 | 34.35–46.41 |
+| Up to four rows per dispatch | 46.16 | 42.79–47.61 |
+
+The median rose 4.1%, but only three of six paired runs improved.
+The dispatch reduction is reproducible. The throughput change needs
+more measurements on an idle device. This test excludes autoregressive
+generation and long-context prefill.
+
+The [verification test](../../tests/gptoss-verify.m) checks every
+accepted hidden state against serial execution at positions 0 and 127.
+Matching the winning token alone can miss an incorrect causal mask.
