@@ -59,6 +59,45 @@ Check text and token counts on each pair. Use rounds 4–13 for the
 warm comparison. Restart the servers with the ports exchanged and
 repeat. Plain `--pairs` retains the six-pair run for older comparisons.
 
+## Scratch allocation, packed lanes and DeltaNet scheduling
+
+The [raw HTTP samples](qwen4-http-thor.csv) use the four-worker
+procedure above on the shipped Exuo profile. The reference `34cfb79`
+used CFabric from before the scratch and half-lane changes. Both
+candidates included CFabric `29a37f648` and `452089bf3`. All 40 warm
+pairs matched text and produced the same seven verification tiles,
+with 40 of 45 proposals accepted. Rates are median HTTP output tokens/s.
+
+| Runs | CFLLM change | Reference | Candidate | Pairs won |
+| --- | --- | ---: | ---: | ---: |
+| `lanes-a`, `lanes-b` | `5b1ff8c` sized scratch and compiler changes | 93.66 | 95.06 | 13/20 |
+| `overlap-a`, `overlap-b` | `029722f` also overlaps CPU rate and decay | 93.75 | 93.69 | 12/20 |
+
+The first comparison delivered 61.55 → 66.36 aggregate tokens/s on
+the four-client mix. Three warm rounds gave 58.53, 62.15 and 61.55
+for the reference and 65.02, 66.36 and 66.43 for the candidate.
+The second comparison was less stable. The reference delivered 53.62,
+52.90 and 56.20 against 52.72, 15.77 and 62.97. In the slow round,
+one completion spent 25.2 seconds on 35 serial fallback steps.
+
+Repeating that second comparison with the ports and startup order
+reversed gave 64.94, 65.82 and 65.94 for the reference against 70.05,
+72.06 and 71.52 for the candidate. Across both launches, the six-round
+median rose from 60.57 to 66.51 tokens/s. Including the stall, the
+same 3,456 tokens took 58.235 s on the reference and 80.860 s on the
+candidate, or 59.35 and 42.74 tokens/s overall. All 72 warm prompt
+pairs matched. Use `--rounds 3` on the four-client command above with
+both builds at the default four workers.
+
+To isolate the scheduling change we restarted both builds with the
+same optimized PTX and ran the four-client benchmark with `--rounds 3`.
+The original schedule delivered 67.92, 70.90 and 72.14 tokens/s.
+Overlapping rate and decay gave 68.87, 71.25 and 72.05. The stall did
+not recur, and the per-process major fault counters stayed at one and
+two during the warm rounds. This leaves the cause of the outlier open.
+The [stage measurements](rules/XP.md#measure-both-sides-of-a-moved-stream-wait)
+show where the host wait moved.
+
 ## Grouped experts and eight-token projections
 
 CFLLM `28465ba` changes the [NVFP4 loop sizes](rules/XP.md#match-nvfp4-loop-unrolling-to-the-number-of-active-tokens),

@@ -1,5 +1,51 @@
 # XP — lessons from inference experiments
 
+## Measure both sides of a moved stream wait
+
+CFLLM `029722f` schedules the two 32-row DeltaNet projections first.
+The host computes the original FP64 decay and rate expressions while
+the same CUDA stream produces QKV and Z. Only use this schedule with
+packed matrices and persistent arguments. The first tile still waits
+for all projections. The convolution consumes QKV on the same stream.
+
+On Thor, each 48-token Exuo Fibonacci decode had 210 such sequences.
+The gap immediately before convolution fell from 6.51 to 0.44 ms
+summed across the sequences, taking medians over three warm decodes.
+Include the earlier wait for the small projections as well. Total gaps
+between the end of mixing and the start of convolution changed from
+7.91 to 5.17 ms and the entire interval from 63.26 to 61.04 ms.
+Reusing mixer device scratch for both outputs took 64.93 ms in another
+trial. Keep their existing per-worker buffers.
+
+Single-client HTTP rates with and without overlap were close. The
+overlapped version won 9/20 warm pairs at 96.59 versus 95.02 median
+tokens/s. Report the [concurrent rounds](../qwen4-thor.md#scratch-allocation-packed-lanes-and-deltanet-scheduling)
+separately, including slow fallback requests.
+
+## Select packed half lanes without changing the dot product
+
+CFabric `452089bf3` recognizes a logical shift of 16, 32 or 48 bits
+feeding `cf_cuda_from_f16`. Splitting the original word into four half
+registers lets the driver select the upper half directly. Inspect
+`nvdisasm -c` after assembling with `ptxas -arch=sm_110 -v`. Both
+grouped expert kernels gained 32 static `HADD2.F32` instructions using
+`H1_H1` and lost 64 instruction slots overall. Gate/up still used 72
+registers and down used 64. Neither spilled.
+
+The device test compares the packed bits and all four converted floats
+for every 16-bit E2M1 word, including negative zero. Keep the sequence
+of FP32 products fixed. Hoisting conversions into named floats changed
+which product was fused into the sum. Fibonacci still returned the same
+text, but proposed 48 tokens instead of 45.
+
+With the same 2 KiB mixer scratch and 128-thread blocks, total grouped
+expert time across one 48-token Exuo Fibonacci decode went from 129.25,
+128.94 and 129.00 ms to 125.32, 125.65 and 125.76 ms in warm traces.
+Changing projection and routed expert grids to 512-thread blocks took
+121.88 ms for gate/up alone. Replacing two 64-bit loads with one 128-bit
+load also regressed gate/up from 81.97 to 86.42 ms. Count actual
+instructions, spills and elapsed time before changing load width.
+
 ## Size block scratch from the kernel
 
 CFabric `29a37f648` lets kernels request a constant number of shared
