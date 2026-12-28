@@ -30,6 +30,15 @@ it. Apply the checks that cover the changed behavior.
   followed by verification with serial execution. Time command encoding
   separately from GPU execution and [full decode](XP.md#prepare-fixed-metal-bindings-once).
 
+## Share keys and values across query heads
+
+- Keep each threadgroup inside one KV head. Preserve separate dot products,
+  sinks, softmax peaks, masses and output channels for every query head.
+- Measure short windows and long prefixes separately. Test the switch
+  points on both sides, including four causal rows with distinct queries
+  and a partial final chunk. Compare intermediate reductions before
+  merging. See the [M1 Max measurements](XP.md#share-kv-loads-across-query-heads).
+
 ## Compare projection layouts
 
 - Count the bytes per element of both operands. Compare sharing one input

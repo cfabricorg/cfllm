@@ -403,3 +403,65 @@ four-row change, including packed bias loads. Three checked requests
 reused 14 prompt tokens each and zero completion tokens. The 725
 completion tokens took 20.939 seconds over HTTP, or 34.62 tokens/s
 including reasoning. The 237 visible tokens arrived at 11.32 tokens/s.
+
+## Share KV loads across query heads
+
+GPT-OSS has 64 query heads and eight KV heads. Eight adjacent queries
+read the same keys and values. The [Metal kernel](../../src/kernels/gptoss.metal)
+loads each key vector and value channel once per group, while keeping
+each query's dot product, attention sink and softmax independent. The
+partial output layout stays the same. Eight heads use 6,400 bytes of
+threadgroup storage, up from 800 for one head.
+
+At short lengths, grouping all eight heads leaves too few groups to
+occupy the GPU. Use one query head per group through 128 positions,
+two through 512, and eight beyond that. The local ring always uses
+the single-head path. Run `make check-gpt-oss-metal` to compare the
+partial sums, peaks and masses across four distinct causal rows, and
+to check the merged output up to 131,072 positions.
+
+### Attention time
+
+On the Apple M1 Max we rotated one, two, four and eight heads per group.
+After one warmup, eight samples per length gave the following GPU times
+in microseconds per global layer including the merge. Each sample ran
+`min(160, floor(131072 / positions))` repetitions on synthetic FP32
+queries, keys, values and sinks. All merged outputs matched the previous
+kernel byte for byte.
+
+| Positions | Previous median (range) | Selected median (range) | Heads per group |
+|---:|---:|---:|---:|
+| 256 | 18.55 (17.55–20.19) | 12.98 (12.60–16.54) | 2 |
+| 512 | 33.89 (32.85–44.89) | 24.37 (20.62–31.37) | 2 |
+| 1,024 | 68.94 (56.48–81.10) | 34.61 (26.63–40.21) | 8 |
+| 4,097 | 240.00 (202.85–283.59) | 97.64 (96.26–99.42) | 8 |
+| 16,384 | 1,264 (1,180–1,469) | 399 (393–534) | 8 |
+| 131,072 | 11,967 (9,883–13,514) | 3,451 (2,827–4,262) | 8 |
+
+### Greedy decoding with different prefix lengths
+
+We compared the previous kernel and `a5eb153` in the same process, with
+drafting and completion replay disabled. Each trial ran 12 single-token
+forward passes and fed each prediction into the next pass. After a warmup
+pair, eight alternating pairs gave these medians and ranges in tokens/s.
+All final hidden states and predictions matched exactly.
+
+| Starting prefix | Previous | Grouped | Pairs faster |
+|---|---:|---:|---:|
+| Empty | 35.83 (32.73–37.44) | 36.24 (32.01–39.33) | 7/8 |
+| 2,048 README tokens | 34.06 (23.15–37.78) | 31.56 (28.86–40.10) | 2/8 |
+| 16,384 synthetic positions | 22.36 (19.69–25.38) | 28.35 (25.07–47.83) | 8/8 |
+
+The synthetic case repeated a real 128-position KV block across the
+global cache. It measures the cost of a long scan without paying for
+16K prefill. The README case used actual prefill, with its time excluded
+from decode. Both paths restored the same local KV ring before each
+trial. Short-context timings varied enough to warrant a second test.
+
+For the repeat with 2,048 README tokens, both paths evaluated the same
+input at each position before advancing. We alternated which path ran
+first on every token. After one warmup, 12 trials of 24 tokens gave
+20.17 tokens/s (14.30–33.79) previously and 21.96 (15.18–31.50) grouped.
+The grouped kernel won 10 of 12 pairs and all hidden states and IDs
+matched. The two 2K runs disagree on throughput, so the more consistent
+finding is the reduction in GPU time for the attention operation.
