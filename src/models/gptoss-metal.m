@@ -42,7 +42,38 @@ static Pipeline qkvBias, outBias;
 static Pipeline downBatch, downReduce;
 static Pipeline qkv, linear, vocab, winners, rope, merge, windowAttention;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
-static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
+// Single worker. Each slot owns its global KV, local ring snapshots,
+// completion and replay position. Weights and dispatch scratch are shared.
+enum { SHORT_CONTEXT=1024 };
+typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
+typedef struct {
+    LocalKV data;
+    int length, written;
+} Checkpoint;
+typedef struct {
+    Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
+    Checkpoint snapshots[2], prefixKV;
+    Checkpoint *promptKV, *openingKV;
+    NSArray<NSNumber *> *prompt;
+    NSData *output;
+    int next, reasoningLimit, replyStart, prepared;
+    BOOL stop;
+} PromptCache;
+
+static PromptCache chatCache, directCache, *active=&chatCache;
+
+static void select_cache(PromptCache *slot) {
+    active=slot;
+    if (slot->promptKV) return;
+    slot->promptKV=&slot->snapshots[0];
+    slot->openingKV=&slot->snapshots[1];
+    for (int l=0;l<GPT_LAYERS;l++) {
+        int slots=l%2 ? MIN(context,SHORT_CONTEXT) : LOCAL_SLOTS;
+        slot->keys[l]=alloc_buffer(slots*512*4);
+        slot->values[l]=alloc_buffer(slots*512*4);
+    }
+}
+
 static id<MTLComputeCommandEncoder> enc;
 
 // Fixed arguments retain their Metal views for the lifetime of the GGUF
@@ -206,14 +237,14 @@ static void block(int l,unsigned pos,int batch) {
         [enc setBuffer:q offset:t*4096*4 atIndex:0];
         [enc setBuffer:k offset:t*512*4 atIndex:1];
         [enc setBuffer:v offset:t*512*4 atIndex:2];
-        [enc setBuffer:keys[l] offset:0 atIndex:3];
-        [enc setBuffer:values[l] offset:0 atIndex:4];
+        [enc setBuffer:active->keys[l] offset:0 atIndex:3];
+        [enc setBuffer:active->values[l] offset:0 atIndex:4];
         unsigned position[]={pos,l%2 ? pos : pos%LOCAL_SLOTS};
         [enc setBytes:position length:8 atIndex:5];
         grid(rope,72*32,128,rows);
         // The rotated query remains bound at slot zero.
-        [enc setBuffer:keys[l] offset:0 atIndex:1];
-        [enc setBuffer:values[l] offset:0 atIndex:2];
+        [enc setBuffer:active->keys[l] offset:0 atIndex:1];
+        [enc setBuffer:active->values[l] offset:0 atIndex:2];
         [enc setBuffer:b->sinks offset:b->sinksOffset atIndex:3];
         [enc setBuffer:chunks==1 ? mix : partials offset:chunks==1 ? t*4096*4 : 0 atIndex:4];
         [enc setBytes:&count length:4 atIndex:5];
@@ -246,15 +277,15 @@ static void block(int l,unsigned pos,int batch) {
 // Grow global KV only when a request reaches a new high-water mark.
 // forward() waits for the previous command buffer before the CPU copies KV.
 static void reserve_kv(int pos) {
-    size_t bytes=keys[1].length;
+    size_t bytes=active->keys[1].length;
     if ((pos+1)*512*sizeof(float)<=bytes) return;
     size_t size=MIN(context*512*sizeof(float),bytes*2);
     for (int l=1;l<GPT_LAYERS;l+=2) {
         Buffer nextKeys=alloc_buffer(size), nextValues=alloc_buffer(size);
-        memcpy(nextKeys.contents,keys[l].contents,bytes);
-        memcpy(nextValues.contents,values[l].contents,bytes);
-        keys[l]=nextKeys;
-        values[l]=nextValues;
+        memcpy(nextKeys.contents,active->keys[l].contents,bytes);
+        memcpy(nextValues.contents,active->values[l].contents,bytes);
+        active->keys[l]=nextKeys;
+        active->values[l]=nextValues;
     }
 }
 
@@ -341,36 +372,20 @@ static int verify(const int *input,int pos,int count,int *output) {
     return count==1 ? 1 : cf_verified_rows(input+1,output,count,-1,-1);
 }
 
-// The server has one worker. Global layers retain the prefix in place.
-// Preserve the local rings before generation overwrites their last 128 slots.
-static NSArray<NSNumber *> *cachedPrompt;
-static int cachedNext;
-static NSData *cachedOutput;
-static int cachedReasoningLimit;
-static BOOL cachedStop;
-static int replyStart, prepared;
 static int userHeader[]={200007,200006,-1,200008};
 // Close analysis and open a fresh assistant final message. Resolve the
 // ordinary BPE pieces from the loaded tokenizer, never from client text.
 static int finalTransition[]={200007,200006,-1,200005,-1,200008};
 enum { TRANSITION_COUNT=sizeof(finalTransition)/sizeof(finalTransition[0]) };
-typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
-typedef struct {
-    LocalKV data;
-    int length, written;
-} Checkpoint;
-static Checkpoint snapshots[2], prefixKV;
-static Checkpoint *promptKV=&snapshots[0], *openingKV=&snapshots[1];
-
 static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
     size_t bytes=MIN(positions,LOCAL_SLOTS)*512*sizeof(float);
     for (int l=0;l<GPT_LAYERS;l+=2) {
         if (restore) {
-            memcpy(keys[l].contents,localKV[l/2][0],bytes);
-            memcpy(values[l].contents,localKV[l/2][1],bytes);
+            memcpy(active->keys[l].contents,localKV[l/2][0],bytes);
+            memcpy(active->values[l].contents,localKV[l/2][1],bytes);
         } else {
-            memcpy(localKV[l/2][0],keys[l].contents,bytes);
-            memcpy(localKV[l/2][1],values[l].contents,bytes);
+            memcpy(localKV[l/2][0],active->keys[l].contents,bytes);
+            memcpy(localKV[l/2][1],active->values[l].contents,bytes);
         }
     }
 }
@@ -396,59 +411,61 @@ static int reusable(const Checkpoint *cp,int match) {
 // without the intervening private analysis. Reuse the token IDs in place
 // and leave the original prompt snapshot and replay buffer intact.
 int gpt_metal_prepare(void) {
-    if (!replyStart || !cachedOutput) return 0;
-    int length=(int)(cachedOutput.length/sizeof(int))-1-replyStart;
-    int pos=(int)cachedPrompt.count+prepared;
+    // A short direct request may have interrupted chat preparation.
+    active=&chatCache;
+    if (!active->replyStart || !active->output) return 0;
+    int length=(int)(active->output.length/sizeof(int))-1-active->replyStart;
+    int pos=(int)active->prompt.count+active->prepared;
     int end=length;
-    if (userHeader[2]>=0 && (int)cachedPrompt.count+length+4<context) end+=4;
-    if (prepared>=end) return 0;
-    if (!prepared) local_snapshot(promptKV->data,YES,(int)cachedPrompt.count);
-    const int *reply=(const int *)cachedOutput.bytes+replyStart;
+    if (userHeader[2]>=0 && (int)active->prompt.count+length+4<context) end+=4;
+    if (active->prepared>=end) return 0;
+    if (!active->prepared) local_snapshot(active->promptKV->data,YES,(int)active->prompt.count);
+    const int *reply=(const int *)active->output.bytes+active->replyStart;
     // The usual next turn starts with end, start, user, message. Prepare
     // that tile separately so we can use both input buffers in place.
-    const int *input=prepared<length ? reply+prepared : userHeader+(prepared-length);
-    int n=MIN(tileWidth,(prepared<length ? length : end)-prepared);
+    const int *input=active->prepared<length ? reply+active->prepared : userHeader+(active->prepared-length);
+    int n=MIN(tileWidth,(active->prepared<length ? length : end)-active->prepared);
     if (forward(input,pos,n,0,NULL)) {
         // The live ring is no longer trustworthy. Fall back to the snapshot.
-        cachedOutput=nil;
-        replyStart=prepared=0;
+        active->output=nil;
+        active->replyStart=active->prepared=0;
         return 0;
     }
-    prepared+=n;
-    return prepared<end;
+    active->prepared+=n;
+    return active->prepared<end;
 }
 
 static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
-    int pos=0, next=cachedNext;
-    while (pos<tokens.count && pos<cachedPrompt.count &&
-           tokens[pos].intValue==cachedPrompt[pos].intValue) pos++;
+    int pos=0, next=active->next;
+    while (pos<tokens.count && pos<active->prompt.count &&
+           tokens[pos].intValue==active->prompt[pos].intValue) pos++;
     // Only the exact prompt has a saved prediction. Shorter requests
     // must evaluate their final token even if every input ID matched.
-    if (pos==tokens.count && pos<cachedPrompt.count) pos--;
+    if (pos==tokens.count && pos<active->prompt.count) pos--;
     // A new conversation can share its system instructions and first
     // question even after both recent rings have wrapped.
-    Checkpoint *snapshot=promptKV;
-    if (pos && !can_resume(promptKV->written,pos)) {
-        int recent=reusable(&prefixKV,pos), opening=reusable(openingKV,pos);
-        snapshot=recent>=opening ? &prefixKV : openingKV;
+    Checkpoint *snapshot=active->promptKV;
+    if (pos && !can_resume(active->promptKV->written,pos)) {
+        int recent=reusable(&active->prefixKV,pos), opening=reusable(active->openingKV,pos);
+        snapshot=recent>=opening ? &active->prefixKV : active->openingKV;
         pos=MAX(recent,opening);
     }
     int written=pos ? snapshot->written : 0;
     // The live ring holds either the original decode or as much of the
     // visible reply as fit in the idle interval. Require an exact match.
     int matched=0;
-    if (cachedOutput && pos==cachedPrompt.count && pos<tokens.count) {
-        int length=(int)(cachedOutput.length/sizeof(int))-1;
-        int live=prepared ? prepared : length;
-        const int *prior=cachedOutput.bytes;
-        if (prepared) { prior+=replyStart; length-=replyStart; }
+    if (active->output && pos==active->prompt.count && pos<tokens.count) {
+        int length=(int)(active->output.length/sizeof(int))-1;
+        int live=active->prepared ? active->prepared : length;
+        const int *prior=active->output.bytes;
+        if (active->prepared) { prior+=active->replyStart; length-=active->replyStart; }
         int bound=MIN(live,(int)tokens.count-pos-1);
         while (matched<bound) {
             int id=matched<length ? prior[matched] : userHeader[matched-length];
             if (id!=tokens[pos+matched].intValue) break;
             matched++;
         }
-        int high=MAX(written,pos+live+(prepared ? 0 : tileWidth-1));
+        int high=MAX(written,pos+live+(active->prepared ? 0 : tileWidth-1));
         if (matched && can_resume(high,pos+matched)) written=high;
         else matched=0;
     }
@@ -456,24 +473,24 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     else if (pos) local_snapshot(snapshot->data,YES,pos);
     *cached=pos;
     if (pos==tokens.count) return next;
-    if (openingKV->length>pos) openingKV->length=0;
-    if (!openingKV->length && cachedPrompt.count && pos>=cachedPrompt.count) {
+    if (active->openingKV->length>pos) active->openingKV->length=0;
+    if (!active->openingKV->length && active->prompt.count && pos>=active->prompt.count) {
         // Keep the first prompt by swapping buffers, without copying KV.
-        Checkpoint *spare=openingKV;
-        openingKV=promptKV;
-        promptKV=spare;
+        Checkpoint *spare=active->openingKV;
+        active->openingKV=active->promptKV;
+        active->promptKV=spare;
     }
-    cachedPrompt=nil;
-    cachedOutput=nil;
-    replyStart=prepared=0;
+    active->prompt=nil;
+    active->output=nil;
+    active->replyStart=active->prepared=0;
     // Keep one extra ring before the last question. For a single long
     // message, checkpoint the start of its final 128-token chunk.
     if (tokens.count<=128) split=0;
     else if (!split) split=((int)tokens.count-1)/128*128;
-    if (prefixKV.length>pos || !split) prefixKV.length=0;
+    if (active->prefixKV.length>pos || !split) active->prefixKV.length=0;
     while (pos<tokens.count) {
         if (split && split<=pos) {
-            if (prefixKV.length!=split) save_checkpoint(&prefixKV,pos,written);
+            if (active->prefixKV.length!=split) save_checkpoint(&active->prefixKV,pos,written);
             split=0;
         }
         // Wider tiles only consume known prompt tokens. Keep speculative
@@ -485,9 +502,9 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
         if (forward(input,pos,n,pos+n==tokens.count,&next)) return -1;
         pos+=n;
     }
-    save_checkpoint(promptKV,pos,written);
-    cachedPrompt=[tokens copy];
-    cachedNext=next;
+    save_checkpoint(active->promptKV,pos,written);
+    active->prompt=[tokens copy];
+    active->next=next;
     return next;
 }
 
@@ -539,11 +556,7 @@ static int setup(const char *path) {
     }
 #endif
     prepare_bindings();
-    for (int l=0;l<GPT_LAYERS;l++) {
-        int slots=l%2 ? MIN(context,1024) : LOCAL_SLOTS;
-        keys[l]=alloc_buffer(slots*512*4);
-        values[l]=alloc_buffer(slots*512*4);
-    }
+    select_cache(&chatCache);
     return 0;
 }
 
@@ -764,22 +777,25 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     if (limit<1 || tokens.count+limit>context) return 400;
     if (shortlist(tokens)) return 500;
+    // Keep short direct requests (e.g. effort selection) from evicting
+    // the conversation. Longer requests always use the growable slot.
+    select_cache(direct && tokens.count+limit<=SHORT_CONTEXT ? &directCache : &chatCache);
     int pos=(int)tokens.count, cached=0;
     // An exact hit leaves the live KV untouched. If a length-limited
     // request resumes, its last emitted token becomes the next input.
     // A changed reasoning cap can change the continuation even when the
     // prompt is identical. Restore prompt KV and drop the stale response.
-    BOOL same=cachedOutput && [cachedPrompt isEqualToArray:tokens];
-    if (same && cachedReasoningLimit!=reasoningLimit) {
-        cachedOutput=nil;
-        replyStart=prepared=0;
+    BOOL same=active->output && [active->prompt isEqualToArray:tokens];
+    if (same && active->reasoningLimit!=reasoningLimit) {
+        active->output=nil;
+        active->replyStart=active->prepared=0;
     }
-    NSData *prior=same ? cachedOutput : nil;
+    NSData *prior=same ? active->output : nil;
     int replay=MIN(limit,prior.length/sizeof(int));
     int next=0;
     if (replay) {
         cached=pos;
-        if (!cachedStop && replay<limit) cachedOutput=nil;
+        if (!active->stop && replay<limit) active->output=nil;
     } else next=prefill(tokens,split,&cached);
     if (next<0) return 500;
     double decode=NSProcessInfo.processInfo.systemUptime;
@@ -800,7 +816,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     int phase=direct ? FINAL_TEXT : OTHER;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
-    BOOL decoding=!replay || (!cachedStop && replay<limit);
+    BOOL decoding=!replay || (!active->stop && replay<limit);
     // The suffix matcher needs at most 4096 previous positions plus 32 matches.
     int prefix=MIN(pos,4128);
     __attribute__((objc_precise_lifetime)) NSMutableData *storage=decoding && tileWidth>1 ?
@@ -902,12 +918,12 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     double end=NSProcessInfo.processInfo.systemUptime;
     if (completion) {
         completion.length=generated*sizeof(int);
-        cachedOutput=completion;
-        cachedReasoningLimit=reasoningLimit;
-        cachedStop=stopped;
+        active->output=completion;
+        active->reasoningLimit=reasoningLimit;
+        active->stop=stopped;
         // Never overwrite the continuation of an unfinished generation.
-        replyStart=stopped && !direct && visible ? finalHeader : 0;
-        prepared=0;
+        active->replyStart=stopped && !direct && visible ? finalHeader : 0;
+        active->prepared=0;
     }
     GenerationTiming timing;
     generation_timing(&timing,(int)tokens.count,cached,generated-forced,replay,start,decode,end);

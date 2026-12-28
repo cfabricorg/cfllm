@@ -82,7 +82,13 @@ direct=$(echo "$body" | jq -c '.reasoning_effort="none" | .max_tokens=8')
 request "$base/chat/completions" -d "$direct" | jq -e '
     .choices[0].message.content == "7" and .choices[0].finish_reason == "stop" and
     .usage.completion_tokens_details.reasoning_tokens == 0 and
-    .usage.prompt_tokens_details.cached_tokens == 1' >/dev/null
+    .usage.prompt_tokens_details.cached_tokens == 0' >/dev/null
+# Short direct classifications and reasoning chats must both survive
+# alternating requests. Even their output buffers have different lengths.
+request "$base/chat/completions" -d "$body" | jq -e '
+    .choices[0].message.content == "7" and
+    .usage.completion_tokens_details.reasoning_tokens > 0 and
+    .usage.completion_tokens_details.cached_tokens == .usage.completion_tokens' >/dev/null
 request "$base/chat/completions" -d "$(echo "$body" | jq -c '.max_reasoning_tokens=0')" | jq -e '
     .choices[0].message.content == "7" and .usage.completion_tokens_details.reasoning_tokens == 0 and
     .usage.completion_tokens_details.cached_tokens == .usage.completion_tokens' >/dev/null

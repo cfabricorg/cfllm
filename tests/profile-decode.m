@@ -129,7 +129,7 @@ static int expert_stream(const char *model,NSString *path) {
     NSData *ref=path ? [NSData dataWithContentsOfFile:path] : nil;
     puts("trial,prefill_ms,decode_ms_per_token,tokens_per_second");
     for (int trial=0;trial<=6;trial++) @autoreleasepool {
-        cachedPrompt=nil;
+        active->prompt=nil;
         int cached;
         start=NSProcessInfo.processInfo.systemUptime;
         int token=prefill(tokens,0,&cached);

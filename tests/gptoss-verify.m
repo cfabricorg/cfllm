@@ -89,21 +89,21 @@ static int check_prefill_widths(int start) {
     int input[PREFILL], next;
     for (int i=0;i<PREFILL;i++) input[i]=42+137*i;
     float reference[PREFILL][GPT_WIDTH];
-    local_snapshot(promptKV->data,NO,start);
+    local_snapshot(active->promptKV->data,NO,start);
     for (int i=0;i<PREFILL;i+=TILE) {
         if (forward(input+i,start+i,TILE,i+TILE==PREFILL,&next)) return 1;
         memcpy(reference[i],state.contents,TILE*sizeof(reference[0]));
     }
     NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
     for (int n=8;n<=PREFILL;n*=2) {
-        local_snapshot(promptKV->data,YES,start);
+        local_snapshot(active->promptKV->data,YES,start);
         for (int i=0;i<PREFILL;i+=n) {
             if (forward(input+i,start+i,n,i+n==PREFILL,&next) ||
                 memcmp(reference[i],state.contents,n*sizeof(reference[0]))) return 1;
         }
         if (memcmp(expected.bytes,logits.contents,expected.length)) return 1;
     }
-    local_snapshot(promptKV->data,YES,start);
+    local_snapshot(active->promptKV->data,YES,start);
     printf("Wide prompt states and logits match at %d\n",start);
     return 0;
 }
@@ -111,7 +111,7 @@ static int check_prefill_widths(int start) {
 static int check_tile(int start) {
     int expected[TILE+1], actual[TILE], input[TILE];
     expected[0]=42;
-    local_snapshot(promptKV->data,NO,start);
+    local_snapshot(active->promptKV->data,NO,start);
     float serial[TILE][GPT_WIDTH];
     for (int i=0;i<TILE;i++) {
         if (forward(expected+i,start+i,1,1,expected+i+1)) return 1;
@@ -119,11 +119,11 @@ static int check_tile(int start) {
     }
     // Prompt prefill projects only the last state. The next verification
     // must reset the shared normalization binding to the first state.
-    local_snapshot(promptKV->data,YES,start);
+    local_snapshot(active->promptKV->data,YES,start);
     if (forward(expected,start,TILE,1,actual) || actual[0]!=expected[TILE]) return 1;
     for (int n=2;n<=TILE;n++) {
         for (int used=1;used<=n;used++) {
-            local_snapshot(promptKV->data,YES,start);
+            local_snapshot(active->promptKV->data,YES,start);
             memcpy(input,expected,n*sizeof(int));
             if (used<n) input[used]=(input[used]+1)%VOCAB;
             if (verify(input,start,n,actual)!=used ||
@@ -153,11 +153,11 @@ static int check_prepared(void) {
     const int expectedCached[]={6,12,7,10,8};
     for (int mode=0;mode<5;mode++) {
         int cached;
-        cachedPrompt=nil;
+        active->prompt=nil;
         if (prefill(@[@42,@17],0,&cached)<0 || cached ||
             forward(output,2,3,0,NULL)) return 1;
-        cachedOutput=[NSData dataWithBytes:output length:sizeof(output)];
-        replyStart=3;
+        active->output=[NSData dataWithBytes:output length:sizeof(output)];
+        active->replyStart=3;
         if (!gpt_metal_prepare()) return 1;
         if (mode && !gpt_metal_prepare()) return 1;
         if (mode && mode!=4 && gpt_metal_prepare()) return 1;
@@ -167,11 +167,11 @@ static int check_prepared(void) {
         int next=prefill(turn,0,&cached);
         if (next<0 || cached!=expectedCached[mode]) return 1;
         NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
-        cachedPrompt=nil;
+        active->prompt=nil;
         if (prefill(turn,0,&cached)!=next || cached ||
             memcmp(expected.bytes,logits.contents,expected.length)) return 1;
     }
-    cachedPrompt=nil;
+    active->prompt=nil;
     puts("Partial, complete and edited follow-ups match fresh logits");
     return 0;
 }
@@ -190,7 +190,7 @@ static int check_prefix(void) {
     double elapsed=NSProcessInfo.processInfo.systemUptime-start;
     if (resumed<0 || cached!=split) return 1;
     NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
-    cachedPrompt=nil;
+    active->prompt=nil;
     NSArray *opening=[tokens subarrayWithRange:NSMakeRange(0,129)];
     int first=prefill(opening,0,&cached);
     if (first<0 || cached) return 1;
@@ -210,7 +210,7 @@ static int check_prefix(void) {
     // from the latest prompt alone would appear safe.
     if (prefill([tokens subarrayWithRange:NSMakeRange(0,273)],0,&cached)<0 || cached!=272) return 1;
     if (prefill([tokens subarrayWithRange:NSMakeRange(0,201)],0,&cached)<0 || cached!=129) return 1;
-    if (prefill(opening,0,&cached)!=first || cached!=128 || openingKV->length ||
+    if (prefill(opening,0,&cached)!=first || cached!=128 || active->openingKV->length ||
         memcmp(initial.bytes,logits.contents,initial.length)) return 1;
     // A shorter prompt needs its final token evaluated for the prediction.
     if (prefill([tokens subarrayWithRange:NSMakeRange(0,128)],0,&cached)<0 || cached!=127) return 1;
@@ -242,11 +242,11 @@ int main(int argc,char **argv) {
         output[0]=prefill(@[@42,@17],0,&cached);
         if (output[0]<0 || cached || forward(output,2,1,1,output+1) ||
             forward(output+1,3,1,1,output+2)) return 1;
-        cachedOutput=[NSData dataWithBytes:output length:sizeof(output)];
+        active->output=[NSData dataWithBytes:output length:sizeof(output)];
         NSArray *extended=@[@42,@17,@(output[0]),@(output[1]),@(output[2]),@83];
         int resumed=prefill(extended,0,&cached);
         if (resumed<0 || cached!=4) return 1;
-        cachedPrompt=nil;
+        active->prompt=nil;
         if (prefill(extended,0,&cached)!=resumed || cached) return 1;
         int prefix[TILE]={17,81,39,103};
         for (int pos=0;pos<127;pos+=TILE)
@@ -258,12 +258,12 @@ int main(int argc,char **argv) {
             if (forward(prefix,pos,TILE,0,NULL)) return 1;
         if (check_prefill_widths(255) || check_tile(255) || check_tile(256)) return 1;
         // A batch can cross the global cache's growth boundary in one launch.
-        if (forward(prefix,1022,TILE,0,NULL) || keys[1].length<1026*512*4) return 1;
+        if (forward(prefix,1022,TILE,0,NULL) || active->keys[1].length<1026*512*4) return 1;
         // The last global layer must have written the final value to the
         // replacement buffer, including the row beyond the old allocation.
-        if (memcmp((float *)values[GPT_LAYERS-1].contents+1025*512,
+        if (memcmp((float *)active->values[GPT_LAYERS-1].contents+1025*512,
                    (float *)v.contents+(TILE-1)*512,512*sizeof(float))) return 1;
-        cachedPrompt=nil;
+        active->prompt=nil;
         if (check_prefix()) return 1;
         puts("Chapel drafting and global KV growth passed");
     }

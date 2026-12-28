@@ -215,7 +215,7 @@ static int compare_prefill(Comparison mode) {
             }
         }
         projectionLimit=mode==GRIDS && !choice ? 1 : PREFILL/4;
-        cachedPrompt=nil;
+        active->prompt=nil;
         double start=now();
         if (prefill(tokens,0,&cached)<0 || cached) return 1;
         double elapsed=now()-start;
