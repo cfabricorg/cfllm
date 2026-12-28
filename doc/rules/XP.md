@@ -1,5 +1,28 @@
 # XP — lessons from inference experiments
 
+## Match NVFP4 loop unrolling to the number of active tokens
+
+On Thor the 48-token greedy Exuo Fibonacci request used 13,564 routed
+expert slots across seven target passes. After prefill, the 280 layer
+calls produced 4,525 singletons, 1,651 pairs, 743 triples and 877 groups
+of four. The existing grouping reduced matrix reads to 7,796 sets.
+The old triple path computed a fourth dot product for a duplicate input
+and suppressed its store. Count that extra work separately from reads.
+
+CFLLM `200f776` unrolls four 128-column stripes for one token, two for
+a pair and one for three or four tokens. Triples issue only three dots.
+The column order, FP32 reductions, output slots and grid counts stay
+fixed. With CFabric `22197a3c0` and three warm Nsight Systems decode
+windows per build, median grouped gate/up time fell from 90.35 to
+82.46 ms and down from 70.24 to 67.21 ms. Limiting groups to pairs
+instead took 180.59 ms combined. The smaller register count did not
+recover the cost of reading more matrices.
+
+In four alternating sets of five warm HTTP pairs, median output rose
+from 79.96 to 82.15 tokens/s, with 17/20 wins and matching text in all
+pairs. The isolated `bench-qgpu` distinct-expert test does not exercise
+these grouped paths. Include a real route mix when tuning them.
+
 ## Retune verification width when projection costs change
 
 On Thor with CFabric `22197a3c0`, packed projections make eight-row
