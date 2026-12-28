@@ -7,23 +7,28 @@ void experts(const unsigned short **weights, const unsigned char **scales,
              const float *x, float *out, unsigned down) {
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
-    unsigned rows=down ? 2048 : 512;
     unsigned cols=down ? 512 : 2048;
-    unsigned expert=idx/rows;
+    unsigned expert=down ? idx/2048 : idx/512;
     unsigned m=down ? expert : expert*2;
-    unsigned base=(idx%rows)*(cols/4);
+    unsigned base=down ? (idx%2048)*128 : (idx%512)*512;
     unsigned offset=down ? expert*512 : (expert/8)*2048;
+    const unsigned short *wa=weights[m]+base, *wb=wa;
+    const unsigned char *sa=scales[m]+base/4, *sb=sa;
+    if (!down) {
+        wb=weights[m+1]+base;
+        sb=scales[m+1]+base/4;
+    }
+    x+=offset;
     float a=0, b=0;
     for (unsigned j=lane; j<cols/4; j+=32) {
-        unsigned p=base+j;
-        unsigned col=offset+4*j;
-        float x0=x[col], x1=x[col+1], x2=x[col+2], x3=x[col+3];
-        unsigned u=weights[m][p];
-        float s=fp8[scales[m][p/4]];
+        const float *p=x+4*j;
+        float x0=p[0], x1=p[1], x2=p[2], x3=p[3];
+        unsigned u=wa[j];
+        float s=fp8[sa[j/4]];
         a+=s*((fp4[u&15]*x0+fp4[(u>>4)&15]*x1)+(fp4[(u>>8)&15]*x2+fp4[u>>12]*x3));
         if (!down) {
-            unsigned v=weights[m+1][p];
-            float t=fp8[scales[m+1][p/4]];
+            unsigned v=wb[j];
+            float t=fp8[sb[j/4]];
             b+=t*((fp4[v&15]*x0+fp4[(v>>4)&15]*x1)+(fp4[(v>>8)&15]*x2+fp4[v>>12]*x3));
         }
     }
