@@ -490,3 +490,11 @@ inspect-gfx1030: $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.hsaco
 		-I$(BUILD) -Isrc/kernels -S tests/hip-isa.hip -o $(BUILD)/gfx1030.s
 	grep -E '[.](name|private_segment_fixed_size|vgpr_count|wavefront_size):' $(BUILD)/gfx1030.s
 	awk '/^decode:/{d=1} /^prefill:/{d=0} d && /global_load/{n++; if(n>peak) peak=n} /vmcnt\(/{n=0} END{print "Peak decode global loads between waits:",peak+0}' $(BUILD)/gfx1030.s
+
+check: check-ink
+.PHONY: check-ink
+check-ink: $(BUILD)/ink-pack
+	./$(BUILD)/ink-pack
+
+$(BUILD)/ink-pack: tests/ink-pack.c src/models/ink-pack.c src/models/inkling.h $(CF) | $(BUILD)
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/ink-pack.c src/models/ink-pack.c
