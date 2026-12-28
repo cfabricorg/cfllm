@@ -5,10 +5,14 @@ export LC_ALL=C
 pairs=0
 if [ "${1-}" = --pairs ]; then
     shift
-    if [ "$#" -ne 2 ] || [ "$1" = "$2" ]; then
-        echo "usage: $0 --pairs first-port second-port" >&2
+    if { [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; } || [ "$1" = "$2" ]; then
+        echo "usage: $0 --pairs first-port second-port [max-tokens prompt]" >&2
         exit 1
     fi
+    limit=${3-48}
+    prompt=${4-'def fibonacci(n):'}
+    case "$limit" in ''|0*|*[!0-9]*) echo "Expected a positive token limit" >&2; exit 1 ;; esac
+    set -- "$1" "$2"
     pairs=1
 fi
 if [ "$#" -eq 0 ]; then set -- 8184; fi
@@ -35,7 +39,7 @@ if [ "$pairs" = 1 ]; then
     for i in 0 1 2 3 4 5; do
         if [ $((i%2)) -eq 1 ]; then order="$2 $1"; else order="$1 $2"; fi
         for port in $order; do
-            request "$port" 48 'def fibonacci(n):'
+            request "$port" "$limit" "$prompt"
             awk -v t="$elapsed" -v n="$n" -v p="$p" -v port="$port" -v i="$i" \
                 'BEGIN {printf "%d\t%s\t%d\t%d\t%.6f\t%.2f",i,port,p,n,t,n/t}' > "$dir/$port.row"
         done
