@@ -268,7 +268,8 @@ static void serve(int client, Story *state) {
             if (error) fail(client,400,error);
             else if (metal_chat) {
                 int rc=metal_chat(client,chat,0,sampling.guide);
-                if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS messages, sampling options or context length" : "Metal decode failed");
+                if (rc==404) fail(client,404,"Model not available. This server provides gpt-oss:20b. Check the chat and tool agent models.");
+                else if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS messages, sampling options or context length" : "Metal decode failed");
             }
             else local_reply(client,state,chat,is_chat,&sampling);
             guide_free(sampling.guide);

@@ -72,7 +72,13 @@ if model == "gpt-oss:20b":
     assert any(d.get("reasoning_content") for d in deltas), "Missing streamed reasoning"
     assert not any(d.get("content") for d in deltas), deltas
     check_call(next(d["tool_calls"][0] for d in deltas if "tool_calls" in d))
-    auto = request(tools=tools)
+    try:
+        request(model="unavailable", tools=tools, tool_choice="auto")
+    except urllib.error.HTTPError as error:
+        assert error.code == 404 and model in json.load(error)["error"]["message"]
+    else:
+        raise AssertionError("Expected the server to identify the unavailable tool agent model")
+    auto = request(tools=tools, tool_choice="auto")
     assert auto["finish_reason"] == "tool_calls", auto
     check_call(auto["message"]["tool_calls"][0])
     history = messages + [choice["message"], {"role": "tool", "tool_call_id": call["id"], "content": "OK123"}]

@@ -1117,8 +1117,10 @@ int gpt_metal_request(int fd,const char *body,int limit,Guide *guide) {
         }
         NSData *data=[NSData dataWithBytesNoCopy:(void *)body length:strlen(body) freeWhenDone:NO];
         id req=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![req isKindOfClass:NSDictionary.class] || ![req[@"model"] isEqual:@"gpt-oss:20b"] ||
-            ![req[@"messages"] isKindOfClass:NSArray.class] || ![req[@"messages"] count] ||
+        if (![req isKindOfClass:NSDictionary.class] || ![req[@"model"] isKindOfClass:NSString.class]) return 400;
+        if (![req[@"model"] isEqual:@"gpt-oss:20b"]) return 404;
+        // The gateway compiles tools into the guide and renders call history.
+        if (![req[@"messages"] isKindOfClass:NSArray.class] || ![req[@"messages"] count] ||
             req[@"tools"]) return 400;
         Sampling sampling={.top_p=1,.seed=-1,.guide=guide};
         int field=0;
