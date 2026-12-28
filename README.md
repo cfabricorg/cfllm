@@ -88,8 +88,11 @@ reports prefill time, generated tokens/s and visible tokens/s separately.
 The visible rate includes time spent on the prompt and reasoning.
 
 The single worker retains the previous prompt's KV state. Repeated prompts
-and conversations extending the previous prompt can reuse it. Check
-`usage.prompt_tokens_details.cached_tokens` for the actual count.
+and conversations extending the previous prompt can reuse it. For prompts
+over 128 tokens, one extra local KV snapshot (up to 6 MiB) lets a changed
+question reuse a matching system or conversation prefix. With a single
+long message the snapshot targets the start of the final 128-token chunk.
+Check `usage.prompt_tokens_details.cached_tokens` for the actual count.
 Global KV storage grows on demand from 1024 positions.
 An exact prompt match can replay the previous greedy response or resume
 it after a length limit. `usage.completion_tokens_details` reports replayed

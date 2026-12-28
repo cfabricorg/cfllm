@@ -137,3 +137,35 @@ A preliminary run gave 32.58 tok/s alone and 32.56 tok/s alongside 286
 vectors/s. These short samples show overlap and variability. They do
 not establish a decoder speedup or a sustainable long-run rate. Repeat
 with representative data and watch tail latency and memory pressure.
+
+## Reuse a long prefix after changing the question
+
+Global attention keeps every previous position. Local attention overwrites
+one of 128 slots per token. Matching IDs alone cannot restore overwritten
+keys and values. The [Metal decoder](../../src/models/gptoss-metal.m)
+keeps one additional local snapshot before the last user message's content
+when there is an earlier message. For a single long message it targets
+the beginning of the last 128-token chunk. This costs up to 6 MiB across
+12 local layers. A wrapped snapshot can resume only at its saved end.
+
+On the M1 Max, two runs of `make check-gpt-oss-verify` evaluated a
+five-token suffix in 0.104 s and 0.065 s with 131 cached tokens.
+Prefilling all 136 tokens took 2.986 s and 3.088 s respectively.
+All 201,088 logits matched byte for byte.
+The test also changes the token immediately before the snapshot, which
+must invalidate that wrapped snapshot. This measures avoided prefill
+work. It says nothing about the rate of generating new tokens.
+
+## Keep short GGUF strings in the read buffer
+
+Skipping tokenizer strings with one seek per entry made metadata scanning
+expensive on macOS. Reading up to 256 bytes into reusable stack storage
+lets stdio consume the buffered page. For larger strings, seek to the
+last byte and read it so that a truncated final value fails the check.
+
+Five alternating pairs of `./cfllm inspect etc/gptoss.toml` on the same
+GPT-OSS file printed identical metadata. Median wall time fell from
+1.165 s (1.106–1.431 s) to 0.059 s (0.053–0.059 s) with buffered short
+reads. This covers CLI startup and inspection, excluding GPU setup and
+inference. Synthetic GGUF v2 and v3 fixtures exercised empty strings,
+255, 256 and 257-byte payloads, longer strings and truncated data.
