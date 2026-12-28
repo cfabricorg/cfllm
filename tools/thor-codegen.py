@@ -16,6 +16,8 @@ SOURCE = ROOT / "src/kernels/cuda"
 HEADER = """
 #pragma once
 #include <cuda_fp16.h>
+#define CF_CUDA_HAS_LOAD_STREAM_U32 1
+#define cf_cuda_load_stream_u32(p) __ldcs(p)
 #define cf_cuda_from_f16(x) __half2float(__ushort_as_half((unsigned short)(x)))
 #ifdef EXPERT_NATIVE
 __device__ __forceinline__ float cf_cuda_from_e4m3(unsigned char code) {

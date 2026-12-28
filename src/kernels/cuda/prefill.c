@@ -7,6 +7,12 @@
 #ifndef PREFILL_ROWS
 #define PREFILL_ROWS 4
 #endif
+// Keep the reused input rows hot while streaming packed BF16 weights.
+#if defined(CF_CUDA_HAS_LOAD_STREAM_U32) && (PREFILL_ROWS == 4 || PREFILL_ROWS == 8)
+#define WEIGHT(Q,I) cf_cuda_load_stream_u32((Q)+(I))
+#else
+#define WEIGHT(Q,I) (Q)[I]
+#endif
 #define ACCUM(A,B,C,D,E,F,G,H) \
     A+=w0*p[0]; B+=w1*p[1]; C+=w2*p[64]; D+=w3*p[65]; \
     E+=w4*p[128]; F+=w5*p[129]; G+=w6*p[192]; H+=w7*p[193]
@@ -53,8 +59,8 @@
 #define PROJECT_ROWS(OP) \
     for (unsigned j=lane; j<cols/2; j+=128) { \
         const unsigned *q=w+j; \
-        unsigned lo=q[0], hi=q[32]; \
-        unsigned u=q[64], v=q[96]; \
+        unsigned lo=WEIGHT(q,0), hi=WEIGHT(q,32); \
+        unsigned u=WEIGHT(q,64), v=WEIGHT(q,96); \
         float w0=cf_cuda_from_bf16(lo&65535), w1=cf_cuda_from_bf16(lo>>16); \
         float w2=cf_cuda_from_bf16(hi&65535), w3=cf_cuda_from_bf16(hi>>16); \
         float w4=cf_cuda_from_bf16(u&65535), w5=cf_cuda_from_bf16(u>>16); \
