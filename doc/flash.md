@@ -1,16 +1,71 @@
 # Flash models on a 32 GB machine
 
-**Start with the installed GLM-4.7-Flash Q4_K_M on CPU.** The 19.02 GB
-Ollama model layer on the test machine is a GGUF. It needs one more weight
-format, Q8_0, plus a new decoder. Use the same decoder for the 18.31 GB
-Hugging Face build after adding Q5_K. Make memory planning and packed
-projections reusable across the other models below.
+Build CFLLM with CFabric, then try the pinned GLM-4.7-Flash Q4_K_M.
+Its first use downloads 18.31 GB, verifies SHA-256 and caches the GGUF
+under `build/models`. To start with a smaller file, use `sophon:4b`.
 
-This is an implementation checklist. The baseline is CFLLM `093b670` on
-Jetson AGX Thor. `pull`, local paths and `inspect` already work. Both GLM
-layouts reach the unsupported-architecture error in
-[`gateway.c`](../src/gateway.c). The probe measured file layouts.
-Generation and peak-memory validation remain open.
+```sh
+make -j4 cfllm
+./cfllm inspect glm-4.7-flash
+./cfllm --cuda --no-think -n 40 run glm-4.7-flash 'List the integers from 1 to 50, separated by commas. No other words.'
+./cfllm --cpu -n 8 run sophon:4b 'What is 2+2? Answer with one digit.'
+```
+
+`-n` limits the number of generated tokens, including reasoning. Generation
+can stop earlier. `-c` limits prompt plus completion, with an 8,192-token
+default for a direct Flash run. `-q` suppresses timing output. GLM-4.7
+defaults to thinking disabled. Use `--think` with a longer completion
+budget to generate reasoning. The CLI prints ordinary decoded pieces.
+Reka can emit literal reasoning tags even with thinking disabled.
+
+Pass a local GGUF, direct HTTP(S) URL or a GitHub file link in place of
+the shortcut. The Hub syntax selects a file, with an optional pinned
+revision following the repository name.
+
+```sh
+file=$(./cfllm pull unsloth/GLM-4.7-Flash-GGUF@0d32489ecb9db6d2a4fc93bd27ef01519f95474d GLM-4.7-Flash-Q4_K_M.gguf)
+./cfllm --cuda -n 32 run "$file" 'Count from 1 to 5 using commas.'
+```
+
+The loader checks the architecture, tokenizer, dimensions, quantization,
+named tensors and file boundaries. An arbitrary GGUF can be downloaded
+and inspected. Execution requires a supported layout. The text decoders
+use PCRE2 for byte-level BPE. Select CUDA explicitly on NVIDIA systems.
+The normal CPU path is available on machines without a CUDA device.
+
+## Server and images
+
+```sh
+./cfllm etc/glm-flash.toml
+# In another terminal
+curl http://127.0.0.1:8183/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"flash","messages":[{"role":"user","content":"What is 2+2?"}],"temperature":0,"max_tokens":32,"stream":true}'
+```
+
+The [GLM profile](../etc/glm-flash.toml) and
+[Sophon profile](../etc/sophon-flash.toml) accept a shortcut or a path
+relative to the TOML file. The server supports text and chat completions,
+SSE, usage, sampling, JSON schemas and function calls. A worker owns
+its own cache, launch graph, cancellation checks and prefix history.
+Use `-j` to change worker count. Each additional worker costs a full
+context cache and workspace. Recurrent models can continue a prefix
+but reset their state when a request would require rolling back.
+
+For a single still image, use the direct GLM-4.6V CLI on CUDA SM 80 or
+newer with GdkPixbuf 2 installed. The projector is a separate 1.79 GB
+download and accepts a local file or URL as well.
+
+```sh
+./cfllm --cuda --image photo.jpg --mmproj glm-4.6v-flash:mmproj \
+  -n 80 run glm-4.6v-flash 'What is in this image?'
+```
+
+Inputs up to 16 megapixels are resized to a fixed 336 by 336 RGB grid.
+Non-square images are stretched. The 24-layer encoder merges four patches
+per embedding and adds 144 visual positions plus two delimiters to the
+prompt. The estimate charges the projector and a further 256 MiB for
+image processing. Video, arbitrary aspect ratios, image requests over
+HTTP and image input on other profiles remain unsupported.
 
 ## Which files to target
 
@@ -22,26 +77,26 @@ The 4 GB allowance is a starting assumption. Replace it with actual peak
 usage before claiming a fit. The estimates assume one physical weight
 copy, bounded prompt tiles and no draft model.
 
-| Candidate and GGUF source | Packed GB | Estimated GB | First missing work |
+| Candidate and GGUF source | Packed GB | Estimated GB | Decoder or verification status |
 |---|---:|---:|---|
-| GLM-4.7-Flash, local Ollama Q4_K_M | 19.02 | 23.46 | Q8_0, latent attention, routed experts |
-| [GLM-4.7-Flash Q4_K_M][glm] | 18.31 | 22.76 | Same decoder plus Q5_K |
-| [GLM-4.7-Flash Q5_K_M / Q6_K][quants] | 21.41 / 24.69 | 25.85 / 29.14 | Q6_K file also needs Q8_0. Test Q6 on a quiet machine |
-| [GLM-4.7-Flash Q4_K_S / UD-Q4_K_XL][quants] | 17.27 / 17.52 | 21.71 / 21.96 | Q4_K_S includes Q5_K. XL adds five FP16 query matrices |
-| [GLM-4.6V-Flash Q4_K_M][vflash] | 6.17 | 10.50 | Dense GLM4 and Q5_0. Add vision separately |
-| [Sophon Realtime 4B Flash][s4] | 2.50 | 7.71 | Small Qwen3 text decoder, tied output |
-| [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | Llama grouped-query attention, Q5_0 and Reka chat |
-| [Sky-T1-32B-Flash][sky] | 19.85 | 26.00 | Qwen2 dense blocks with Q/K/V biases |
-| [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | Qwen3.5 hybrid attention and recurrent state |
-| [Micius Flash][micius] | 17.14 | 21.83 | Qwen3.5 with wider, fused projections |
-| [Sophon Realtime 32B Flash][s32] | 19.76 | 25.91 | Qwen3-VL text decoder |
-| [Salience 1.5 Flash][salience] | 18.70 | 23.51 | Qwen3-VL MoE text decoder |
+| GLM-4.7-Flash, local Ollama Q4_K_M | 19.02 | 23.46 | CPU and CUDA, Ollama model layer |
+| [GLM-4.7-Flash Q4_K_M][glm] | 18.31 | 22.76 | `glm-4.7-flash`, CPU and CUDA |
+| [GLM-4.7-Flash Q5_K_M / Q6_K][quants] | 21.41 / 24.69 | 25.85 / 29.14 | Directory checks only |
+| [GLM-4.7-Flash Q4_K_S / UD-Q4_K_XL][quants] | 17.27 / 17.52 | 21.71 / 21.96 | Directory checks only |
+| [GLM-4.6V-Flash Q4_K_M][vflash] | 6.17 | 10.50 | `glm-4.6v-flash`, CUDA text and image tests |
+| [Sophon Realtime 4B Flash][s4] | 2.50 | 7.71 | `sophon:4b`, CPU and CUDA |
+| [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | `reka-flash:3`, CUDA reasoning smoke test for 3 |
+| [Sky-T1-32B-Flash][sky] | 19.85 | 26.00 | `sky-t1-flash:32b`, CUDA text test |
+| [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | `copaw-flash:9b`, CUDA text test |
+| [Micius Flash][micius] | 17.14 | 21.83 | Fused Qwen3.5, directory checked |
+| [Sophon Realtime 32B Flash][s32] | 19.76 | 25.91 | Qwen3-VL text, directory checked |
+| [Salience 1.5 Flash][salience] | 18.70 | 23.51 | Qwen3-VL MoE text, directory checked |
 
 The secondary targets use Q4_K_M. For conventional grouped-query
 attention, the FP16 cache costs `layers × KV heads × (key width + value
 width) × 2` bytes per token. For the hybrid models, count full-attention
 layers only and add the recurrent state. For GLM-4.7, use the compact
-cache calculation in [the memory checklist](#3-enforce-the-budget-and-prove-correctness).
+cache calculation in [implementation and coverage](#implementation-and-coverage).
 
 The Sophon conversions contain the text
 decoder only. A 6.73 GB [Clef Flash GGUF][clef] is a separate project for
@@ -58,146 +113,101 @@ at 82.54 GB and [Qwen3.8 Flash Next IQ1_S](https://huggingface.co/unsloth/Qwen3.
 at 66.38 GB. A small first shard, draft, projector or active expert count
 cannot establish the cost of the full checkpoint.
 
-## Milestone 1 — Run the installed GLM-4.7-Flash
+## Implementation and coverage
 
-Each checkbox is a proposed independently testable change. Keep storage,
-validation and scheduling in C, numeric operations in Chapel where
-supported, and compile with CFabric.
+- [GGUF bindings](../src/models/flash.c) validate dimensions and disjoint
+  mapped views before device allocation. [CPU](../src/kernels/ggml.c)
+  and [CUDA](../src/kernels/cuda/flash.inc) paths consume F32, F16, BF16,
+  Q4_K, Q5_K, Q6_K, Q8_0 and Q5_0. Weight storage stays packed. Thor
+  reads the mapped file through unified addressing. Devices without
+  host page table access use an uploaded device copy, so also check
+  available VRAM and host file cache pressure.
+- [GLM-4.7](../src/models/fdecode.c) uses a compact FP16 cache of one
+  512-channel latent and one 64-channel rotary key per layer, or
+  `47 × 576 × 2 = 54,144` bytes per position. This takes 443,547,648
+  bytes at 8K. Each query head projects 192 non-rotary channels into
+  latent space and shares a softmax with its 64 rotary channels. The
+  first layer is dense. Later layers use four of 64 experts and one
+  shared expert. Bias affects only top-four selection. The resulting
+  sigmoid scores are normalized and scaled by 1.8. See the [config][config]
+  and [reference model][ref].
+- The same decoder supports dense grouped-query attention, GLM-4.6V
+  partial rotary positions and post-normalization, Qwen3-VL text and
+  top-eight routing, and the separate and fused Qwen3.5 recurrent
+  projection layouts. [Chat formatting](../src/models/ftoken.c) and
+  stop rules are model specific.
+- `--memory-bytes` changes the default 32,000,000,000-byte preflight
+  limit. The calculation charges the complete GGUF, all requested cache
+  capacity and a fixed reserve. It cannot measure other jobs, driver
+  accounting or current free physical memory. Leave headroom and measure
+  on the deployment machine. The CLI allocates only the cache required
+  by this prompt and completion. The server allocates the full cap.
 
-### 1. Recognize and validate the model
+## GLM-4.7 performance on Jetson AGX Thor
 
-- [ ] Capture two positive fixtures and one negative control from the
-  [directory comparison](#directory-comparison). Keep compact metadata,
-  tensor descriptors, expected token IDs and hashes in tests. Keep weights
-  outside Git. Start with the installed file, then the pinned [Hub file][glm].
-- [ ] Extend [GGUF parsing](../src/models/gguf.c) with a shared directory
-  of named, read-only views. Check counts, ranks, row strides, expert/head
-  axes, alignment, overflow, duplicate names, overlaps, EOF and missing or
-  extra language tensors before any device allocation. Retain the mapping
-  through the last consumer. Preserve Stories, Gemma and GPT-OSS tests.
-- [ ] Resolve a model from metadata **and** tensor shapes in a shared
-  loader used by both `inspect` and `run`. Normalize both GLM encodings
-  below. Expose the detected family, quantization histogram, missing
-  operations and estimated memory per backend. Reject unsupported layouts
-  with the first incompatible field or tensor.
-- [ ] Add Q8_0 to [row sizing](../src/kernels/ggml.h),
-  [CPU unpacking](../src/kernels/ggml.c) and GGUF byte validation.
-  One block has 32 signed bytes and an FP16 scale, 34 bytes total.
-  Support 192-wide rows and rank-three head/expert slices. Reuse Q4_K
-  and Q6_K. Route FP32 norms, biases and router matrices directly.
-  Test signed extremes, multiple blocks, truncated rows and odd groups.
+On the same pinned Q4_K_M, five alternating CUDA trials compared
+`865da3e` with `2614d1e` using the 23-token list prompt above. Every
+trial produced the same 40 generated tokens. These are measurements on
+a shared machine with changing load and filesystem cache state.
 
-### 2. Match GLM text and model math
+| Build | Decode tokens/s in run order | Median decode | Median prefill |
+|---|---|---:|---:|
+| Before | 4.60, 4.41 | 4.51 | 5.49 |
+| Optimized | 22.99, 23.40, 17.65 | 22.99 | 20.53 |
 
-- [ ] Load byte-level BPE from the GGUF arrays (`gpt2`, pre-tokenizer
-  `glm4`, 154,880 tokens and 321,649 merges). Reuse the merge logic in
-  [qtoken.c](../src/models/qtoken.c) with model-owned tables, explicit
-  ranks and a GLM splitter. Test Chinese, English, whitespace, UTF-8 byte
-  fallback, partial pieces and literal special-token strings.
-- [ ] Implement the GLM-4.7 user/assistant template and its thinking switch.
-  The local file lacks an embedded template. Match a vetted template and
-  [stop IDs 154820, 154827 and 154829][config] on both exports. Freeze
-  prompt tokens for each mode and keep control tokens out of visible text.
-- [ ] Build a scalar block reference from the [model config][config] and
-  [reference implementation][ref]. Check a 2,048-wide residual, RMSNorm
-  with epsilon 1e-5, pre-norm residual order, the first dense SwiGLU
-  block of width 10,240, final norm and a separate 154,880-row output head.
-- [ ] Implement multi-head latent attention (MLA). Normalize the 768-wide
-  query bottleneck and 512-wide KV latent. Per query head split 192
-  nonrotary and 64 rotary channels. Apply the checkpoint's RoPE convention
-  with base 1,000,000, a shared rotated key and 20 heads. Check the
-  1/16 score scale, causal softmax, 256-wide values and output projection.
-  Compare an expanded reference with compact scoring and value reconstruction
-  on identical positions before optimizing.
-- [ ] Implement layers 1–46 with one shared expert and four selected
-  from 64 routed experts, width 1,536. Score in FP32 with sigmoid, add
-  `exp_probs_b.bias` for selection only, normalize the four original
-  probabilities, multiply by 1.8 and add the shared output. Test ties,
-  a bias that changes the winner, and a bias that leaves selection unchanged.
-  [Qwen4 routing](../src/models/qroute.h) uses top-eight softmax and would
-  change this result.
-- [ ] Wire single-turn greedy CPU generation through `run` with `-n`,
-  `-q`, `--cpu` and a validated context limit. Reuse synchronous row
-  workers, bounded tiles, one scratch row per lane and incremental KV
-  updates. Check one-token, multi-tile and split-prompt runs against the
-  same checkpoint. Fail on nonfinite data and clean up on every error.
+Median decode improved about 5.1 times in this comparison. One cold
+optimized trial spent 10.25 seconds loading. Two warmer trials spent
+1.47 and 1.70 seconds loading and reached first token after 2.47 and
+3.12 seconds respectively. First-token time includes model load.
 
-### 3. Enforce the budget and prove correctness
+Nsight Systems attributed 76% of the original kernel time to the
+generic projection. The largest gain came from specialized packed
+projections and exact integer code expansion using the FP32 significand.
+Median routed Q4 kernel time fell from 319 to 80 microseconds across
+the code expansion change. CUDA graphs replay static launch sequences.
+A pinned ring allows up to eight prompt positions per wait. A trace of
+ten input and eight output tokens used 17 graph launches and nine
+stream waits. Each generated token still depends on the previous result.
+Attention partitions longer cache scans and merges partial softmax sums.
+See the [parallelism audit](parallelism.md#flash-gguf).
 
-- [ ] Store **one** latent and one rotary key per layer and token. In FP16,
-  `47 × (512 + 64) × 2 = 54,144` bytes/token. At 8,192 tokens this is
-  0.444 GB, compared with 7.885 GB for expanded FP16 K and V
-  (`47 × 20 × (256 + 256) × 2` bytes/token). A first FP32 compact
-  reference needs 0.887 GB. Measure numerical drift before enabling FP16.
-- [ ] Add a preflight memory estimate and a configurable byte limit.
-  Account for the requested prompt plus completion, KV page rounding,
-  worker count, tokenizer, logits, activation tiles, staging, driver
-  allocations and any other resident jobs. On Thor count shared pages
-  once and every physical copy separately. Reject over-budget requests
-  before allocating. Never silently truncate context or reduce expert count.
-- [ ] Verify prompt IDs, layer outputs, selected expert IDs and weights,
-  logits and continued greedy tokens against a trusted runner on the
-  **same GGUF**. Compare CPU and CUDA separately. Document tolerances,
-  near ties and divergence. Distinct quantizations can produce different
-  tokens. Include malformed files, context boundaries, a cancelled run,
-  repeated runs and cleanup.
-- [ ] Record cold load, first-token latency, prefill and decode rates
-  separately, plus peak physical memory and swap activity at 1K, 4K and
-  8K. Validate the cap on a constrained setup. Add 32K only after it
-  passes the same check. A successful run on an unconstrained Thor
-  alone does not prove a 32 GB fit.
+## Reproduce the checks
 
-## Milestone 2 — Hugging Face and NVIDIA acceleration
+```sh
+make check check-gguf check-flash-cuda
+FLASH_GGUF=$(./cfllm pull glm-4.7-flash) make check-flash-real
+python3 tests/flash-http.py etc/sophon-flash.toml
+FLASH_V_GGUF=glm-4.6v-flash FLASH_PROJECTOR=glm-4.6v-flash:mmproj sh tests/flash-vision.sh
+python3 tools/bench-flash.py --contexts 8192 --repeat 3
+```
 
-- [ ] Add Q5_K (176 bytes per 256 weights) for the Hub Q4_K_M file.
-  Its 92 Q5_K tensors are the shared expert gate and up projections.
-  Test the other mixed quantizations individually. FP16 matrix execution
-  unlocks UD-Q4_K_XL. Add a pinned shortcut and digest to
-  [pull.c](../src/pull.c) only after an end-to-end pass. Keep direct URL,
-  GitHub, Hub and local-path handling shared.
-- [ ] Add Q8_0 and Q5_K CUDA projections beside
-  [ggproject.c](../src/kernels/cuda/ggproject.c). Reuse the packed
-  Q4_K/Q6_K paths. Check the in-progress common linear backend before
-  adding another cache. Use checked per-head and per-expert views,
-  bounded transfers and FP32 accumulation.
-- [ ] Port MLA append and attention, partial RoPE, RMSNorm, router,
-  expert dispatch, SwiGLU, weighted reductions, residuals and vocabulary
-  selection. Reuse [Gemma's CUDA scheduling](../src/kernels/cuda/gemma4.inc)
-  for stream ownership and launch lifetimes. Avoid a full host and device
-  weight copy on unified memory. Measure waits and transfers per token.
-- [ ] Add opt-in real-model and CUDA parity targets, model-free
-  fixtures to `make check`, and update the parallelism audit. Exercise
-  partial prompt tiles, repeated expert IDs, full-vocabulary selection
-  and explicit failure on unavailable devices.
+The model-free fixtures cover both GLM directories and malformed files.
+The CUDA checks compare packed rows, repeated experts, attention, routing,
+recurrent state and a vision matrix tile with known answers. Floating
+point tests use an absolute tolerance of `5e-5 × (1 + |reference|)`.
+On both full GLM Q4_K_M exports, CPU and CUDA produced `4` and the same
+comma-separated sequence from one through five. Ollama produced the
+same sequence on the local file. The GLM token test checks IDs against
+the Hub reference tokenizer, including Unicode and a literal role marker.
+Model smoke tests do not establish layer-by-layer numerical parity.
+Independent traces of every intermediate and tests of every alternative
+quantization remain open.
 
-## Milestone 3 — Reuse across other Flash models
+On Linux, `--fill` pads the GLM prompt up to the context limit minus
+the generation budget. Use a fresh scope per trial to record cgroup
+peaks and swap alongside peak RSS.
 
-- [ ] **Dense grouped-query attention.** Support variable dimensions, Q/K
-  normalization, optional biases, tied and separate heads, scaled causal
-  attention and configurable RoPE. Start with Sophon 4B's 36 layers
-  and Sky-T1's 64. Neither needs a new weight encoding. Use each model's
-  tokenizer, template and stop rules.
-- [ ] **GLM-4.6V-Flash text and Reka.** Add Q5_0 (22 bytes per 32 weights)
-  for down projections whose widths 13,696 and 19,648 are not divisible
-  by 256. [GLM-4.6V][vconfig] has 40 layers, 32 query and two KV heads,
-  Q/K/V biases, partial RoPE, pre/post norms and fused gate/up weights.
-  Reka needs 96-wide heads, the `dbrx` tokenizer profile, separate
-  chat formatting and the correct rotary settings per revision.
-- [ ] **CoPaw and Micius.** Add Qwen3.5 Gated DeltaNet state, convolution
-  history, gated full attention every fourth layer and both separate and
-  fused input layouts. Check state reset and continuation across tiles.
-  The estimates above include FP32 recurrent state and convolution history.
-- [ ] **Qwen3-VL text.** Implement the text position handling for Sophon
-  32B and the 8-of-128 expert path for Salience. Validate per-model
-  weighting and templates independently of GLM.
-- [ ] **Optional vision.** Start with GLM-4.6V's matching 1.79 GB F16
-  projector, image preprocessing, patch encoder, merging, placeholder
-  expansion and multi-axis rotary positions. Include image tokens and
-  peak encoder workspace in the budget. Reject images on text-only paths.
-- [ ] **Optional serving.** Add TOML profiles, sampling, streamed chat,
-  tool and reasoning boundaries, private sequence state, prefix reuse,
-  cancellation and memory-based concurrency limits. Gate speculative
-  decoding, additional backends and training on separate parity tests.
+```sh
+for n in 1024 4096 8192; do
+  systemd-run --user --scope -q -p MemoryMax=32000000000 -p MemorySwapMax=0 \
+    python3 tools/bench-flash.py --contexts "$n" --fill
+done
+```
+
+RSS includes mapped weights. The cgroup peak can omit pages already
+charged to another process and device allocations. Neither establishes
+whole-machine peak memory. A pass in a constrained process group on
+Thor still needs confirmation on a physical 32 GB machine.
 
 ## Directory comparison
 
@@ -205,8 +215,7 @@ A throwaway CFabric probe called `gguf_header`, `gguf_tensor` and
 `gguf_bytes` on 17 Flash files and two controls. It read only the first
 8–16 MiB of each remote GGUF and used the complete local Ollama and
 TinyStories files. The computed padded tensor totals agreed with the 19
-file lengths. This checks layout arithmetic only. The remote payloads were
-neither downloaded in full nor run.
+file lengths. This checks layout arithmetic only. Generation results are listed separately in the table above.
 
 | Mechanism | Layer | Files involved | Estimated extra lines for identification only | Measured GLM-4.7 coverage |
 |---|---|---|---:|---|
@@ -221,7 +230,7 @@ transpose of `blk.1.attn_k_b.weight` from `[192,512,20]` to `[512,192,20]`
 preserves the element count and defeats a count-only check. The shape
 comparison rejects it. A model name or file suffix is insufficient.
 
-| Fixture | Layout class | Files | Smallest file | Existing coverage |
+| Fixture | Layout class | Files | Smallest file | Coverage before this work |
 |---|---|---:|---:|---|
 | Installed GLM-4.7-Flash | `glm4moelite` | 1 | 19.02 GB | Generic inspection |
 | Hub GLM-4.7-Flash | `deepseek2` | 6 | 17.27 GB | Generic inspection |
@@ -248,7 +257,7 @@ bytes. Five warm reads on the shared Thor took 17.25 ms median
 (13.53–27.88 ms), including per-tensor diagnostic formatting. This timing
 excludes payload reads and inference.
 
-To reproduce the first failure without a network request on this Thor,
+To use the installed GGUF without a network request on this Thor,
 read only the model layer from the local Ollama store.
 
 ```sh
@@ -260,10 +269,7 @@ model="$store/blobs/sha256-${digest#sha256:}"
 ./cfllm --cpu -n 8 run "$model" 'What is 2+2? Answer with one digit.'
 ```
 
-The first acceptance test is a visible `4` followed by a clean stop in
-thinking-disabled mode. Extend the token budget if the selected reference
-template emits additional control tokens. Compare a longer continuation
-before declaring the decoder ready.
+The expected result is a visible `4` followed by a clean stop.
 
 [config]: https://huggingface.co/zai-org/GLM-4.7-Flash/blob/main/config.json
 [ref]: https://github.com/huggingface/transformers/blob/main/src/transformers/models/glm4_moe_lite/modeling_glm4_moe_lite.py

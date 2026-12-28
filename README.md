@@ -55,6 +55,14 @@ for AMD or omit the flag to run on CPU.
 ./cfllm --cuda -n 4 run gemma4:31b 'What is the capital of France? Reply with one word.'
 ```
 
+[GLM-4.7-Flash and other Flash GGUFs](doc/flash.md) run on CPU and CUDA.
+The default memory estimate limit is 32 GB. The GLM shortcut downloads
+18.31 GB on first use. Try `sophon:4b` for a 2.50 GB download.
+
+```sh
+./cfllm --cuda -n 64 run glm-4.7-flash 'Explain why the sky is blue.'
+```
+
 See the [supported layouts](doc/getting-started.md#model-files) before
 downloading other large files. GGUF metadata alone cannot tell CFLLM how
 to execute an unfamiliar model.
