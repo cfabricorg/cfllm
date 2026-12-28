@@ -126,8 +126,11 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         }
         if (!token) break;
     }
-    if (req.qwen) q_end(&g);
-    report_rate(chat ? "chat" : "completion",start,generated);
+    const char *label=chat ? "chat" : "completion";
+    if (req.qwen) {
+        q_report(&g,label);
+        q_end(&g);
+    } else report_rate(label,start,generated);
     if (req.stream) {
         if (!chunk(client,chat,model,id,"",finish)) send_text(client,"data: [DONE]\n\n");
         return;

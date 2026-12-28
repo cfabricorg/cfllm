@@ -46,6 +46,8 @@ void q_end(QGeneration *g) {
 }
 
 int q_begin(QGeneration *g, const char *prompt, int chat, const Sampling *sampling) {
+    g->start=seconds();
+    g->generated=0;
     int ids[Q_CONTEXT];
     int n=q_encode(prompt,chat,ids);
     if (n<=0) return -1;
@@ -60,7 +62,9 @@ int q_begin(QGeneration *g, const char *prompt, int chat, const Sampling *sampli
         g->next=q_step(g->state,ids[i],i+1==n,g->scores);
         if (g->next<0) { q_end(g); return -2; }
     }
+    g->prompt=n;
     g->pos=n;
+    g->first=g->last=seconds();
     return n;
 }
 
@@ -71,14 +75,31 @@ int q_next(QGeneration *g,const char **piece) {
     int id=choose(g,best);
     if (id<0) return -1;
     if (id==q_eos() || id==q_eos()+2) return 0;
+    g->last=seconds();
+    if (!g->generated) g->first=g->last;
+    g->generated++;
     *piece=q_piece(id);
     g->next=-id-1;
     g->pos++;
     return 1;
 }
 
+// The final prefill step predicts token one. Decode spans the subsequent
+// generated tokens only. Include stop detection in the end-to-end rate.
+void q_report(QGeneration *g,const char *label) {
+    if (quiet) return;
+    double elapsed=seconds()-g->start;
+    double prefill=g->first-g->start;
+    const char *backend=q_backend();
+    char decode[64]="n/a";
+    if (g->generated>1 && g->last>g->first)
+        snprintf(decode,sizeof(decode),"%.2f tok/s",(g->generated-1)/(g->last-g->first));
+    if (elapsed>0 && prefill>0)
+        fprintf(stderr,"%s (%s): prefill %.2f tok/s (%d), decode %s, output %.2f tok/s (%d)\n",
+                label,backend,g->prompt/prefill,g->prompt,decode,g->generated/elapsed,g->generated);
+}
+
 int q_run(const char *prompt,int limit,const Sampling *sampling) {
-    double start=seconds();
     QGeneration g;
     int n=q_begin(&g,prompt,0,sampling);
     if (n<0) {
@@ -94,7 +115,8 @@ int q_run(const char *prompt,int limit,const Sampling *sampling) {
         generated++;
     }
     printf("\n");
-    report_rate("prompt",start,generated);
+    fflush(stdout);
+    q_report(&g,"prompt");
     q_end(&g);
     if (rc<0) fprintf(stderr,"Qwen4 decode failed\n");
     return rc<0;

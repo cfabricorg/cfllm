@@ -3,6 +3,7 @@
 #define Q_CONTEXT 512
 typedef struct QState QState;
 int q_cuda(void);
+const char *q_backend(void);
 void q_threads(int count);
 int q_load(const char *dir);
 int q_vocab(void);
