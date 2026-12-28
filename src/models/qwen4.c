@@ -593,6 +593,7 @@ static PleWeights ple_weights;
 typedef struct {
     AttentionWork attention;
     float saved[Q_TILE-1][8192];
+    QState *spare;
 } DecoderWork;
 static _Thread_local DecoderWork *decoder;
 
@@ -976,6 +977,15 @@ int q_output_token(const QVocab *s,int row) {
 }
 
 QState *q_new(void) {
+    // Keep one allocation per CUDA decoder. A full reset also writes
+    // every recurrent page before the first GPU read on this request.
+    if (gpu && decoder && decoder->spare) {
+        QState *s=decoder->spare;
+        decoder->spare=NULL;
+        memset(s,0,sizeof(*s));
+        s->previous[0]=s->previous[1]=eos_id;
+        return s;
+    }
     QState *s=calloc(1,sizeof(QState));
     // Give each recurrent state page physical backing before the first launch.
     if (gpu && s) {
@@ -1000,7 +1010,9 @@ void q_free(QState *s) {
         free_kv(&s->mtp->kv);
         free(s->mtp);
     }
-    free(s);
+    // Variable-length KV and MTP buffers never enter the spare pool.
+    if (gpu && decoder && !decoder->spare) decoder->spare=s;
+    else free(s);
 }
 
 static int copy_kv(KV *dst,const KV *src,int rows) {

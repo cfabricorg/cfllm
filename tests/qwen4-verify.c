@@ -112,6 +112,17 @@ int main(int argc,char **argv) {
     puts("Verified all commit lengths for 2..8 rows, recurrent and convolution state, live KV, PLE, logits and taps");
     q_free(serial);
     q_free(batch);
+    // Reuse a dirty decoder, then allocate an independent, fresh reference.
+    // Both must start empty and agree after writing the first new KV row.
+    batch=q_new();
+    serial=q_new();
+    if (!batch || !serial || batch==serial || !q_same_state(serial,batch) ||
+        q_target_vocab(batch) || q_draft_vocab(batch)) return 1;
+    int fresh=q_step(serial,42,1,scores);
+    if (fresh<0 || q_step(batch,42,1,block)!=fresh ||
+        memcmp(scores,block,vocab*sizeof(float)) || !q_same_state(serial,batch)) return 1;
+    q_free(serial);
+    q_free(batch);
     free(scores);
     free(block);
     return 0;
