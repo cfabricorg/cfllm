@@ -172,6 +172,42 @@ kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[b
     cf_mlx_0(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
+// The Chapel matrix helper produces four token-major rows. Keep the
+// bias pass independent of which SIMD lane owns each generated store.
+kernel void qkv4(device const float *x [[buffer(0)]],
+    device const ushort *qw [[buffer(2)]],device const ushort *kw [[buffer(3)]],
+    device const ushort *vw [[buffer(4)]],device float *q [[buffer(8)]],
+    device float *k [[buffer(9)]],device float *v [[buffer(10)]],
+    uint tid [[thread_position_in_grid]]) {
+    bool query=tid<4096*8, key=tid<4608*8;
+    uint rows=query ? 4096 : 512;
+    uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),
+        uint64_t(query?q:key?k:v),rows,2880,4};
+    cf_batch(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
+}
+
+kernel void qkv_bias(device const float *qb [[buffer(5)]],device const float *kb [[buffer(6)]],
+    device const float *vb [[buffer(7)]],device float *q [[buffer(8)]],
+    device float *k [[buffer(9)]],device float *v [[buffer(10)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint i=gid.x, t=gid.y;
+    if (i<4096) q[t*4096+i]+=qb[i];
+    else if (i<4608) k[t*512+i-4096]+=kb[i-4096];
+    else v[t*512+i-4608]+=vb[i-4608];
+}
+
+kernel void out4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
+    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(y),2880,4096,4};
+    cf_batch(args,tid,2880*8,128,32);
+}
+
+kernel void out_bias(device float *y [[buffer(2)]],device const float *bias [[buffer(3)]],
+    device const float *skip [[buffer(4)]],uint3 gid [[thread_position_in_grid]]) {
+    uint i=gid.y*2880+gid.x;
+    y[i]=(y[i]+bias[gid.x])+skip[i];
+}
+
 // Four vocabulary rows per SIMD group, with fixed GPT-OSS dimensions.
 kernel void vocab(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
     device float *out [[buffer(2)]],uint3 gid [[thread_position_in_grid]],

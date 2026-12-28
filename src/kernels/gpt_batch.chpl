@@ -2,8 +2,8 @@ use CTypes;
 
 extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
 
-// Verify several token states against the same vocabulary. Keep logits in
-// token order so the same winner reduction works at every batch size.
+// Project several states through one BF16 matrix. Keep outputs in token
+// order for attention, residual addition and vocabulary selection.
 export proc gpt_batch(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
                       y: c_ptr(real(32)), rows: int(32), cols: int(32), batch: int(32)) {
     forall row in 0..<rows {

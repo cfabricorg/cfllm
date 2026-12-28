@@ -6,6 +6,7 @@ extern int gpt_verified(const int *,const int *,int);
 static int tileWidth=TILE;
 static int context;
 static GptWeights g;
+static Pipeline qkv4, out4, qkvBias, outBias;
 static Pipeline qkv, linear, vocab, vocab4, winners, rope, attention, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
@@ -43,15 +44,26 @@ static void normalize(Buffer x,const float *w,int batch,int first) {
     single_group(rms,batch);
 }
 
-static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bias, Buffer skip,
-                   unsigned rows, unsigned cols,int batch) {
-    tensor(w,rows*cols*2,0);
-    [enc setBuffer:x offset:0 atIndex:1];
-    [enc setBuffer:y offset:0 atIndex:2];
-    tensor(bias,rows*4,3);
-    [enc setBuffer:skip offset:0 atIndex:4];
-    [enc setBytes:&cols length:4 atIndex:5];
-    grid(linear,rows*8,128,batch);
+// CFabric's matrix tile needs aligned ushort4 loads. For a sliced
+// weight, keep the packed vector dot order used by single-token decode.
+static BOOL matrix_tile(int batch,const unsigned short *w) {
+    return batch>=3 && !((uintptr_t)w & 7);
+}
+
+static void project_output(const GptAttention *a,int batch) {
+    unsigned cols=4096;
+    tensor(a->out,2880*cols*2,0);
+    [enc setBuffer:mix offset:0 atIndex:1];
+    [enc setBuffer:residual offset:0 atIndex:2];
+    tensor(a->ob,2880*4,3);
+    [enc setBuffer:state offset:0 atIndex:4];
+    if (matrix_tile(batch,a->out)) {
+        launch(enc,out4,2880/4);
+        grid(outBias,2880,128,batch);
+    } else {
+        [enc setBytes:&cols length:4 atIndex:5];
+        grid(linear,2880*8,128,batch);
+    }
 }
 
 static void block(int l,unsigned pos,int batch) {
@@ -68,7 +80,12 @@ static void block(int l,unsigned pos,int batch) {
     [enc setBuffer:q offset:0 atIndex:8];
     [enc setBuffer:k offset:0 atIndex:9];
     [enc setBuffer:v offset:0 atIndex:10];
-    grid(qkv,(4096+512+512)*8,128,batch);
+    // Three live rows also fit the four-state Chapel tile. Only live
+    // rows receive bias, rotary embeddings and KV writes.
+    if (matrix_tile(batch,a->q) && matrix_tile(batch,a->k) && matrix_tile(batch,a->v)) {
+        launch(enc,qkv4,5120/4);
+        grid(qkvBias,5120,128,batch);
+    } else grid(qkv,5120*8,128,batch);
     // Batch rows with the same chunk count. A full local ring must
     // advance serially so later writes cannot evict an earlier query's KV.
     for (int t=0;t<batch;) {
@@ -99,7 +116,7 @@ static void block(int l,unsigned pos,int batch) {
         t+=rows;
         pos+=rows;
     }
-    matvec(a->out,mix,residual,a->ob,state,2880,4096,batch);
+    project_output(a,batch);
 
     GptMoe *m=&g.layers[l];
     [enc setBuffer:residual offset:0 atIndex:0];
@@ -165,7 +182,7 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
             [enc setBuffer:logits offset:0 atIndex:2];
             // The four-row buffers already have room for a spare state.
             // Each dot is independent. Only reduce winners for live rows.
-            if (predict>=3) launch(enc,vocab4,VOCAB/4);
+            if (matrix_tile(predict,g.output)) launch(enc,vocab4,VOCAB/4);
             else grid(vocab,VOCAB*8,128,predict);
             bind_buffers(enc,@[logits,candidates]);
             grid(winners,VOCAB/4,128,predict);
@@ -311,6 +328,10 @@ static int setup(const char *path) {
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
+    qkv4=pipeline(lib,@"qkv4");
+    qkvBias=pipeline(lib,@"qkv_bias");
+    out4=pipeline(lib,@"out4");
+    outBias=pipeline(lib,@"out_bias");
     vocab=pipeline(lib,@"vocab");
     vocab4=pipeline(lib,@"vocab4");
     linear=pipeline(lib,@"linear");

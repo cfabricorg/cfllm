@@ -60,31 +60,41 @@ static int check_linear(id<MTLLibrary> lib) {
     return 0;
 }
 
-// Compare all three slices of the fused grid with separate Chapel calls.
-static int check_qkv(id<MTLLibrary> lib,const GptAttention *a,int batch) {
-    Pipeline fused=pipeline(lib,@"qkv");
-    Pipeline linear=pipeline(lib,@"linear");
-    unsigned rows[]={4096,512,512};
-    const unsigned short *w[]={a->q,a->k,a->v};
-    const float *bias[]={a->qb,a->kb,a->vb};
-    Buffer x=alloc_buffer(batch*2880*4), zero=alloc_buffer(4096*4);
-    Buffer ref[3], result[3];
-    for (int i=0;i<batch*2880;i++) ((float *)x.contents)[i]=sinf(i*.031f);
-    unsigned cols=GPT_WIDTH;
+// Compare all live rows against independent Chapel projections. A
+// three-token batch has an unused fourth input in the matrix kernel.
+static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch) {
+    Pipeline fused=pipeline(lib,@"qkv"), linear=pipeline(lib,@"linear");
+    unsigned rows[]={4096,512,512,2880};
+    const unsigned short *w[]={a->q,a->k,a->v,a->out};
+    const float *bias[]={a->qb,a->kb,a->vb,a->ob};
+    Buffer x=alloc_buffer(4*2880*4), mix=alloc_buffer(4*4096*4), zero=alloc_buffer(4096*4);
+    Buffer ref[4], result[4];
+    for (int i=0;i<4*2880;i++) ((float *)x.contents)[i]=i<batch*2880 ? sinf(i*.031f) : NAN;
+    for (int i=0;i<4*4096;i++) ((float *)mix.contents)[i]=i<batch*4096 ? cosf(i*.011f) : NAN;
+    int count=batch>=3 ? 4 : 3;
     id<MTLCommandBuffer> cmd=[queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
-    for (int i=0;i<3;i++) {
+    for (int i=0;i<count;i++) {
+        unsigned cols=i==3 ? 4096 : GPT_WIDTH;
         ref[i]=alloc_buffer(batch*rows[i]*4);
-        result[i]=alloc_buffer(batch*rows[i]*4);
+        result[i]=alloc_buffer(4*rows[i]*4);
         weights(enc,w[i],rows[i]*cols*2,0);
-        [enc setBuffer:x offset:0 atIndex:1];
+        [enc setBuffer:i==3 ? mix : x offset:0 atIndex:1];
         [enc setBuffer:ref[i] offset:0 atIndex:2];
         weights(enc,bias[i],rows[i]*4,3);
-        [enc setBuffer:zero offset:0 atIndex:4];
+        [enc setBuffer:i==3 ? x : zero offset:0 atIndex:4];
         [enc setBytes:&cols length:4 atIndex:5];
         [enc setComputePipelineState:linear];
         [enc dispatchThreads:MTLSizeMake(rows[i]*8,batch,1)
             threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    }
+    MTLSize group=MTLSizeMake(128,1,1);
+    if (batch>=3) {
+        // The last reference above leaves all output projection inputs bound.
+        [enc setBuffer:result[3] offset:0 atIndex:2];
+        launch(enc,pipeline(lib,@"out4"),2880/4);
+        [enc setComputePipelineState:pipeline(lib,@"out_bias")];
+        [enc dispatchThreads:MTLSizeMake(2880,batch,1) threadsPerThreadgroup:group];
     }
     bind_buffers(enc,@[x,zero]);
     for (int i=0;i<3;i++) {
@@ -92,13 +102,19 @@ static int check_qkv(id<MTLLibrary> lib,const GptAttention *a,int batch) {
         weights(enc,bias[i],rows[i]*4,5+i);
         [enc setBuffer:result[i] offset:0 atIndex:8+i];
     }
-    [enc setComputePipelineState:fused];
-    [enc dispatchThreads:MTLSizeMake(5120*8,batch,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    if (batch>=3) {
+        launch(enc,pipeline(lib,@"qkv4"),5120/4);
+        [enc setComputePipelineState:pipeline(lib,@"qkv_bias")];
+        [enc dispatchThreads:MTLSizeMake(5120,batch,1) threadsPerThreadgroup:group];
+    } else {
+        [enc setComputePipelineState:fused];
+        [enc dispatchThreads:MTLSizeMake(5120*8,batch,1) threadsPerThreadgroup:group];
+    }
     [enc endEncoding];
     [cmd commit];
     [cmd waitUntilCompleted];
     if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
-    for (int i=0;i<3;i++)
+    for (int i=0;i<count;i++)
         if (memcmp(result[i].contents,ref[i].contents,rows[i]*batch*4)) {
             fprintf(stderr,"Projection %d differs at batch %d\n",i,batch);
             return 1;
@@ -276,7 +292,9 @@ int main(int argc,char **argv) {
         NSError *error=nil;
         id<MTLLibrary> lib=gpt_library(&error);
         if (!lib) { NSLog(@"%@",error); return 1; }
-        if (check_qkv(lib,&g.attn[0],1) || check_qkv(lib,&g.attn[0],4) || check_vocab(lib,g.output) ||
+        for (int batch=1;batch<=4;batch++)
+            if (check_projections(lib,&g.attn[0],batch)) return 1;
+        if (check_vocab(lib,g.output) ||
             check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
