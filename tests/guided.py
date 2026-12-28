@@ -64,6 +64,13 @@ if model == "gpt-oss:20b":
     assert isinstance(request(messages=[{"role": "user", "content": None}]), bytes)
     resumed = request(messages=interrupted, tools=tools, tool_choice="required")
     check_call(resumed["message"]["tool_calls"][0])
+    events = request(tools=tools, stream=True, stream_options={"include_usage": True},
+                     reasoning_effort="low", max_reasoning_tokens=8)
+    details = events[-1]["usage"]["completion_tokens_details"]
+    assert 0 < details["reasoning_tokens"] <= 8, details
+    deltas = [c["delta"] for e in events for c in e["choices"]]
+    assert not any(d.get("content") for d in deltas), deltas
+    check_call(next(d["tool_calls"][0] for d in deltas if "tool_calls" in d))
     auto = request(tools=tools)
     assert auto["finish_reason"] == "tool_calls", auto
     check_call(auto["message"]["tool_calls"][0])
@@ -71,6 +78,34 @@ if model == "gpt-oss:20b":
     reply = request(tools=tools, messages=history)
     assert "OK123" in reply["message"]["content"], reply
     print("Tool result:", reply["message"]["content"])
+    # Requiring a tool by name misses the failure where a file summary
+    # is invented without requesting any workspace evidence.
+    def function(name, description, key):
+        return {"type": "function", "function": {
+            "name": name, "description": description,
+            "parameters": {"type": "object", "properties": {key: {"type": "string"}},
+                           "required": [key], "additionalProperties": False}}}
+
+    catalog = [function("files_grep", "Find text across files", "query"),
+               function("files_list", "List directory entries", "path"),
+               function("files_read", "Read a file by path", "path"),
+               function("files_write", "Write a file", "path"),
+               function("run_shell", "Run a shell command", "command"),
+               function("list-tools", "Find more tools", "query"),
+               function("call-tool", "Invoke a discovered tool", "name")]
+    turns = [{"role": "user", "content": "sumarize the readme in one sentence"}]
+    first = request(messages=turns, tools=catalog)
+    assert first["finish_reason"] == "tool_calls", first
+    read = first["message"]["tool_calls"][0]
+    assert read["function"]["name"] == "files_read", read
+    assert json.loads(read["function"]["arguments"])["path"].lower().endswith("readme.md"), read
+    turns += [first["message"], {"role": "tool", "tool_call_id": read["id"],
+              "content": "# Juniper\nJuniper tracks migrating birds using radio tags."}]
+    summary = request(messages=turns, tools=catalog, reasoning_effort="low")
+    assert "juniper" in (summary["message"]["content"] or "").lower(), summary
+    turns += [summary["message"], {"role": "user", "content": "use emojis and a table to output all features"}]
+    table = request(messages=turns, tools=catalog, reasoning_effort="low", max_tokens=512)
+    assert "radio" in (table["message"]["content"] or "").lower(), table
     plain = dict(messages=[{"role": "user", "content": "Name one color."}], tools=[],
                  reasoning_effort="none", temperature=0.8, top_k=20, seed=42)
     a = request(**plain)

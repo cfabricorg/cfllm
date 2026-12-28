@@ -37,7 +37,7 @@ struct Guide {
     Cursor cursor;
     char *data;
     size_t length, capacity;
-    int tools, answer;
+    int tools, answer, automatic;
 };
 
 void guide_free(Guide *g) {
@@ -291,6 +291,8 @@ static int consume(Cursor *c,const char *p,size_t n) {
     return 1;
 }
 
+int guide_auto_tools(const Guide *g) { return g && g->automatic; }
+
 int guide_done(const Guide *g) { return g && g->cursor.mode==DONE; }
 
 int guide_feed(Guide *g,const char *p,size_t n) {
@@ -477,6 +479,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
         if (!root) return "Cannot allocate tool schema";
         root->closed=root->single=1;
         g->tools=1;
+        g->automatic=automatic;
         for (size_t i=json_first(j,tools);i;i=json_next(j,tools,i)) {
             size_t fn=json_get(j,i,"function"), name=json_get(j,fn,"name");
             size_t params=json_get(j,fn,"parameters");
@@ -510,11 +513,18 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
             else fputs("You must call a tool. ",f);
             if (named) { fputs("Call ",f); json_raw(f,j,named); fputs(". ",f); }
             fputs("Tools: ",f); json_raw(f,j,tools);
+            if (automatic && !stories) {
+                fputs("\nUse the available tools to obtain missing facts before answering. "
+                      "For requests about files or the workspace, inspect the relevant files first. "
+                      "Never invent file contents or tool results. Reuse results already in the conversation. "
+                      "Choose one action per turn. Use $answer only when you can answer from the evidence "
+                      "or when no tool is needed.",f);
+            }
         }
         if (answer) { fputs("\nReturn a JSON object matching ",f); json_raw(f,j,format); }
         if (fclose(f)) { free(instruction); return "Cannot format instructions"; }
     }
-    char *updated=rewrite(j,instruction,stories,root!=NULL);
+    char *updated=rewrite(j,instruction,stories,root && (stories || qwen || !g->automatic));
     free(instruction);
     if (!updated) return "Expected text messages or tool history with tool_call_id";
     free(*body);

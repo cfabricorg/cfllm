@@ -197,8 +197,14 @@ curl -sS http://127.0.0.1:9999/v1/chat/completions -H 'Content-Type: application
   strings. Strict tools and response schemas reject unsupported constraints
   such as references, patterns and numeric bounds. Non-strict tools may
   include extra hints that the decoder does not enforce.
-- Guided requests go directly to the answer without a reasoning phase.
-  SSE sends a complete validated call or answer before the finish event.
+- With automatic tools, native GPT-OSS can reason before choosing a
+  function or answering. It defaults to low effort. Low, medium and high
+  allow 128, 256 and 512 reasoning tokens respectively. An explicit
+  `max_reasoning_tokens` overrides that allowance. Reasoning uses at most
+  one third of the total output budget. Requests with an explicit limit
+  below 64 tokens, zero reasoning budget or effort off skip this phase.
+  Required calls and standalone JSON output start directly in the schema.
+- SSE sends a complete validated call or answer before the finish event.
   A token limit reached mid-object yields `length` without a partial call.
   Allow room for the tool definitions, history and reply. Stories has
   only 512 tokens and is useful for testing the protocol. Model skill

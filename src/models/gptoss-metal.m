@@ -787,11 +787,16 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     Guide *guide=sampling ? sampling->guide : NULL;
     BOOL custom=guide || (sampling && sampling->temperature>0 && sampling->top_k!=1);
     unsigned rng=custom && sampling->seed<0 ? arc4random() : sampling ? sampling->seed : 0;
-    if (guide) reasoningLimit=0;
+    // Give automatic tool selection a private planning phase. Only the
+    // final channel is subject to the JSON grammar.
+    BOOL plan=guide_auto_tools(guide) && (!limit || limit>=64);
+    if (guide && !plan) reasoningLimit=0;
+    if (plan && !effort) effort=@"low";
     double start=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *tokens=[NSMutableArray array];
     BOOL direct=!reasoningLimit || [effort isEqual:@"none"] || [effort isEqual:@"off"];
     if (direct) reasoningLimit=0;
+    plan=plan && !direct;
     if (effort && !direct) {
         [tokens addObject:@200006];
         if (encode(@"system",tokens)) return 400;
@@ -834,10 +839,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (!included) return 400;
     [tokens addObject:@200006];
     if (encode(@"assistant",tokens)) return 400;
-    // Explicit low-latency option. Start inside the Harmony final message.
-    if (direct) {
+    if (direct || plan) {
         [tokens addObject:@200005];
-        if (encode(@"final",tokens)) return 400;
+        if (encode(plan ? @"analysis" : @"final",tokens)) return 400;
         [tokens addObject:@200008];
     }
     if (!limit && fd>=0) {
@@ -847,6 +851,14 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         limit=MIN(effort && !direct ? 1536 : 512,context-(int)tokens.count);
     }
     if (limit<1 || tokens.count+limit>context) return 400;
+    Sampling planning={0};
+    if (plan) {
+        planning=*sampling;
+        planning.guide=NULL;
+        int cap=reasoningLimit>=0 ? reasoningLimit :
+            [effort isEqual:@"high"] ? 512 : [effort isEqual:@"medium"] ? 256 : 128;
+        reasoningLimit=MIN(cap,MAX(1,limit/3));
+    }
     if (shortlist(tokens)) return 500;
     // Keep short direct requests (e.g. effort selection) from evicting
     // the conversation. Longer requests always use the growable slot.
@@ -872,7 +884,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (!active->stop && replay<limit) active->output=nil;
     } else if (custom) {
         next=prefill_mode(tokens,split,&cached,YES);
-        if (next>=0) next=sample_metal(sampling,&rng);
+        if (next>=0 && (!plan || planning.temperature>0)) next=sample_metal(plan ? &planning : sampling,&rng);
     } else next=prefill(tokens,split,&cached);
     if (next<0) return 500;
     double decode=NSProcessInfo.processInfo.systemUptime;
@@ -889,8 +901,8 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     double first=0;
     enum { OTHER, CHANNEL, FINAL_HEADER, FINAL_TEXT, ANALYSIS_HEADER, ANALYSIS_TEXT };
     int generated=0, visible=0, reasoning=0, finalHeader=0;
-    int transitionAt=0, forced=0;
-    int phase=direct ? FINAL_TEXT : OTHER;
+    int transitionAt=-1, forced=0;
+    int phase=direct ? FINAL_TEXT : plan ? ANALYSIS_TEXT : OTHER;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
     BOOL decoding=!replay || (!active->stop && replay<limit);
@@ -911,12 +923,18 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             history[prefix+generated]=symbols[next];
             output[generated]=next;
         }
+        // An analysis terminator already supplies the first token of
+        // finalTransition. Reuse it and force the remaining header.
+        if (plan && phase==ANALYSIS_TEXT && next>=199998) {
+            next=finalTransition[0];
+            transitionAt=generated;
+        }
         generated++;
         if (guide && guide_done(guide)) { stopped=YES; break; }
         if (next==200002 || next==199999 || (phase==FINAL_TEXT && next==200007)) { stopped=YES; break; }
         // Only publish Harmony's final channel, never analysis or control tokens.
         NSData *p=pieces[next];
-        if (guide) {
+        if (guide && phase==FINAL_TEXT) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
         } else if (next==200005) phase=CHANNEL;
         else if (phase==CHANNEL) {
@@ -954,7 +972,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             // A length-limited replay can end partway through this header.
             // Advance KV in batches without scoring known control tokens.
             int offset=generated-transitionAt;
-            if (transitionAt && offset<TRANSITION_COUNT) {
+            if (transitionAt>=0 && offset<TRANSITION_COUNT) {
                 count=MIN(room,TRANSITION_COUNT-offset);
                 memcpy(ready,finalTransition+offset,count*sizeof(int));
                 memcpy(input+1,ready,(count-1)*sizeof(int));
@@ -967,7 +985,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             }
             if (custom) {
                 if (forward(input,pos++,1,1,ready)) return stream ? 0 : 500;
-                next=sample_metal(sampling,&rng);
+                if (plan && phase!=FINAL_TEXT)
+                    next=planning.temperature>0 ? sample_metal(&planning,&rng) : ready[0];
+                else next=sample_metal(sampling,&rng);
                 if (next<0) return stream ? 0 : 500;
                 continue;
             }
@@ -1055,7 +1075,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     NSDictionary *counts=@{@"prompt_tokens":@(tokens.count),@"completion_tokens":@(generated),
         @"completion_tokens_details":@{@"cached_tokens":@(replay),@"reasoning_tokens":@(reasoning),
-            @"reasoning_budget_reached":(transitionAt ? @YES : @NO),@"forced_tokens":@(forced),
+            @"reasoning_budget_reached":(transitionAt>=0 && reasoning==reasoningLimit ? @YES : @NO),@"forced_tokens":@(forced),
             @"accepted_prediction_tokens":@(accepted),@"rejected_prediction_tokens":@(proposed-accepted)},
         @"prompt_tokens_details":@{@"cached_tokens":@(cached)},
         @"total_tokens":@(tokens.count+generated)};

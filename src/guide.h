@@ -7,6 +7,7 @@ typedef struct Guide Guide;
 // The request owns its decoder until the synchronous generation finishes.
 const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
 void guide_free(Guide *g);
+int guide_auto_tools(const Guide *g);
 int guide_done(const Guide *g);
 int guide_feed(Guide *g,const char *data,size_t length);
 // Returns either plain content or the JSON serialization of one tool call.
