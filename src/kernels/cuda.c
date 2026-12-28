@@ -216,10 +216,22 @@ int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,i
     return run(mtpbank,args,down ? 4096 : 2048,128);
 }
 
+int cuda_qscore_tile(int n,const float *q,const float *keys,float *scores,int stride,const int *groups) {
+    if (!q || !keys || !scores || !groups || n<1 || n>8 || stride<1 || stride>262144) return 1;
+    for (int i=0; i<n; i++) if (groups[i]<1 || groups[i]>stride) return 1;
+    unsigned long args[8][4];
+    for (int i=0; i<n; i++) {
+        args[i][0]=(unsigned long)(q+i*512);
+        args[i][1]=(unsigned long)keys;
+        args[i][2]=(unsigned long)(scores+i*stride);
+        args[i][3]=groups[i];
+        if (enqueue(qscore,args[i],(groups[i]+3)/4,128,WORKER_STREAM)) return finish(1);
+    }
+    return finish(0);
+}
+
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups) {
-    if (!q || !keys || !scores || groups<1 || groups>262144) return 1;
-    unsigned long args[]={(unsigned long)q,(unsigned long)keys,(unsigned long)scores,groups};
-    return run(qscore,args,(groups+3)/4,128);
+    return cuda_qscore_tile(1,q,keys,scores,groups,&groups);
 }
 
 static int pair(void *first,unsigned long *a,int blocks,void *second,unsigned long *b,int next) {

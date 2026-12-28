@@ -776,7 +776,7 @@ int inspect_qwen4(const char *target, const char *draft, const char *tokenizer, 
 int q_context=Q_CONTEXT;
 
 typedef struct {
-    float *keys, *values, *index, *scores;
+    float *keys, *values, *index;
     void *metal_index;
     // Keep the last incomplete group intact even during a speculative tile.
     float raw[Q_GROUP+Q_TILE][128];
@@ -798,7 +798,6 @@ static int reserve(KV *kv,int count) {
     if (grow(&kv->keys,cap*512) || grow(&kv->values,cap*512)) return 1;
     if (q_context>Q_VISIBLE) {
         int groups=cap/Q_GROUP;
-        if (grow(&kv->scores,groups)) return 1;
         if (metal) {
             float *index=metal->resize(&kv->metal_index,groups);
             if (!index) return 1;
@@ -864,7 +863,6 @@ static void free_kv(KV *kv) {
     free(kv->values);
     if (kv->metal_index) metal->resize(&kv->metal_index,0);
     else free(kv->index);
-    free(kv->scores);
 }
 
 void q_free(QState *s) {
@@ -982,7 +980,7 @@ static void rope_norm(float *dst, float *src, float *weight, int pos,int width) 
 #define ATTN LAYER "self_attn."
 // Pool raw keys before normalization. The rotary position of a complete
 // group is that of its first token. Never inspect a future tile row.
-static int index_row(KV *kv,float *row,float *key,float *knorm,float *qnorm,int pos,int *rows) {
+static void pool_key(KV *kv,const float *key,float *knorm,int pos) {
     int ring=Q_GROUP+Q_TILE;
     memcpy(kv->raw[pos%ring],key,128*sizeof(float));
     int tokens=pos+1;
@@ -996,17 +994,53 @@ static int index_row(KV *kv,float *row,float *key,float *knorm,float *qnorm,int 
         }
         rope_norm(kv->index+start/Q_GROUP*128,pooled,knorm,start,128);
     }
-    if (!rows || tokens<=Q_VISIBLE) return tokens;
-    float queries[512];
-    for (int h=0; h<512; h+=128) rope_norm(queries+h,row+h,qnorm,pos,128);
-    // Keep short scans on the CPU to avoid a device round trip.
-    int groups=tokens/Q_GROUP;
-    if (gpu && groups>=16384) {
-        if (cuda_qscore(queries,kv->index,kv->scores,groups)) return -1;
-    } else if (metal && groups>=16384) {
-        if (metal->score(queries,kv->metal_index,kv->scores,groups)) return -1;
-    } else cf_qscore(queries,kv->index,kv->scores,groups);
-    return q_select(tokens,kv->scores,rows);
+}
+
+// Only one attention layer at a time consumes scores. Reuse up to 8 MiB
+// of host scratch across all layers and requests on the snapshot worker.
+static float *index_scores;
+static int score_capacity;
+
+static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *selected) {
+    float q[Q_TILE*512];
+    int limits[Q_TILE];
+    int stride=(pos+n)/Q_GROUP;
+    int first=n;
+    for (int r=0; r<n; r++) {
+        limits[r]=(pos+r+1)/Q_GROUP;
+        if (gpu && limits[r]>=16384 && first==n) first=r;
+    }
+    int needed=(first<n ? n-first : 1)*stride;
+    if (needed>score_capacity) {
+        int cap=1024;
+        while (cap<needed) cap*=2;
+        if (grow(&index_scores,cap)) return 1;
+        score_capacity=cap;
+    }
+    for (int r=0; r<n; r++) {
+        int *list=selected+r*ATTENTION_STRIDE;
+        int tokens=pos+r+1;
+        if (tokens<=Q_VISIBLE) {
+            list[0]=tokens;
+            if (gpu) for (int i=0; i<tokens; i++) list[i+1]=i;
+            continue;
+        }
+        float *query=q+r*512;
+        for (int h=0; h<512; h+=128) rope_norm(query+h,index+r*640+h,norm,pos+r,128);
+        if (r>=first) continue;
+        if (metal && limits[r]>=16384) {
+            if (metal->score(query,kv->metal_index,index_scores,limits[r])) return 1;
+        } else cf_qscore(query,kv->index,index_scores,limits[r]);
+        list[0]=q_select(tokens,index_scores,list+1);
+    }
+    // A tile can straddle the CPU/CUDA threshold. Preserve each query's
+    // causal extent even when later rows have completed another key.
+    if (first<n && cuda_qscore_tile(n-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
+    for (int r=first; r<n; r++) {
+        int *list=selected+r*ATTENTION_STRIDE;
+        list[0]=q_select(pos+r+1,index_scores+(r-first)*stride,list+1);
+    }
+    return 0;
 }
 
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
@@ -1042,25 +1076,21 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     int first=out ? 0 : 1;
     if (projections(n,ops+first,(kv->index ? 4 : 3)-first,l->mixer)) return 1;
     int selected[Q_TILE*ATTENTION_STRIDE];
+    if (kv->index) for (int r=0; r<n; r++)
+        pool_key(kv,index+(r+1)*stride-128,ik,pos+r);
+    if (search && select_rows(kv,index,iq,pos,n,selected)) return 1;
     widen(knorm,kn.data,256);
-    widen(qnorm,qn.data,256);
+    if (out) widen(qnorm,qn.data,256);
     for (int r=0; r<n; r++) {
         float *query_gate=queries+r*8192, *keys=all_keys+r*512;
         int now=pos+r;
         for (int h=0; h<512; h+=256)
             rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
+        if (!out) continue;
         int *list=selected+r*ATTENTION_STRIDE;
         int *rows=list+1;
-        float *row=index+r*stride;
-        int count=kv->index ? index_row(kv,row,row+stride-128,ik,iq,now,search ? rows : NULL) : now+1;
-        if (!out) continue;
-        if (count<1) return 1;
+        int count=search ? list[0] : now+1;
         int sparse=count<now+1;
-        if (gpu && search) {
-            // A tile crossing the threshold has a few dense rows.
-            list[0]=count;
-            if (!sparse) for (int i=0; i<count; i++) rows[i]=i;
-        }
         for (int h=0; h<16; h++) {
             int base=h/8*256;
             float query[256], scores[Q_VISIBLE];

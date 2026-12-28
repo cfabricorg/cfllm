@@ -143,6 +143,39 @@ static int scoring(int groups,int bench) {
         printf("Chapel groups=%d CPU=%.1f us CUDA=%.1f us\n",groups,
                1e6*(middle-start)/reps,1e6*(end-middle)/reps);
     }
+    float queries[8*512];
+    int limits[8];
+    float *tile=malloc((8*groups+1)*sizeof(float));
+    if (!tile) return 1;
+    for (int i=0; i<8*512; i++) queries[i]=(rand()%17-8)/8.0f;
+    for (int r=0; r<8; r++) limits[r]=groups-(7-r)/4;
+    for (int i=0; i<=8*groups; i++) tile[i]=-999;
+    if (cuda_qscore_tile(8,queries,k,tile,groups,limits) || tile[8*groups]!=-999) return 1;
+    for (int r=0; r<8; r++) {
+        if (cuda_qscore(queries+r*512,k,cpu,limits[r]) ||
+            memcmp(tile+r*groups,cpu,limits[r]*sizeof(float))) return 1;
+        if (limits[r]<groups && tile[r*groups+limits[r]]!=-999) return 1;
+    }
+    if (bench) {
+        double times[2]={0};
+        for (int i=0; i<20; i++) {
+            double start=seconds();
+            if ((i+1)%4<2) {
+                for (int r=0; r<8; r++)
+                    if (cuda_qscore(queries+r*512,k,tile+r*groups,limits[r])) return 1;
+                times[0]+=seconds()-start;
+            } else {
+                if (cuda_qscore_tile(8,queries,k,tile,groups,limits)) return 1;
+                times[1]+=seconds()-start;
+            }
+        }
+        printf("Eight rows groups=%d serial=%.1f us queued=%.1f us\n",
+               groups,1e5*times[0],1e5*times[1]);
+    }
+    limits[7]=groups+1;
+    tile[0]=-123;
+    if (!cuda_qscore_tile(8,queries,k,tile,groups,limits) || tile[0]!=-123) return 1;
+    free(tile);
     free(device);
     free(cpu);
     free(k);

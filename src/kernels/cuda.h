@@ -15,6 +15,9 @@ int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
 // and one input. Down uses [2048,512] and eight inputs at stride 1024.
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down);
 // Same buffers as the Chapel cf_qscore export. One warp per pooled key.
+// Score 1..8 queries [n,512] sharing a key prefix. Row r may read
+// groups[r] complete keys and writes that many scores at stride floats.
+int cuda_qscore_tile(int n,const float *q,const float *keys,float *scores,int stride,const int *groups);
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups);
 // Only this control block is mapped into both address spaces. The weights
 // and both KV spans stay in device allocations throughout generation.
