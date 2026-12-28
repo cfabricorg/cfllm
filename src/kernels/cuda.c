@@ -35,6 +35,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
+static void *packer, *tiled;
 static void *tiles[9], *hcres, *hcdown, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
@@ -218,6 +219,53 @@ static int finish(int failed) {
 
 static int run(void *fn,unsigned long *args,unsigned blocks,unsigned threads) {
     return finish(enqueue(fn,args,blocks,threads,WORKER_STREAM));
+}
+
+void cuda_free_tiles(void *allocation) {
+    if (allocation) check(free_device((unsigned long)allocation),"release BF16 tiles");
+}
+
+int cuda_pack(const CudaPack *ops,int count,void **allocation) {
+    if (!scratch || !ops || count<1 || count>CUDA_PACK_LIMIT || !allocation || *allocation) return 1;
+    unsigned long size=0, args[CUDA_PACK_LIMIT][3];
+    for (int i=0; i<count; i++) {
+        const CudaPack *op=ops+i;
+        unsigned long words=(unsigned long)op->rows*op->cols;
+        if (!op->src || ((unsigned long)op->src&3) || !op->packed ||
+            op->rows<1 || op->rows%64 || op->cols<1 || op->cols%16 ||
+            words>0xffffffffUL) return 1;
+        size+=words*2;
+    }
+    if (!packer && (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(packer,pack))) return 1;
+    unsigned long dest;
+    if (check(alloc_device(&dest,size),"allocate BF16 tiles")) return 1;
+    // Keep every launch record live through a single stream wait. Publish
+    // the views only after the last conversion has completed.
+    unsigned long offset=0;
+    int failed=0;
+    for (int i=0; i<count; i++) {
+        const CudaPack *op=ops+i;
+        unsigned long words=(unsigned long)op->rows*op->cols;
+        args[i][0]=(unsigned long)op->src;
+        args[i][1]=dest+offset;
+        args[i][2]=op->cols;
+        if (enqueue(packer,args[i],words/1024,128,WORKER_STREAM)) { failed=1; break; }
+        offset+=words*2;
+    }
+    if (finish(failed)) { cuda_free_tiles((void *)dest); return 1; }
+    for (int i=0; i<count; i++) *ops[i].packed=(void *)args[i][1];
+    *allocation=(void *)dest;
+    return 0;
+}
+
+static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int rows,int cols,unsigned long *args) {
+    args[0]=(unsigned long)x;
+    args[1]=(unsigned long)packed;
+    args[2]=(unsigned long)y;
+    args[3]=rows;
+    args[4]=cols;
+    args[5]=n;
+    return enqueue(tiled,args,rows/64,128,WORKER_STREAM);
 }
 
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down) {
@@ -427,6 +475,11 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
     if (ops || count) {
         if (!valid_group(n,rows,ops,count) || ops[0].cols!=2048) return 1;
     }
+    if ((mix->tiled_up || mix->tiled_qkv) && !tiled) return 1;
+    if (mix->tiled_qkv || mix->tiled_z) {
+        if (!mix->tiled_qkv || !mix->tiled_z || count!=4 ||
+            ops[0].rows!=8192 || ops[1].rows!=4096) return 1;
+    }
     const float *normalized=mix->normalized;
     unsigned long residual[5];
     if (mix->block) {
@@ -445,12 +498,22 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
                           (unsigned long)normalized,(unsigned long)low,
                           (unsigned long)mix->scales,n,1};
     CudaOutput projection={mix->up,scratch->work.hc.gates,8192,256};
-    unsigned long up[5];
+    unsigned long up[6];
     unsigned long reduce[]={(unsigned long)normalized,(unsigned long)scratch->work.hc.gates,
                             (unsigned long)rows};
     if (enqueue(hcdown,down,n>4 ? 520 : 260,128,WORKER_STREAM) ||
-        enqueue_projection(n,low,&projection,up) ||
+        (mix->tiled_up ? enqueue_tiled(n,low,mix->tiled_up,projection.out,8192,256,up) :
+                         enqueue_projection(n,low,&projection,up)) ||
         enqueue(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
+    // Consume the same packed matrices for every width including
+    // one-token decode. The two 32-row projections remain grouped.
+    unsigned long qkv[6], z[6];
+    if (mix->tiled_qkv) {
+        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,8192,2048,qkv) ||
+            enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048,z)) return finish(1);
+        ops+=2;
+        count-=2;
+    }
     return count ? project_group(n,rows,ops,count) : finish(0);
 }
 

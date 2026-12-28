@@ -9,6 +9,8 @@ extern int q_expert_mass; // 0 selects all eight, otherwise 50..99 percent.
 typedef struct QState QState;
 int q_metal(const QMetal *api);
 int q_cuda(void);
+// After loading the checkpoint and enabling CUDA, before the first request.
+int q_prepare_tiles(void);
 const char *q_backend(void);
 void q_threads(int count);
 int q_load(const char *dir);

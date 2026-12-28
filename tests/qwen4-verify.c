@@ -68,7 +68,9 @@ static int mtp_verify(void) {
 // across rounds so stale KV tails and wrapped PLE slots affect later logits.
 int main(int argc,char **argv) {
     int mtp=argc==3 && !strcmp(argv[2],"--mtp");
-    if ((!mtp && argc!=2) || q_load(argv[1]) || q_cuda()) return 1;
+    int tiled=argc==3 && !strcmp(argv[2],"--tensor-cores");
+    if ((!mtp && !tiled && argc!=2) || q_load(argv[1]) || q_cuda()) return 1;
+    if (tiled && q_prepare_tiles()) return 1;
     if (mtp) return mtp_verify();
     QState *serial=q_new(), *batch=q_new();
     int vocab=q_vocab();

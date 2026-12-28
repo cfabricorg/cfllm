@@ -85,6 +85,45 @@ static int dense(void) {
 extern void cf_hc_silu_row(const float *, float *, int, int);
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
 extern void cf_hc_add(float *,const float *,const float *);
+// Qwen4 BF16 weights may start four bytes into an eight-byte pair.
+// Use exact dyadic inputs and integer weights so the FP32 and Tensor
+// Core reduction trees must agree, including all partial batches.
+static int tiled_projections(void) {
+    static float x[8*8192], mixed[8*2048], scales[8*4], out[8*12352+1], ref[8*12352];
+    static unsigned short down[260*8192];
+    unsigned short *base=malloc(2UL*(8192*256+12288*2048+2));
+    if (!base) return 1;
+    unsigned short *up=base+2, *qkv=up+8192*256, *z=qkv+8192*2048;
+    for (int i=0; i<8192*256+12288*2048; i++)
+        up[i]=i%3==0 ? 0 : (i*37+i/17)%5<2 ? 0xbf80 : 0x3f80;
+    for (int i=0; i<8*8192; i++) x[i]=i%8192 ? (i%13-6)*0.25f : 1;
+    // SiLU(128) rounds to 128. All gates are 0 or +/-128.
+    down[0]=0x4400;
+    CudaMixer m={down,down+256*8192,up,x,mixed,scales};
+    CudaPack packing[]={{up,8192,256,&m.tiled_up},{qkv,8192,2048,&m.tiled_qkv},
+                        {z,4096,2048,&m.tiled_z}};
+    void *owner=NULL;
+    packing[2].rows--;
+    if (!cuda_pack(packing,3,&owner) || owner || m.tiled_up) return 1;
+    packing[2].rows++;
+    if (cuda_pack(packing,3,&owner)) return 1;
+    CudaMixer plain={down,down+256*8192,up,x,mixed,scales};
+    int bad=0;
+    for (int n=1; n<=8; n++) {
+        CudaOutput ops[]={{qkv,out,8192,2048},{z,out+n*8192,4096,2048},
+                          {z,out+n*12288,32,2048},{z+2048,out+n*12320,32,2048}};
+        if (cuda_hc_project(n,&plain,ops,4)) { bad=1; break; }
+        memcpy(ref,out,n*12352*sizeof(float));
+        memset(out,0xff,n*12352*sizeof(float));
+        out[n*12352]=123;
+        if (cuda_hc_project(n,&m,ops,4) || out[n*12352]!=123 ||
+            memcmp(ref,out,n*12352*sizeof(float))) { bad=1; break; }
+    }
+    cuda_free_tiles(owner);
+    free(base);
+    return bad;
+}
+
 static int hc_down(void) {
     static unsigned short w[260*8192];
     float x[8*8192+1], low[8*256+1], inject[8*4+1], ref[260];
@@ -595,6 +634,7 @@ int main(int argc,char **argv) {
     int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
     if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }
     if (bench) return 0;
+    if (tiled_projections()) { puts("CUDA packed BF16 projection mismatch"); return 1; }
     if (draft_mlp()) { puts("CUDA draft MLP mismatch"); return 1; }
     if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }

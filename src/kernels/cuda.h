@@ -5,6 +5,16 @@
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
 int cuda_start(void);
+// Pack immutable BF16 matrices once at checkpoint startup. Inputs are
+// four-byte aligned. Output views borrow the returned allocation.
+enum { CUDA_PACK_LIMIT=140 };
+typedef struct {
+    const void *src;
+    int rows, cols;
+    const void **packed;
+} CudaPack;
+int cuda_pack(const CudaPack *ops,int count,void **allocation);
+void cuda_free_tiles(void *allocation);
 // BF16 [vocab,2048] head on 1..8 rows. Return all logits and optional
 // greedy IDs and/or per-slice maxima at HEAD_PARTS stride. Pass NULL for
 // the full head or sorted 128-row pages with an optional short final page.
@@ -63,6 +73,9 @@ typedef struct {
     const float *block;
     float *residual;
     const unsigned short *norm;
+    // Packed alternatives for the 8192x256 mixer and the two large
+    // DeltaNet projections. All other matrices keep FP32 activations.
+    const void *tiled_up, *tiled_qkv, *tiled_z;
 } CudaMixer;
 float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);

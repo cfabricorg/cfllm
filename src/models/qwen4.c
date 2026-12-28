@@ -297,6 +297,7 @@ static int embedding(Layer *f, long vocab, long token, float *x) {
 // of the mapped checkpoint. Inspection shards have independent lifetimes.
 typedef struct {
     Tensor w[4];
+    const void *packed;
     int ready;
 } MixerWeights;
 
@@ -340,6 +341,9 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
         f->mixer->down=w[1].data;
         f->mixer->inject=w[3].data;
         f->mixer->up=w[2].data;
+        f->mixer->tiled_up=m->packed;
+        f->mixer->tiled_qkv=NULL;
+        f->mixer->tiled_z=NULL;
         f->mixer->rows=mix;
         f->mixer->scales=injection;
         return 0;
@@ -371,6 +375,7 @@ typedef struct {
 
 typedef struct {
     Tensor qkv,z,a,b,conv,proj;
+    const void *packed_qkv,*packed_z;
     float norm[128], dt[32];
     double slope[32];
     int ready;
@@ -400,6 +405,32 @@ static int prepare_delta(Layer *f,DeltaWeights *p) {
     return 0;
 }
 
+// One allocation per loaded checkpoint. Each of the 40 layers has two
+// mixers. The 30 recurrent layers also have QKV and Z projections.
+static void *tile_storage;
+
+int q_prepare_tiles(void) {
+    if (!gpu || !model.slots) return 1;
+    if (tile_storage) return 0;
+    CudaPack ops[CUDA_PACK_LIMIT];
+    int count=0;
+    for (int i=0; i<40; i++) {
+        Layer layer={NULL,i};
+        for (int j=0; j<2; j++) {
+            MixerWeights *m=&mixers[i+1][j];
+            if (prepare_mixer(&layer,j ? "mlp" : "attn",m)) return 1;
+            ops[count++]=(CudaPack){m->w[2].data,8192,256,&m->packed};
+        }
+        if (i%4!=3) {
+            DeltaWeights *p=recurrent+i;
+            if (prepare_delta(&layer,p)) return 1;
+            ops[count++]=(CudaPack){p->qkv.data,8192,2048,&p->packed_qkv};
+            ops[count++]=(CudaPack){p->z.data,4096,2048,&p->packed_z};
+        }
+    }
+    return cuda_pack(ops,count,&tile_storage);
+}
+
 static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
                             float *record) {
     DeltaWeights temp;
@@ -411,6 +442,10 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     float *alphas=work->inputs.delta.decay, *betas=work->inputs.delta.rate;
     float outputs[Q_TILE*4096], filter[32768];
     Projection ops[]={{x,&p->qkv,qkv_rows},{x,&p->z,gates},{x,&p->a,alphas},{x,&p->b,betas}};
+    if (f->mixer) {
+        f->mixer->tiled_qkv=p->packed_qkv;
+        f->mixer->tiled_z=p->packed_z;
+    }
     if (projections(n,ops,4,f->mixer)) return 1;
     if (!gpu) widen(filter,p->conv.data,32768);
     for (int t=0; t<n; t++) {
@@ -761,6 +796,8 @@ static int target_check(const char *dir, long vocab, long token) {
     if (token<0 && !bad && bytes==total && tensors==idx.tensors) {
         memset(experts_by_layer,0,sizeof(experts_by_layer));
         memset(&ple_weights,0,sizeof(ple_weights));
+        cuda_free_tiles(tile_storage);
+        tile_storage=NULL;
         memset(mixers,0,sizeof(mixers));
         memset(recurrent,0,sizeof(recurrent));
         model=idx;

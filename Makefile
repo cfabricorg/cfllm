@@ -264,7 +264,7 @@ $(BUILD)/prefill2.ptx $(BUILD)/prefill3.ptx $(BUILD)/prefill5.ptx $(BUILD)/prefi
 $(BUILD)/peaks.ptx: src/kernels/cuda/peaks.h
 $(BUILD)/draft.ptx: src/kernels/draft.h
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
-PTX := $(addprefix $(BUILD)/,qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/mtpbank.ptx: src/kernels/cuda/bf16.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DMTP_BANK --gpu=cuda --gpu-kernel=mtpbank $< -o $@
 $(BUILD)/expertdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
@@ -273,6 +273,8 @@ $(BUILD)/expertgroup.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda
 	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP --gpu=cuda --gpu-kernel=experts $< -o $@
 $(BUILD)/groupdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_DOWN --gpu=cuda --gpu-kernel=experts $< -o $@
+$(BUILD)/tiled.ptx: src/kernels/cuda/tiled.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed --gpu-kernel=tiled $< -o $@
 $(BUILD)/qscore.ptx $(BUILD)/swiglu.ptx: $(BUILD)/%.ptx: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=cuda --gpu-auto-loop --gpu-kernel=cf_$* $< -o $@
 $(BUILD)/deltaconv.ptx $(BUILD)/delta.ptx $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
@@ -322,6 +324,11 @@ check-dflash-window: $(BUILD)/dflash-window-test
 .PHONY: check-qwen4-verify
 check-qwen4-verify: $(BUILD)/qwen4-verify-test
 	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target"
+
+.PHONY: check-qwen4-tiles
+check-qwen4-tiles: $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test
+	./$(BUILD)/qwen4-prefill-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target" --cuda --tensor-cores
+	./$(BUILD)/qwen4-verify-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target" --tensor-cores
 
 .PHONY: check-qwen4-mtp
 check-qwen4-mtp: $(BUILD)/qwen4-verify-test cfllm
