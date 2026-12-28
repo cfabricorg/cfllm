@@ -3,8 +3,8 @@ CF := $(abspath $(CFABRIC))
 BUILD := build
 
 .PHONY: all check kernels
-all: kernels
-check: kernels
+all: cfllm
+check: cfllm kernels
 
 $(BUILD):
 	mkdir -p $@
@@ -17,3 +17,13 @@ $(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(
 
 kernels: $(BUILD)/kernel-test
 	./$<
+
+CFPKG := $(dir $(CF))tools/cfpkg
+$(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/route.o: src/route.v $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+cfllm: src/gateway.c src/config.c src/config.h $(BUILD)/route.o $(BUILD)/toml.o
+	$(CF) -I$(CFPKG) --link -o $@ src/gateway.c src/config.c $(BUILD)/route.o $(BUILD)/toml.o

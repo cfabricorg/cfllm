@@ -1,0 +1,9 @@
+# Local gateway. All upstreams must serve the same models and API.
+[server]
+port = 8181
+workers = 4
+max_body_bytes = 8388608
+idle_seconds = 120
+
+[qwen4]
+upstream_ports = [8000]

@@ -1,0 +1,199 @@
+// One bounded, synchronous relay per worker. No model or response buffering.
+#include "config.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <unistd.h>
+
+extern int cf_route(int sequence, int count);
+static Config cfg;
+static int listener;
+static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
+static int sequence;
+
+static int choose_port(void) {
+    pthread_mutex_lock(&route_lock);
+    int index = cf_route(sequence, cfg.count);
+    sequence = (index + 1) % cfg.count;
+    pthread_mutex_unlock(&route_lock);
+    return cfg.upstream[index];
+}
+
+static int local_socket(int port, int server) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (server) {
+        int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        if (!bind(fd, (struct sockaddr *)&addr, sizeof(addr)) && !listen(fd, cfg.workers * 2)) return fd;
+    } else if (!connect(fd, (struct sockaddr *)&addr, sizeof(addr))) return fd;
+    close(fd);
+    return -1;
+}
+
+static void timeout(int fd) {
+    struct timeval t;
+    t.tv_sec = cfg.idle;
+    t.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t));
+}
+
+static int send_all(int fd, const char *data, int n) {
+    while (n > 0) {
+        int sent = send(fd, data, n, MSG_NOSIGNAL);
+        if (sent <= 0) return -1;
+        data += sent;
+        n -= sent;
+    }
+    return 0;
+}
+
+static void fail(int fd, int code, const char *message) {
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf), "HTTP/1.1 %d Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"%s\"}}\n", code, message);
+    send_all(fd, buf, n);
+}
+
+static int body_length(char *line) {
+    int length = -1;
+    while (*line) {
+        char *end = strstr(line, "\r\n");
+        if (!end) return -1;
+        *end = 0;
+        if (!strncasecmp(line, "Transfer-Encoding:", 18)) return -1;
+        if (!strncasecmp(line, "Content-Length:", 15)) {
+            if (length >= 0) return -1;
+            char *v = line + 15;
+            while (*v == ' ' || *v == '\t') v++;
+            if (!*v) return -1;
+            length = 0;
+            while (*v) {
+                if (*v < '0' || *v > '9') return -1;
+                length = length * 10 + *v - '0';
+                if (length > cfg.max_body) return -2;
+                v++;
+            }
+        }
+        line = end + 2;
+    }
+    return length < 0 ? 0 : length;
+}
+
+// Preserve upstream HTTP status, chunk framing and SSE byte boundaries.
+// A client hangup releases the upstream connection, even during prefill.
+static void relay(int client, int upstream) {
+    struct pollfd pair[2];
+    pair[0].fd = upstream;
+    pair[0].events = POLLIN;
+    pair[1].fd = client;
+    pair[1].events = POLLIN;
+    char data[16384];
+    int started = 0;
+    for (;;) {
+        int ready = poll(pair, 2, cfg.idle * 1000);
+        if (ready <= 0) {
+            if (!started) fail(client, 504, "Upstream timed out");
+            return;
+        }
+        if (pair[1].revents) return;
+        int n = recv(upstream, data, sizeof(data), 0);
+        if (n <= 0) {
+            if (!started) fail(client, 502, "Upstream closed");
+            return;
+        }
+        started = 1;
+        if (send_all(client, data, n)) return;
+    }
+}
+
+static void serve(int client) {
+    char buf[16385];
+    int used = 0;
+    char *end = NULL;
+    timeout(client);
+    while (!end) {
+        if (used == 16384) { fail(client, 431, "Headers too large"); return; }
+        int n = recv(client, buf + used, 16384 - used, 0);
+        if (n <= 0) return;
+        used += n;
+        buf[used] = 0;
+        end = strstr(buf, "\r\n\r\n");
+    }
+    int offset = end + 4 - buf;
+    end[2] = 0;
+    char *first = strstr(buf, "\r\n");
+    *first = 0;
+    if (!strcmp(buf, "GET /health HTTP/1.1")) {
+        const char *ok = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{\"gateway\":\"ready\"}\n";
+        send_all(client, ok, strlen(ok));
+        return;
+    }
+    int get = !strcmp(buf, "GET /v1/models HTTP/1.1");
+    if (!get && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
+        strcmp(buf, "POST /v1/completions HTTP/1.1") && strcmp(buf, "POST /v1/responses HTTP/1.1")) {
+        fail(client, 404, "Unknown route");
+        return;
+    }
+    int length = body_length(first + 2);
+    if (length == -2) { fail(client, 413, "Request too large"); return; }
+    if (length < 0 || (get && length) || (!get && !length) || used-offset > length) {
+        fail(client, 400, "Invalid request length");
+        return;
+    }
+    int port = choose_port();
+    int upstream = local_socket(port, 0);
+    if (upstream < 0) { fail(client, 502, "Qwen4 upstream unavailable"); return; }
+    timeout(upstream);
+    char header[512];
+    int h = snprintf(header, sizeof(header), "%s\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", buf, port, length);
+    int have = used-offset;
+    if (!send_all(upstream, header, h) && !send_all(upstream, buf+offset, have)) {
+        while (have < length) {
+            int want = length-have;
+            int n = recv(client, buf, want > 16384 ? 16384 : want, 0);
+            if (n <= 0 || send_all(upstream, buf, n)) break;
+            have += n;
+        }
+        if (have == length) relay(client, upstream);
+    }
+    close(upstream);
+}
+
+static void *worker(void *unused) {
+    for (;;) {
+        int client = accept(listener, NULL, NULL);
+        if (client < 0) { sleep(1); continue; }
+        serve(client);
+        close(client);
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 2) { printf("Usage: cfllm [cfllm.toml]\n"); return 1; }
+    if (read_config(argc == 2 ? argv[1] : "cfllm.toml", &cfg)) return 1;
+    listener = local_socket(cfg.port, 1);
+    if (listener < 0) { perror("listen"); return 1; }
+    for (int i = 1; i < cfg.workers; i++) {
+        pthread_t id;
+        if (pthread_create(&id, NULL, worker, NULL)) return 1;
+    }
+    printf("CFLLM listening on http://127.0.0.1:%d/v1 (%d workers)\n", cfg.port, cfg.workers);
+    fflush(stdout);
+    worker(NULL);
+    return 0;
+}

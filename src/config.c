@@ -1,0 +1,50 @@
+#include "config.h"
+#include "toml.h"
+#include <stdio.h>
+#include <string.h>
+
+static int number(CfPkgTomlValue *v, int max) {
+    if (!v || v->kind != CFPKG_TOML_INTEGER || v->as.integer < 1 || v->as.integer > max) return 0;
+    return (int)v->as.integer;
+}
+
+static int settings(CfPkgTomlValue *root, Config *cfg) {
+    CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
+    CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
+    if (!server || !model || server->kind != CFPKG_TOML_TABLE || model->kind != CFPKG_TOML_TABLE) return 1;
+    if (root->as.table.count != 2 || server->as.table.count != 4 || model->as.table.count != 1) return 1;
+    cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
+    cfg->workers = number(cfpkg_toml_table_get(server, "workers"), 64);
+    cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
+    cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
+    if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
+    CfPkgTomlValue *ports = cfpkg_toml_table_get(model, "upstream_ports");
+    if (!ports || ports->kind != CFPKG_TOML_ARRAY || !ports->as.array.count || ports->as.array.count > 16) return 1;
+    cfg->count = (int)ports->as.array.count;
+    for (int i = 0; i < cfg->count; i++) {
+        int port = number(ports->as.array.items[i], 65535);
+        if (!port || port == cfg->port) return 1;
+        cfg->upstream[i] = port;
+    }
+    return 0;
+}
+
+int read_config(const char *file, Config *cfg) {
+    char text[16384];
+    FILE *f = fopen(file, "rb");
+    if (!f) { perror(file); return 1; }
+    size_t n = fread(text, 1, sizeof(text), f);
+    int bad = ferror(f) || n == sizeof(text);
+    fclose(f);
+    if (bad) { printf("Cannot read configuration or file exceeds 16383 bytes\n"); return 1; }
+    CfPkgTomlValue *root;
+    CfPkgTomlError error;
+    if (cfpkg_toml_parse(text, n, &root, &error)) {
+        printf("%s line %d: %s\n", file, error.line, error.message);
+        return 1;
+    }
+    int rc = settings(root, cfg);
+    if (rc) printf("Invalid settings in %s. Check [server] and [qwen4] against cfllm.toml\n", file);
+    cfpkg_toml_free(root);
+    return rc;
+}
