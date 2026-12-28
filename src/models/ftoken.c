@@ -162,35 +162,51 @@ static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap
 }
 
 // Literal control strings in user content are always byte-pair encoded.
-int ft_prompt(FlashTokens *t,const char *user,int think,int *ids,int cap) {
+int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap) {
+    if (count<1 || cap<1) return -1;
     void *match=t->create(t->pattern,NULL);
     if (!match) return -1;
     int f=t->s->family,n=0,b=t->ordinary;
 #define ID(x) do { if (n>=cap) goto fail; ids[n++]=(x); } while (0)
 #define TEXT(x) do { if (text(t,match,x,ids,&n,cap)) goto fail; } while (0)
+    if (f<=FLASH_V) { ID(b+2); ID(b+4); }
+    if (f==FLASH_SKY && strcmp(messages[0].role,"system")) {
+        ID(b+1); TEXT("system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.");
+        ID(b+2); TEXT("\n");
+    }
+    for (int i=0;i<count;i++) {
+        const char *role=messages[i].role,*body=messages[i].body;
+        int system=!strcmp(role,"system") || !strcmp(role,"developer");
+        int assistant=!strcmp(role,"assistant");
+        if (!system && !assistant && strcmp(role,"user")) goto fail;
+        if (f<=FLASH_V) {
+            ID(b+(system ? 6 : assistant ? 8 : 7));
+            if (f==FLASH_V) TEXT("\n");
+            if (assistant) { ID(b+21); ID(b+22); }
+            TEXT(body);
+        } else if (f==FLASH_REKA) {
+            size_t len=strlen(body);
+            if (len>512L*cap) goto fail;
+            char *joined=malloc(len+32);
+            if (!joined) goto fail;
+            snprintf(joined,len+32,"%s%s: %s <sep>",i ? " " : "",assistant ? "assistant" : system ? "system" : "human",body);
+            int bad=text(t,match,joined,ids,&n,cap);
+            free(joined);
+            if (bad) goto fail;
+        } else {
+            ID(b+1); TEXT(system ? "system\n" : assistant ? "assistant\n" : "user\n");
+            TEXT(body); ID(b+2); TEXT("\n");
+        }
+    }
     if (f<=FLASH_V) {
-        ID(b+2); ID(b+4); ID(b+7);
-        if (f==FLASH_V) TEXT("\n");
-        TEXT(user); ID(b+8);
+        ID(b+8);
         if (f==FLASH_V) {
             TEXT("\n");
             if (!think) { ID(b+21); ID(b+22); TEXT("\n"); }
         } else ID(b+(think ? 21 : 22));
-    } else if (f==FLASH_REKA) {
-        size_t len=strlen(user);
-        if (len>512L*cap) goto fail;
-        char *joined=malloc(len+32);
-        if (!joined) goto fail;
-        snprintf(joined,len+32,"human: %s <sep> assistant:",user);
-        int bad=text(t,match,joined,ids,&n,cap);
-        free(joined);
-        if (bad) goto fail;
-    } else {
-        if (f==FLASH_SKY) {
-            ID(b+1); TEXT("system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.");
-            ID(b+2); TEXT("\n");
-        }
-        ID(b+1); TEXT("user\n"); TEXT(user); ID(b+2); TEXT("\n"); ID(b+1); TEXT("assistant\n");
+    } else if (f==FLASH_REKA) TEXT(" assistant:");
+    else {
+        ID(b+1); TEXT("assistant\n");
         if ((f==FLASH_Q3 || f==FLASH_HYBRID) && !think) {
             ID(b+24); TEXT("\n\n"); ID(b+25); TEXT("\n\n");
         } else if (f==FLASH_HYBRID) { ID(b+24); TEXT("\n"); }
@@ -202,4 +218,25 @@ int ft_prompt(FlashTokens *t,const char *user,int think,int *ids,int cap) {
 fail:
     t->release(match);
     return -1;
+}
+
+int ft_prompt(FlashTokens *t,const char *user,int think,int *ids,int cap) {
+    FlashMessage msg={"user",user};
+    return ft_messages(t,&msg,1,think,ids,cap);
+}
+
+int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
+    void *match=t->create(t->pattern,NULL);
+    if (!match) return -1;
+    int n=0;
+    int bad=text(t,match,prompt,ids,&n,cap);
+    t->release(match);
+    return bad ? -1 : n;
+}
+
+int ft_think(const FlashTokens *t,int id) {
+    int f=t->s->family;
+    if (f==FLASH_REKA || f==FLASH_SKY) return 0;
+    int first=t->ordinary+(f<=FLASH_V ? 21 : 24);
+    return id==first ? 1 : id==first+1 ? -1 : 0;
 }

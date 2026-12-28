@@ -337,3 +337,5 @@ void ink_reply(int client,char *json,int chat,int context) {
     free(o.reason.data);
     free(o.text.data);
 }
+
+#include "models/freply.inc"

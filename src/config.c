@@ -42,14 +42,16 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
     cfg->workers=DEFAULT_WORKERS;
-    if (snapshot && !server) {
+    CfPkgTomlValue *flash=cfpkg_toml_table_get(root,"flash");
+    if (flash) cfg->workers=1;
+    if ((snapshot || flash) && !server) {
         cfg->port=8183;
         cfg->idle=300;
         cfg->max_body=16777216;
     } else if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
     CfPkgTomlValue *sampling=cfpkg_toml_table_get(root,"sampling");
     if (sampling) {
-        if ((!local && !snapshot) || sampling->kind!=CFPKG_TOML_TABLE) return 1;
+        if ((!local && !snapshot && !flash) || sampling->kind!=CFPKG_TOML_TABLE) return 1;
         const char *names[]={"temperature","top_p","top_k","seed"};
         int count=0;
         for (int i=0; i<4; i++) {
@@ -74,6 +76,29 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
         cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
+    }
+    if (flash) {
+        if (flash->kind!=CFPKG_TOML_TABLE) return 1;
+        cfg->flash=1;
+        CfPkgTomlValue *context=cfpkg_toml_table_get(flash,"context");
+        CfPkgTomlValue *thinking=cfpkg_toml_table_get(flash,"thinking");
+        CfPkgTomlValue *memory=cfpkg_toml_table_get(flash,"memory_bytes");
+        if (thinking && thinking->kind!=CFPKG_TOML_BOOL) return 1;
+        if (memory && (memory->kind!=CFPKG_TOML_INTEGER || memory->as.integer<=0)) return 1;
+        cfg->context=context ? number(context,Q_MAX_CONTEXT) : 8192;
+        cfg->thinking=thinking && thinking->as.boolean;
+        cfg->memory_bytes=memory ? memory->as.integer : 32000000000L;
+        int device=cfpkg_toml_table_get(flash,"device")!=NULL;
+        size_t len;
+        const char *name=cfpkg_toml_table_get_string(flash,"device",&len);
+        if (device && (!name || len!=strlen(name) || (strcmp(name,"cpu") && strcmp(name,"cuda")))) return 1;
+        cfg->device=name && !strcmp(name,"cuda") ? DEVICE_CUDA : DEVICE_CPU;
+        if (!cfg->context || flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)) return 1;
+        const char *w=cfpkg_toml_table_get_string(flash,"weights",&len);
+        if (!w || !len || strlen(w)!=len || len>=sizeof(cfg->weights)) return 1;
+        if (!strncmp(w,"https://",8) || !strncmp(w,"http://",7) || !strcmp(w,"glm-4.7-flash") ||
+            !strcmp(w,"sophon:4b")) { strcpy(cfg->weights,w); return 0; }
+        return file_path(flash,"weights",cfg->weights,config);
     }
     CfPkgTomlValue *source=snapshot ? snapshot : local;
     if (source && source->kind!=CFPKG_TOML_TABLE) return 1;

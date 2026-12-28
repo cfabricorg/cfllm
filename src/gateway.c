@@ -2,7 +2,7 @@
 #include "config.h"
 #include "pull.h"
 #include "models/gguf.h"
-#include "models/fdecode.h"
+#include "models/fsession.h"
 #include "models/gemma4.h"
 #include "train/tune.h"
 #include "train/chat.h"
@@ -101,6 +101,9 @@ static int warm_model(int story_gpu) {
 }
 
 static int listener;
+static FlashEngine flash_engine;
+static FlashSession flash_workers[MAX_WORKERS];
+static _Thread_local FlashSession *flash_session;
 static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
 static int sequence;
 
@@ -240,14 +243,14 @@ static void serve(int client, Story *state) {
         fail(client, 400, "Invalid request length");
         return;
     }
-    int local=ink_context || state || cfg.snapshot || metal_chat;
+    int local=ink_context || cfg.flash || state || cfg.snapshot || metal_chat;
     if (local && get) {
         char models[384];
         int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
-            "\"max_model_len\":%d}]}\n",ink_context ? INK_NAME : metal_chat ? "gpt-oss:20b" : cfg.snapshot ? "qwen4" : "stories260K",
-            ink_context ? ink_context : metal_chat ? cfg.context : cfg.snapshot ? q_context : 512);
+            "\"max_model_len\":%d}]}\n",ink_context ? INK_NAME : metal_chat ? "gpt-oss:20b" : cfg.flash ? "flash" : cfg.snapshot ? "qwen4" : "stories260K",
+            ink_context ? ink_context : metal_chat ? cfg.context : cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
         return;
@@ -279,6 +282,7 @@ static void serve(int client, Story *state) {
             if (!error && is_chat && !ink_context) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
             if (error) fail(client,400,error);
             else if (ink_context) ink_reply(client,chat,is_chat,ink_context);
+            else if (cfg.flash) flash_reply(client,flash_session,chat,is_chat,cfg.thinking,&sampling);
             else if (metal_chat) {
                 int rc=metal_chat(client,chat,0,sampling.guide);
                 if (rc==404) fail(client,404,"Model not available. This server provides gpt-oss:20b. Check the chat and tool agent models.");
@@ -354,8 +358,12 @@ static void *worker(void *gpu) {
         if (q_worker_start()) exit(1);
         q_threads(cfg.threads);
     }
-    Story *state = ink_context || cfg.count || cfg.snapshot || metal_chat ? NULL : calloc(1,sizeof(Story));
-    if (!ink_context && !cfg.count && !cfg.snapshot && !metal_chat && !state) exit(1);
+    if (cfg.flash) {
+        flash_session=gpu;
+        if (fs_bind(flash_session)) exit(1);
+    }
+    Story *state = ink_context || cfg.flash || cfg.count || cfg.snapshot || metal_chat ? NULL : calloc(1,sizeof(Story));
+    if (!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !metal_chat && !state) exit(1);
     if (state && gpu) {
         state->cuda=cuda_story_open();
         if (!state->cuda) exit(1);
@@ -392,6 +400,46 @@ int ink_listen(int port,int context) {
     if (listener<0) { perror("bind"); return 1; }
     worker(NULL);
     return 0;
+}
+
+static int start_server(int story_gpu) {
+    listener=local_socket(cfg.port,1);
+    if (listener<0) { perror("bind"); return 1; }
+    // In hybrid mode the main thread owns the GPU and its peers run on CPU.
+    void *gpu=cfg.flash ? (void *)flash_workers : story_gpu ? &cfg : NULL;
+    // Qwen4 has large per-layer activation arrays on the decoder stack.
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr)) return 1;
+    if (cfg.snapshot && pthread_attr_setstacksize(&attr,8*1024*1024)) return 1;
+    for (int i = 1; i < cfg.workers; i++) {
+        pthread_t id;
+        if (pthread_create(&id, &attr, worker, cfg.flash ? flash_workers+i : cfg.device==DEVICE_CUDA ? gpu : NULL)) return 1;
+    }
+    pthread_attr_destroy(&attr);
+    worker(gpu);
+    return 0;
+}
+
+static int serve_flash(const char *path,int warmup) {
+    if (fs_load(&flash_engine,path,cfg.context,cfg.device==DEVICE_CUDA,cfg.memory_bytes,cfg.workers)) return 1;
+    int n=0,rc=1;
+    while (n<cfg.workers) {
+        FlashSession *q=flash_workers+n;
+        if (fs_allocate(q,&flash_engine,cfg.context,n ? flash_workers : NULL)) goto done;
+        n++;
+        if (warmup) {
+            if (fs_bind(q)) goto done;
+            int k=ft_prompt(flash_engine.tokens,"Hi",0,q->prompt,cfg.context);
+            if (k<1 || fs_begin(q,k,&cfg.sampling,-1)) goto done;
+        }
+    }
+    if (!quiet) fprintf(stderr,"%s Flash server on %s, estimated %ld bytes for %d worker(s)\n",
+        flash_engine.model.shape->name,cfg.device==DEVICE_CUDA ? "CUDA" : "CPU",flash_engine.estimate,n);
+    rc=start_server(0);
+done:
+    while (n>0) fs_free(flash_workers+--n);
+    fs_unload(&flash_engine);
+    return rc;
 }
 
 static void show_usage(void) {
@@ -598,7 +646,7 @@ int main(int argc, char **argv) {
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     char cache[1024];
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
-    if (thinking>=0 || flash_budget) {
+    if ((thinking>=0 || flash_budget) && (!strrchr(path,'.') || strcmp(strrchr(path,'.'),".toml"))) {
         GgufInfo probe;
         if (!run || !gguf_magic(path) || gguf_probe(path,&probe,0) || !flash_candidate(&probe)) {
             fprintf(stderr,"Thinking and memory overrides require a Flash GGUF run\n");
@@ -651,6 +699,27 @@ int main(int argc, char **argv) {
         strcpy(cfg.tokenizer+dir,"tok512.bin");
     } else if (read_config(path,&cfg)) return 1;
     if (workers) cfg.workers=workers;
+    if (cfg.flash) {
+        if (device>=0) cfg.device=device;
+        if (port) cfg.port=port;
+        if (context) cfg.context=context;
+        if (thinking>=0) cfg.thinking=thinking;
+        if (flash_budget) cfg.memory_bytes=flash_budget;
+        if (cfg.device>DEVICE_CUDA || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+            mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
+            fprintf(stderr,"Unsupported option for Flash profile\n");
+            return 1;
+        }
+        if (!(path=model_path(cfg.weights,cache))) return 1;
+        if (inspect) return flash_inspect(path,cfg.context);
+        if (run) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
+                                  cfg.memory_bytes,cfg.device==DEVICE_CUDA);
+        return serve_flash(path,warmup>=0 ? warmup : cfg.warmup);
+    }
+    if (thinking>=0 || flash_budget) {
+        fprintf(stderr,"Thinking and memory overrides require a Flash profile\n");
+        return 1;
+    }
     if (warmup<0) warmup=!run && !inspect && cfg.warmup;
     if (warmup && cfg.count) {
         fprintf(stderr,"--warmup requires a local model\n");
@@ -867,19 +936,5 @@ done:
         }
         if (!quiet) fprintf(stderr,"Model warmup completed in %.3fs\n",seconds()-start);
     }
-    listener=local_socket(cfg.port,1);
-    if (listener<0) { perror("bind"); return 1; }
-    // In hybrid mode the main thread owns the GPU and its peers run on CPU.
-    void *gpu=story_gpu ? &cfg : NULL;
-    // Qwen4 has large per-layer activation arrays on the decoder stack.
-    pthread_attr_t attr;
-    if (pthread_attr_init(&attr)) return 1;
-    if (cfg.snapshot && pthread_attr_setstacksize(&attr,8*1024*1024)) return 1;
-    for (int i = 1; i < cfg.workers; i++) {
-        pthread_t id;
-        if (pthread_create(&id, &attr, worker, cfg.device==DEVICE_CUDA ? gpu : NULL)) return 1;
-    }
-    pthread_attr_destroy(&attr);
-    worker(gpu);
-    return 0;
+    return start_server(story_gpu);
 }

@@ -28,4 +28,5 @@ void fs_free(FlashSession *q);
 int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client);
 int fs_next(FlashSession *q);
 int fs_bind(FlashSession *q);
+void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const Sampling *defaults);
 #endif

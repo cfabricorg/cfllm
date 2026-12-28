@@ -1,0 +1,53 @@
+"""Opt-in real Flash profile test. No network beyond localhost."""
+import http.client
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+
+root = Path(__file__).resolve().parents[1]
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+proc = subprocess.Popen([root / "cfllm", "-p", str(port), "-j", "1", sys.argv[1]])
+try:
+    def request(method, url, body=None, status=200):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        c.request(method, url, json.dumps(body) if body else None)
+        response = c.getresponse()
+        data = response.read().decode()
+        c.close()
+        assert response.status == status, (response.status, data)
+        return data
+
+    for _ in range(6000):
+        try:
+            models = json.loads(request("GET", "/v1/models"))
+            break
+        except ConnectionRefusedError:
+            if proc.poll() is not None:
+                raise
+            time.sleep(.05)
+    assert models["data"][0]["id"] == "flash"
+    chat = "/v1/chat/completions"
+    body = dict(model="flash", max_tokens=8, temperature=0, enable_thinking=False,
+                messages=[dict(role="user", content="What is 2+2? Answer with one digit.")])
+    request("POST", chat, dict(body, max_tokens=2000000), 400)
+    request("POST", chat, dict(body, model="other"), 404)
+    result = json.loads(request("POST", chat, body))
+    print(result, flush=True)
+    assert result["choices"][0]["message"]["content"].strip() == "4"
+    raw = request("POST", chat, dict(body, stream=True, stream_options={"include_usage": True}))
+    assert raw.endswith("data: [DONE]\n\n")
+    chunks = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: {")]
+    assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]).strip() == "4"
+    assert chunks[-1]["usage"]["prompt_tokens"] == result["usage"]["prompt_tokens"]
+    assert chunks[-1]["timings"]["prompt_n"] <= result["timings"]["prompt_n"]
+    sampled = json.loads(request("POST", chat, dict(body, temperature=.1, top_k=2, seed=7)))
+    assert sampled["choices"][0]["message"]["content"]
+    print("Flash chat, streaming, usage, sampling and request validation passed")
+finally:
+    proc.terminate()
+    proc.wait(timeout=30)
