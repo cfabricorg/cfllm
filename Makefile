@@ -99,7 +99,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/bench-hc-down $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -189,6 +189,13 @@ $(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.
 .PHONY: check-qwen4-verify
 check-qwen4-verify: $(BUILD)/qwen4-verify-test
 	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target"
+
+.PHONY: bench-qgpu
+bench-qgpu: $(BUILD)/bench-qgpu
+	./$<
+
+$(BUILD)/bench-qgpu: tests/bench-qgpu.c $(BUILD)/cuda.o
+	$(CF) --link -o $@ $^
 
 .PHONY: bench-hc
 bench-hc: $(BUILD)/bench-hc
