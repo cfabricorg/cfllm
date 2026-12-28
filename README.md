@@ -228,10 +228,14 @@ Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
 of KV storage, with 128 rolling positions on sliding-window layers.
 Prefill processes up to 16 known tokens per pass, including the tail.
 Verification stays at up to four tokens per pass.
-A Chapel predictor looks for recurring
-suffixes and periodic patterns. A match of two to seven tokens proposes
-only one continuation token. Longer matches and arithmetic patterns
-can propose up to three. The model checks each against greedy decoding.
+A Chapel predictor looks for recurring suffixes and periodic patterns.
+Up to five recent matches of the longest suffix vote on the next token.
+For suffixes of two to four tokens, the predictor skips the guess if
+there is no majority. Matches shorter than eight tokens usually propose
+one token. A suffix of at least three tokens can propose three when
+multiple matches agree on the continuation. Longer matches and
+arithmetic patterns can also propose up to three. The model checks
+each against greedy decoding.
 Only the matching prefix and the model's next token are emitted. Each
 response tracks the time per useful prediction. If a batch size costs
 more than single-token decoding, the predictor temporarily skips that

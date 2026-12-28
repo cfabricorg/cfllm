@@ -100,6 +100,50 @@ identical results. Real activations require separate quality checks.
 python3 bench/chapel_cuda_tiles.py --rows 2048 12288 142742 --prefill8 ../cfllm/build/prefill8.ptx
 ```
 
+## Measure visible latency with reasoning enabled
+
+On M1 Max on 2026-12-28, we ran the first four C coding turns with
+`--effort medium --turns 4 --tokens 2048`. All replies finished before
+the cap. Each server used the same visible history and rendered its own
+chat template. These [client timings](../gpt-reasoning-m1-max.csv) use
+CFLLM `5d03363` before changing the suffix predictor. Each engine ran
+once, in the order shown, after warmup.
+
+| Engine | Generated tokens | Total wall s | Tokens/s including prefill | Median first visible s |
+|---|---:|---:|---:|---:|
+| CFLLM greedy | 866 | 28.078 | 30.84 | 3.985 |
+| CFLLM adaptive | 866 | 28.321 | 30.58 | 4.187 |
+| Ollama | 825 | 42.184 | 19.56 | 5.595 |
+
+Both CFLLM runs spent 368 tokens on reasoning and returned identical
+visible text. Ollama's second answer differed. The adaptive run accepted
+130 guesses and rejected 68. Drafting saved no wall time here. On turn
+three the greedy run reused only 176 prompt tokens after a long reply.
+It took 5.92 seconds to show text despite just 2.81 seconds of reported
+decode for the whole answer. Include prompt processing in latency tests.
+
+## Compare continuations before widening a draft
+
+For each longest suffix, keep up to five recent matches within 4,096
+positions. Stop at the first 32-token match. Prefer the most frequent
+next token and break ties by recency. For two to four matching tokens,
+abstain without a strict majority. For three to seven matching tokens,
+allow three guesses if at least two matches and a strict majority
+support the same three-token continuation from the chosen source.
+The existing time-based backoff and greedy verifier still decide how
+many rows to execute and keep.
+
+The [paired measurements](../gpt-draft-m1-max.csv) alternated the
+previous and voting predictors on one mapping. Each turn ran twice
+per policy in opposite orders, with completion replay disabled. All
+generated token IDs matched within each turn, including reasoning.
+Across 1,732 output tokens per policy, accepted guesses rose from
+231 to 292 and rejected guesses rose from 141 to 166. Total reported
+decode fell from 45.665 to 45.224 seconds, about 1%. Voting improved
+mean time on three turns and regressed on the fourth. CPU compilation
+overlapped the last turn. These samples do not establish a sustained
+throughput gain. Compare time per useful token alongside acceptance.
+
 ## Follow a direct conversation across the small cache limit
 
 On M1 Max on 2026-12-28, turn 11 of the [coding benchmark](../parallelism.md#compare-coding-turns)

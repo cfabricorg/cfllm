@@ -46,6 +46,19 @@ int main(int argc, char **argv) {
         }
     }
     puts("chpl and CFabric agree on single and batched BF16 projections at 11 widths");
+    // Two short matches disagree. Adding a third gives the older
+    // continuation a majority over the most recent occurrence.
+    int32_t conflict[]={10,11,45,91,10,11,46,99,10,11};
+    int32_t majority[]={10,11,45,91,10,11,45,88,10,11,46,99,10,11};
+    int32_t agree[]={10,11,12,42,43,44,90,10,11,12,42,43,44,99,10,11,12};
+    int32_t guess[]={-1,-1,-1};
+    if (cf_draft(conflict,10,guess,3)!=0 || guess[0]!=-1 ||
+        cf_draft(majority,14,guess,3)!=1 || guess[0]!=45 || guess[1]!=-1 ||
+        cf_draft(agree,17,guess,1)!=1 || guess[0]!=42 || guess[1]!=-1 ||
+        cf_draft(agree,17,guess,3)!=3 || guess[0]!=42 || guess[1]!=43 || guess[2]!=44)
+        return 1;
+    agree[12]=45;
+    if (cf_draft(agree,17,guess,3)!=1 || guess[0]!=42) return 1;
     int32_t history[4129];
     for (int test = 0; test < 4096; test++) {
         int n = test < 64 ? test : sample() % 4130;

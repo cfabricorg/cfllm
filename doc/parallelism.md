@@ -242,7 +242,7 @@ interior tiles skip the head, and verification predicts every live row.
 | `vocab_pages`, `cf_vocab_pages` | Optional host page selection and indirect BF16 head. Skipping rows may change reasoning, continuation and winning IDs. | Keep opt-in. Measure misses on identical histories across languages and code with `make profile-decode`. Excluded from the full-vocabulary trace. |
 | `winners` | Per-128-logit GPU candidates followed by CPU selection after command completion. | Check readback time before adding a device-wide second reduction. A faster argmax cannot avoid computing the scores. |
 | `head4`, `gpt_head` | Reference path for testing the batched head. | Retain as an independent comparison. No steady-state credit for speeding up a test. |
-| `gpt_draft`, `cf_verified_rows`, `cf_draft_delay` | Bounded CPU period/suffix search, then target verification. A suffix of two through seven tokens proposes one guess. Rejecting a row invalidates subsequent guesses. During backoff a smaller width with measured savings can still verify the prefix. | Include the correction in useful rows and drafting time in cost. Compare with serial decoding on the same prompt and verify every emitted ID. |
+| `gpt_draft`, `cf_verified_rows`, `cf_draft_delay` | Up to five recent matches vote on the continuation. Ambiguous short matches can abstain. A majority agreeing on three tokens can widen the draft. During backoff a smaller width with measured savings can still verify the prefix. | Include the correction in useful rows and drafting time in cost. Compare with serial decoding on the same prompt and verify every emitted ID. |
 
 ## Qwen4 and CUDA
 

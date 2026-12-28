@@ -37,10 +37,11 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
         }
     }
 
-    // Copy the longest matching suffix. Prefer the most recent occurrence
-    // on ties and bound the search even for a 128K prompt.
+    // Keep at most five recent continuations of the longest suffix.
+    // Store distances so overlapping copies wrap within known history.
+    var offsets: [0..4] int(32);
+    var matches = 0;
     var best = 1;
-    var at = 0;
     const last = history[size-1];
     const bound = min(4096,size-1);
     var distance = 1;
@@ -51,16 +52,42 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
                   history[size-1-distance-length] == history[size-1-length] {
                 length += 1;
             }
-            if length > best { best = length; at = distance; }
+            if length > best { best = length; matches = 0; }
+            if length == best && length >= 2 && matches < 5 {
+                offsets[matches] = distance:int(32);
+                matches += 1;
+            }
         }
         distance += 1;
     }
-    if at == 0 then return 0:int(32);
-    // A short copied suffix often predicts only the next token. Probe
-    // one guess until eight matching tokens justify a full verification
-    // tile. Arithmetic progressions above have their own evidence.
+    if matches == 0 then return 0:int(32);
+    // Vote on the first token. On a tie prefer the newest source.
+    var at = offsets[0]:int;
+    var support = 0;
+    for i in 0..<matches {
+        const d = offsets[i]:int;
+        var votes = 0;
+        for j in 0..<matches {
+            if history[size-d] == history[size-offsets[j]:int] then votes += 1;
+        }
+        if votes > support { support = votes; at = d; }
+    }
+    // A weak, ambiguous match usually wastes a verification row.
+    if best <= 4 && 2*support <= matches then return 0:int(32);
     var guesses = capacity;
     if best < 8 then guesses = 1:int(32);
+    // Two independent examples of the same continuation justify a
+    // wider check before the suffix itself reaches eight tokens.
+    if best >= 3 && best < 8 && matches >= 2 && capacity >= 3 {
+        var agree = 0;
+        for i in 0..<matches {
+            const d = offsets[i]:int;
+            if d >= 3 && at >= 3 && history[size-d] == history[size-at] &&
+               history[size-d+1] == history[size-at+1] &&
+               history[size-d+2] == history[size-at+2] then agree += 1;
+        }
+        if 2*agree > matches then guesses = 3:int(32);
+    }
     var source = size-at;
     for j in 0..<guesses {
         draft[j] = history[source];
