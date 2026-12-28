@@ -3,7 +3,7 @@
 enum { VOCAB=201088 };
 static int context;
 static GptWeights g;
-static Pipeline linear, winners, rope, attention, merge;
+static Pipeline qkv, linear, winners, rope, attention, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
@@ -27,7 +27,7 @@ static void normalize(Buffer x,const float *w) {
     [enc setBuffer:x offset:0 atIndex:0];
     tensor(w,2880*4,1);
     [enc setBuffer:norm offset:0 atIndex:2];
-    dispatch(enc,rms,32);
+    dispatch(enc,rms,rms.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
 }
 
 static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bias, Buffer skip,
@@ -45,9 +45,18 @@ static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bia
 static void block(int l,unsigned pos) {
     GptAttention *a=&g.attn[l];
     normalize(state,a->norm);
-    matvec(a->q,norm,q,a->qb,zeros,4096,2880);
-    matvec(a->k,norm,k,a->kb,zeros,512,2880);
-    matvec(a->v,norm,v,a->vb,zeros,512,2880);
+    [enc setBuffer:norm offset:0 atIndex:0];
+    [enc setBuffer:zeros offset:0 atIndex:1];
+    tensor(a->q,4096*2880*2,2);
+    tensor(a->k,512*2880*2,3);
+    tensor(a->v,512*2880*2,4);
+    tensor(a->qb,4096*4,5);
+    tensor(a->kb,512*4,6);
+    tensor(a->vb,512*4,7);
+    [enc setBuffer:q offset:0 atIndex:8];
+    [enc setBuffer:k offset:0 atIndex:9];
+    [enc setBuffer:v offset:0 atIndex:10];
+    launch(enc,qkv,(4096+512+512)/4);
     bind_buffers(enc,@[q,k,v,keys[l],values[l]]);
     unsigned position[]={pos,l%2 ? pos : pos%128};
     [enc setBytes:position length:8 atIndex:5];
@@ -90,7 +99,7 @@ static void block(int l,unsigned pos) {
     [enc setBuffer:scores offset:0 atIndex:4];
     [enc setBuffer:residual offset:0 atIndex:5];
     [enc setBuffer:state offset:0 atIndex:6];
-    launch(enc,down,2880/2);
+    launch(enc,down,2880/2*4);
 }
 
 // Grow global KV only when a request reaches a new high-water mark.
@@ -193,6 +202,7 @@ static int setup(const char *path) {
     down=pipeline(lib,@"down_mix");
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
+    qkv=pipeline(lib,@"qkv");
     linear=pipeline(lib,@"linear");
     winners=pipeline(lib,@"winners");
     candidates=alloc_buffer((VOCAB/128)*4);

@@ -60,6 +60,45 @@ static int check_linear(id<MTLLibrary> lib) {
     return 0;
 }
 
+// Compare all three slices of the fused grid with separate Chapel calls.
+static int check_qkv(id<MTLLibrary> lib,const GptAttention *a) {
+    Pipeline fused=pipeline(lib,@"qkv"), linear=pipeline(lib,@"linear");
+    unsigned rows[]={4096,512,512}, cols=GPT_WIDTH;
+    const unsigned short *w[]={a->q,a->k,a->v};
+    const float *bias[]={a->qb,a->kb,a->vb};
+    Buffer x=alloc_buffer(cols*4), zero=alloc_buffer(rows[0]*4);
+    Buffer ref[3], result[3];
+    for (int i=0;i<cols;i++) ((float *)x.contents)[i]=sinf(i*.031f);
+    id<MTLCommandBuffer> cmd=[queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+    for (int i=0;i<3;i++) {
+        ref[i]=alloc_buffer(rows[i]*4);
+        result[i]=alloc_buffer(rows[i]*4);
+        weights(enc,w[i],rows[i]*cols*2,0);
+        [enc setBuffer:x offset:0 atIndex:1];
+        [enc setBuffer:ref[i] offset:0 atIndex:2];
+        weights(enc,bias[i],rows[i]*4,3);
+        [enc setBuffer:zero offset:0 atIndex:4];
+        [enc setBytes:&cols length:4 atIndex:5];
+        launch(enc,linear,rows[i]/4);
+    }
+    bind_buffers(enc,@[x,zero]);
+    for (int i=0;i<3;i++) {
+        weights(enc,w[i],rows[i]*cols*2,2+i);
+        weights(enc,bias[i],rows[i]*4,5+i);
+        [enc setBuffer:result[i] offset:0 atIndex:8+i];
+    }
+    launch(enc,fused,(4096+512+512)/4);
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+    for (int i=0;i<3;i++)
+        if (memcmp(result[i].contents,ref[i].contents,rows[i]*4)) return 1;
+    puts("Fused QKV matches all three Chapel projections");
+    return 0;
+}
+
 static int check(const GptMoe *m,int layer) {
     const size_t vec=GPT_WIDTH*sizeof(float), matrix=GPT_WIDTH*GPT_EXPERTS*GPT_ROW;
     Buffer x=alloc_buffer(vec), norm=alloc_buffer(vec), ids=alloc_buffer(16), scores=alloc_buffer(16);
@@ -76,7 +115,7 @@ static int check(const GptMoe *m,int layer) {
         [enc setBuffer:x offset:0 atIndex:0];
         weights(enc,m->norm,vec,1);
         [enc setBuffer:norm offset:0 atIndex:2];
-        dispatch(enc,rms,32);
+        dispatch(enc,rms,rms.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
         [enc setBuffer:norm offset:0 atIndex:0];
         weights(enc,m->router,vec*32,1);
         weights(enc,m->router_bias,32*4,2);
@@ -98,7 +137,7 @@ static int check(const GptMoe *m,int layer) {
         [enc setBuffer:scores offset:0 atIndex:4];
         [enc setBuffer:x offset:0 atIndex:5];
         [enc setBuffer:out offset:0 atIndex:6];
-        for (int i=0;i<repeats;i++) launch(enc,down,GPT_WIDTH/2);
+        for (int i=0;i<repeats;i++) launch(enc,down,GPT_WIDTH/2*4);
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
@@ -170,7 +209,7 @@ int main(int argc,char **argv) {
         NSError *error=nil;
         id<MTLLibrary> lib=gpt_library(&error);
         if (!lib) { NSLog(@"%@",error); return 1; }
-        if (check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
+        if (check_qkv(lib,&g.attn[0]) || check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
         rms=pipeline(lib,@"rms");

@@ -43,24 +43,36 @@ kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *
 kernel void down_mix(device const uchar *down [[buffer(0)]], device const float *bias [[buffer(1)]],
     device const float *hidden [[buffer(2)]], device const uint *ids [[buffer(3)]],
     device const float *scores [[buffer(4)]], device const float *x [[buffer(5)]],
-    device float *out [[buffer(6)]], uint tid [[thread_position_in_grid]]) {
-    uint i=tid/32*2, lane=tid%32;
-    float2 sum=*(device const float2 *)(x+i);
-    for (uint k=0;k<4;k++) {
-        uint r=ids[k]*2880+i;
-        float2 d=project(down+r*1530,hidden+k*2880,lane);
-        sum+=scores[k]*(d+*(device const float2 *)(bias+r));
+    device float *out [[buffer(6)]], uint tid [[thread_position_in_threadgroup]],
+    uint pair [[threadgroup_position_in_grid]]) {
+    // All four selected experts contribute to the same pair of output rows.
+    threadgroup float2 partial[4];
+    uint i=pair*2, lane=tid%32, k=tid/32;
+    uint r=ids[k]*2880+i;
+    float2 d=project(down+r*1530,hidden+k*2880,lane);
+    if (!lane) partial[k]=d+*(device const float2 *)(bias+r);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (!tid) {
+        float2 sum=*(device const float2 *)(x+i);
+        for (uint j=0;j<4;j++) sum+=scores[j]*partial[j];
+        *(device float2 *)(out+i)=sum;
     }
-    if (!lane) *(device float2 *)(out+i)=sum;
 }
 
-// One SIMD group per token for RMSNorm.
+// Compute one sum per SIMD group, then combine the partials.
 kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buffer(1)]],
-    device float *y [[buffer(2)]],uint lane [[thread_position_in_grid]]) {
-    float s=0;
-    for (uint i=lane;i<2880;i+=32) s+=x[i]*x[i];
-    float scale=rsqrt(simd_sum(s)/2880+1e-5f);
-    for (uint i=lane;i<2880;i+=32) y[i]=x[i]*scale*w[i];
+    device float *y [[buffer(2)]],uint tid [[thread_position_in_threadgroup]],
+    uint width [[threads_per_threadgroup]]) {
+    threadgroup float parts[32];
+    float sum=0;
+    for (uint i=tid;i<2880;i+=width) sum+=x[i]*x[i];
+    sum=simd_sum(sum);
+    uint lane=tid%32;
+    if (!lane) parts[tid/32]=sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float total=simd_sum(lane<width/32 ? parts[lane] : 0.f);
+    float scale=rsqrt(total/2880+1e-5f);
+    for (uint i=tid;i<2880;i+=width) y[i]=x[i]*scale*w[i];
 }
 
 kernel void route(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
@@ -71,6 +83,7 @@ kernel void route(device const float *x [[buffer(0)]], device const float *w [[b
     uint lane=tid%32;
     for (uint e=tid/32;e<32;e+=width/32) {
         float s=0;
+        #pragma unroll 15
         for (uint i=lane;i<2880;i+=32) s+=x[i]*w[e*2880+i];
         s=simd_sum(s);
         if (!lane) logits[e]=s+bias[e];
@@ -101,6 +114,21 @@ kernel void linear(device const ushort *w [[buffer(0)]], device const float *x [
     uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(bias),uint64_t(residual),
                      uint64_t(y),threads/32*4,cols};
     cf_mlx_0(args,tid,threads,128,32);
+}
+
+// Each SIMD group belongs to exactly one projection. Dispatch all
+// three together so the small K and V matrices share the Q grid.
+kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[buffer(1)]],
+    device const ushort *qw [[buffer(2)]],device const ushort *kw [[buffer(3)]],
+    device const ushort *vw [[buffer(4)]],device const float *qb [[buffer(5)]],
+    device const float *kb [[buffer(6)]],device const float *vb [[buffer(7)]],
+    device float *q [[buffer(8)]],device float *k [[buffer(9)]],device float *v [[buffer(10)]],
+    uint tid [[thread_position_in_grid]]) {
+    bool query=tid<4096*8, key=tid<4608*8;
+    uint rows=query ? 4096 : 512;
+    uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),uint64_t(query?qb:key?kb:vb),
+        uint64_t(zero),uint64_t(query?q:key?k:v),rows,2880};
+    cf_mlx_0(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
 // One winner per 128 logits. Break ties in favor of the lowest token ID.
@@ -171,6 +199,7 @@ kernel void attention(device const float *q [[buffer(0)]], device const float *k
     if (!chunk) sum+=exp(sinks[h]-peak);
     float result=0;
     uint col=tid%64;
+    #pragma unroll 8
     for (uint j=tid/64;j<n;j+=2) result+=weights[j]*values[base+j*512+col];
     threadgroup float other[64];
     if (tid>=64) other[col]=result;
