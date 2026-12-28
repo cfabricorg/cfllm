@@ -25,7 +25,7 @@ $(BUILD)/json.o: $(LSP)/json.c $(LSP)/json.h $(CF) | $(BUILD)
 $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/route.o: src/route.v $(CF) | $(BUILD)
+$(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/formats.c src/models/gguf.c
