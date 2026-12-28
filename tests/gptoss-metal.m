@@ -158,7 +158,7 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
 static int check(const GptMoe *m,int layer) {
     const size_t vec=GPT_WIDTH*sizeof(float), matrix=GPT_WIDTH*GPT_EXPERTS*GPT_ROW;
     Buffer x=alloc_buffer(vec), norm=alloc_buffer(vec), ids=alloc_buffer(16), scores=alloc_buffer(16);
-    Buffer hidden=alloc_buffer(vec*4), out=alloc_buffer(vec);
+    Buffer hidden=alloc_buffer(vec*4), out=alloc_buffer(vec), separate=alloc_buffer(vec);
     float *input=x.contents, ref[GPT_WIDTH];
     for (int i=0;i<GPT_WIDTH;i++) input[i]=sinf(i*.031f);
     int expected[4]; float prob[4], normalized[GPT_WIDTH];
@@ -170,14 +170,17 @@ static int check(const GptMoe *m,int layer) {
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
         [enc setBuffer:x offset:0 atIndex:0];
         weights(enc,m->norm,vec,1);
-        [enc setBuffer:norm offset:0 atIndex:2];
-        dispatch(enc,rms,rms.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
-        [enc setBuffer:norm offset:0 atIndex:0];
+        [enc setBuffer:separate offset:0 atIndex:2];
+        // Use the same reduction width for a bitwise normalization check.
+        int width=route.maxTotalThreadsPerThreadgroup>=1024 && run ? 1024 : 256;
+        dispatch(enc,rms,width);
         weights(enc,m->router,vec*32,1);
         weights(enc,m->router_bias,32*4,2);
         [enc setBuffer:ids offset:0 atIndex:3];
         [enc setBuffer:scores offset:0 atIndex:4];
-        dispatch(enc,route,route.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
+        weights(enc,m->norm,vec,5);
+        [enc setBuffer:norm offset:0 atIndex:6];
+        dispatch(enc,route,width);
         weights(enc,m->gate,matrix,0);
         weights(enc,m->up,matrix,1);
         weights(enc,m->gate_bias,vec*32,2);
@@ -198,6 +201,10 @@ static int check(const GptMoe *m,int layer) {
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+        if (memcmp(separate.contents,norm.contents,vec)) {
+            fprintf(stderr,"Fused RMS mismatch at layer %d, width %d\n",layer,width);
+            return 1;
+        }
         for (int i=0;i<4;i++) {
             if (((int *)ids.contents)[i]!=expected[i] ||
                 !(fabsf(((float *)scores.contents)[i]-prob[i])<1e-4f)) return 1;

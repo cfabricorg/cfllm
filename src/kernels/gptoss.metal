@@ -65,13 +65,7 @@ kernel void down_mix(device const uchar *down [[buffer(0)]], device const float 
 }
 
 // Compute one sum per SIMD group, then combine the partials.
-kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buffer(1)]],
-    device float *y [[buffer(2)]],uint tid [[thread_index_in_threadgroup]],
-    uint3 size [[threads_per_threadgroup]],
-    uint3 group [[threadgroup_position_in_grid]]) {
-    uint width=size.x;
-    x+=group.y*2880; y+=group.y*2880;
-    threadgroup float parts[32];
+inline float rms_scale(device const float *x, threadgroup float *parts, uint tid, uint width) {
     float sum=0;
     for (uint i=tid;i<2880;i+=width) sum+=x[i]*x[i];
     sum=simd_sum(sum);
@@ -79,23 +73,44 @@ kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buff
     if (!lane) parts[tid/32]=sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float total=simd_sum(lane<width/32 ? parts[lane] : 0.f);
-    float scale=rsqrt(total/2880+1e-5f);
+    return rsqrt(total/2880+1e-5f);
+}
+
+kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buffer(1)]],
+    device float *y [[buffer(2)]],uint tid [[thread_index_in_threadgroup]],
+    uint3 size [[threads_per_threadgroup]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    uint width=size.x;
+    x+=group.y*2880; y+=group.y*2880;
+    threadgroup float parts[32];
+    float scale=rms_scale(x,parts,tid,width);
     for (uint i=tid;i<2880;i+=width) y[i]=x[i]*scale*w[i];
 }
 
 kernel void route(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
     device const float *bias [[buffer(2)]],device uint *ids [[buffer(3)]],
-    device float *scores [[buffer(4)]],uint tid [[thread_index_in_threadgroup]],
+    device float *scores [[buffer(4)]],device const float *gain [[buffer(5)]],
+    device float *norm [[buffer(6)]],uint tid [[thread_index_in_threadgroup]],
     uint3 size [[threads_per_threadgroup]],
     uint3 group [[threadgroup_position_in_grid]]) {
     uint width=size.x;
     x+=group.y*2880; ids+=group.y*4; scores+=group.y*4;
-    threadgroup float logits[32];
+    // Keep the normalized row local for all 32 router dots. The expert
+    // projection consumes the same FP32 values in the next dispatch.
+    norm+=group.y*2880;
+    threadgroup float parts[32], row[2880], logits[32];
+    float scale=rms_scale(x,parts,tid,width);
+    for (uint i=tid;i<2880;i+=width) {
+        float value=x[i]*scale*gain[i];
+        row[i]=value;
+        norm[i]=value;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     uint lane=tid%32;
     for (uint e=tid/32;e<32;e+=width/32) {
         float s=0;
         #pragma unroll 15
-        for (uint i=lane;i<2880;i+=32) s+=x[i]*w[e*2880+i];
+        for (uint i=lane;i<2880;i+=32) s+=row[i]*w[e*2880+i];
         s=simd_sum(s);
         if (!lane) logits[e]=s+bias[e];
     }

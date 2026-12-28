@@ -102,12 +102,13 @@ static void block(int l,unsigned pos,int batch) {
     matvec(a->out,mix,residual,a->ob,state,2880,4096,batch);
 
     GptMoe *m=&g.layers[l];
-    normalize(residual,m->norm,batch,0);
-    [enc setBuffer:norm offset:0 atIndex:0];
+    [enc setBuffer:residual offset:0 atIndex:0];
     tensor(m->router,32*2880*4,1);
     tensor(m->router_bias,32*4,2);
     [enc setBuffer:ids offset:0 atIndex:3];
     [enc setBuffer:scores offset:0 atIndex:4];
+    tensor(m->norm,2880*4,5);
+    [enc setBuffer:norm offset:0 atIndex:6];
     single_group(route,batch);
     int matrix=GPT_ROW*2880*32;
     tensor(m->gate,matrix,0);
