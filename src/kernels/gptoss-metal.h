@@ -36,11 +36,23 @@ static id<MTLLibrary> gpt_library(NSError **error) {
     return [gpu newLibraryWithSource:source options:nil error:error];
 }
 
-static Pipeline pipeline(id<MTLLibrary> lib, NSString *name) {
+// Specialize the Chapel matrix helper once for each live batch width.
+// A zero width selects an ordinary kernel without function constants.
+static Pipeline make_pipeline(id<MTLLibrary> lib, NSString *name, unsigned batch) {
     NSError *error=nil;
-    Pipeline p=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
+    id<MTLFunction> fn;
+    if (batch) {
+        MTLFunctionConstantValues *values=[MTLFunctionConstantValues new];
+        [values setConstantValue:&batch type:MTLDataTypeUInt atIndex:0];
+        fn=[lib newFunctionWithName:name constantValues:values error:&error];
+    } else fn=[lib newFunctionWithName:name];
+    Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&error] : nil;
     if (!p || p.threadExecutionWidth!=32) { NSLog(@"%@ %@",name,error); exit(1); }
     return p;
+}
+
+static Pipeline pipeline(id<MTLLibrary> lib, NSString *name) {
+    return make_pipeline(lib,name,0);
 }
 
 static Pipeline attention, attention2, attention8;

@@ -60,8 +60,13 @@ static int check_linear(id<MTLLibrary> lib) {
     return 0;
 }
 
-// Compare all live rows against independent Chapel projections. A
-// three-token batch has an unused fourth input in the matrix kernel.
+static int unused_rows_are_zero(Buffer result,int rows,int batch) {
+    const uint32_t *bits=result.contents;
+    for (int i=batch*rows;i<4*rows;i++) if (bits[i]) return 0;
+    return 1;
+}
+
+// Compare all live rows against independent Chapel projections.
 static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch) {
     Pipeline fused=pipeline(lib,@"qkv"), linear=pipeline(lib,@"linear");
     unsigned rows[]={4096,512,512,2880};
@@ -71,13 +76,14 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
     Buffer ref[4], result[4];
     for (int i=0;i<4*2880;i++) ((float *)x.contents)[i]=i<batch*2880 ? sinf(i*.031f) : NAN;
     for (int i=0;i<4*4096;i++) ((float *)mix.contents)[i]=i<batch*4096 ? cosf(i*.011f) : NAN;
-    int count=batch>=3 ? 4 : 3;
+    int count=batch>=2 ? 4 : 3;
     id<MTLCommandBuffer> cmd=[queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     for (int i=0;i<count;i++) {
         unsigned cols=i==3 ? 4096 : GPT_WIDTH;
         ref[i]=alloc_buffer(batch*rows[i]*4);
         result[i]=alloc_buffer(4*rows[i]*4);
+        memset(result[i].contents,0,4*rows[i]*4);
         weights(enc,w[i],rows[i]*cols*2,0);
         [enc setBuffer:i==3 ? mix : x offset:0 atIndex:1];
         [enc setBuffer:ref[i] offset:0 atIndex:2];
@@ -89,10 +95,10 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
             threadsPerThreadgroup:MTLSizeMake(128,1,1)];
     }
     MTLSize group=MTLSizeMake(128,1,1);
-    if (batch>=3) {
+    if (batch>=2) {
         // The last reference above leaves all output projection inputs bound.
         [enc setBuffer:result[3] offset:0 atIndex:2];
-        launch(enc,pipeline(lib,@"out4"),2880/4);
+        launch(enc,make_pipeline(lib,@"out_batch",batch),2880/4);
         [enc setComputePipelineState:pipeline(lib,@"out_bias")];
         [enc dispatchThreads:MTLSizeMake(2880,batch,1) threadsPerThreadgroup:group];
     }
@@ -102,8 +108,8 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
         weights(enc,bias[i],rows[i]*4,5+i);
         [enc setBuffer:result[i] offset:0 atIndex:8+i];
     }
-    if (batch>=3) {
-        launch(enc,pipeline(lib,@"qkv4"),5120/4);
+    if (batch>=2) {
+        launch(enc,make_pipeline(lib,@"qkv_batch",batch),5120/4);
         [enc setComputePipelineState:pipeline(lib,@"qkv_bias")];
         [enc dispatchThreads:MTLSizeMake(5120,batch,1) threadsPerThreadgroup:group];
     } else {
@@ -115,7 +121,8 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
     [cmd waitUntilCompleted];
     if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
     for (int i=0;i<count;i++)
-        if (memcmp(result[i].contents,ref[i].contents,rows[i]*batch*4)) {
+        if (memcmp(result[i].contents,ref[i].contents,rows[i]*batch*4) ||
+            !unused_rows_are_zero(result[i],rows[i],batch)) {
             fprintf(stderr,"Projection %d differs at batch %d\n",i,batch);
             return 1;
         }
@@ -128,12 +135,13 @@ static int check_projections(id<MTLLibrary> lib,const GptAttention *a,int batch)
 static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
     enum { rows=201088, cols=2880 };
     Pipeline linear=pipeline(lib,@"linear"), head=pipeline(lib,@"head4"), vocab=pipeline(lib,@"vocab");
-    Pipeline vocab4=pipeline(lib,@"vocab4");
     Buffer x=alloc_buffer(4*cols*4), zero=alloc_buffer(rows*4);
     Buffer ref=alloc_buffer(4*rows*4), got=alloc_buffer(4*rows*4);
     unsigned width=cols;
     for (int batch=1;batch<=4;batch++) {
-        // Poison unused states so a three-token tile cannot silently mix
+        Pipeline tiledVocab=batch>=2 ? make_pipeline(lib,@"vocab_batch",batch) : nil;
+        memset(got.contents,0,4*rows*4);
+        // Poison unused states so a short tile cannot silently mix
         // in data left by an earlier request.
         for (int i=0;i<4*cols;i++)
             ((float *)x.contents)[i]=i<batch*cols ? sinf(i*.031f) : NAN;
@@ -150,8 +158,8 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
                 [enc setBuffer:zero offset:0 atIndex:4];
                 [enc setBytes:&width length:4 atIndex:5];
             }
-            BOOL tiled=test && batch>=3;
-            Pipeline path=test ? (tiled ? vocab4 : vocab) : (batch==4 ? head : linear);
+            BOOL tiled=test && batch>=2;
+            Pipeline path=test ? (tiled ? tiledVocab : vocab) : (batch==4 ? head : linear);
             [enc setComputePipelineState:path];
             MTLSize grid=!test && batch==4 ? MTLSizeMake(rows*32,1,1) :
                 MTLSizeMake(rows*8,tiled ? 1 : batch,1);
@@ -163,6 +171,7 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
             if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
             ms[test]=(cmd.GPUEndTime-cmd.GPUStartTime)*1000/repeats;
         }
+        if (!unused_rows_are_zero(got,rows,batch)) return 1;
         float *a=ref.contents,*b=got.contents;
         for (int t=0;t<batch;t++) for (int i=0;i<rows;i++)
             if (a[batch==4 ? i*4+t : t*rows+i]!=b[t*rows+i]) {

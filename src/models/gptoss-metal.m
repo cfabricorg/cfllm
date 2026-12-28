@@ -6,8 +6,9 @@ extern int gpt_verified(const int *,const int *,int);
 static int tileWidth=TILE;
 static int context;
 static GptWeights g;
-static Pipeline qkv4, out4, qkvBias, outBias;
-static Pipeline qkv, linear, vocab, vocab4, winners, rope, merge;
+static Pipeline qkvBatch[TILE+1], outBatch[TILE+1], vocabBatch[TILE+1];
+static Pipeline qkvBias, outBias;
+static Pipeline qkv, linear, vocab, winners, rope, merge;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static id<MTLComputeCommandEncoder> enc;
@@ -120,14 +121,14 @@ static void single_group(Pipeline p,int batch) {
 // CFabric's matrix tile needs aligned ushort4 loads. For a sliced
 // weight, keep the packed vector dot order used by single-token decode.
 static BOOL matrix_tile(int batch,const unsigned short *w) {
-    return batch>=3 && !((uintptr_t)w & 7);
+    return batch>=2 && !((uintptr_t)w & 7);
 }
 
 static void project_output(int l,int batch) {
     unsigned cols=4096;
     bind_args(&layers[l].out,5);
     if (matrix_tile(batch,g.attn[l].out)) {
-        launch(enc,out4,2880/4);
+        launch(enc,outBatch[batch],2880/4);
         grid(outBias,2880,128,batch);
     } else {
         [enc setBytes:&cols length:4 atIndex:5];
@@ -141,10 +142,8 @@ static void block(int l,unsigned pos,int batch) {
     bind_args(&b->rms,3);
     single_group(rms,batch);
     bind_args(&b->qkv,11);
-    // Three live rows also fit the four-state Chapel tile. Only live
-    // rows receive bias, rotary embeddings and KV writes.
     if (matrix_tile(batch,a->q) && matrix_tile(batch,a->k) && matrix_tile(batch,a->v)) {
-        launch(enc,qkv4,5120/4);
+        launch(enc,qkvBatch[batch],5120/4);
         grid(qkvBias,5120,128,batch);
     } else grid(qkv,5120*8,128,batch);
     // Batch rows with the same chunk count. A full local ring must
@@ -222,9 +221,7 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
             bind_args(&finalRms,3);
             single_group(rms,predict);
             bind_args(&head,3);
-            // The four-row buffers already have room for a spare state.
-            // Each dot is independent. Only reduce winners for live rows.
-            if (matrix_tile(predict,g.output)) launch(enc,vocab4,VOCAB/4);
+            if (matrix_tile(predict,g.output)) launch(enc,vocabBatch[predict],VOCAB/4);
             else grid(vocab,VOCAB*8,128,predict);
             bind_args(&winnersArgs,2);
             grid(winners,VOCAB/4,128,predict);
@@ -369,12 +366,14 @@ static int setup(const char *path) {
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
-    qkv4=pipeline(lib,@"qkv4");
+    for (unsigned b=2;b<=TILE;b++) {
+        qkvBatch[b]=make_pipeline(lib,@"qkv_batch",b);
+        outBatch[b]=make_pipeline(lib,@"out_batch",b);
+        vocabBatch[b]=make_pipeline(lib,@"vocab_batch",b);
+    }
     qkvBias=pipeline(lib,@"qkv_bias");
-    out4=pipeline(lib,@"out4");
     outBias=pipeline(lib,@"out_bias");
     vocab=pipeline(lib,@"vocab");
-    vocab4=pipeline(lib,@"vocab4");
     linear=pipeline(lib,@"linear");
     winners=pipeline(lib,@"winners");
     candidates=alloc_buffer(TILE*(VOCAB/128)*4);

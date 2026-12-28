@@ -172,9 +172,10 @@ kernel void qkv(device const float *x [[buffer(0)]],device const float *zero [[b
     cf_mlx_0(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
-// The Chapel matrix helper produces four token-major rows. Keep the
+// The Chapel matrix helper writes exactly the live states. Keep the
 // bias pass independent of which SIMD lane owns each generated store.
-kernel void qkv4(device const float *x [[buffer(0)]],
+constant uint batchWidth [[function_constant(0)]];
+kernel void qkv_batch(device const float *x [[buffer(0)]],
     device const ushort *qw [[buffer(2)]],device const ushort *kw [[buffer(3)]],
     device const ushort *vw [[buffer(4)]],device float *q [[buffer(8)]],
     device float *k [[buffer(9)]],device float *v [[buffer(10)]],
@@ -182,7 +183,7 @@ kernel void qkv4(device const float *x [[buffer(0)]],
     bool query=tid<4096*8, key=tid<4608*8;
     uint rows=query ? 4096 : 512;
     uint64_t args[]={uint64_t(x),uint64_t(query?qw:key?kw:vw),
-        uint64_t(query?q:key?k:v),rows,2880,4};
+        uint64_t(query?q:key?k:v),rows,2880,batchWidth};
     cf_batch(args,tid-(query?0:key?4096:4608)*8,rows*8,128,32);
 }
 
@@ -196,9 +197,9 @@ kernel void qkv_bias(device const float *qb [[buffer(5)]],device const float *kb
     else v[t*512+i-4608]+=vb[i-4608];
 }
 
-kernel void out4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+kernel void out_batch(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
     device float *y [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
-    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(y),2880,4096,4};
+    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(y),2880,4096,batchWidth};
     cf_batch(args,tid,2880*8,128,32);
 }
 
@@ -217,10 +218,10 @@ kernel void vocab(device const ushort *w [[buffer(0)]],device const float *x [[b
     cf_vocab(args,tile.x,201088*8,128,32);
 }
 
-// Share weights and activations across 16 logits without a scatter pass.
-kernel void vocab4(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
+// Share weights and activations across a batch without a scatter pass.
+kernel void vocab_batch(device const ushort *w [[buffer(0)]],device const float *x [[buffer(1)]],
     device float *out [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
-    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(out),201088,2880,4};
+    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(out),201088,2880,batchWidth};
     cf_batch(args,tid,201088*8,128,32);
 }
 
