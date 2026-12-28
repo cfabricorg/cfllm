@@ -64,6 +64,14 @@ kernel costs and gaps after the first greedy head reduction. This tool
 expects one CUDA stream and reports synchronization counts for the whole
 trace, including prefill. Omit `--decode` to include prompt kernels.
 
+For repeated requests in one trace, use `--skip` and `--take` to isolate
+a request before removing prefill. For example, an Exuo Tensor Core trace
+with 140 startup packing kernels and 8,086 kernels per request used
+`--skip 8226 --take 8086 --decode` for the second request. Check the
+sequence first. Acceptance and prompt length can change the counts.
+The tool labels packed mixer up, QKV and Z separately using the preceding
+kernel and grid size. An unrecognized launch retains the grid size.
+
 For the earlier measurements below the profiling build renamed each PTX
 entry from `cf_k_0` to a six-character name before loading. Count all rows in
 `CUPTI_ACTIVITY_KIND_KERNEL` and `CUPTI_ACTIVITY_KIND_SYNCHRONIZATION`.
@@ -97,6 +105,10 @@ build/bench-qgpu build/cfabric.bin
 ```
 
 The optional tool uses CUDA 13 NVCC, ptxas and cuobjdump for sm_110.
+The current report includes an NVCC comparison for the BF16 weight
+packer and a static HMMA instruction count for Tensor Core kernels.
+Aligned and shifted loads can each have an HMMA instruction in the
+binary even though a given tile uses only one of those loops.
 [Static SASS counts](thor-codegen.csv) cover 20 embedded kernels and
 seven NVCC adapters. Inspect `build/thor-codegen/*.sass` and `*.stats`.
 The driver JIT can differ from offline assembly. Counts include alternate

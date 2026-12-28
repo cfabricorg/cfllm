@@ -2,7 +2,7 @@
 
 ## Test packed projections at every verification width
 
-On Thor, CFLLM `0f5f61c` with CFabric `5021dcea1` packs 80 mixer up
+On Thor, CFLLM `4fbfcdb` with CFabric `5021dcea1` packs 80 mixer up
 matrices and 60 DeltaNet QKV and Z matrices once per checkpoint. The
 1,760 MiB allocation takes one stream wait to populate. Check the source
 alignment independently of the tile alignment. Some Exuo matrices start
@@ -34,7 +34,7 @@ against `--no-tensor-cores`. Values are median HTTP output tokens/s.
 Both produced the same code in all pairs. Exuo needed nine verification
 tiles instead of ten, so the speedup includes a change in acceptance.
 The poem continuation changed on both checkpoints in a separate sample
-at `d12089b`. The France and planet prompts also changed on the full
+at `9f393f3`. The France and planet prompts also changed on the full
 checkpoint. Only Exuo enables this mode by default.
 
 In five separate pairs the combined changes improved Exuo from 63.48
@@ -42,6 +42,40 @@ at `834aa07` to 73.95 tokens/s with matching text. Against the local
 vLLM server the medians were 74.32 and 125.53 respectively, with different
 text in every warm pair. One vLLM response returned 47 tokens. Use actual
 completion counts and compare within each experiment.
+
+## Profile packed projections with the real weight working set
+
+CFabric `22197a3c0` loads two FP32 inputs at once on aligned packed
+projections. On sm_110, the aligned inner loop has two 64-bit activation
+loads and one HMMA. The shifted loop retains four 32-bit loads and the
+same rounding. The kernel uses 40 registers without spills. Repeated
+calls on a resident 4,096 by 2,048 matrix with eight inputs fell from
+about 56 to 41 µs. Unrolling K twice instead increased time to 71 µs.
+
+The gain shrank across 40 layers. A profiling build repeated the same
+48-token Exuo request four times per process. Pack 140 weights once,
+then separate the four identical sequences of 8,086 launches. The three
+warm requests each had 7,312 decode kernels. Times are independent
+medians in ms, after the first `cf_peaks` of each request.
+
+| Component | Original loads | Paired loads |
+| --- | ---: | ---: |
+| Packed mixer up | 14.38 | 14.37 |
+| Packed QKV | 39.45 | 39.07 |
+| Packed Z | 25.91 | 25.86 |
+| Routed gate/up and down | 166.26 | 166.24 |
+| Remaining dense projections excluding heads | 134.01 | 132.70 |
+| Both vocabulary heads | 41.28 | 42.63 |
+| Gaps between kernels | 66.75 | 66.01 |
+| Entire decode span | 565.08 | 563.52 |
+
+With CFLLM `eca397a` and only the packed PTX swapped, 20 unprofiled
+warm pairs gave 74.09 and 74.18 HTTP tokens/s. Paired loads won 7/20.
+Treat the end-to-end result as flat. The complete build with paired
+loads won 10/10 against `834aa07` at 74.29 versus 61.59 tokens/s and
+matched the code text throughout. The two comparisons isolate different
+changes. Use the [trace window options](../thor-layers.md) to exclude
+the initial packing and the gaps between requests.
 
 ## Vary the output limit when optimizing DFlash2 tails
 
@@ -52,7 +86,7 @@ verify five to eight rows together. Zero unused rows in the fixed-size
 confidence buffer. Compare identical target settings before and after.
 
 With the same Exuo prompt, limits 46–52, 63 and 64 and four warm pairs
-per limit, the change in `0f5f61c` won 29/36 FP32 and 24/36 Tensor Core
+per limit, the change in `4fbfcdb` won 29/36 FP32 and 24/36 Tensor Core
 pairs. Mean HTTP output rates rose from 65.92 to 67.89 and 72.15 to
 74.08 tokens/s respectively. All 72 pairs matched text. A 48-token test
 alone favored the old Tensor Core schedule in three of four pairs.
@@ -60,7 +94,7 @@ alone favored the old Tensor Core schedule in three of four pairs.
 ## Check register use after removing memory reads
 
 Paired FP32 loads for aligned mixer down and injection inputs kept
-the reduction order in `329e171`. On the same Exuo workload they won
+the reduction order in `3c45c16`. On the same Exuo workload they won
 16/20 warm pairs, with median HTTP output rising from 63.55 to 64.33
 tokens/s. Keep the scalar path for shifted views and test both at every
 width. Replacing the NVFP4 scale table with integer decoding and a

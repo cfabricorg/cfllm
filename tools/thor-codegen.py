@@ -49,6 +49,7 @@ DENSE = ["const unsigned *", "const float *", "float *", "unsigned", "unsigned"]
 EXPERT = ["const unsigned short **", "const unsigned char **", "const float *",
           "const float *", "const float *", "float *", "unsigned"]
 CASES = {
+    "pack": ("pack", "", ["const unsigned *", "unsigned long long *", "unsigned"]),
     "bf16": ("bf16", "", DENSE),
     "mtpbank": ("bf16", "MTP_BANK", DENSE[:3]+["const unsigned *", "unsigned"]),
     "prefill": ("prefill", "", DENSE),
@@ -110,7 +111,8 @@ def inspect(name, compiler, ptx):
     reg = re.search(r"Used (\d+) registers", log.stderr)[1]
     spill = re.search(r"(\d+) bytes spill stores, (\d+) bytes spill loads", log.stderr)
     return [name, compiler, reg, *spill.groups(), len(ops)-ops.count("NOP"),
-            sum(op.startswith(("LDG.", "LD.")) for op in ops), ops.count("FFMA"), ops.count("SHFL.BFLY")]
+            sum(op.startswith(("LDG.", "LD.")) for op in ops), ops.count("FFMA"), ops.count("SHFL.BFLY"),
+            sum(op.startswith("HMMA.") for op in ops)]
 
 
 def main():
@@ -126,7 +128,7 @@ def main():
             inline = ".b8 cf_args[" in (BUILD/(name+".ptx")).read_text()
             rows.append(inspect(name, "nvcc", compile_reference(name, inline)))
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow("kernel compiler registers spill_store_bytes spill_load_bytes non_nop global_or_generic_load ffma shuffle".split())
+    writer.writerow("kernel compiler registers spill_store_bytes spill_load_bytes non_nop global_or_generic_load ffma shuffle hmma".split())
     writer.writerows(rows)
 
 

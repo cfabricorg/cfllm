@@ -17,6 +17,12 @@ def report(rows, limit):
             raise ValueError("expected ordered, non-overlapping kernels on one stream")
         if "prefill" in name or "bf16" in name:
             name += f"[{grid}]"
+        elif name == "cf_tiled":
+            # The mixer and DeltaNet QKV both launch 128 blocks. Their
+            # producers distinguish them on the single worker stream.
+            tag = {("cf_hcdown", 128): "mixer-up", ("cf_hcmix", 128): "qkv",
+                   ("cf_tiled[qkv]", 64): "z"}.get((last, grid), grid)
+            name += f"[{tag}]"
         busy[name] += b - a
         if last:
             key = f"{last} -> {name}"
@@ -36,11 +42,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--skip", type=int, default=0, help="skip N initial kernels before locating prefill")
+    parser.add_argument("--take", type=int, help="select N kernels after --skip and before --decode")
     parser.add_argument("--decode", action="store_true", help="start after the first greedy head reduction")
     parser.add_argument("--top", type=int, default=10)
     args = parser.parse_args()
-    if args.skip < 0 or args.top < 1:
-        parser.error("expected a nonnegative skip count and a positive top count")
+    if args.skip < 0 or args.top < 1 or (args.take is not None and args.take < 1):
+        parser.error("expected a nonnegative skip count and positive take and top counts")
     with sqlite3.connect(args.trace.resolve().as_uri() + "?mode=ro", uri=True) as db:
         streams = db.execute("""SELECT DISTINCT globalPid,deviceId,contextId,streamId
                                 FROM CUPTI_ACTIVITY_KIND_KERNEL""").fetchall()
@@ -51,7 +58,7 @@ def main():
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='CUPTI_ACTIVITY_KIND_SYNCHRONIZATION'").fetchone():
             count, = db.execute("SELECT count(*) FROM CUPTI_ACTIVITY_KIND_SYNCHRONIZATION").fetchone()
             print(f"Whole trace has {len(rows)} kernels and {count} synchronization records")
-    rows = rows[args.skip:]
+    rows = rows[args.skip:][:args.take]
     if args.decode:
         first = next((i for i, row in enumerate(rows) if row[2] == "cf_peaks"), None)
         if first is None:
