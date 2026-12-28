@@ -93,6 +93,10 @@ check-local: $(BUILD)/story-test cfllm
 	./tests/stories-device.sh
 	./tests/local-http.sh
 
+.PHONY: fetch-gpt-oss
+fetch-gpt-oss:
+	./tools/fetch-gpt-oss.sh
+
 .PHONY: fetch-stories
 fetch-stories:
 	./tools/fetch-stories.sh
