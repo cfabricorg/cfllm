@@ -9,9 +9,10 @@ void attention(const float *queries,const float *keys,const float *values,
     unsigned warp=__cf_tid()/32;
     unsigned lane=cf_cuda_lane();
     unsigned head=warp%16;
-    // Split the eight possible rows in half before locating the
-    // query within its four-row group. Avoid a variable division.
-    unsigned group=warp/16;
+    // Blocks of four warps tile the 16 heads exactly. Derive the split
+    // from the block so the compiler sees a uniform softmax loop bound.
+    unsigned group=cf_cuda_block()*(cf_cuda_block_size()/32)/16;
+    // Locate the query within a four-row group without variable division.
     unsigned base=group>=4*parts ? 4 : 0;
     group-=base*parts;
     unsigned local=(group>=parts)+(group>=2*parts)+(group>=3*parts);

@@ -1,5 +1,36 @@
 # XP — lessons from inference experiments
 
+## Expose shared loop bounds in split attention
+
+On Thor each 128-thread block processes four of the 16 heads in one
+query and split. Derive the split from the first warp in the block.
+Keep the global warp index for the head and the partial output. This
+works while the block contains whole warps and its warp count divides
+16. Recheck that invariant before changing the launch geometry.
+
+Run `python3 tools/thor-codegen.py` after building. In the CFabric
+attention kernel, static WARPSYNC instructions fell from five to zero
+and non-NOP instructions from 243 to 207. Both used 48 registers and
+had zero spills. The NVCC adapter for the same source produced five
+WARPSYNC instructions and 240 non-NOP instructions. Check actual GPU
+time even when the instruction count falls.
+
+The [Nsight Systems trials](../thor-attention-blocks.csv) alternated
+the original warp index, a fixed four warps per block and the shipped
+block dimension calculation. Each round rotated the order and reversed
+it, with 12 queued attention and merge pairs per batch. Discard two
+rounds and take medians over 20 rounds. Compare each batch's final
+output byte for byte with the original kernel. The last query sees
+the listed length. Sparse lists select every 37th key modulo 4,091.
+
+At eight rows and 2,048 dense positions, the first two traces measured
+794 and 804 µs for attention, falling to 567 and 565 µs. At 2,049
+sparse positions the corresponding times were 775 and 847 µs, falling
+to 525 and 598 µs. A busier third run gave 1,112 to 772 µs dense and
+1,418 to 1,098 µs sparse. Merge times are separate. These repeated inputs
+measure kernel time on a shared device. Full requests also pay for
+index selection, projections and the other layers.
+
 ## Queue target rotary work while the CPU updates the attention index
 
 Separate time waiting for the GPU from time the GPU spends idle.

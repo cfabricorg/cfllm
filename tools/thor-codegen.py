@@ -42,6 +42,8 @@ __device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned sho
 }
 #endif
 #define cf_cuda_lane() (threadIdx.x & 31u)
+#define cf_cuda_block() blockIdx.x
+#define cf_cuda_block_size() blockDim.x
 #define __cf_tid() ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x)
 #define cf_cuda_uint_as_float __uint_as_float
 #define cf_cuda_load_f32x2(x) (*(const unsigned long long *)(x))
@@ -66,6 +68,8 @@ DENSE = ["const unsigned *", "const float *", "float *", "unsigned", "unsigned"]
 EXPERT = ["const unsigned short **", "const unsigned char **", "const float *",
           "const float *", "const float *", "float *", "unsigned"]
 CASES = {
+    "attention": ("attention", "", ["const float *", "const float *", "const float *",
+                                    "const unsigned *", "float *", "unsigned", "unsigned"]),
     "pack": ("pack", "", ["const unsigned *", "unsigned long long *", "unsigned"]),
     "bf16": ("bf16", "", DENSE),
     "mtpbank": ("bf16", "MTP_BANK", DENSE[:3]+["const unsigned *", "unsigned"]),
@@ -138,7 +142,8 @@ def inspect(name, compiler, ptx, arch):
     return [name, compiler, reg, *spill.groups(), len(ops)-ops.count("NOP"),
             sum(op.startswith(("LDG.", "LD.")) for op in ops), ops.count("FFMA"), ops.count("SHFL.BFLY"),
             sum(op.startswith("HMMA.") for op in ops), ops.count("PRMT"),
-            sum(op.startswith("F2FP.") for op in ops)]
+            sum(op.startswith("F2FP.") for op in ops),
+            sum(op.startswith("WARPSYNC") for op in ops)]
 
 
 def main():
@@ -157,7 +162,7 @@ def main():
             inline = ".b8 cf_args[" in source
             rows.append(inspect(name, "nvcc", compile_reference(name, inline, arch), arch))
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow("kernel compiler registers spill_store_bytes spill_load_bytes non_nop global_or_generic_load ffma shuffle hmma prmt f2fp".split())
+    writer.writerow("kernel compiler registers spill_store_bytes spill_load_bytes non_nop global_or_generic_load ffma shuffle hmma prmt f2fp warp_sync".split())
     writer.writerows(rows)
 
 
