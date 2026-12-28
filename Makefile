@@ -576,3 +576,12 @@ check-qwen3: cfllm $(BUILD)/q3decode-test
 .PHONY: check-qwen3-tune
 check-qwen3-tune: cfllm
 	./tests/q3tune.sh "$(QWEN3_DIR)"
+
+GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
+GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
+$(BUILD)/gemma4-test: tests/gemma4.c $(GEMMA4_SRC) $(GEMMA4_HEADERS) src/models/gguf.c src/models/formats.c | $(BUILD)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+.PHONY: check-gemma4-load
+check-gemma4-load: $(BUILD)/gemma4-test
+	./$< "$(GEMMA4)"

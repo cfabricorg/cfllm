@@ -1,0 +1,35 @@
+#ifndef CFLLM_GEMMA4_H
+#define CFLLM_GEMMA4_H
+#include "gguf.h"
+
+// Dense 31B text decoder. Every sixth layer has global attention, wider
+// heads and a shared K/V projection. The others have separate K and V.
+enum { G4_D=5376, G4_FF=21504, G4_LAYERS=60, G4_HEADS=32, G4_VOCAB=262144,
+       G4_WINDOW=1024, G4_CONTEXT=1024, G4_TILE=32 };
+typedef struct {
+    const unsigned char *data;
+    int type,cols,rows,stride;
+} G4Matrix;
+typedef struct {
+    int width,kv;
+    G4Matrix q,k,v,o,gate,up,down;
+    const float *input,*qnorm,*knorm,*post,*ffn,*out,*scale;
+} G4Layer;
+typedef struct G4Tokenizer G4Tokenizer;
+typedef struct {
+    void *mapping;
+    long size;
+    G4Matrix embed;
+    const float *norm,*freq;
+    G4Layer layers[G4_LAYERS];
+    G4Tokenizer *tokenizer;
+} G4Model;
+
+G4Tokenizer *g4_tokenizer(FILE *f,const GgufInfo *info);
+void g4_tokenizer_free(G4Tokenizer *t);
+int g4_prompt(const G4Tokenizer *t,const char *user,int *ids);
+int g4_write(const G4Tokenizer *t,int id,FILE *out);
+int g4_open(G4Model *m,const char *path);
+void g4_close(G4Model *m);
+int g4_run(const char *path,const char *prompt,int limit);
+#endif
