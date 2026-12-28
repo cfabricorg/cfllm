@@ -8,11 +8,27 @@ typedef struct {
     FAddr args[2048][12];
 } FlashControl;
 
+typedef struct { int op,blocks,threads; } FlashGrid;
+typedef struct {
+    void *exec;
+    int count;
+    FlashGrid grid[2048];
+} FlashPlan;
+
 struct FlashGpu {
     FlashControl *host,*device;
     FAddr weights,params;
     int (*put)(FAddr,const void *,size_t,void *);
-    struct { int op,blocks,threads; } grid[2048];
+    FlashGrid grid[2048];
+    FlashPlan plan[2];
+    struct {
+        int (*begin)(void *,int);
+        int (*end)(void *,void **);
+        int (*instantiate)(void **,void *,unsigned long long);
+        int (*run)(void *,void *);
+        int (*destroy)(void *);
+        int (*release)(void *);
+    } graph;
     void *fn[FKERNELS];
     int used,bad,borrowed,pending;
     int (*read)(void *,FAddr,size_t);
@@ -22,6 +38,8 @@ void fg_close(FlashState *s) {
     struct FlashGpu *g=s->gpu;
     if (!g) return;
     if (g->used || g->pending) check(sync_stream(WORKER_STREAM),"drain Flash");
+    for (int i=0;i<2;i++) if (g->plan[i].exec)
+        check(g->graph.release(g->plan[i].exec),"release Flash graph");
     if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
     if (g->weights && !g->borrowed) check(free_device(g->weights),"free Flash weights");
     if (g->params) check(free_device(g->params),"free Flash parameters");
@@ -48,11 +66,20 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
         g->borrowed=1;
         g->read=peer->gpu->read;
         g->put=peer->gpu->put;
+        g->graph=peer->gpu->graph;
     } else {
         void *lib=dlopen("libcuda.so.1",RTLD_NOW);
         if (!lib) return 1;
         g->put=dlsym(lib,"cuMemcpyHtoDAsync_v2");
         g->read=dlsym(lib,"cuMemcpyDtoH_v2");
+        g->graph.begin=dlsym(lib,"cuStreamBeginCapture_v2");
+        g->graph.end=dlsym(lib,"cuStreamEndCapture");
+        g->graph.instantiate=dlsym(lib,"cuGraphInstantiateWithFlags");
+        g->graph.run=dlsym(lib,"cuGraphLaunch");
+        g->graph.destroy=dlsym(lib,"cuGraphDestroy");
+        g->graph.release=dlsym(lib,"cuGraphExecDestroy");
+        if (!g->graph.end || !g->graph.instantiate || !g->graph.run ||
+            !g->graph.destroy || !g->graph.release) g->graph.begin=NULL;
         dlclose(lib);
         if (!g->read || !g->put) return 1;
         if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
@@ -127,6 +154,37 @@ int fg_drain(FlashState *s) {
     return check(sync_stream(WORKER_STREAM),"finish Flash batch");
 }
 
+// Captured kernels read the same device addresses on every replay.
+// The preceding copy supplies the current position, cache offsets and
+// inputs. Reuse requires the exact same kernel sequence and dimensions.
+static int fg_submit(struct FlashGpu *g,FlashControl *d,FlashPlan *plan) {
+    size_t size=g->used*sizeof(FlashGrid);
+    if (plan->exec && plan->count==g->used && !memcmp(plan->grid,g->grid,size))
+        return check(g->graph.run(plan->exec,WORKER_STREAM),"replay Flash graph");
+
+    enum { CAPTURE_RELAXED=2 };
+    int capture=!plan->exec && g->graph.begin && !g->graph.begin(WORKER_STREAM,CAPTURE_RELAXED);
+    int bad=0;
+    for (int i=0;i<g->used && !bad;i++) {
+        FlashGrid *k=g->grid+i;
+        bad=enqueue(g->fn[k->op],d->args[i],k->blocks,k->threads,WORKER_STREAM);
+    }
+    if (!capture) return bad;
+    void *graph=NULL;
+    int failed=g->graph.end(WORKER_STREAM,&graph);
+    if (!bad && !failed) failed=g->graph.instantiate(&plan->exec,graph,0);
+    if (graph) check(g->graph.destroy(graph),"destroy Flash graph");
+    if (bad) return 1;
+    if (failed) {
+        plan->exec=NULL;
+        g->graph.begin=NULL;
+        return fg_submit(g,d,plan);
+    }
+    memcpy(plan->grid,g->grid,size);
+    plan->count=g->used;
+    return check(g->graph.run(plan->exec,WORKER_STREAM),"launch Flash graph");
+}
+
 int fg_finish(FlashState *s,int *best) {
     struct FlashGpu *g=s->gpu;
     int vocab=s->model->shape->vocab;
@@ -138,8 +196,7 @@ int fg_finish(FlashState *s,int *best) {
     FlashControl *h=&g->host[g->pending];
     size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
     if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
-    for (int i=0;i<g->used && !g->bad;i++)
-        g->bad=enqueue(g->fn[g->grid[i].op],d->args[i],g->grid[i].blocks,g->grid[i].threads,WORKER_STREAM);
+    g->bad=fg_submit(g,d,&g->plan[best!=NULL]);
     g->used=0;
     g->pending++;
     if (!best && !g->bad && g->pending<FLASH_QUEUE) return 0;
