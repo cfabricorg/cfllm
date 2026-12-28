@@ -667,8 +667,8 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
         (unsigned long)down->factors,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,widths};
-    // Four warps per block. Gate/up emits 512 channels per expert,
-    // down emits 2048 channels in adjacent pairs.
+    // Four warps per block. Gate/up emits 512 channels per expert.
+    // Down emits 2048 channels, two per warp or four for grouped routes.
     if (!mix) return pair(experts,a,rows*1024,expertdown,b,rows*2048);
     if ((mix->activate && !mix->up) || !mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
@@ -691,8 +691,9 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
         first_fn=expertgroup;
         down_fn=groupdown;
     }
+    unsigned down_blocks=down_fn==groupdown ? 128 : 256;
     if (enqueue(first_fn,slots->first,groups*128,128,WORKER_STREAM) ||
-        enqueue(down_fn,slots->down,groups*256,128,WORKER_STREAM)) return finish(1);
+        enqueue(down_fn,slots->down,groups*down_blocks,128,WORKER_STREAM)) return finish(1);
     if (mix->activate) mix->activate(mix->hidden,mix->up,rows*512);
     if (enqueue_projection(rows,mix->hidden,&projection,slots->shared) ||
         enqueue(expertmix,slots->mix,rows*16,128,WORKER_STREAM)) return finish(1);

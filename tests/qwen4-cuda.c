@@ -373,9 +373,14 @@ static int experts(void) {
     if (!cuda_expert_mix(2,&first,&down,inputs,batch,&mix)) return 1;
     ids[1]=1;
     for (int n=1; n<=8; n++) {
+        // The aligned grouped grid writes four down channels per warp.
+        // Poison earlier outputs so a missing second pair cannot pass.
+        int end=n*8*2048;
+        memset(batch,0xff,end*sizeof(float));
+        batch[end]=123;
         out_mix[n*2048]=17;
         if (cuda_expert_mix(n,&first,&down,inputs,batch,&mix) || out_mix[n*2048]!=17 ||
-            memcmp(batch,serial,n*8*2048*sizeof(float))) return 1;
+            batch[end]!=123 || memcmp(batch,serial,end*sizeof(float))) return 1;
         for (int i=0; i<n*2048; i++) {
             int t=i/2048;
             float expected=0;

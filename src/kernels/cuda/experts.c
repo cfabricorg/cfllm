@@ -10,9 +10,19 @@
     x2=cf_cuda_uint_as_float(h); x3=cf_cuda_uint_as_float(h>>32); \
 } while (0)
 
+// The grouped down grid has enough warps to compute four adjacent
+// channels at once. Each row of the group reuses the same decoded
+// weights, and each set of four activations feeds both channel pairs.
+#if defined(EXPERT_GROUP) && defined(EXPERT_DOWN)
+#define DOWN_CHANNELS 4
+#define SECOND_PAIR(CODE) CODE
+#else
+#define DOWN_CHANNELS 2
+#define SECOND_PAIR(CODE)
+#endif
+
 // A warp consumes 128 columns per stripe. Four stripes cover the entire
-// down row or a quarter of a gate/up row. Each activation serves two
-// dot products, either gate and up or two neighboring down channels.
+// down row or a quarter of a gate/up row.
 #define STRIPE(I,ROWS) do { \
     unsigned j=(I); \
     const float *p=x+4*j; \
@@ -25,20 +35,31 @@
     unsigned long long v=cf_cuda_unpack_e2m1x4(wb[j]); \
     float t=fp8[sb[j/4]]; \
     b+=t*DOT4(v); \
+    SECOND_PAIR( \
+        unsigned long long u2=cf_cuda_unpack_e2m1x4(wa[j+2*ROW_WORDS]); \
+        float s2=fp8[sa[j/4+ROW_WORDS/2]]; \
+        a2+=s2*DOT4(u2); \
+        unsigned long long v2=cf_cuda_unpack_e2m1x4(wb[j+2*ROW_WORDS]); \
+        float t2=fp8[sb[j/4+ROW_WORDS/2]]; \
+        b2+=t2*DOT4(v2); \
+    ) \
     if ((ROWS)>1) { \
         LOAD(second+4*j); \
         c+=s*DOT4(u); \
         d+=t*DOT4(v); \
+        SECOND_PAIR(c2+=s2*DOT4(u2); d2+=t2*DOT4(v2);) \
     } \
     if ((ROWS)>2) { \
         LOAD(third+4*j); \
         e+=s*DOT4(u); \
         f+=t*DOT4(v); \
+        SECOND_PAIR(e2+=s2*DOT4(u2); f2+=t2*DOT4(v2);) \
     } \
     if ((ROWS)>3) { \
         LOAD(fourth+4*j); \
         g+=s*DOT4(u); \
         hsum+=t*DOT4(v); \
+        SECOND_PAIR(g2+=s2*DOT4(u2); hsum2+=t2*DOT4(v2);) \
     } \
 } while (0)
 // Unroll four stripes for one token, two for a pair and one for
@@ -48,11 +69,16 @@
     STRIPE(I+64,1); STRIPE(I+96,1); \
 } while (0)
 #ifdef EXPERT_DOWN
-#define PROJECT_ONE() FOUR(lane)
 #define ROW_WORDS 128
 #else
-#define PROJECT_ONE() for (unsigned i=lane; i<512; i+=128) FOUR(i)
 #define ROW_WORDS 512
+#endif
+// The grouped down loop makes one pass. Keeping the same loop as
+// gate/up reduced its register count from 80 to 72 on sm_110.
+#if defined(EXPERT_DOWN) && !defined(EXPERT_GROUP)
+#define PROJECT_ONE() FOUR(lane)
+#else
+#define PROJECT_ONE() for (unsigned i=lane; i<ROW_WORDS; i+=128) FOUR(i)
 #endif
 #define PROJECT_MANY(ROWS) for (unsigned i=lane; i<ROW_WORDS; i+=32) STRIPE(i,ROWS)
 #define OUTPUT(A,B,IDX) do { \
@@ -77,10 +103,13 @@ void experts(const unsigned short **weights, const unsigned char **scales,
 #endif
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
-    if (down) idx*=2;
+    if (down) idx*=DOWN_CHANNELS;
     unsigned expert=down ? idx/2048 : idx/512;
     const float *second=x,*third=x,*fourth=x;
     float a=0, b=0, c=0, d=0, e=0, f=0, g=0, hsum=0;
+#if DOWN_CHANNELS == 4
+    float a2=0, b2=0, c2=0, d2=0, e2=0, f2=0, g2=0, hsum2=0;
+#endif
 #ifdef EXPERT_GROUP
     unsigned slots=routes[expert];
     expert=slots&255;
@@ -113,10 +142,12 @@ void experts(const unsigned short **weights, const unsigned char **scales,
                 fourth+=down ? slot4*512 : (slot4/8)*2048;
                 PROJECT_MANY(4);
                 OUTPUT(g,hsum,slot4*width+channel);
+                SECOND_PAIR(OUTPUT(g2,hsum2,slot4*width+channel+2);)
             } else {
                 PROJECT_MANY(3);
             }
             OUTPUT(e,f,slot3*width+channel);
+            SECOND_PAIR(OUTPUT(e2,f2,slot3*width+channel+2);)
         } else {
             for (unsigned i=lane; i<ROW_WORDS; i+=64) {
                 STRIPE(i,2);
@@ -124,10 +155,12 @@ void experts(const unsigned short **weights, const unsigned char **scales,
             }
         }
         OUTPUT(c,d,slot2*width+channel);
+        SECOND_PAIR(OUTPUT(c2,d2,slot2*width+channel+2);)
     } else
 #endif
     {
         PROJECT_ONE();
     }
     OUTPUT(a,b,idx);
+    SECOND_PAIR(OUTPUT(a2,b2,idx+2);)
 }
