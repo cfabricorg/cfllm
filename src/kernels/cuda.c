@@ -37,7 +37,7 @@ static int (*error_name)(int,const char **);
 static void *prefill, *prefill2, *prefill3, *prefill8, *hcdown, *hcmix;
 static void *dense, *experts, *expertdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *peaks, *mtpbank, *qscore, *qscoretile, *attention, *attnmerge, *draft, *swiglu;
+static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *swiglu;
 // Qwen4 has one worker. Each chain drains its stream before the next
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
@@ -161,6 +161,7 @@ int cuda_start(void) {
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
     return kernel(&peaks,"peaks",ptx_peaks) ||
            kernel(&mtpbank,"mtpbank",ptx_mtpbank) ||
+           kernel(&qscore16,"qscore16",ptx_qscore16) ||
            kernel(&qscoretile,"qscoretile",ptx_qscoretile) ||
            kernel(&qscore,"qscore",ptx_qscore) ||
            kernel(&swiglu,"swiglu",ptx_swiglu) ||
@@ -217,17 +218,25 @@ int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,i
     return run(mtpbank,args,down ? 4096 : 2048,128);
 }
 
-int cuda_qscore_tile(int n,const float *q,const float *keys,float *scores,int stride,const int *groups) {
+static int score_tile(void *fn,int n,const float *q,const float *keys,float *scores,int stride,const int *groups) {
     if (!q || !keys || !scores || !groups || n<1 || n>8 || stride<1 || stride>262144) return 1;
     int max=0;
     for (int i=0; i<n; i++) {
         if (groups[i]<1 || groups[i]>stride) return 1;
         if (max<groups[i]) max=groups[i];
     }
-    if (n==1) return cuda_qscore(q,keys,scores,max);
+    if (n==1 && fn==qscoretile) return cuda_qscore(q,keys,scores,max);
     unsigned long args[]={(unsigned long)q,(unsigned long)keys,(unsigned long)scores,
                           stride,(unsigned long)groups,n,max};
-    return run(qscoretile,args,(max+3)/4,128);
+    return run(fn,args,(max+3)/4,128);
+}
+
+int cuda_qscore_tile(int n,const float *q,const float *keys,float *scores,int stride,const int *groups) {
+    return score_tile(qscoretile,n,q,keys,scores,stride,groups);
+}
+
+int cuda_qscore16(int n,const float *q,const float *keys,float *scores,int stride,const int *groups) {
+    return score_tile(qscore16,n,q,keys,scores,stride,groups);
 }
 
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups) {

@@ -1008,7 +1008,11 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
     int first=n;
     for (int r=0; r<n; r++) {
         limits[r]=(pos+r+1)/Q_GROUP;
+#ifdef __aarch64__
+        if (gpu && pos+r+1>Q_VISIBLE && first==n) first=r;
+#else
         if (gpu && limits[r]>=16384 && first==n) first=r;
+#endif
     }
     int needed=(first<n ? n-first : 1)*stride;
     if (needed>score_capacity) {
@@ -1033,12 +1037,31 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
         } else cf_qscore(query,kv->index,index_scores,limits[r]);
         list[0]=q_select(tokens,index_scores,list+1);
     }
-    // A tile can straddle the CPU/CUDA threshold. Preserve each query's
-    // causal extent even when later rows have completed another key.
-    if (first<n && cuda_qscore_tile(n-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
+    // Retain the original reduction tree on both sides of 65536 tokens.
+    // Split only a tile spanning this boundary. Each row has its own limit.
+    int wide=first;
+    while (wide<n && limits[wide]<16384) wide++;
+    if (wide>first && cuda_qscore16(wide-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
+    if (wide<n && cuda_qscore_tile(n-wide,q+wide*512,kv->index,
+                                  index_scores+(wide-first)*stride,stride,limits+wide)) return 1;
     for (int r=first; r<n; r++) {
         int *list=selected+r*ATTENTION_STRIDE;
         list[0]=q_select(pos+r+1,index_scores+(r-first)*stride,list+1);
+#if defined(CFLLM_TEST) && defined(__aarch64__)
+        // Near ties can change the selected groups even within a tiny
+        // float tolerance. Check the original scores on real prefixes.
+        if (r<wide) {
+            float *cpu=malloc(limits[r]*sizeof(float));
+            if (!cpu) return 1;
+            cf_qscore(q+r*512,kv->index,cpu,limits[r]);
+            int mismatch=memcmp(cpu,index_scores+(r-first)*stride,limits[r]*sizeof(float));
+            free(cpu);
+            if (mismatch) {
+                fprintf(stderr,"ARM64 score mismatch at position %d\n",pos+r);
+                return 1;
+            }
+        }
+#endif
     }
     return 0;
 }

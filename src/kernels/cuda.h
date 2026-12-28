@@ -18,6 +18,8 @@ int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,i
 // Score 1..8 queries [n,512] sharing a key prefix. Row r may read
 // groups[r] complete keys and writes that many scores at stride floats.
 int cuda_qscore_tile(int n,const float *q,const float *keys,float *scores,int stride,const int *groups);
+// Same layout with CFabric's ARM64 sixteen-accumulator reduction.
+int cuda_qscore16(int n,const float *q,const float *keys,float *scores,int stride,const int *groups);
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups);
 // Only this control block is mapped into both address spaces. The weights
 // and both KV spans stay in device allocations throughout generation.

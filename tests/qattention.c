@@ -159,6 +159,26 @@ static int scoring(int groups,int bench) {
             if (limits[r]<groups && tile[r*groups+limits[r]]!=-999) return 1;
         }
     }
+#ifdef __aarch64__
+    if (groups<=16384) {
+        for (int n=1; n<=8; n++) {
+            if (cuda_qscore16(n,queries,k,tile,groups,limits)) return 1;
+            for (int r=0; r<n; r++) {
+                cf_qscore(queries+r*512,k,cpu,limits[r]);
+                if (memcmp(tile+r*groups,cpu,limits[r]*sizeof(float))) {
+                    fprintf(stderr,"ARM64 score mismatch row %d groups %d\n",r,limits[r]);
+                    return 1;
+                }
+            }
+        }
+        if (bench) {
+            double start=seconds();
+            for (int i=0; i<10; i++)
+                if (cuda_qscore16(8,queries,k,tile,groups,limits)) return 1;
+            printf("ARM64 order groups=%d CUDA eight rows=%.1f us\n",groups,1e5*(seconds()-start));
+        }
+    }
+#endif
     if (bench) {
         double times[2]={0};
         for (int i=0; i<20; i++) {
