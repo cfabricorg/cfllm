@@ -329,6 +329,9 @@ static int experts(void) {
     if (out[1]!=-out[0] || out[2046]!=0 || out[2047]!=4*out[0]) return 1;
     free(probe);
     free(one);
+    // Cover every finite nonnegative E4M3 scale. On Thor the grouped
+    // kernels convert the bytes directly and serial uses the FP32 table.
+    for (int i=0; i<24*65536; i++) s[i]=i%127;
     int ids[8*8];
     // Rotate the experts and vary the activation for every token.
     float storage[8*2048+1], batch[8*8*2048+1], serial[8*8*2048];
@@ -388,6 +391,15 @@ static int experts(void) {
             expected+=gates[t]*shared_out[i];
             if (different(out_mix[i],expected)) return 1;
         }
+    }
+    // Signed E4M3 values are invalid as NVFP4 scales. Poison one
+    // scale per down channel and check that all invalid codes give NaN.
+    unsigned char *scales=s+16*65536;
+    for (int i=0; i<129; i++) scales[32*i]=127+i;
+    if (cuda_expert_mix(2,&first,&down,inputs,batch,&mix)) return 1;
+    for (int i=0; i<129; i++) {
+        if (!isnan(batch[i])) return 1;
+        scales[32*i]=(16*65536+32*i)%127;
     }
     // Exercise one to four matches in one launch, including the last
     // slot in the high byte. Distinct IDs may share a test matrix.

@@ -74,6 +74,26 @@ static int kernel(void **fn,const char *name,const char *ptx) {
 
 static float fp8[256];
 
+static int grouped_kernels(void) {
+#if defined(CFLLM_PTX_expertgroup110) && defined(CFLLM_PTX_groupdown110)
+    // The architecture-specific PTX also needs a driver that accepts
+    // PTX 9.0. Fall back independently if either module cannot be JITed.
+    enum { COMPUTE_MAJOR=75, COMPUTE_MINOR=76 };
+    int device, major, minor;
+    if (!device_get(&device,0) && !attribute(&major,COMPUTE_MAJOR,device) &&
+        !attribute(&minor,COMPUTE_MINOR,device) && major==11 && minor==0) {
+        void *module;
+        if (!load(&module,ptx_expertgroup110)) {
+            if (check(function(&expertgroup,module,"cf_expertgroup110"),"cf_expertgroup110")) return 1;
+        } else if (LOAD_KERNEL(expertgroup,expertgroup)) return 1;
+        if (!load(&module,ptx_groupdown110))
+            return check(function(&groupdown,module,"cf_groupdown110"),"cf_groupdown110");
+        return LOAD_KERNEL(groupdown,groupdown);
+    }
+#endif
+    return LOAD_KERNEL(expertgroup,expertgroup) || LOAD_KERNEL(groupdown,groupdown);
+}
+
 #define BIND(target,sym) if (!(target=dlsym(lib,sym))) { fprintf(stderr,"Missing %s\n",sym); return 1; }
 static int open_device(int host_weights) {
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
@@ -193,7 +213,7 @@ int cuda_start(void) {
            LOAD_KERNEL(hcdown,hcdown) ||
            LOAD_KERNEL(experts,experts) ||
            LOAD_KERNEL(expertdown,expertdown) ||
-           LOAD_KERNEL(expertgroup,expertgroup) || LOAD_KERNEL(groupdown,groupdown) ||
+           grouped_kernels() ||
            LOAD_KERNEL(expertmix,expertmix) ||
            LOAD_KERNEL(deltaconv,deltaconv) ||
            LOAD_KERNEL(delta,delta) || LOAD_KERNEL(replay,replay) ||

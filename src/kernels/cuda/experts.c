@@ -10,6 +10,16 @@
     x2=cf_cuda_uint_as_float(h); x3=cf_cuda_uint_as_float(h>>32); \
 } while (0)
 
+#ifdef EXPERT_NATIVE
+// E4M3 scale bytes 127..255 are invalid, as in the portable table.
+static inline float decode_scale(unsigned v) {
+    return cf_cuda_from_e4m3(v<127 ? v : 127);
+}
+#define SCALE(I) decode_scale(I)
+#else
+#define SCALE(I) fp8[I]
+#endif
+
 // The grouped down grid has enough warps to compute four adjacent
 // channels at once. Each row of the group reuses the same decoded
 // weights, and each set of four activations feeds both channel pairs.
@@ -30,17 +40,17 @@
     if (unaligned) { x0=p[0]; x1=p[1]; x2=p[2]; x3=p[3]; } \
     else LOAD(p); \
     unsigned long long u=cf_cuda_unpack_e2m1x4(wa[j]); \
-    float s=fp8[sa[j/4]]; \
+    float s=SCALE(sa[j/4]); \
     a+=s*DOT4(u); \
     unsigned long long v=cf_cuda_unpack_e2m1x4(wb[j]); \
-    float t=fp8[sb[j/4]]; \
+    float t=SCALE(sb[j/4]); \
     b+=t*DOT4(v); \
     SECOND_PAIR( \
         unsigned long long u2=cf_cuda_unpack_e2m1x4(wa[j+2*ROW_WORDS]); \
-        float s2=fp8[sa[j/4+ROW_WORDS/2]]; \
+        float s2=SCALE(sa[j/4+ROW_WORDS/2]); \
         a2+=s2*DOT4(u2); \
         unsigned long long v2=cf_cuda_unpack_e2m1x4(wb[j+2*ROW_WORDS]); \
-        float t2=fp8[sb[j/4+ROW_WORDS/2]]; \
+        float t2=SCALE(sb[j/4+ROW_WORDS/2]); \
         b2+=t2*DOT4(v2); \
     ) \
     if ((ROWS)>1) { \

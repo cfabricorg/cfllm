@@ -11,6 +11,7 @@ int main(int argc,char **argv) {
         if (!dot) return 1;
         FILE *f=fopen(path,"rb");
         if (!f) return 1;
+        printf("#define CFLLM_PTX_%.*s 1\n",(int)(dot-name),name);
         printf("static const char ptx_%.*s[] = \"",(int)(dot-name),name);
         // CFabric names every entry cf_k_0. Give the embedded kernels
         // distinct names in CUDA traces without any runtime rewriting.
