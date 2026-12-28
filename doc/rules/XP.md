@@ -1,5 +1,36 @@
 # XP — lessons from inference experiments
 
+## Count changed answers and extra tiles when cutting expert work
+
+On Thor with `3e9a563`, lowering the expert mass from 82% to 50%,
+65% or 75% changed the greedy Fibonacci completion. Each needed at
+least four extra target tiles. At 82%, `--vocab 8192` preserved that
+one answer and sped up decode, but it changed ten of the other eleven
+answers and reduced their pooled HTTP throughput. Keep the vocabulary
+cap opt-in. Text equality measures consistency with the shipped Exuo
+profile. It says nothing about which answer is better.
+
+| Mass | Target cap | Fibonacci tiles | Decode, tok/s | Same text | Other matches | Other HTTP, tok/s |
+| ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 82% | Full | 7 | 109.07 | Yes | 11/11 | 57.05 |
+| 50% | Full | 11 | 88.35 | No | 1/11 | 56.55 |
+| 65% | Full | 11 | 78.55 | No | 3/11 | 55.19 |
+| 75% | Full | 12 | 72.49 | No | 4/11 | 54.28 |
+| 82% | 8,192 | 7 | 128.99 | Yes | 1/11 | 52.23 |
+| 65% | 8,192 | 14 | 74.66 | No | 1/11 | 51.68 |
+| 50% | 8,192 | 13 | 88.42 | No | 0/11 | 57.30 |
+
+For the [request timings](../thor-expert-vocab.csv), start a fresh
+`./cfllm -j 1 -p PORT --expert-mass P etc/qwen4-exuo.toml` for each
+row. Add `--vocab 8192` for the capped rows. This selected 8,086 rows
+for both target and draft. Full runs scored 142,742 target and 32,662
+draft rows. Use zero-based indices into `PROMPTS` in
+`tools/bench-qwen4-workers.py` and send one greedy request at a time
+for up to 48 tokens. Send index 3 nine times, discard the first three
+and take the median decode rate. Send each other prompt once in the
+recorded order. Divide their total output tokens by total HTTP time.
+The sweep ran once in table order with uncontrolled clocks.
+
 ## Share the activation across four grouped down channels
 
 For aligned, multi-token NVFP4 routes, `68e25db` gives a warp four
