@@ -1,6 +1,7 @@
-// Qwen4-35B-A3B native checkpoint CPU decoder.
+// Qwen4-35B-A3B native checkpoint CPU and CUDA decoder.
 #include "safetensors.h"
 #include "qwen4.h"
+#include "../kernels/cuda.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -88,10 +89,19 @@ static void rows(void *data, int lane, int count) {
     }
 }
 
-static void project(const float *x, Tensor *w, float *y) {
+static int gpu;
+int q_cuda(void) {
+    if (cuda_start()) return 1;
+    gpu=1;
+    return 0;
+}
+
+static int project(const float *x, Tensor *w, float *y) {
+    if (gpu) return cuda_bf16(w->data,x,y,w->shape[0],w->shape[1]);
     Projection p={x,w,y};
     if (w->shape[0]*w->shape[1]<500000) rows(&p,0,1);
     else parallel(rows,&p);
+    return 0;
 }
 
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
@@ -212,10 +222,10 @@ static int mix_streams(Layer *f, const char *block, float *x, float *mix, float 
     widen(row,w[0].data,8192);
     for (int i=0; i<8192; i+=2048)
         cf_gemma_group(x+i,row+i,xn+i,2048,0.000001f);
-    project(xn,w+1,low);
-    if (block) project(xn,w+3,injection);
+    if (project(xn,w+1,low)) return 1;
+    if (block && project(xn,w+3,injection)) return 1;
     cf_hc_silu_row(low,activated,256,4);
-    project(activated,w+2,gates);
+    if (project(activated,w+2,gates)) return 1;
     cf_hc_gate_mix(xn,gates,mix,2048);
     return 0;
 }
@@ -247,10 +257,10 @@ static int linear_attention(Layer *f, DeltaState *state, float *x, float *out) {
         conv.rank!=3 || conv.shape[0]!=8192 || conv.shape[1]!=1 || conv.shape[2]!=4) return 1;
     float packed[8192], gate[4096], y[4096], filter[32768], w[128];
     float alpha[32], beta[32], log_decay[32], dt[32];
-    project(x,&qkv,packed);
-    project(x,&z,gate);
-    project(x,&a,alpha);
-    project(x,&b,beta);
+    if (project(x,&qkv,packed)) return 1;
+    if (project(x,&z,gate)) return 1;
+    if (project(x,&a,alpha)) return 1;
+    if (project(x,&b,beta)) return 1;
     widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
@@ -262,17 +272,20 @@ static int linear_attention(Layer *f, DeltaState *state, float *x, float *out) {
         double step=u>20 ? u : log1p(exp(u));
         float decay=exp(-exp(log_decay[h])*step);
         float rate=1.0/(1.0+exp(-beta[h]));
-        cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
+        alpha[h]=decay;
+        beta[h]=rate;
+        if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
                       state->memory+h*16384,y+h*128,decay,rate);
     }
-    project(y,&proj,out);
+    if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
+    if (project(y,&proj,out)) return 1;
     return 0;
 }
 
 // NVFP4 uses low nibble first, one E4M3 scale per 16 weights and one
 // FP32 scale for the entire matrix. Keep activations in FP32 on the CPU.
-static int packed_projection(Layer *f, int id, const char *part, int rows,
-                             int cols, float *x, float *out) {
+static int packed_weights(Layer *f, int id, const char *part, int rows,
+                          int cols, PackedBatch *batch, int slot) {
     char key[160];
     int n=snprintf(key,sizeof(key),MLP "experts.%d.%s_proj.weight",id,part);
     Tensor w,scale,global;
@@ -285,8 +298,18 @@ static int packed_projection(Layer *f, int id, const char *part, int rows,
     if (get(f,key,&global) || strcmp(global.dtype,"F32") || global.rank) return 1;
     float factor;
     memcpy(&factor,global.data,4);
-    return qwen4_nvfp4((const unsigned char *)w.data,(const unsigned char *)scale.data,
-                       factor,x,out,rows,cols);
+    if (!(factor>0 && factor<1e30f)) return 1;
+    batch->weights[slot]=(const unsigned char *)w.data;
+    batch->scales[slot]=(const unsigned char *)scale.data;
+    batch->factors[slot]=factor;
+    return 0;
+}
+
+static int packed_projection(Layer *f, int id, const char *part, int rows,
+                             int cols, float *x, float *out) {
+    PackedBatch batch;
+    if (packed_weights(f,id,part,rows,cols,&batch,0)) return 1;
+    return qwen4_nvfp4(batch.weights[0],batch.scales[0],batch.factors[0],x,out,rows,cols);
 }
 
 typedef struct {
@@ -320,8 +343,8 @@ static int moe(Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
     float scores[256], a[512], b[512], hidden[512], y[2048], logit;
-    project(x,&router,scores);
-    project(x,&shared,&logit);
+    if (project(x,&router,scores)) return 1;
+    if (project(x,&shared,&logit)) return 1;
     int top[8];
     for (int i=0; i<router.shape[0]; i++) {
         int j=i<8 ? i : 8;
@@ -337,18 +360,26 @@ static int moe(Layer *f, float *x, float *out) {
     experts.layer=f;
     experts.top=top;
     experts.x=x;
-    parallel(expert_rows,&experts);
+    if (gpu) {
+        PackedBatch first, down_batch;
+        for (int i=0; i<8; i++) {
+            if (packed_weights(f,top[i],"gate",512,2048,&first,2*i) ||
+                packed_weights(f,top[i],"up",512,2048,&first,2*i+1) ||
+                packed_weights(f,top[i],"down",2048,512,&down_batch,i)) return 1;
+        }
+        if (cuda_experts(&first,&down_batch,x,&experts.output[0][0])) return 1;
+    } else parallel(expert_rows,&experts);
     memset(out,0,2048*sizeof(float));
     for (int k=0; k<8; k++) {
-        if (experts.bad[k]) return 1;
+        if (!gpu && experts.bad[k]) return 1;
         float weight=exp(scores[top[k]]-scores[top[0]])/sum;
         for (int i=0; i<2048; i++) out[i]+=weight*experts.output[k][i];
     }
-    project(x,&gate,a);
-    project(x,&up,b);
+    if (project(x,&gate,a)) return 1;
+    if (project(x,&up,b)) return 1;
     cf_hc_silu_row(a,hidden,512,1);
     for (int i=0; i<512; i++) hidden[i]*=b[i];
-    project(hidden,&down,y);
+    if (project(hidden,&down,y)) return 1;
     float weight=1.0/(1.0+exp(-logit));
     for (int i=0; i<2048; i++) out[i]+=weight*y[i];
     if (f->file) printf("router=%ld top_expert=%d ",router.shape[0],top[0]);
@@ -536,9 +567,9 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     float query_gate[8192], keys[512], weights[256], y[4096];
-    project(x,&q,query_gate);
-    project(x,&k,keys);
-    project(x,&v,kv->values[pos]);
+    if (project(x,&q,query_gate)) return 1;
+    if (project(x,&k,keys)) return 1;
+    if (project(x,&v,kv->values[pos])) return 1;
     widen(weights,kn.data,256);
     for (int h=0; h<512; h+=256)
         rope_norm(kv->keys[pos]+h,keys+h,weights,pos);
@@ -564,7 +595,7 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
             y[h*256+j]=sum/mass/(1+exp(-gate[j]));
         }
     }
-    project(y,&o,out);
+    if (project(y,&o,out)) return 1;
     return 0;
 }
 
@@ -625,8 +656,8 @@ static int ple(Layer *l, QState *s, int token, float *x) {
         bf16(l,PLE "norm_conv.weight",&cn,8192,0) ||
         get(l,PLE "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
         conv.bytes!=8192*4*2) return 1;
-    project(input,&k,key);
-    project(input,&v,value);
+    if (project(input,&k,key)) return 1;
+    if (project(input,&v,value)) return 1;
     int slot=s->pos%9;
     for (int h=0; h<8192; h+=2048) {
         float a[2048], b[2048], filter[8192];
@@ -675,7 +706,7 @@ int q_step(QState *s, int token, int sample, float *logits) {
     Tensor head;
     if (mix_streams(&layer,NULL,x,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
-    project(mix,&head,logits);
+    if (project(mix,&head,logits)) return -1;
     int best=0;
     for (int i=0; i<vocab_size; i++) {
         if (!(logits[i]>-1e20f && logits[i]<1e20f)) return -1;

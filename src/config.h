@@ -5,7 +5,7 @@ typedef struct {
     Sampling sampling;
     int port, workers, max_body, idle, count;
     int upstream[16];
-    int snapshot, token, threads;
+    int snapshot, token, threads, cuda;
     char draft[1024];
     char weights[1024], tokenizer[1024];
 } Config;

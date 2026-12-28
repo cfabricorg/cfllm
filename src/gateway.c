@@ -247,10 +247,11 @@ static void *worker(void *unused) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0, limit=0;
+    int port = 0, limit=0, cuda=0;
     int args=1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--cuda")) cuda=1;
         else if (!strcmp(argv[i],"-n")) {
             const char *s=argv[++i];
             if (limit || !s || !*s || strlen(s)>3 || strspn(s,"0123456789")!=strlen(s) ||
@@ -275,7 +276,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [-q] [-p PORT] [config.toml] | cfllm [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cuda] [-q] [-p PORT] [config.toml] | cfllm [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
@@ -293,6 +294,10 @@ int main(int argc, char **argv) {
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
+    if (cuda && (!cfg.snapshot || inspect)) {
+        fprintf(stderr,"--cuda requires a Qwen4 generation profile\n");
+        return 1;
+    }
     if (cfg.snapshot) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
         if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
@@ -300,7 +305,10 @@ int main(int argc, char **argv) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
             return 1;
         }
-        q_threads(cfg.threads);
+        if (cuda || cfg.cuda) {
+            if (q_cuda()) return 1;
+            if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
+        } else q_threads(cfg.threads);
         if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
     }
     if (inspect) return 1;

@@ -64,11 +64,18 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     }
     if (snapshot) {
+        if (snapshot->kind!=CFPKG_TOML_TABLE) return 1;
+        CfPkgTomlValue *device=cfpkg_toml_table_get(snapshot,"device");
+        if (device) {
+            size_t len;
+            const char *name=cfpkg_toml_table_get_string(snapshot,"device",&len);
+            if (!name || len!=strlen(name) || (strcmp(name,"cuda") && strcmp(name,"cpu"))) return 1;
+            cfg->cuda=!strcmp(name,"cuda");
+        }
         CfPkgTomlValue *threads=cfpkg_toml_table_get(snapshot,"threads");
         cfg->threads=threads ? number(threads,16) : 8;
         if (!cfg->threads || cfg->workers!=1) return 1;
-        if (snapshot->kind!=CFPKG_TOML_TABLE ||
-            snapshot->as.table.count!=4+(threads!=NULL)) return 1;
+        if (snapshot->as.table.count!=4+(threads!=NULL)+(device!=NULL)) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
         if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
             token->as.integer>=248320) return 1;

@@ -30,7 +30,7 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/models/qgenerate.c src/models/qtoken.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
+OBJECTS := $(BUILD)/cuda.o $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
 cfllm: $(SERVER) src/models/qgenerate.h src/models/qtoken.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
@@ -79,7 +79,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -110,7 +110,7 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
 	cmp build/reference.txt build/safe.txt
 
-$(BUILD)/qwen4-test: src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o $(BUILD)/qwen4.o
+$(BUILD)/qwen4-test: $(BUILD)/cuda.o src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o $(BUILD)/qwen4.o
 	$(CF) -I$(LSP) --link -o $@ $^
 
 .PHONY: check-qwen4
@@ -126,3 +126,16 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.
 .PHONY: check-qwen4-inference
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
+
+PTX := $(addprefix $(BUILD)/,bf16.ptx experts.ptx delta.ptx gate.ptx)
+$(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
+
+$(BUILD)/embed-ptx: tools/embed-ptx.c $(CF) | $(BUILD)
+	$(CF) --link -o $@ $<
+
+$(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
+	$< $(PTX) > $@.new && mv $@.new $@
+
+$(BUILD)/cuda.o: src/kernels/cuda.c src/kernels/cuda.h $(BUILD)/device.h $(CF)
+	$(CF) -I$(BUILD) -c -o $@ $<
