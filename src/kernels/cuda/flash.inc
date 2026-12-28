@@ -1,0 +1,109 @@
+#include "../fcuda.h"
+
+// Each argument record is immutable from launch until this request's
+// stream drains. Host-mapped input and result buffers are one row each.
+typedef struct {
+    FAddr args[2048][12];
+    float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[6144];
+} FlashControl;
+
+struct FlashGpu {
+    FlashControl *host,*device;
+    FAddr weights;
+    void *fn[FKERNELS];
+    int used,bad;
+};
+
+void fg_close(FlashState *s) {
+    struct FlashGpu *g=s->gpu;
+    if (!g) return;
+    if (g->used) check(sync_stream(WORKER_STREAM),"drain Flash");
+    if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
+    if (g->weights) check(free_device(g->weights),"free Flash weights");
+    if (g->host) check(free_host(g->host),"free Flash controls");
+    free(g);
+    s->gpu=NULL;
+    s->w=NULL;
+}
+
+int fg_open(FlashState *s,long bytes) {
+    if (open_device(0)) return 1;
+    struct FlashGpu *g=calloc(1,sizeof(struct FlashGpu));
+    if (!g) return 1;
+    s->gpu=g;
+    if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
+        LOAD_KERNEL(g->fn[FQ6],ggq6) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
+        LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
+        LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
+        LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
+    void *host;
+    FAddr a;
+    if (check(alloc_host(&host,sizeof(FlashControl),CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
+    g->host=host;
+    if (check(map_host(&a,host,0),"map Flash controls")) return 1;
+    g->device=(FlashControl *)a;
+    s->angles=g->device->angle;
+    if (check(alloc_device(&a,bytes),"Flash workspace")) return 1;
+    s->w=(FlashWork *)a;
+    const Flash *m=s->model;
+    int device,pageable=0,tables=0;
+    if (check(device_get(&device,0),"Flash device")) return 1;
+    if (!attribute(&pageable,88,device) && pageable && !attribute(&tables,100,device) && tables) {
+        // Resolve faults in normal host context, including expert pages.
+        const volatile unsigned char *p=m->map;
+        long page=getpagesize();
+        for (long i=0;i<m->size;i+=page) (void)p[i];
+        return 0;
+    }
+    if (check(alloc_device(&g->weights,m->size),"Flash packed weights")) return 1;
+    for (long i=0;i<m->size;i+=16777216) {
+        long n=m->size-i;
+        if (check(upload(g->weights+i,(const char *)m->map+i,n<16777216 ? n : 16777216),"upload Flash")) return 1;
+    }
+    return check(sync_stream(NULL),"finish Flash weight upload");
+}
+
+FAddr fg_weight(FlashState *s,const void *ptr) {
+    FAddr base=(FAddr)s->model->map,p=(FAddr)ptr;
+    if (s->gpu->weights && p>=base && p-base<(FAddr)s->model->size) return s->gpu->weights+(p-base);
+    return p;
+}
+
+void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes) {
+    struct FlashGpu *g=s->gpu;
+    if (g->bad) return;
+    if (g->used>=2048 || bytes>sizeof(g->host->args[0])) { g->bad=1; return; }
+    int i=g->used++;
+    memcpy(g->host->args[i],args,bytes);
+    g->bad=enqueue(g->fn[op],g->device->args[i],blocks,threads,WORKER_STREAM);
+}
+
+void fg_begin(FlashState *s,const float *x) {
+    struct FlashGpu *g=s->gpu;
+    int n=s->model->shape->width;
+    memcpy(g->host->angle,s->angle,s->model->shape->rot*sizeof(float));
+    memcpy(g->host->input,x,n*sizeof(float));
+    FAddr args[]={(FAddr)s->w->x,(FAddr)g->device->input,n,3,0,0,0};
+    fg_launch(s,FVEC,(n+255)/256,256,args,sizeof(args));
+}
+
+int fg_finish(FlashState *s,int *best) {
+    struct FlashGpu *g=s->gpu;
+    int vocab=s->model->shape->vocab;
+    if (best) {
+        FAddr args[]={(FAddr)s->w->logits,(FAddr)g->device->winners,vocab};
+        fg_launch(s,FPEAKS,HEAD_PARTS/4,128,args,sizeof(args));
+    }
+    if (check(sync_stream(WORKER_STREAM),"finish Flash token") || g->bad) return 1;
+    g->used=0;
+    if (best) {
+        float *scores=g->host->winners;
+        int win=0;
+        for (int i=0;i*HEAD_SLICE<vocab;i++) {
+            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
+            if (scores[i]>scores[win]) win=i;
+        }
+        *best=(int)scores[HEAD_ROWS*HEAD_PARTS+win];
+    }
+    return 0;
+}

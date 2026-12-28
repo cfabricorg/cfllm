@@ -324,7 +324,11 @@ $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
 PTX := $(addprefix $(BUILD)/,inkproj.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
+       fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx \
        ggq4.ptx ggq6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
+$(BUILD)/fproject.ptx: src/kernels/ggml.h
+$(BUILD)/fnorm.ptx: src/kernels/cuda/scratch.h
+$(BUILD)/cuda.o cfllm: src/kernels/cuda/flash.inc src/kernels/fcuda.h src/models/fdecode.h src/models/flash.h
 $(BUILD)/ggq4.ptx $(BUILD)/ggq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(filter %/ggq6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=ggproject $< -o $@
 $(BUILD)/g4norm.ptx $(BUILD)/g4rope.ptx $(BUILD)/g4attend.ptx: src/kernels/cuda/scratch.h
@@ -600,6 +604,13 @@ check-qwen3-tune: cfllm
 
 $(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda.h $(G4_CUDA_HEADERS) src/kernels/dense.h src/kernels/ggml.c $(DENSE)
 	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c $(DENSE)
+
+$(BUILD)/flashcuda-test: tests/flashcuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/fcuda.h src/kernels/ggml.c src/kernels/ggml.h
+	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c
+
+.PHONY: check-flash-cuda
+check-flash-cuda: $(BUILD)/flashcuda-test
+	./$<
 
 .PHONY: check-gemma4-cuda
 check-gemma4-cuda: $(BUILD)/g4cuda-test

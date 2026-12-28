@@ -1,0 +1,18 @@
+#ifndef CFLLM_FCUDA_H
+#define CFLLM_FCUDA_H
+#include "../models/fdecode.h"
+
+enum { FPROJECT,FQ4,FQ6,FNORM,FROPE,FSTORE,FATTEND,FVEC,FROUTE,FPEAKS,FKERNELS };
+typedef unsigned long FAddr;
+int fg_open(FlashState *s,long bytes);
+void fg_close(FlashState *s);
+FAddr fg_weight(FlashState *s,const void *ptr);
+void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes);
+void fg_begin(FlashState *s,const float *x);
+int fg_finish(FlashState *s,int *best);
+static inline FAddr fg_float(float x) {
+    union { float f; unsigned u; } v;
+    v.f=x;
+    return v.u;
+}
+#endif

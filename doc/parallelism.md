@@ -465,3 +465,14 @@ gradient. `cf_q3_rope_grad` owns one pair of channels per iteration.
 It recomputes probabilities on the visible prefix, writes a fresh query
 gradient and accumulates key and value gradients across those queries.
 The two probability scratch rows are private to the worker.
+
+### Flash GGUF
+
+One decoder owns a stream, FP16 cache and a bounded argument array until
+the per-token stream fence. `fproject` assigns a warp to each packed row
+and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
+`fnorm` uses one block per row, `frope` one lane per rotary pair,
+`fstore` one lane per cache channel and `fattend` one warp per head.
+`froute` uses one lane for deterministic selection across 64 or 128
+experts. `fvec` assigns one lane to each residual, activation or mixture
+channel. Vocabulary slices use `peaks` and a host reduction.

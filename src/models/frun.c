@@ -1,4 +1,4 @@
-#include "fdecode.h"
+#include "../kernels/fcuda.h"
 #include "ftoken.h"
 #include "qwen4.h"
 #include "../timing.h"
@@ -15,7 +15,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     int bad=1,token,n;
     FlashTokens *t=NULL;
     int *ids=NULL;
-    if (cuda || p->family==FLASH_HYBRID) {
+    if (p->family==FLASH_HYBRID) {
         fprintf(stderr,"Requested Flash backend is unavailable\n");
         goto done;
     }
@@ -41,12 +41,13 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     }
     s.cap=n+limit-1;
     long bytes=sizeof(FlashWork)+flash_cache(p,s.cap);
-    s.w=calloc(1,bytes);
+    if (cuda) { if (fg_open(&s,bytes)) goto done; }
+    else s.w=calloc(1,bytes);
     if (!s.w) goto done;
     long cpus=sysconf(_SC_NPROCESSORS_ONLN);
-    q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
+    if (!cuda) q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
     double ready=seconds();
-    if (!quiet) fprintf(stderr,"%s CPU %d prompt tokens, estimated %ld bytes at context %d\n",p->name,n,estimate,context);
+    if (!quiet) fprintf(stderr,"%s %s %d prompt tokens, estimated %ld bytes at context %d\n",p->name,cuda ? "CUDA" : "CPU",n,estimate,context);
     for (int i=0;i<n;i++) if (flash_step(&s,ids[i],i==n-1 ? &token : NULL)) goto done;
     double first=seconds();
     int count=0;
@@ -62,7 +63,8 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     bad=0;
 done:
     if (bad && s.w) fprintf(stderr,"Flash generation failed at position %d\n",s.pos);
-    free(s.w);
+    if (s.gpu) fg_close(&s);
+    else free(s.w);
     free(ids);
     ft_close(t);
     flash_close(&m);

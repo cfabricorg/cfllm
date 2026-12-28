@@ -1,0 +1,87 @@
+// Device parity without a checkpoint. Observe mapped results only after
+// the request stream drains, using the same CFabric PTX as cfllm.
+#include "../src/kernels/cuda.c"
+
+typedef struct {
+    FAddr args[12];
+    unsigned char weights[3*7*512*4];
+    float x[512*4],y[4096],bias[128],prob[8];
+    int ids[8];
+    unsigned short cache[576*3];
+} Data;
+static Data *cpu,*gpu;
+#define ADDR(member) ((FAddr)(gpu->member))
+#define GRID(fn,blocks,threads,...) do { \
+    FAddr args[12]={__VA_ARGS__}; \
+    memcpy(cpu->args,args,sizeof(args)); \
+    if (enqueue(fn,gpu->args,blocks,threads,WORKER_STREAM) || \
+        check(sync_stream(WORKER_STREAM),"Flash parity")) return 1; \
+} while (0)
+
+static int close_value(float got,float want) {
+    if (fabs(got-want)<=5e-5*(1+fabs(want))) return 0;
+    fprintf(stderr,"Flash CUDA mismatch %.9g vs %.9g\n",got,want);
+    return 1;
+}
+
+static int projections(void *fn,int type,int cols) {
+    int stride=gg_row_bytes(type,cols);
+    for (int i=0;i<21*stride;i++) cpu->weights[i]=i*79+i/11;
+    int block=gg_row_bytes(type,type==GG_Q5_0 || type==GG_Q8_0 ? 32 :
+                             type==GG_F32 || type==GG_F16 || type==GG_BF16 ? 1 : 256);
+    for (int i=0;i<21*stride;i+=block) {
+        unsigned char *p=cpu->weights+i;
+        if (type==GG_F32) *(float *)p=(i%37-18)/64.0f;
+        else if (type==GG_Q6_K) p[209]=0x84;
+        else if (type==GG_Q4_K || type==GG_Q5_K) { p[1]=0x08; p[3]=0x10; }
+        else p[1]=type==GG_BF16 ? 0x3e : 0x18;
+    }
+    for (int i=0;i<4*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
+    cpu->ids[0]=1; cpu->ids[1]=0; cpu->ids[2]=2; cpu->ids[3]=1;
+    GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
+    for (int j=0;j<28;j++) {
+        float row[512];
+        const unsigned char *p=cpu->weights+(cpu->ids[j/7]*7+j%7)*stride;
+        if (type==GG_F32) memcpy(row,p,cols*4);
+        else if (gg_unpack(p,type,row,cols)) return 1;
+        double ref=0;
+        for (int i=0;i<cols;i++) ref+=row[i]*cpu->x[j/7*cols+i];
+        if (close_value(cpu->y[j],ref)) { fprintf(stderr,"type %d row %d\n",type,j); return 1; }
+    }
+    return 0;
+}
+
+static int latent(void *fn) {
+    for (int i=0;i<2048;i++) cpu->x[i]=0;
+    for (int i=0;i<3*576;i++) cpu->cache[i]=i<576 ? 0x3c00 : i<1152 ? 0x4000 : 0x7e00;
+    cpu->x[0]=8; cpu->x[192+1024]=8;
+    GRID(fn,1,128,ADDR(x),ADDR(x+1024),ADDR(cache),ADDR(y),2,2,1,512,512,fg_float(0.0625f));
+    for (int i=0;i<1024;i++)
+        if (close_value(cpu->y[i],i<512 ? 1+1/(1+exp(-1)) : 1.5)) return 1;
+    return 0;
+}
+
+static int routing(void *fn) {
+    for (int i=0;i<64;i++) { cpu->x[i]=0; cpu->bias[i]=0; }
+    cpu->x[55]=-2;
+    cpu->bias[55]=1;
+    GRID(fn,1,32,ADDR(x),ADDR(bias),ADDR(ids),ADDR(prob),64,4);
+    if (cpu->ids[0]!=55 || cpu->ids[1]!=0 || cpu->ids[2]!=1 || cpu->ids[3]!=2) return 1;
+    float p=1/(1+exp(2));
+    return close_value(cpu->prob[0],1.8*p/(1.5+p)) || close_value(cpu->prob[2],0.9/(1.5+p));
+}
+
+int main(void) {
+    void *host,*proj,*att,*router;
+    FAddr ptr;
+    if (open_device(0) || LOAD_KERNEL(proj,fproject) || LOAD_KERNEL(att,fattend) ||
+        LOAD_KERNEL(router,froute) || check(alloc_host(&host,sizeof(Data),2),"controls") ||
+        check(map_host(&ptr,host,0),"map")) return 1;
+    cpu=host;
+    gpu=(Data *)ptr;
+    int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
+    for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
+    if (latent(att) || routing(router) || free_host(host)) return 1;
+    puts("Flash CUDA packed slices, compact attention and biased routing passed");
+    return 0;
+}

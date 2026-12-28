@@ -1,6 +1,6 @@
 // CPU reference for one causal position. Matrix rows and heads are
 // independent, the sequence of residual and cache updates is ordered.
-#include "fdecode.h"
+#include "../kernels/fcuda.h"
 #include "qwen4.h"
 #include "../kernels/dense.h"
 #include "../kernels/ggml.h"
@@ -35,20 +35,47 @@ static void rows(void *arg,int lane,int lanes) {
 }
 
 static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,int routed) {
+    if (s->gpu) {
+        FAddr data=fg_weight(s,m->data);
+        if (n==1 && (m->type==GG_Q4_K || m->type==GG_Q6_K)) {
+            FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,1};
+            fg_launch(s,m->type==GG_Q4_K ? FQ4 : FQ6,(m->rows+3)/4,128,a,sizeof(a));
+        } else {
+            FAddr a[]={data,(FAddr)x,(FAddr)out,m->type,m->rows,m->cols,m->stride,step,n,
+                       routed ? (FAddr)s->w->ids : 0};
+            fg_launch(s,FPROJECT,(m->rows*n+3)/4,128,a,sizeof(a));
+        }
+        return;
+    }
     Rows r={m,x,out,routed ? s->w->ids : NULL,n,step};
     q_parallel(rows,&r);
 }
 
 static void norm(FlashState *s,const float *x,const FlashMatrix *m,float *y,int count,int stride) {
+    if (s->gpu) {
+        FAddr a[]={(FAddr)x,fg_weight(s,m->data),(FAddr)y,m->cols,stride,fg_float(s->model->shape->eps)};
+        fg_launch(s,FNORM,count,256,a,sizeof(a));
+        return;
+    }
     for (int i=0;i<count;i++)
         cf_rms_row(x+i*stride,(const float *)m->data,y+i*stride,m->cols,s->model->shape->eps);
 }
 
 static void add(FlashState *s,float *x,const float *y,int n) {
+    if (s->gpu) {
+        FAddr a[]={(FAddr)x,fg_weight(s,y),n,0,0,0,0};
+        fg_launch(s,FVEC,(n+255)/256,256,a,sizeof(a));
+        return;
+    }
     for (int i=0;i<n;i++) x[i]+=y[i];
 }
 
 static void activate(FlashState *s,float *gate,const float *up,int n) {
+    if (s->gpu) {
+        FAddr a[]={(FAddr)gate,(FAddr)up,n,1,0,0,0};
+        fg_launch(s,FVEC,(n+255)/256,256,a,sizeof(a));
+        return;
+    }
     for (int i=0;i<n;i++) gate[i]=gate[i]/(1+expf(-gate[i]))*up[i];
 }
 
@@ -75,11 +102,23 @@ void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int 
 }
 
 static void route(FlashState *s,const FlashLayer *b,int n) {
+    if (s->gpu) {
+        FlashWork *w=s->w;
+        FAddr a[]={(FAddr)w->scores,fg_weight(s,b->bias.data),(FAddr)w->ids,(FAddr)w->prob,b->router.rows,n};
+        fg_launch(s,FROUTE,1,32,a,sizeof(a));
+        return;
+    }
     FlashWork *w=s->w;
     flash_route(w->scores,(const float *)b->bias.data,w->ids,w->prob,b->router.rows,n);
 }
 
 static void combine(FlashState *s,int n,int width,int shared) {
+    if (s->gpu) {
+        FlashWork *w=s->w;
+        FAddr a[]={(FAddr)w->out,(FAddr)w->experts,width,2,(FAddr)w->prob,n,shared};
+        fg_launch(s,FVEC,(width+255)/256,256,a,sizeof(a));
+        return;
+    }
     FlashWork *w=s->w;
     for (int j=0;j<width;j++) {
         float a=0;
@@ -127,6 +166,12 @@ static unsigned short narrow(float x) {
 }
 
 static void rotate(FlashState *s,float *x,int count,int step,int adjacent) {
+    if (s->gpu) {
+        int half=s->model->shape->rot/2;
+        FAddr a[]={(FAddr)x,(FAddr)s->angles,half,count,step,adjacent};
+        fg_launch(s,FROPE,(half*count+127)/128,128,a,sizeof(a));
+        return;
+    }
     int half=s->model->shape->rot/2;
     for (int h=0;h<count;h++,x+=step) {
         if (!adjacent) cf_rotate_halves(x,s->angle,half);
@@ -186,6 +231,15 @@ static void attend(FlashState *s,unsigned short *cache) {
     FlashWork *w=s->w;
     int mla=p->family==FLASH_GLM,k=mla ? 576 : p->kv*p->head;
     int stride=mla ? k : 2*k;
+    if (s->gpu) {
+        FAddr store[]={(FAddr)(cache+(long)s->pos*stride),(FAddr)w->k,(FAddr)w->v,k,stride};
+        fg_launch(s,FSTORE,(stride+255)/256,256,store,sizeof(store));
+        int d=mla ? 512 : p->head;
+        FAddr args[]={(FAddr)(mla ? w->tmp : w->q),mla ? (FAddr)w->q : 0,(FAddr)cache,(FAddr)w->a,
+                      s->pos+1,p->heads,p->kv,d,d*(p->family==FLASH_HYBRID ? 2 : 1),fg_float(1/sqrtf(p->head))};
+        fg_launch(s,FATTEND,(p->heads+3)/4,128,args,sizeof(args));
+        return;
+    }
     for (int i=0;i<stride;i++) cache[(long)s->pos*stride+i]=narrow(i<k ? w->k[i] : w->v[i-k]);
     Attend a={p,w,cache,s->pos+1};
     q_parallel(heads,&a);
@@ -243,12 +297,15 @@ int flash_step(FlashState *s,int token,int *best) {
     FlashWork *w=s->w;
     if (token<0 || token>=p->vocab || s->pos>=s->cap || p->family==FLASH_HYBRID) return 1;
     const unsigned char *embed=m->embed.data+(long)token*m->embed.stride;
-    if (m->embed.type==GG_F32) memcpy(w->x,embed,4*p->width);
-    else if (gg_unpack(embed,m->embed.type,w->x,p->width)) return 1;
+    float input[6144];
+    float *x=s->gpu ? input : w->x;
+    if (m->embed.type==GG_F32) memcpy(x,embed,4*p->width);
+    else if (gg_unpack(embed,m->embed.type,x,p->width)) return 1;
     for (int i=0;i<p->rot/2;i++) {
         double a=s->pos*pow(p->base,-2.0*i/p->rot);
         s->angle[i]=cos(a); s->angle[i+p->rot/2]=sin(a);
     }
+    if (s->gpu) fg_begin(s,x);
     unsigned short *cache=w->cache;
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
@@ -263,8 +320,8 @@ int flash_step(FlashState *s,int token,int *best) {
         add(s,w->x,w->out,p->width);
     }
     s->pos++;
-    if (!best) return 0;
+    if (!best) return s->gpu ? fg_finish(s,NULL) : 0;
     norm(s,w->x,&m->final,w->h,1,0);
     project(s,&m->out,w->h,w->logits,1,0,0);
-    return choose(s,best);
+    return s->gpu ? fg_finish(s,best) : choose(s,best);
 }

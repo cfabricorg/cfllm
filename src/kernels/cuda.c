@@ -969,3 +969,4 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
 }
 
 #include "cuda/gemma4.inc"
+#include "cuda/flash.inc"
