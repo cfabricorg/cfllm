@@ -9,6 +9,13 @@ static int check_shortlist(void) {
     int rows=vocabRows, *pages=vocabPages.contents;
     for (int p=0;p<rows/128;p++)
         if (pages[p]>=VOCAB/128 || pages[p]<0 || (p && pages[p]<=pages[p-1])) return 1;
+    for (NSString *name in @[@"analysis",@"final",@"assistant"]) {
+        NSNumber *token=ranks[[name dataUsingEncoding:NSUTF8StringEncoding]];
+        if (!token) return 1;
+        int found=0;
+        for (int i=0;i<rows/128;i++) found|=pages[i]==token.intValue/128;
+        if (!found) return 1;
+    }
     for (int j=0;j<TILE+1;j++) {
         int id=j<TILE ? input[j] : 200002, found=0;
         for (int i=0;i<rows/128;i++) found|=pages[i]==id/128;
@@ -135,7 +142,7 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         context=2048;
         vocabRows=32768;
-        if (argc!=2 || setup(argv[1]) || check_shortlist()) return 1;
+        if (argc!=2 || setup(argv[1]) || vocabulary() || check_shortlist()) return 1;
         int pattern[]={20,50,21,50,22,50,23,50}, predicted[3];
         if (gpt_draft(pattern,8,predicted,3)!=3 || predicted[0]!=24 ||
             predicted[1]!=50 || predicted[2]!=25) return 1;

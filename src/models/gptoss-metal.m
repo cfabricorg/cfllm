@@ -8,12 +8,21 @@ extern int cf_vocab_pages(const int *,int,int,int,int,int *);
 static int vocabRows=VOCAB;
 static Buffer vocabPages;
 static Pipeline pagedHead[TILE+1];
+static NSMutableDictionary<NSData *,NSNumber *> *ranks;
 
 // The final pages include Harmony controls, which must always be scored.
 static int shortlist(NSArray<NSNumber *> *tokens) {
     if (vocabRows==VOCAB) return 0;
     int hits[VOCAB/128]={0};
     for (NSNumber *token in tokens) hits[token.intValue/128]++;
+    // Harmony spells these with ordinary BPE pieces. Dropping "analysis"
+    // can silently turn a reasoning request into a direct answer.
+    if (ranks) {
+        for (NSString *name in @[@"analysis",@"final",@"assistant",@"commentary"]) {
+            NSNumber *token=ranks[[name dataUsingEncoding:NSUTF8StringEncoding]];
+            if (token) hits[token.intValue/128]=-1;
+        }
+    }
     int pages=vocabRows/128;
     return cf_vocab_pages(hits,VOCAB/128,pages/2,199998/128,pages,vocabPages.contents)!=pages;
 }
@@ -424,7 +433,6 @@ static int setup(const char *path) {
 }
 
 static NSMutableArray<NSData *> *pieces;
-static NSMutableDictionary<NSData *,NSNumber *> *ranks;
 static NSRegularExpression *split;
 
 // Token IDs follow merge frequency. Give canonical decimal pieces an
@@ -531,7 +539,7 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity) {
         if (getenv("CFLLM_GPT_SERIAL")) tileWidth=1;
         send_bytes=send_fn;
         silent=quiet;
-        return setup(path) || vocabulary();
+        return setup(path) || vocabulary() || shortlist(nil);
     }
 }
 

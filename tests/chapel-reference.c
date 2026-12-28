@@ -69,9 +69,13 @@ int main(int argc, char **argv) {
         int32_t hits[1571], ref[1571], got[1571];
         int budget=32+sample()%1540;
         for (int i=0;i<1571;i++) hits[i]=sample()%(test%16+1);
+        hits[1540]=hits[1547]=-1;
         if (cf_vocab_pages(hits,1571,budget/2,1562,budget,ref)!=budget ||
             fabric_vocab_pages(hits,1571,budget/2,1562,budget,got)!=budget ||
             memcmp(ref,got,budget*sizeof(int32_t))) return 1;
+        int pinned=0;
+        for (int i=0;i<budget;i++) pinned+=got[i]==1540 || got[i]==1547;
+        if (pinned!=2) return 1;
     }
     puts("chpl and CFabric agree on 256 vocabulary shortlists");
     chpl_library_finalize();

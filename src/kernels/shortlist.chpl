@@ -8,14 +8,18 @@ export proc cf_vocab_pages(hits: c_ptrConst(int(32)), pages: int(32),
                            selected: c_ptr(int(32))): int(32) {
     if common < 0 || common > control || control > pages ||
        budget > pages || budget < common + (pages-control) then return 0:int(32);
-    // Count frequencies in a bounded histogram. A long repetitive prompt
-    // cannot crowd out all the pages used just once.
+    // Negative counts mark additional required pages, e.g. channel names
+    // stored outside the control range. Never evict them for a frequent page.
     var counts: [0..8] int(32);
-    for i in common..<control {
-        const bucket = min(8, hits[i]:int);
-        counts[bucket] += 1;
-    }
     var left = budget - common - (pages-control);
+    for i in common..<control {
+        if hits[i] < 0 then left -= 1;
+        else {
+            const bucket = min(8, hits[i]:int);
+            counts[bucket] += 1;
+        }
+    }
+    if left < 0 then return 0:int(32);
     var cutoff = 8;
     while cutoff > 0 && left > counts[cutoff] {
         left -= counts[cutoff];
@@ -23,7 +27,7 @@ export proc cf_vocab_pages(hits: c_ptrConst(int(32)), pages: int(32),
     }
     var n = 0;
     for i in 0..<pages {
-        var keep = i < common || i >= control;
+        var keep = i < common || i >= control || hits[i] < 0;
         if !keep {
             const bucket = min(8, hits[i]:int);
             if bucket > cutoff then keep = true;
