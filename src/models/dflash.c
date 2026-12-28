@@ -390,6 +390,6 @@ int dflash_propose(DFlash *d,const QVocab *selection,int anchor,int count,int *i
         if (anchor<0) return 1;
         ids[j]=anchor;
     }
-    *wide=gpu && count>=4 && cf_dflash_wide(corrected);
+    *wide=gpu && count>=4 && cf_dflash_wide(corrected,q_has_tiles());
     return 0;
 }

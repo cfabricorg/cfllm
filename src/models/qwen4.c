@@ -409,6 +409,8 @@ static int prepare_delta(Layer *f,DeltaWeights *p) {
 // mixers. The 30 recurrent layers also have QKV and Z projections.
 static void *tile_storage;
 
+int q_has_tiles(void) { return tile_storage!=NULL; }
+
 int q_prepare_tiles(void) {
     if (!gpu || !model.slots) return 1;
     if (tile_storage) return 0;

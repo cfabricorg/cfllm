@@ -634,13 +634,14 @@ the other method in the profile. Both keys default to false when omitted.
 ./cfllm --mtp etc/qwen4.toml
 ```
 
-CUDA normally checks four DFlash2 rows at a time. When the draft scores
-suggest that all four predictions will match, it can check the entire
-seven-token draft plus its anchor in one pass. Once the draft cache is
-live, two or three remaining tokens can share one verification pass.
-MTP uses two rows. CPU
-verification is serial. The target decides every token. Sampled requests with multiple
-candidates and short requests skip speculation. After each four CUDA tiles,
+CUDA normally checks four DFlash2 rows at a time. It can check the
+entire seven-token draft plus its anchor in one pass. It chooses the
+wider pass when estimated survival through four predictions reaches
+30% with packed Tensor Core projections or 60% with FP32 inputs. Once
+the draft cache is live, two or three remaining tokens can share one
+verification pass. MTP uses two rows. CPU verification is serial.
+The target decides every token. Sampled requests with multiple candidates
+and short requests skip speculation. After each four CUDA tiles,
 generation switches to target-only if those tiles committed at most ten
 tokens for DFlash2 or five for MTP. The next request starts fresh.
 Check the [paired timings and verification tests](doc/speculation-thor.md)

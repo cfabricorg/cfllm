@@ -1,5 +1,32 @@
 # XP — lessons from inference experiments
 
+## Retune verification width when projection costs change
+
+On Thor with CFabric `22197a3c0`, packed projections make eight-row
+verification cheaper relative to four rows. Compare the estimated
+survival of the first four draft predictions with 0.3 for packed
+targets. Keep 0.6 for FP32 inputs. This decision changes how many
+proposals the target checks together. The target still selects every ID.
+
+The Exuo HTTP test warmed both servers for each prompt, alternated the
+request order twice and repeated with the server order reversed. All
+28 warm pairs matched text. Values are means of four output rates in
+tokens/s, with 48 greedy tokens requested unless indicated.
+
+| Prompt | Threshold 0.6 | Threshold 0.3 | Verification passes |
+| --- | ---: | ---: | ---: |
+| `def fibonacci(n):` | 74.90 | 82.10 | 9 → 7 |
+| Same prompt, 64 tokens | 71.05 | 79.17 | 13 → 10 |
+| `def gcd(a, b):` | 69.94 | 73.16 | 10 → 8 |
+| `def quicksort(arr):` | 79.06 | 84.33 | 7 → 6 |
+| `int main(int argc, char **argv) {` | 28.19 | 28.15 | 4 → 4 |
+| Sea poem | 29.83 | 30.00 | 4 → 4 |
+| Largest planet | 30.09 | 30.05 | 4 → 4 |
+
+The last three prompts switched to serial decoding after four tiles.
+Report those separately. A gain on highly predictable code says little
+about workloads with low draft acceptance.
+
 ## Test packed projections at every verification width
 
 On Thor, CFLLM `4fbfcdb` with CFabric `5021dcea1` packs 80 mixer up

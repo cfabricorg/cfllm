@@ -11,11 +11,12 @@ void cf_dflash_width(const float *scores, const int *ids, const int *tokens,
 
 // Only a match through the fourth prediction would need a second target
 // pass. Estimate survival from the corrected top 16 scores at each step.
-// The 0.6 threshold affects scheduling only. The target checks every ID.
-static inline int cf_dflash_wide(const float *corrected) {
+// Packed target projections make eight rows cheaper relative to four.
+// The threshold affects scheduling only. The target checks every ID.
+static inline int cf_dflash_wide(const float *corrected,int packed) {
     int slot=0,width=0;
     float temp=0;
-    cf_dflash_width(corrected,NULL,NULL,&slot,&temp,&width,1,0,0.6f,0,0);
+    cf_dflash_width(corrected,NULL,NULL,&slot,&temp,&width,1,0,packed ? 0.3f : 0.6f,0,0);
     return width>4;
 }
 #endif

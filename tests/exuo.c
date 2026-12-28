@@ -43,13 +43,17 @@ static int widths(void) {
     // All four leading positions must survive. Later ties do not matter.
     float logits[7*16]={0};
     for (int i=0; i<4; i++) logits[16*i+7]=20;
-    if (!cf_dflash_wide(logits)) return 1;
+    if (!cf_dflash_wide(logits,0) || !cf_dflash_wide(logits,1)) return 1;
+    // A tie on step four gives survival near 0.5. Only packed targets
+    // should risk the wider pass at this confidence.
     logits[3*16+8]=20;
-    if (cf_dflash_wide(logits)) return 1;
+    if (cf_dflash_wide(logits,0) || !cf_dflash_wide(logits,1)) return 1;
     // A series of individually likely choices can have low joint mass.
     logits[3*16+8]=0;
     for (int i=0; i<4; i++) logits[16*i+7]=4;
-    if (cf_dflash_wide(logits)) return 1;
+    if (cf_dflash_wide(logits,0) || !cf_dflash_wide(logits,1)) return 1;
+    for (int i=0; i<4; i++) logits[16*i+7]=3;
+    if (cf_dflash_wide(logits,0) || cf_dflash_wide(logits,1)) return 1;
     float scores[3584], temps[32];
     int ids[3584], tokens[224], slots[32], out[32];
     for (int i=0; i<3584; i++) {
