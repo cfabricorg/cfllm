@@ -104,7 +104,14 @@ An earlier isolated cold reference launch took 2.853 s to listen and
 predictor of service latency. The two reversed cold comparisons cut
 launch through first round by 34% and 43%. The cached pair took 0.115 s
 longer with parallel preparation. These are small samples with different
-disk and cache conditions. See the [page checks](rules/XP.md#measure-expert-reads-before-and-after-listening).
+disk and cache conditions.
+
+On the original files after a full Qwen4 MTP run, the shipped Exuo
+profile at `1965b1b` took 20.655 s to listen, 23.057 s for the first
+round and 8.936 s for the second. The server recorded 1,944 major page
+faults at readiness, 17,341 after the first round and 17,396 after the
+second. Warming the target experts still leaves reads on the request
+path. See the [page checks](rules/XP.md#measure-expert-reads-before-and-after-listening).
 
 ## Decoder reuse and DFlash2 fallback
 

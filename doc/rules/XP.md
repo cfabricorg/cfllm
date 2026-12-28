@@ -1,5 +1,27 @@
 # XP — lessons from inference experiments
 
+## Prepare sparse descriptors once and measure page advice separately
+
+CFLLM `dc8a4d1` resolves all 128 PLE shard descriptors before sharing
+them with request workers. Two decoders could previously assign the
+same descriptor concurrently. Resolving the tensor metadata leaves
+the 128-byte row reads on demand.
+
+On Thor the twelve Exuo prompts touched about 51 MiB in five sparse
+shards. To isolate those reads, we recorded the process's mapped pages
+after the reference run and copied the headers and resident pages into
+temporary sparse files. We discarded cached pages for those private
+files before each launch. This setup measures only this prompt set.
+All text and counts matched the original files in both rounds.
+
+A probe requested `MADV_WILLNEED` for the sixteen rows per token before
+layer zero. In two four-client runs with server order reversed, the
+first round added zero major faults with advice and 12,789 per run
+without it. The advised rounds took 8.701 and 8.799 s against 8.668
+and 8.686 s on demand. The cached repeats took 8.500 and 8.137 s
+against 8.410 and 8.396 s. We dropped the extra calls. Fault counts
+alone cannot explain the long [checkpoint switch](../qwen4-thor.md#cold-starts-with-routed-experts).
+
 ## Measure expert reads before and after listening
 
 One short prompt reaches only a fraction of the routed experts. CFLLM
