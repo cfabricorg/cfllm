@@ -187,7 +187,7 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
 // Exercise all 256 pairs of E2M1 nibbles in each byte of a packed word.
 // Only rank zero contributes. Isolate the two halves in separate passes
 // so a swapped byte or sign cannot be hidden by another product.
-static int check_mxfp4(void) {
+static int check_mxfp4(Pipeline projection,BOOL packed) {
     size_t vec=GPT_WIDTH*sizeof(float);
     Buffer weights=alloc_buffer(GPT_WIDTH*GPT_ROW), zero=alloc_buffer(vec);
     Buffer hidden=alloc_buffer(GPT_TOP*vec), ids=alloc_buffer(16);
@@ -202,6 +202,11 @@ static int check_mxfp4(void) {
         p[0]=125+i%5;
         p[1+(i/256)%4+4*(i%4)]=i&255;
     }
+    Buffer input=weights;
+    if (packed) {
+        input=alloc_buffer(weights.length);
+        pack_experts(input.contents,weights.contents,GPT_WIDTH);
+    }
     for (int half=0;half<2;half++) {
         float *x=hidden.contents;
         memset(x,0,hidden.length);
@@ -209,8 +214,8 @@ static int check_mxfp4(void) {
             if (j%32/16==half) x[j]=1+j%16;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
-        bind_buffers(enc,@[weights,zero,hidden,ids,scores,zero,out]);
-        launch(enc,down,GPT_EXPERT_TILES);
+        bind_buffers(enc,@[input,zero,hidden,ids,scores,zero,out]);
+        launch(enc,projection,GPT_EXPERT_TILES);
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
@@ -223,7 +228,7 @@ static int check_mxfp4(void) {
             }
         }
     }
-    puts("Metal MXFP4 packed bytes match scalar dot products");
+    printf("Metal MXFP4 %s rows match scalar dot products\n",packed?"packed":"GGUF");
     return 0;
 }
 
@@ -391,7 +396,12 @@ int main(int argc,char **argv) {
             check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
-        if (check_mxfp4()) return 1;
+        if (check_mxfp4(down,NO)) return 1;
+        packedExperts=YES;
+        id<MTLLibrary> packed=gpt_library(&error);
+        packedExperts=NO;
+        if (!packed) { NSLog(@"%@",error); return 1; }
+        if (check_mxfp4(pipeline(packed,@"down_mix"),YES)) return 1;
         rms=pipeline(lib,@"rms");
         route=pipeline(lib,@"route");
         for (int l=0;l<GPT_LAYERS;l+=GPT_LAYERS-1) {

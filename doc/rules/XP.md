@@ -1,5 +1,26 @@
 # XP — lessons from inference experiments
 
+## Measure expert packing through full decode
+
+On 2026-12-28 on M1 Max, packing GPT-OSS MXFP4 weights by lane let
+each lane fetch four rows together. Grouping scales separately and
+permuting bytes at setup preserved FP32 operation order. Both layouts
+still need 1,269,043,200 logical weight bytes per token across 24 layers
+with four selected experts. This is a payload count, not measured DRAM traffic.
+
+With fixed expert IDs across all layers, median gate/up and down time
+fell from 502 to 411 µs per layer. Packing won 19 of 24 paired samples.
+With real routing, warm median decode time rose from 23.73 to 25.58
+ms/token. A separate run in reverse order measured 25.81 mapped and
+26.39 packed. All 201,088 logits matched byte for byte after prefill
+and each of 32 greedy steps.
+
+Keep mapped weights as the default. In the mapped-first run setup took
+4.27 s mapped and 11.30 s packed. Packing replaces mapped expert views
+with 9.46 GiB of owned buffers while source pages can still be resident.
+Repeat the [full decode comparison](../parallelism.md#compare-expert-layouts)
+before recommending packing on another device.
+
 ## GPT-OSS 20B on Apple M1 Max
 
 On 2026-12-28 we compared CFabric `255f92a55` Chapel kernels on the

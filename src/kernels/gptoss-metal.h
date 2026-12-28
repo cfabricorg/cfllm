@@ -40,8 +40,33 @@ static int metal_session(void) {
 // pass groups four SIMD groups together to mix the selected experts.
 enum { GPT_EXPERT_TILES = GPT_WIDTH / 4 * GPT_TOP };
 
+static BOOL packedExperts;
+
+// A tile of four GGUF rows contains 90 blocks per row. Each block
+// becomes four 16-byte loads, one per lane, and a shared four-byte scale
+// vector. Permute the middle bytes so the two half pairs decode in order.
+static void pack_experts(unsigned char *dst,const unsigned char *src,int rows) {
+    enum { blocks=GPT_WIDTH/32 };
+    _Static_assert(GPT_ROW==17*blocks && GPT_WIDTH%4==0,"MXFP4 tile layout");
+    for (int i=0;i<rows;i+=4,src+=4*GPT_ROW,dst+=4*GPT_ROW) {
+        unsigned char *scales=dst+64*blocks;
+        for (int b=0;b<blocks;b++) {
+            for (int r=0;r<4;r++) {
+                const unsigned char *block=src+r*GPT_ROW+b*17;
+                scales[b*4+r]=block[0];
+                for (int j=0;j<4;j++) {
+                    const unsigned char *x=block+1+4*j;
+                    unsigned char *word=dst+64*b+16*j+4*r;
+                    word[0]=x[0]; word[1]=x[2]; word[2]=x[1]; word[3]=x[3];
+                }
+            }
+        }
+    }
+}
+
 static NSString *gpt_source(NSError **error) {
     NSMutableString *source=[NSMutableString stringWithString:@"#define CFABRIC_MLX 1\n"];
+    if (packedExperts) [source appendString:@"#define CFLLM_PACKED_EXPERTS 1\n"];
     for (NSString *name in @[@"linear",@"head",@"vocab",@"batch",@"bias",@"residual"]) {
         NSString *path=[NSString stringWithFormat:@"build/gpt-%@.metal",name];
         NSString *helper=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:error];

@@ -16,9 +16,20 @@ inline float4 project_rows(device const uchar *w, device const float *x, uint la
             y0=input[stride+b*8+j];
             y1=input[stride+b*8+j+4];
         }
+#ifdef CFLLM_PACKED_EXPERTS
+        // The 6120-byte tile stride only guarantees 8-byte alignment.
+        uint4 bytes=uint4(((device const packed_uint4 *)w)[4*b+j]);
+        uchar4 scales=((device const uchar4 *)(w+5760))[b];
+#endif
         for (uint r=0;r<4;r++) {
+#ifdef CFLLM_PACKED_EXPERTS
+            uint v=bytes[r];
+            uint exponent=scales[r];
+#else
             device const uchar *p=w+r*1530+17*b;
             uint v=as_type<uint>(uchar4(*(device const packed_uchar4 *)(p+1+4*j)));
+            uint exponent=p[0];
+#endif
             // Align each packed byte with the high byte of a half.
             // The upper nibble's sign is already in bit 15.
             uint2 m=uint2(v<<8,v);
@@ -26,8 +37,11 @@ inline float4 project_rows(device const uchar *w, device const float *x, uint la
             uint2 hi=((m&0x70007000)>>3)|(m&0x80008000);
             // Half values are E2M1 times 2^-14. Restore the exponent once
             // per block and preserve the original dot product order.
-            float4 a=float4(as_type<half4>(lo)).xzyw, c=float4(as_type<half4>(hi)).xzyw;
-            float scale=as_type<float>((uint(p[0])+14)<<23);
+            float4 a=float4(as_type<half4>(lo)), c=float4(as_type<half4>(hi));
+#ifndef CFLLM_PACKED_EXPERTS
+            a=a.xzyw; c=c.xzyw;
+#endif
+            float scale=as_type<float>((exponent+14)<<23);
             sum[r]+=(dot(a,x0)+dot(c,x1))*scale;
             if (paired) other[r]+=(dot(a,y0)+dot(c,y1))*scale;
         }

@@ -60,6 +60,30 @@ the medians give rough break-even estimates of 1.45, 2.06 and 2.82 useful
 rows for widths two, three and four before drafting. These are costs,
 not observed acceptance. Benchmark real outputs before enabling a policy.
 
+## Compare expert layouts
+
+Use separate processes to avoid keeping both full layouts on the GPU.
+The first command with a new reference path records all 201,088 FP32
+logits after prefill and each of 32 greedy decode steps. Every subsequent
+pass checks all 33 rows byte for byte. Use a fresh directory for a
+different model or prompt. The reference takes about 25 MiB.
+
+```sh
+make build/profile-decode
+trial=$(mktemp -d)
+for packed in 0 1 1 0; do
+    CFLLM_GPT_PACK_EXPERTS=$packed ./build/profile-decode \
+        build/models/gpt-oss-20b.gguf --expert-stream "$trial/logits" || exit 1
+done
+```
+
+Record setup and trial zero separately. Compare the medians of trials
+1–6, including the same logit copies on every pass. The test uses a
+fixed C programming prompt, the full vocabulary and a context limit of
+65,536. It excludes speculative drafting, HTTP and chat replay. Run
+`CFLLM_GPT_PACK_EXPERTS=1 make check-gpt-oss-verify` to exercise batched
+prefill and rejected drafts with the packed layout.
+
 ## How to measure
 
 On Apple silicon with the GPT-OSS GGUF installed, from the repository root run

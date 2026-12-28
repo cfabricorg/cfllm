@@ -106,8 +106,68 @@ static int profile(const char *label,NSString *request,int rows) {
     return 0;
 }
 
+// Compare separate processes so the two expert layouts never need to
+// reside on the GPU together. The reference belongs to this fixed prompt.
+static int expert_stream(const char *model,NSString *path) {
+    enum { steps=32, rowBytes=VOCAB*sizeof(float) };
+    double start=NSProcessInfo.processInfo.systemUptime;
+    context=65536;
+    if (setup(model) || vocabulary()) return 1;
+    fprintf(stderr,"%s setup %.3f s\n",packedExperts ? "packed" : "mapped",
+            NSProcessInfo.processInfo.systemUptime-start);
+    NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
+    if (encode(@"user",tokens)) return 1;
+    [tokens addObject:@200008];
+    if (encode(@"Write a function in C that returns the number of bits set in an unsigned integer. Explain the algorithm.",tokens)) return 1;
+    [tokens addObjectsFromArray:@[@200007,@200006]];
+    if (encode(@"assistant",tokens)) return 1;
+    [tokens addObject:@200005];
+    if (encode(@"final",tokens)) return 1;
+    [tokens addObject:@200008];
+    NSMutableData *actual=[NSMutableData dataWithLength:(steps+1)*rowBytes];
+    NSData *ref=[NSData dataWithContentsOfFile:path];
+    if (!ref && packedExperts) {
+        fprintf(stderr,"Run the mapped layout first to create the reference\n");
+        return 1;
+    }
+    puts("layout,trial,prefill_ms,decode_ms_per_token");
+    for (int trial=0;trial<=6;trial++) @autoreleasepool {
+        cachedPrompt=nil;
+        int cached;
+        start=NSProcessInfo.processInfo.systemUptime;
+        int token=prefill(tokens,0,&cached);
+        if (token<0 || cached) return 1;
+        double first=NSProcessInfo.processInfo.systemUptime;
+        unsigned char *dst=actual.mutableBytes;
+        memcpy(dst,logits.contents,rowBytes);
+        for (int i=0;i<steps;i++) {
+            if (forward(&token,(int)tokens.count+i,1,1,&token)) return 1;
+            memcpy(dst+(i+1)*rowBytes,logits.contents,rowBytes);
+        }
+        double end=NSProcessInfo.processInfo.systemUptime;
+        if (!ref) {
+            NSError *error=nil;
+            if (![actual writeToFile:path options:NSDataWritingWithoutOverwriting error:&error]) {
+                NSLog(@"%@",error);
+                return 1;
+            }
+            ref=[actual copy];
+        }
+        if (![actual isEqualToData:ref]) {
+            fprintf(stderr,"Expert layout changed logits in trial %d\n",trial);
+            return 1;
+        }
+        printf("%s,%d,%.3f,%.3f\n",packedExperts?"packed":"mapped",trial,
+            (first-start)*1e3,(end-first)*1e3/steps);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     @autoreleasepool {
+        if (argc==4 && !strcmp(argv[2],"--expert-stream"))
+            return expert_stream(argv[1],@(argv[3]));
         if (argc!=2 && argc!=3) return 1;
         long limit=argc==3 ? strtol(argv[2],NULL,10) : 32768;
         if (limit<4096 || limit>=VOCAB || gpt_metal_init(argv[1],NULL,1,2048,(int)limit)) return 1;

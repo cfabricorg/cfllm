@@ -152,6 +152,14 @@ backend and port and warm up first, run
 `./cfllm --metal --warmup -p 9999 etc/gptoss.toml`.
 The startup message confirms `Native GPT-OSS 20B on Metal`.
 
+`CFLLM_GPT_PACK_EXPERTS=1` enables an
+experimental MXFP4 layout. Startup copies all 72 expert matrices into
+9.46 GiB of process-owned Metal buffers in place of the usual mapped
+expert views. The GGUF stays unchanged. Allow extra startup time and
+memory for the source pages during conversion. The default mapped path
+won both full decode comparisons on M1 Max. Use the [layout comparison](doc/parallelism.md#compare-expert-layouts)
+to measure the tradeoff on your Mac.
+
 For a local pmai conversation, keep a single model server resident and
 connect to the port selected above. For example, use
 `pmai --no-tools --base-url http://127.0.0.1:9999/v1 --model gpt-oss:20b --effort low`.
@@ -171,7 +179,7 @@ consecutive blocks of four.
 Only live rows update the KV cache or participate in winner selection.
 The Metal tests retain `gpt_head.chpl` as a four-token reference.
 CFabric also compiles `src/kernels/gpt_draft.chpl` to an ARM64 object.
-The native Metal backend binds the GGUF buffers directly. It shares input
+The native Metal backend binds the GGUF buffers directly by default. It shares input
 loads across four MXFP4 expert rows and reduces the vocabulary to one
 candidate per 128 logits. Attention uses 128-position partitions. Each
 threadgroup handles one query head through 128 positions, two through
