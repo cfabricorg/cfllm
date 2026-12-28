@@ -1,6 +1,7 @@
 // CPU reference trainer. Only the output projection changes, so teacher
 // features and base logits are identical across epochs.
 #include "tune.h"
+#include "reader.h"
 #include "lora.h"
 #include "../config.h"
 #include "../models/stories.h"
@@ -129,22 +130,15 @@ static int dataset(Dataset *d,const char *path) {
     Story *s=calloc(1,sizeof(Story));
     int bad=!s;
     char line[65536];
-    size_t number=0;
+    long number=0;
     d->identity=14695981039346656037ULL;
     while (!bad) {
-        size_t len=0;
-        int ch;
-        while ((ch=fgetc(f))!=EOF && ch!='\n') {
-            if (!ch || len+1==sizeof(line)) { bad=1; break; }
-            line[len++]=ch;
-        }
-        number++;
-        line[len]=0;
-        if (bad || (len && append(d,s,line))) {
-            fprintf(stderr,"%s:%zu: expected a user/assistant text pair fitting 512 tokens\n",path,number);
+        int rc=training_line(f,line,sizeof(line),&number);
+        if (!rc) break;
+        if (rc<0 || append(d,s,line)) {
+            fprintf(stderr,"%s:%ld: expected a user/assistant text pair fitting 512 tokens\n",path,number);
             bad=1;
         }
-        if (ch==EOF) break;
     }
     if (ferror(f) || !d->count) { fprintf(stderr,"Empty or unreadable dataset: %s\n",path); bad=1; }
     if (f!=stdin) fclose(f);

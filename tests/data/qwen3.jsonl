@@ -1,0 +1,2 @@
+{"messages":[{"role":"user","content":"Print 4 bytes — café 📍"},{"role":"assistant","content":"p8 4"}]}
+{"tools":[{"type":"function","function":{"name":"r2cmd"}}],"messages":[{"role":"user","content":"Bytes?"},{"role":"assistant","content":"Check.","tool_calls":[{"id":"a","type":"function","function":{"name":"r2cmd","arguments":{"command":"p8 2"}}}]},{"role":"tool","tool_call_id":"a","content":"ff00"},{"role":"assistant","content":"ff00"}]}

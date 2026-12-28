@@ -1,4 +1,4 @@
-// Qwen4 byte-level BPE. The two RadixArk snapshots use different vocabulary IDs.
+// Shared byte-level BPE. Each profile supplies vocabulary IDs and a splitter.
 #include "qtoken.h"
 #include "qwen4.h"
 #include "safetensors.h"
@@ -12,6 +12,7 @@ static Pair *pairs;
 static char **pieces;
 static int byte_ids[256], end_text, num_tokens, controls[Q_CONTROLS];
 static void *pattern;
+static QSplit split_span;
 static void *(*match_new)(void *,void *);
 static void (*match_free)(void *);
 static int (*match)(void *,const char *,size_t,size_t,unsigned,void *,void *);
@@ -141,17 +142,22 @@ static int vocab(const char *dir, Symbol *table) {
     return controls[Q_START]!=end_text+1 || controls[Q_END]!=end_text+2;
 }
 
-int qtoken_load(const char *dir, int count, int eos) {
+int qtoken_load_split(const char *dir,int count,int eos,QSplit split) {
+    split_span=split;
     end_text=eos;
     num_tokens=count;
     pieces=calloc(count,sizeof(char *));
     pairs=calloc(MASK+1,sizeof(Pair));
     Symbol *table=calloc(MASK+1,sizeof(Symbol));
-    if (!pieces || !pairs || !table || init_pattern()) return 1;
+    if (!pieces || !pairs || !table || (!split && init_pattern())) return 1;
     int bad=vocab(dir,table);
     for (int i=0; i<=MASK; i++) free(table[i].key);
     free(table);
     return bad;
+}
+
+int qtoken_load(const char *dir,int count,int eos) {
+    return qtoken_load_split(dir,count,eos,NULL);
 }
 
 const char *q_piece(int id) {
@@ -249,8 +255,8 @@ int q_tokens(QTokens *t,int capacity) {
     t->overflow=0;
     t->capacity=capacity;
     t->ids=malloc(capacity*sizeof(int));
-    t->match=match_new(pattern,NULL);
-    return !t->ids || !t->match;
+    t->match=split_span ? NULL : match_new(pattern,NULL);
+    return !t->ids || (!split_span && !t->match);
 }
 
 void q_tokens_free(QTokens *t) {
@@ -271,16 +277,24 @@ int q_special(QTokens *t,int kind) {
 int q_text(QTokens *t,const char *s) {
     size_t pos=0, len=strlen(s);
     while (pos<len) {
-        // The first anchored match validates the entire UTF-8 subject.
-        // Subsequent offsets are character boundaries from that same match loop.
-        unsigned flags=pos ? 0xc0000000u : 0x80000000u;
-        if (match(pattern,s,len,pos,flags,t->match,NULL)<1) return 1;
-        size_t *range=bounds(t->match);
-        if (range[0]!=pos || range[1]<=pos || range[1]>len) return 1;
-        int n=encode_span(s+pos,range[1]-pos,t->ids+t->count,t->capacity-t->count);
+        size_t width;
+        if (split_span) {
+            if (len-pos>2147483647) return 1;
+            width=split_span(s+pos,len-pos);
+            if (!width || width>len-pos) return 1;
+        } else {
+            // The first anchored match validates the entire UTF-8 subject.
+            // Subsequent offsets are character boundaries from that same match loop.
+            unsigned flags=pos ? 0xc0000000u : 0x80000000u;
+            if (match(pattern,s,len,pos,flags,t->match,NULL)<1) return 1;
+            size_t *range=bounds(t->match);
+            if (range[0]!=pos || range[1]<=pos || range[1]>len) return 1;
+            width=range[1]-pos;
+        }
+        int n=encode_span(s+pos,width,t->ids+t->count,t->capacity-t->count);
         if (n<0) { t->overflow=n==-1; return 1; }
         t->count+=n;
-        pos=range[1];
+        pos+=width;
     }
     return 0;
 }

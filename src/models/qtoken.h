@@ -6,6 +6,8 @@ typedef struct {
 } QTokens;
 enum { Q_START, Q_END, Q_THINK, Q_THINK_END, Q_CALL, Q_CALL_END, Q_CONTROLS };
 int qtoken_load(const char *dir, int vocab, int eos);
+typedef int (*QSplit)(const char *s,int length);
+int qtoken_load_split(const char *dir,int vocab,int eos,QSplit split);
 const char *q_piece(int token);
 int q_control(int kind);
 int q_tokens(QTokens *t,int capacity);

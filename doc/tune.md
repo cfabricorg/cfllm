@@ -56,3 +56,42 @@ Run `make check` for numerical gradient checks and `make check-local`
 for adapter replay, byte-identical resume and rejection tests. These CPU
 paths use CFabric, C and Chapel. They require no Python training framework,
 GPU, downloaded package at runtime or network service.
+
+## Prepare Qwen3 chat and tool data
+
+```sh
+./cfllm prepare qwen3 "$QWEN3" tests/data/qwen3.jsonl
+./cfllm prepare qwen3 "$QWEN3" tests/data/qwen3.jsonl --tokens
+./tests/prepare.sh "$QWEN3"
+```
+
+Set `QWEN3` to a local directory containing `vocab.json`, `merges.txt`
+and `tokenizer_config.json`. This offline command prepares training input
+without model weights or PCRE2. The reference is the Qwen3-8B non-thinking
+template from local snapshot `ccd10a893cbca613259517c3efe08e151ddf2b8e`.
+The [frozen test vectors](../tests/data/qwen3-tokens.jsonl) cover text,
+tool selection, a matched observation and an evidence-based answer.
+
+Each assistant turn gets its own sequence. A completed call changes form
+when it becomes history, so a single rendering of the entire conversation
+would give the wrong generation prefix. By default stdout reports the
+number of input rows, assistant turns, total input tokens including repeated
+history, supervised tokens and longest sequence. With `--tokens` it emits
+one JSON object per turn. `line` and `turn` start at 1. `target_start` is
+the zero-based index of the first supervised ID in `input_ids`. Predict
+ID i from position i-1 for i from that index through the final ID. Earlier
+assistant replies, user input, tool outputs and the empty thinking prefix
+are context only. Keep all turns of a row in the same split.
+
+Supported input is text JSONL with an optional initial system message,
+alternating user and assistant messages and at most one advertised function.
+Use object arguments, one call per turn, string content and matching
+`tool_call_id` for replies. A selection example may end at its call.
+Keep lines below 65,536 bytes and each rendered sequence within 40,960
+tokens. The native splitter handles ASCII, Latin letters through U+02AF,
+basic CJK ideographs and selected punctuation and symbol blocks. Other
+characters fail preparation. Treat a nonzero exit as invalidating the
+entire stream. Use a temporary file before publishing tokenized output.
+
+Qwen3 preparation and the CPU Stories optimizer exercise separate stages.
+The Qwen3 decoder, backward pass and adapter loading still need implementation.
