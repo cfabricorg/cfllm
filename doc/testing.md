@@ -24,6 +24,18 @@ With a working NVIDIA driver and GPU, run `make check-stories-cuda`
 to test CUDA and hybrid serving. Use `make bench-stories` and
 `make bench-stories-cuda` to compare startup and repeated requests.
 
+## Gemma 4 31B
+
+`make check` exercises downloads against a local HTTP server and checks
+the CPU math on synthetic rows. For the [18.32 GB instruction checkpoint](getting-started.md#gemma-4-31b-on-cpu),
+compare fixed prompt tokens and run a complete offline generation.
+
+```sh
+model=$(./cfllm pull gemma4:31b)
+make check-gemma4-load GEMMA4="$model"
+./tests/gemma4.sh "$model"
+```
+
 ## GPT-OSS
 
 [Link the GPT-OSS weights](gpt-oss.md#build-and-link-the-model) first.

@@ -144,18 +144,43 @@ url='https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.
 ```
 
 The first download uses `curl`. CFLLM checks the GGUF header and directory
-before publishing a single file under `build/models/`. Use `pull URL --sha256 HEX`
-to verify the contents and enable
-resume. The cache key is the full download URL. Repeating the same URL
+before publishing a single file under `build/models/`. Use
+`pull URL --sha256 HEX` to verify the contents and enable resume.
+The cache key is the full download URL. Repeating the same URL
 works offline and keeps the cached version even if a branch moves.
 Choose a new revision to update. Only the download uses the network.
 Generation requires a supported architecture and weight layout.
+
+## Gemma 4 31B on CPU
+
+The `gemma4:31b` shortcut selects the [Unsloth instruction model in Q4_K_M](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/blob/c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf).
+The first command downloads 18.32 GB and checks the pinned SHA-256.
+Rerun the same command to resume an interrupted transfer.
+
+```sh
+./cfllm pull gemma4:31b
+./cfllm inspect gemma4:31b
+./cfllm --cpu -n 4 run gemma4:31b 'What is the capital of France? Reply with one word.'
+```
+
+You can skip `pull` and use the shortcut directly. If you already have
+the file, use its path in place of `gemma4:31b` to avoid a second copy.
+The text decoder also accepts the local model layer of Ollama's
+Gemma 4 31B Q4_K_M with embedded vision weights.
+
+This is single-turn greedy text generation on CPU. The decoder uses the
+embedded vocabulary and merges, wraps one user message with thinking
+disabled and maps Q4_K and Q6_K weights read-only. It uses up to 16 CPU
+threads. Allow room for the mapped weights and up to 1.72 GiB of KV
+storage. The prompt, chat markers and previous output tokens must fit
+in 1,024 positions. The user text limit is 8,192 bytes. `-n` defaults
+to 64 new tokens. A short answer can take tens of seconds.
 
 ## Model files
 
 | Input | Native support |
 |---|---|
-| GGUF | Inspect v2/v3 metadata. Run [GPT-OSS 20B on Metal](gpt-oss.md) or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) with embedded vocabulary and tied output. |
+| GGUF | Inspect v2/v3 metadata. Run [Gemma 4 31B on CPU](#gemma-4-31b-on-cpu), [GPT-OSS 20B on Metal](gpt-oss.md) through its profile, or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas). |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Use `etc/stories.toml`. |
 | Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
