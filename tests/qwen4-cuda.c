@@ -154,6 +154,28 @@ static int experts(void) {
     return 0;
 }
 
+extern void cf_delta_conv(float *,const float *,float *);
+
+static int convolution(void) {
+    static float state[524288], history[8192*3], cpu[8192*3];
+    static float packed[4*8192], ref[4*8192], filter[8192*4];
+    static float gate[4*4096], out[4*4096], alpha[4*32], beta[4*32], norm[128];
+    static unsigned short w[8192*4];
+    for (int i=0; i<8192*4; i++) {
+        w[i]=(i%2 ? 0x3e00 : 0xbe00)+i%421;
+        unsigned bits=(unsigned)w[i]<<16;
+        memcpy(filter+i,&bits,4);
+    }
+    for (int n=1; n<=4; n++) {
+        for (int i=0; i<n*8192; i++) packed[i]=ref[i]=((i+13*n)%59-29)*0.03125f;
+        for (int t=0; t<n; t++) cf_delta_conv(ref+t*8192,filter,cpu);
+        if (cuda_delta(n,packed,w,history,state,alpha,beta,gate,norm,out,NULL) ||
+            memcmp(history,cpu,sizeof(cpu))) return 1;
+        for (int i=0; i<n*8192; i++) if (different(packed[i],ref[i])) return 1;
+    }
+    return 0;
+}
+
 static int delta(void) {
     float *state=calloc(524288,4), *cpu=calloc(524288,4);
     if (!state || !cpu) return 1;
@@ -166,7 +188,7 @@ static int delta(void) {
     for (int t=0; t<4; t++) {
         for (int i=0; i<8192; i++) packed[i]=((i+13*t)%59-29)*0.03125f;
         for (int i=0; i<4096; i++) gate[i]=((i+7*t)%17-8)*0.125f;
-        if (cuda_delta(1,packed,state,decay,beta,gate,norm,y,NULL)) return 1;
+        if (cuda_delta(1,packed,NULL,NULL,state,decay,beta,gate,norm,y,NULL)) return 1;
         for (int h=0; h<32; h++) {
             float *q=packed+(h/2)*128;
             cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,norm,
@@ -186,6 +208,7 @@ int main(void) {
     if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }
     if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
     if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }
+    if (convolution()) { puts("CUDA convolution mismatch"); return 1; }
     if (delta()) { puts("CUDA recurrence mismatch"); return 1; }
     puts("CUDA BF16, hyper-connection mixing, eight NVFP4 experts and four recurrent updates passed");
     return 0;

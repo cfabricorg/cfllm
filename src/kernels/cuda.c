@@ -32,7 +32,7 @@ static void *ctx;
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *prefill, *hcdown, *hcmix;
-static void *dense, *experts, *delta, *replay, *gate, *story;
+static void *dense, *experts, *deltaconv, *delta, *replay, *gate, *story;
 
 static int check(int rc,const char *op) {
     if (!rc) return 0;
@@ -135,6 +135,7 @@ int cuda_start(void) {
     return kernel(&prefill,"prefill",ptx_prefill) ||
            kernel(&hcdown,"hcdown",ptx_hcdown) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
+           kernel(&deltaconv,"deltaconv",ptx_deltaconv) ||
            kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
            kernel(&gate,"gate",ptx_gate) || kernel(&hcmix,"hcmix",ptx_hcmix);
 }
@@ -246,10 +247,12 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
     return pair(experts,a,rows*1024,experts,b,rows*4096);
 }
 
-int cuda_delta(int n, const float *packed, float *state, const float *decay,
+int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                float *steps) {
-    if (n<1 || n>4) return 1;
+    if (n<1 || n>4 || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
+    unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,(unsigned long)steps};
+    if (filter && enqueue(deltaconv,conv,64,128,WORKER_STREAM)) return finish(1);
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
                        (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};

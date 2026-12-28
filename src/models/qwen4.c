@@ -289,20 +289,19 @@ typedef struct {
 } DeltaState;
 
 // Retain the small inputs needed to replay an accepted recurrent update.
-// Only the convolution history needs scratch space between trial rows.
+// Replay data for the speculative rows after the committed anchor.
 typedef struct {
     float step[Q_TILE-1][STEP_FLOATS];
 } DeltaReplay;
 
 typedef struct {
     DeltaReplay replay[30];
-    float history[HISTORY_FLOATS];
     float ple[Q_TILE-1][8192];
     int best[Q_TILE];
 } Verification;
 
 static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
-                            DeltaReplay *record, float *scratch) {
+                            DeltaReplay *record) {
     Tensor qkv,z,a,b,conv,log_a,bias,norm,proj;
     if (bf16(f,LINEAR "in_proj_qkv.weight",&qkv,8192,2048) ||
         bf16(f,LINEAR "in_proj_z.weight",&z,4096,2048) ||
@@ -318,20 +317,14 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     float alphas[Q_TILE*32], betas[Q_TILE*32], log_decay[32], dt[32];
     Projection ops[]={{x,&qkv,qkv_rows},{x,&z,gates},{x,&a,alphas},{x,&b,betas}};
     if (projections(n,ops,4)) return 1;
-    widen(filter,conv.data,32768);
+    if (!gpu) widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
     widen(dt,bias.data,32);
     for (int t=0; t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
         float *alpha=alphas+t*32, *beta=betas+t*32;
-        float *history=state->history;
-        if (record && t) {
-            history=scratch;
-            if (t==1) memcpy(history,state->history,sizeof(state->history));
-            memcpy(record->step[t-1]+RAW_OFFSET,packed,8192*sizeof(float));
-        }
-        cf_delta_conv(packed,filter,history);
+        if (!gpu) cf_delta_conv(packed,filter,state->history);
         for (int h=0; h<32; h++) {
             float *q=packed+h/2*128;
             double u=alpha[h]+dt[h];
@@ -345,11 +338,11 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
         }
         if (record && t) {
             float *step=record->step[t-1];
-            memcpy(step+KEY_OFFSET,packed+2048,2048*sizeof(float));
             memcpy(step+DECAY_OFFSET,alpha,32*sizeof(float));
         }
     }
-    if (gpu && cuda_delta(n,qkv_rows,state->memory,alphas,betas,gates,w,outputs,
+    if (gpu && cuda_delta(n,qkv_rows,conv.data,state->history,state->memory,
+                          alphas,betas,gates,w,outputs,
                           record ? record->step[0] : NULL)) return 1;
     return project_tile(n,outputs,&proj,out);
 }
@@ -524,7 +517,7 @@ static int first_layer(TensorFile *file, long vocab, long token) {
            token,(double)mix[0],(double)energy,(double)injection[0]);
     DeltaState *state=calloc(1,sizeof(DeltaState));
     if (!state) return 1;
-    int bad=linear_attention(1,f,state,mix,out,NULL,NULL);
+    int bad=linear_attention(1,f,state,mix,out,NULL);
     free(state);
     if (bad) return 1;
     cf_hc_add(x,out,injection);
@@ -961,8 +954,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
             if (attention(n,&layer,s->kv+i/4,start,mix,out)) return -1;
         } else {
             if (linear_attention(n,&layer,s->delta+linear,mix,out,
-                                 trial ? trial->replay+linear : NULL,
-                                 trial ? trial->history : NULL)) return -1;
+                                 trial ? trial->replay+linear : NULL)) return -1;
             linear++;
         }
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);

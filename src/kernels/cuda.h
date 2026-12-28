@@ -35,9 +35,11 @@ typedef struct {
 } PackedBatch;
 
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
+// A non-null [8192,4] BF16 filter convolves packed in place using
+// [8192,3] FP32 history. Both pointers must be null for prefiltered input.
 // Update 1..4 consecutive rows. Non-null steps commits only row zero and
 // receives update coefficients for the remaining rows in replay.h layout.
-int cuda_delta(int n, const float *packed, float *state, const float *decay,
+int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                float *steps);
 // Commit a prefix across contiguous DeltaState layers. Stride is in floats.
