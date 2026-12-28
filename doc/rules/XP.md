@@ -1,5 +1,75 @@
 # XP — lessons from inference experiments
 
+## Share the activation across four grouped down channels
+
+For aligned, multi-token NVFP4 routes, `68e25db` gives a warp four
+neighboring down channels. All four read the same activation. Each
+weight still serves up to four slots of the same expert. Keep two
+channels on the ungrouped path and keep the gate/up layout separate.
+Doubling gate/up width slowed a synthetic trial from 358 to 439 µs.
+
+Check the generated register count with `ptxas -arch=sm_110 -v`.
+The original two-channel grouped kernel used 64 registers. Four
+channels with a statically expanded singleton path used 80. Retaining
+the uniform stripe loop for the singleton brought that down to 72
+without spilling. On 32 synthetic groups with 18 singletons, seven
+pairs, three triples and four quadruples, median down time went from
+189.54 to 165.86 µs. Splitting out groups by occupancy cost another
+launch and took 171.52 to 192.87 µs. On five warm Fibonacci decodes
+per variant under Nsight Systems, grouped down time went from 44.81
+to 39.27 ms. Gate/up still took about 80 ms.
+
+## Keep a DFlash2 proposal on one CUDA stream
+
+In `3e9a563`, cache the rotary angles once per position and enqueue
+normalization and rotation alongside the projections. Reuse query
+storage for gate/up only after attention reads it. Keep each launch's
+descriptors alive until the stream drains, including on failure. For
+a KV write across the ring boundary, filter the whole input before
+splitting the write. Preserve the ARM64 eight-way sum of squares and
+horizontal reduction order. Run `make check-dflash-window` to compare
+the written keys and values, residuals, filter coefficients, logits
+and proposal IDs against the host path.
+
+In two single-worker traces, each seven-block decode added 105 grids
+and removed 98 stream waits. Each five-layer block now needs one wait
+instead of 15. Across five complete warm decodes per trace, median
+GPU gaps fell from 42.66 to 39.33 ms. The two new kernels took about
+1 ms combined. Count the gaps as well as the waits.
+
+## Measure both isolated changes and the shipped server
+
+The [isolated runs](../thor-grouped-stream-isolated.csv) switched
+paths inside a temporary four-worker server, one client at a time.
+Repeat ABBA BAAB, discard the first eight requests, then take the
+median over 36 requests per path. Each requested 48 greedy tokens for
+`def fibonacci(n):` and accepted 40 of 45 proposals. Text matched.
+The second experiment kept four down channels enabled throughout.
+
+| Change | Before decode, tok/s | After decode, tok/s | Before phase, ms | After phase, ms | Faster HTTP pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two to four channels, verification | 119.51 | 121.76 | 351.75 | 346.15 | 29/36 |
+| CUDA normalization and rotation, draft | 115.30 | 115.82 | 41.20 | 39.40 | 22/36 |
+
+For the [production runs](../thor-grouped-stream.csv), launch both
+revisions with `./cfllm -p PORT etc/qwen4-exuo.toml`, run
+`tools/bench-qwen4.sh --pairs=16 PORT1 PORT2`, restart in reverse
+order and repeat. Exclude rounds zero through three per launch.
+The target scored all 142,742 rows. All 24 warm pairs matched.
+
+| Revision | Median decode, tok/s | Median HTTP, tok/s | Pooled HTTP, tok/s |
+| --- | ---: | ---: | ---: |
+| `d8f1b41` | 112.84 | 103.58 | 102.61 |
+| `3e9a563` | 112.31 | 102.80 | 103.00 |
+
+The combined build won nine HTTP pairs. There was no clear single-client
+gain across processes. With `tools/bench-qwen4-workers.py --clients 4
+--rounds 1 PORT1 PORT2`, both builds produced the same 1,152 measured
+tokens across the two launches. Baseline rounds took 7.584 and 7.813 s.
+The new rounds took 7.616 and 7.364 s. Pooled throughput rose from
+74.82 to 76.90 tok/s. Clocks were uncontrolled and the gain came from
+the second launch. Repeat both orders before extrapolating.
+
 ## Reuse query and key norms across value rows
 
 CFLLM `cb78bc9` assigns four adjacent DeltaNet value rows to a warp.
