@@ -39,7 +39,13 @@ static int projections(void *fn,int type,int cols) {
     }
     for (int i=0;i<4*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
     cpu->ids[0]=1; cpu->ids[1]=0; cpu->ids[2]=2; cpu->ids[3]=1;
-    GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
+    if (type==GG_Q4_K || type==GG_Q5_K || type==GG_Q6_K || type==GG_Q8_0) {
+        if (type==GG_Q4_K && LOAD_KERNEL(fn,fsq4)) return 1;
+        if (type==GG_Q5_K && LOAD_KERNEL(fn,fsq5)) return 1;
+        if (type==GG_Q6_K && LOAD_KERNEL(fn,fsq6)) return 1;
+        if (type==GG_Q8_0 && LOAD_KERNEL(fn,fq8)) return 1;
+        GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),7,cols,4,ADDR(ids),cols);
+    } else GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
     for (int j=0;j<28;j++) {
         float row[512];
         const unsigned char *p=cpu->weights+(cpu->ids[j/7]*7+j%7)*stride;

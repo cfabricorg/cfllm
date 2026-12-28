@@ -473,8 +473,13 @@ the per-token stream fence. `fproject` assigns a warp to each packed row
 and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
 `fstore` one lane per cache channel and `fattend` one warp per head.
-`froute` uses one lane for deterministic selection across 64 or 128
+`froute` uses one warp for deterministic selection across 64 or 128
 experts. `fvec` assigns one lane to each residual, activation or mixture
 channel. Vocabulary slices use `peaks` and a host reduction.
 For Qwen3.5, `fconv` owns the history of one channel per lane and
 `fdelta` updates one row of recurrent state per warp in sequence order.
+
+The Flash `fsq4`, `fsq5`, `fsq6` and `fq8` projections select an expert or
+head per warp. `froute` distributes the router scores over 32 lanes,
+reduces the score and ID separately, and normalizes selected probabilities
+in order on lane zero.

@@ -11,20 +11,39 @@
 #define DOT(p) (((p)[0]*w0+(p)[1]*w1)+((p)[32]*w2+(p)[33]*w3)+ \
                 ((p)[64]*w4+(p)[65]*w5)+((p)[96]*w6+(p)[97]*w7))
 #else
+#ifdef GG_Q5
+#define BLOCK_BYTES 176
+#else
 #define BLOCK_BYTES 144
+#endif
 #define DOT(p) (((p)[0]*w0+(p)[1]*w1)+((p)[2]*w2+(p)[3]*w3)+ \
                 ((p)[32]*w4+(p)[33]*w5)+((p)[34]*w6+(p)[35]*w7))
 #endif
 
 GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
-               unsigned rows,unsigned cols,unsigned n) {
+               unsigned rows,unsigned cols,unsigned n
+#ifdef GG_SLICED
+               ,const int *ids,unsigned step
+#endif
+               ) {
     unsigned lane=cf_cuda_lane(), warp=__cf_tid()/32;
+#ifdef GG_SLICED
+    // Single-token MoE. Independent warps choose the packed expert
+    // slice on device and retain the original top-k output order.
+    if (warp>=rows*n) return;
+    unsigned slot=warp/rows;
+    unsigned row=(ids ? ids[slot] : slot)*rows+warp%rows;
+    x+=slot*step;
+    y+=warp;
+    unsigned count=1;
+#else
     unsigned groups=(n+3)/4, row=warp/groups;
     if (row>=rows) return;
     unsigned first=(warp%groups)*4;
     x+=first*cols;
     y+=first*rows+row;
     unsigned count=n-first;
+#endif
     const unsigned char *block=weights+row*(cols/256*BLOCK_BYTES);
     float a=0,b=0,c=0,d=0;
     for (unsigned j=0;j<cols;j+=256) {
@@ -57,11 +76,22 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
         float min=cf_cuda_from_f16(*(const unsigned short *)(block+2));
         float r0=scale*(scales&255), r1=scale*(scales>>8);
         float m0=min*(mins&255), m1=min*(mins>>8);
+#ifdef GG_Q5
+        unsigned q=((const unsigned *)(block+48))[lane];
+        unsigned hi=((const unsigned *)(block+16))[lane%8]>>g;
+        unsigned l=(q&0x0f0f0f0f)|((hi&0x01010101)<<4);
+        unsigned h=((q>>4)&0x0f0f0f0f)|((hi&0x02020202)<<3);
+        float w0=r0*(l&31)-m0, w1=r0*((l>>8)&31)-m0;
+        float w2=r0*((l>>16)&31)-m0, w3=r0*(l>>24)-m0;
+        float w4=r1*(h&31)-m1, w5=r1*((h>>8)&31)-m1;
+        float w6=r1*((h>>16)&31)-m1, w7=r1*(h>>24)-m1;
+#else
         unsigned q=((const unsigned *)(block+16))[lane];
         float w0=r0*(q&15)-m0, w1=r0*((q>>8)&15)-m0;
         float w2=r0*((q>>16)&15)-m0, w3=r0*((q>>24)&15)-m0;
         float w4=r1*((q>>4)&15)-m1, w5=r1*((q>>12)&15)-m1;
         float w6=r1*((q>>20)&15)-m1, w7=r1*(q>>28)-m1;
+#endif
         const float *p=x+j+32*g+4*(lane%8);
 #endif
         a+=DOT(p);

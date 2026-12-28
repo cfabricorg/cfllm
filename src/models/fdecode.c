@@ -40,6 +40,10 @@ static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out
         if (n==1 && (m->type==GG_Q4_K || m->type==GG_Q6_K)) {
             FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,1};
             fg_launch(s,m->type==GG_Q4_K ? FQ4 : FQ6,(m->rows+3)/4,128,a,sizeof(a));
+        } else if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
+            FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,n,routed ? (FAddr)s->w->ids : 0,step};
+            int op=m->type==GG_Q8_0 ? FQ8 : m->type==GG_Q4_K ? FSQ4 : m->type==GG_Q5_K ? FSQ5 : FSQ6;
+            fg_launch(s,op,(m->rows*n+3)/4,128,a,sizeof(a));
         } else {
             FAddr a[]={data,(FAddr)x,(FAddr)out,m->type,m->rows,m->cols,m->stride,step,n,
                        routed ? (FAddr)s->w->ids : 0};
