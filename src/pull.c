@@ -31,6 +31,8 @@ static const struct { const char *name,*url,*sha; } pins[]={
      "ab0cd5e7898d841131b3f2ea2197ab8b7bbfb0b4f2846d32798fd725c63d845f"},
     {"reka-flash:3","https://huggingface.co/bartowski/RekaAI_reka-flash-3-GGUF/resolve/02951df8711b30e85faaa672a4ec4c3c3c6c0e37/RekaAI_reka-flash-3-Q4_K_M.gguf",
      "8a32d0c9edb872d812223e1f64695fe4fbc2fe143f07e81aa4527003c5e505e0"},
+    {"micius-flash","https://huggingface.co/bartowski/zhiman-ai_Micius-Flash-GGUF/resolve/cfdbb77fdb9356a0cfed773609b6e243411995bc/zhiman-ai_Micius-Flash-Q4_K_M.gguf",
+     "c9f79bd3553ba7f2e70d0cc584d2f38a4e4949ad9edf0256afa3351be0e6d113"},
     {"sophon:4b","https://huggingface.co/Xylolabs/Sophon-Realtime-4B-Flash-GGUF/resolve/baf989385031c4fb4d0d7abb0a74465447cd56d7/Sophon-Realtime-4B-Flash-Q4_K_M.gguf",
      "c01eac9a05ec3ad98766110ef317da4d80a900305ec21098f13f6cbaffea7936"}
 };

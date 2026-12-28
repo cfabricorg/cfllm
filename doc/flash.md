@@ -88,7 +88,7 @@ copy, bounded prompt tiles and no draft model.
 | [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | `reka-flash:3`, CUDA reasoning smoke test for 3 |
 | [Sky-T1-32B-Flash][sky] | 19.85 | 26.00 | `sky-t1-flash:32b`, CUDA text test |
 | [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | `copaw-flash:9b`, CUDA text test |
-| [Micius Flash][micius] | 17.14 | 21.83 | Fused Qwen3.5, directory checked |
+| [Micius Flash][micius] | 17.14 | 21.83 | `micius-flash`, CUDA fused Qwen3.5 test |
 | [Sophon Realtime 32B Flash][s32] | 19.76 | 25.91 | Qwen3-VL text, directory checked |
 | [Salience 1.5 Flash][salience] | 18.70 | 23.51 | Qwen3-VL MoE text, directory checked |
 
