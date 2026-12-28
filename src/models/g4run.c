@@ -225,13 +225,23 @@ int g4_start(const char *path,int device) {
     return 0;
 }
 
+int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
+    if (g4_chat_prompt(chat,model.tokenizer,json) || limit<1 || limit>G4_CONTEXT-chat->n+1)
+        return -1;
+    return prefill(&model,worker,chat->ids,chat->n) ? -2 : chat->n;
+}
+
 int g4_begin(const char *json,int limit) {
     G4Chat chat={0};
-    int result=-1;
-    if (!g4_chat_prompt(&chat,model.tokenizer,json) && limit>0 && limit<=G4_CONTEXT-chat.n+1)
-        result=prefill(&model,worker,chat.ids,chat.n) ? -2 : chat.n;
+    int result=g4_begin_chat(&chat,json,limit);
     g4_chat_free(&chat);
     return result;
+}
+
+int g4_next_id(void) {
+    int rc=next_token(&model,worker);
+    if (rc<=0) return rc;
+    return worker->best>0 ? worker->best : -1;
 }
 
 int g4_next(char *piece) {

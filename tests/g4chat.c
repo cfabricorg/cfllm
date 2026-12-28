@@ -47,6 +47,10 @@ static int output(const G4Tokenizer *t) {
     G4Chat c={0};
     char *call=NULL;
     CHECK(!g4_chat_prompt(&c,t,WEATHER ASK CALL RESULT "]}"));
+    CHECK(g4_chat_token(&c,100,0,0,&call)==1 && !g4_chat_complete(&c));
+    CHECK(!feed(&c,"thought\n",0,0,&call));
+    CHECK(g4_chat_token(&c,G4_CALL,0,0,&call)==1 && !call);
+    CHECK(g4_chat_token(&c,101,0,0,&call)==1 && !call && g4_chat_complete(&c));
     CHECK(g4_chat_token(&c,G4_CALL,0,0,&call)==1 && !call && !g4_chat_complete(&c));
     CHECK(!feed(&c,"call:weather{city:",0,0,&call));
     CHECK(g4_chat_token(&c,G4_QUOTE,0,0,&call)==1);

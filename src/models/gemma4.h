@@ -35,6 +35,7 @@ int g4_piece(const G4Tokenizer *t,int id,char *out);
 int g4_write(const G4Tokenizer *t,int id,FILE *out);
 int g4_open(G4Model *m,const char *path);
 void g4_close(G4Model *m);
+int g4_chat_cli(const char *path,const char *input,int limit,int device,int stream);
 int g4_run(const char *path,const char *prompt,int limit,int device);
 // One server worker reuses the weights and workspace across independent prompts.
 int g4_start(const char *path,int device);

@@ -19,14 +19,16 @@ typedef struct {
     char *history[G4_HISTORY];
     int count,used,none,required,parallel;
     int ids[G4_CONTEXT],n;
-    int call[G4_CONTEXT],length,calls,serial;
+    int call[G4_CONTEXT],length,calls,serial,channel;
 } G4Chat;
 
 // Initialize to zero and free after each request, including rejected prompts.
 int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body);
 void g4_chat_free(G4Chat *c);
-// Feed model token IDs. Returns 0 for text, 1 for a tool token (and an
+// Feed model token IDs. Returns 0 for text, 1 for a control or tool token (and an
 // owned JSON call on completion), or -1 on invalid output. Never execute it.
 int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call);
 int g4_chat_complete(const G4Chat *c);
+int g4_begin_chat(G4Chat *c,const char *body,int limit);
+int g4_next_id(void);
 #endif

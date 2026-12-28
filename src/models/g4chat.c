@@ -450,6 +450,13 @@ static char *serialize_call(G4Chat *c,int http,int stream) {
 
 int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call) {
     *call=NULL;
+    // After a tool response the model supplies its own channel markers.
+    // Keep channel contents out of both visible text and actionable calls.
+    if (c->channel) {
+        if (token==101) c->channel=0;
+        return 1;
+    }
+    if (!c->length && token==100) { c->channel=1; return 1; }
     if (!c->length) {
         if (token>=107 && token<G4_VOCAB) return 0;
         if (token!=G4_CALL || c->none || !c->count || c->calls>=G4_TOOLS ||
@@ -467,5 +474,5 @@ int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call) {
 }
 
 int g4_chat_complete(const G4Chat *c) {
-    return !c->length && (!c->required || c->calls);
+    return !c->channel && !c->length && (!c->required || c->calls);
 }

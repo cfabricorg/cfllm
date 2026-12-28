@@ -452,6 +452,7 @@ static void show_usage(void) {
          "cfllm pull URL|gemma4:31b|glm-4.7-flash|sophon:4b [--sha256 HEX]\n"
          "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
          "cfllm inspect MODEL\n"
+         "cfllm run gemma4:31b [--chat FILE | --chat-stream FILE | USER]\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
          "cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
@@ -648,6 +649,13 @@ int main(int argc, char **argv) {
             if (args==3 && !strcmp(argv[1],"run") && i+1<argc) argv[args++]=argv[++i];
         }
     }
+    int g4chat=0;
+    if (args==5 && !strcmp(argv[1],"run") &&
+        (!strcmp(argv[3],"--chat") || !strcmp(argv[3],"--chat-stream"))) {
+        g4chat=!strcmp(argv[3],"--chat-stream") ? 2 : 1;
+        argv[3]=argv[4];
+        args--;
+    }
     argc=args;
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
@@ -675,6 +683,10 @@ int main(int argc, char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     if (!gguf && !story_file) {
         if (read_config(path,&cfg)) return 1;
+        if (g4chat && cfg.profile!=PROFILE_GEMMA4) {
+            fprintf(stderr,"Use a Gemma 4 profile with --chat or --chat-stream\n");
+            return 1;
+        }
         if (cfg.profile && device<0) device=cfg.device;
         if (cfg.profile==PROFILE_GEMMA4) {
             if (!run && !inspect) {
@@ -687,6 +699,7 @@ int main(int argc, char **argv) {
             gguf=1;
         }
     }
+    if (g4chat && !gguf) return 1;
     if (gguf) {
         if (!run && !inspect && cfg.profile!=PROFILE_GEMMA4) {
             fprintf(stderr,"Use run or inspect with a GGUF file\n");
@@ -694,7 +707,7 @@ int main(int argc, char **argv) {
         }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
-        if (cfg.profile==PROFILE_GEMMA4 && strcmp(info.arch,"gemma4")) {
+        if ((g4chat || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
             fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
             return 1;
         }
@@ -719,6 +732,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q and -n for greedy text generation\n");
                 return 1;
             }
+            if (g4chat) return g4_chat_cli(path,argv[3],limit ? limit : 128,
+                                            device<0 ? DEVICE_CPU : device,g4chat==2);
             if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);
             if (g4_start(path,device)) return 1;
             const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
