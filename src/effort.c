@@ -1,3 +1,4 @@
+#include "models/inkling.h"
 // Scan only object member boundaries. Keep prompts, tool payloads and numeric
 // literals byte-for-byte, and let the provider validate the complete schema.
 #include <string.h>
@@ -148,11 +149,11 @@ int qwen4_chat(char *body, int length) {
 #include <stdlib.h>
 
 // Common sampling and model checks. Qwen4 chat keeps the structured body.
-int parse_local(char *json, int chat, Request *req) {
+static int parse_request(char *json,int chat,Request *req,const char *name) {
     Field f;
     char *end = value_end(space(json));
     if (!end || *space(end)) return -1;
-    if (find_field(json,"\"model\"",&f) != 1 || !match(f.start,f.end,req->qwen ? "\"qwen4\"" : "\"stories260K\"")) return -1;
+    if (find_field(json,"\"model\"",&f) != 1 || !match(f.start,f.end,name)) return -1;
     int has = find_field(json,"\"stream\"",&f);
     if (has < 0) return -1;
     req->stream = has && match(f.start,f.end,"true");
@@ -223,4 +224,13 @@ int parse_local(char *json, int chat, Request *req) {
     }
     f.end[-1]=0;
     return 0;
+}
+
+int parse_local(char *json,int chat,Request *req) {
+    return parse_request(json,chat,req,req->qwen ? "\"qwen4\"" : "\"stories260K\"");
+}
+
+int parse_ink(char *json,int chat,Request *req) {
+    req->qwen=1;
+    return parse_request(json,chat,req,"\"" INK_NAME "\"") || req->sampling.temperature!=0;
 }

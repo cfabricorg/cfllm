@@ -6,6 +6,8 @@ typedef struct {
     char *prompt;
     int limit, stream, qwen, usage;
 } Request;
+int parse_ink(char *json,int chat,Request *req);
+void ink_reply(int client,char *json,int chat,int context);
 int parse_local(char *json, int chat, Request *req);
 int send_all(int fd, const char *data, int n);
 void fail(int fd, int code, const char *message);

@@ -2,6 +2,7 @@
 #include "inkling.h"
 #include "ink-layout.h"
 #include "qtoken.h"
+#include "json.h"
 #include "../kernels/hip.h"
 #include "../kernels/qwen4.h"
 #include <math.h>
@@ -424,7 +425,11 @@ static int message(QTokens *t,int role,const char *s) {
     return 0;
 }
 
+static Model *server;
+static int server_context,predicted,previous;
+
 int ink_main(int argc,char **argv) {
+    int port=0,context=8192;
     int cpu=0,limit=32,threads=8,raw=0,i=2;
     const char *dir=NULL;
     while (i<argc && argv[i][0]=='-') {
@@ -432,12 +437,14 @@ int ink_main(int argc,char **argv) {
         if (!strcmp(arg,"--cpu")) cpu=1;
         else if (!strcmp(arg,"--hip")) cpu=0;
         else if (!strcmp(arg,"--raw")) raw=1;
+        else if (i<argc && !strcmp(arg,"--port")) port=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--context")) context=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"-n")) limit=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"--threads")) threads=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"--tokenizer")) dir=argv[i++];
         else goto usage;
     }
-    if (argc-i!=2 || threads<1 || threads>64 || limit<1 || limit>32768) goto usage;
+    if (argc-i!=(port ? 1 : 2) || port<0 || port>65535 || context<1 || context>32768 || threads<1 || threads>64 || limit<1 || limit>32768) goto usage;
     const char *path=argv[i],*prompt=argv[i+1];
     char folder[1024];
     if (!dir) {
@@ -455,13 +462,19 @@ int ink_main(int argc,char **argv) {
     }
     if (!cpu && !(m->hip=cfllm_hip_init())) return 1;
     QTokens t;
-    if (qtoken_inkling(dir) || q_tokens(&t,32768)) {
+    if (qtoken_inkling(dir) || (!port && q_tokens(&t,context))) {
         fprintf(stderr,"Cannot load Inkling o200k vocab, merges or PCRE2 from %s\n",dir);
         return 1;
     }
+    if (port) {
+        if (prepare(m,context,threads)) return 1;
+        server=m;
+        server_context=context;
+        return ink_listen(port,context);
+    }
     int bad=raw ? q_text(&t,prompt) :
         message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt);
-    if (bad || t.count<1 || t.count+limit>32768) goto usage;
+    if (bad || t.count<1 || t.count+limit>context) goto usage;
     fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",cpu ? "CPU" : "gfx1030",threads,t.count);
     if (prepare(m,t.count+limit,threads)) return 1;
     double start=now();
@@ -485,6 +498,82 @@ int ink_main(int argc,char **argv) {
     fputc('\n',stderr);
     return 0;
 usage:
-    fprintf(stderr,"usage: cfllm inkling [--hip|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] MODEL PROMPT\n");
+    fprintf(stderr,"usage: cfllm inkling [--hip|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] [--context N] [--port PORT] MODEL [PROMPT]\n");
+    return 1;
+}
+
+// One gateway worker owns the live decoder. Old KV cells are invisible
+// until overwritten at their logical position in the new request.
+static int chat_tokens(QTokens *t,const char *body) {
+    Json j;
+    int bad=1,effort=0;
+    if (!json_parse(&j,body)) { json_free(&j); return 1; }
+    size_t messages=json_get(&j,1,"messages");
+    if (!json_is(&j,messages,'[') || json_get(&j,1,"tools") ||
+        json_get(&j,1,"tool_choice") || json_get(&j,1,"response_format")) goto done;
+    const char *level="0";
+    size_t opt=json_get(&j,1,"reasoning_effort");
+    if (opt) {
+        char *value=json_string(&j,opt);
+        const char *names[]={"none","minimal","low","medium","high","xhigh","max"};
+        const char *values[]={"0","0.1","0.2","0.7","0.9","0.99","0.99"};
+        int i=0;
+        while (value && i<7 && strcmp(value,names[i])) i++;
+        if (!value || i==7) { free(value); goto done; }
+        level=values[i];
+        free(value);
+    }
+    for (size_t p=json_first(&j,messages);p;p=json_next(&j,messages,p)) {
+        char *role=json_string(&j,json_get(&j,p,"role"));
+        char *text=json_string(&j,json_get(&j,p,"content"));
+        int id=!role ? 0 : !strcmp(role,"user") ? 200000 : !strcmp(role,"assistant") ? 200001 :
+            !strcmp(role,"system") ? 200002 : 0;
+        free(role);
+        if (!text || !id || json_get(&j,p,"tool_calls")) { free(text); goto done; }
+        if (!effort && id!=200002) {
+            char line[64];
+            snprintf(line,sizeof(line),"Thinking effort level: %s",level);
+            if (message(t,200002,line)) { free(text); goto done; }
+            effort=1;
+        }
+        int error=message(t,id,text);
+        free(text);
+        if (error) goto done;
+        if (id==200001) {
+            if (t->count==t->capacity) goto done;
+            t->ids[t->count++]=200006;
+        }
+    }
+    bad=!effort;
+done:
+    json_free(&j);
+    return bad;
+}
+
+int ink_begin(const char *text,int chat) {
+    QTokens t;
+    if (q_tokens(&t,server_context)) return -2;
+    int bad=chat ? chat_tokens(&t,text) : q_text(&t,text);
+    int n=t.count;
+    if (bad || !n) { q_tokens_free(&t); return -1; }
+    server->pos=0;
+    for (int v=0;v<48;v++) memset(server->cache[v].history,0,sizeof(server->cache[v].history));
+    for (int i=0;i<n;i++) {
+        predicted=step(server,t.ids[i],i==n-1);
+        if (predicted<0) { n=-2; break; }
+    }
+    q_tokens_free(&t);
+    previous=-1;
+    return n;
+}
+
+int ink_next(const char **piece,int *marker) {
+    if (previous>=0) predicted=step(server,previous,1);
+    previous=predicted;
+    if (predicted<0) return -1;
+    if (predicted==200006 || predicted==199999) return 0;
+    if (predicted==200008) *marker=Q_THINK;
+    if (predicted==200010 || predicted==200004) *marker=Q_THINK_END;
+    *piece=predicted<199998 ? q_piece(predicted) : "";
     return 1;
 }

@@ -31,6 +31,7 @@
 extern int qwen4_chat(char *, int);
 extern int cf_route(int sequence, int count);
 static Config cfg;
+static int ink_context;
 static int (*metal_chat)(int,const char *,int,Guide *);
 static int (*metal_warmup)(void);
 static int (*prepare_next)(void);
@@ -233,14 +234,14 @@ static void serve(int client, Story *state) {
         fail(client, 400, "Invalid request length");
         return;
     }
-    int local=state || cfg.snapshot || metal_chat;
+    int local=ink_context || state || cfg.snapshot || metal_chat;
     if (local && get) {
         char models[384];
         int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
-            "\"max_model_len\":%d}]}\n",metal_chat ? "gpt-oss:20b" : cfg.snapshot ? "qwen4" : "stories260K",
-            metal_chat ? cfg.context : cfg.snapshot ? q_context : 512);
+            "\"max_model_len\":%d}]}\n",ink_context ? INK_NAME : metal_chat ? "gpt-oss:20b" : cfg.snapshot ? "qwen4" : "stories260K",
+            ink_context ? ink_context : metal_chat ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
         return;
@@ -269,8 +270,9 @@ static void serve(int client, Story *state) {
         if (local) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
-            if (!error && is_chat) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
+            if (!error && is_chat && !ink_context) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
             if (error) fail(client,400,error);
+            else if (ink_context) ink_reply(client,chat,is_chat,ink_context);
             else if (metal_chat) {
                 int rc=metal_chat(client,chat,0,sampling.guide);
                 if (rc==404) fail(client,404,"Model not available. This server provides gpt-oss:20b. Check the chat and tool agent models.");
@@ -346,8 +348,8 @@ static void *worker(void *gpu) {
         if (q_worker_start()) exit(1);
         q_threads(cfg.threads);
     }
-    Story *state = cfg.count || cfg.snapshot || metal_chat ? NULL : calloc(1,sizeof(Story));
-    if (!cfg.count && !cfg.snapshot && !metal_chat && !state) exit(1);
+    Story *state = ink_context || cfg.count || cfg.snapshot || metal_chat ? NULL : calloc(1,sizeof(Story));
+    if (!ink_context && !cfg.count && !cfg.snapshot && !metal_chat && !state) exit(1);
     if (state && gpu) {
         state->cuda=cuda_story_open();
         if (!state->cuda) exit(1);
@@ -374,9 +376,23 @@ static void *worker(void *gpu) {
     return NULL;
 }
 
+int ink_listen(int port,int context) {
+    ink_context=context;
+    cfg.port=port;
+    cfg.workers=1;
+    cfg.idle=600;
+    cfg.max_body=16777216;
+    listener=local_socket(port,1);
+    if (listener<0) { perror("bind"); return 1; }
+    worker(NULL);
+    return 0;
+}
+
 static void show_usage(void) {
     puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml]\n"
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
+         "cfllm inkling [--cpu|--hip] [-n COUNT] MODEL PROMPT\n"
+         "cfllm inkling [--cpu|--hip] --port PORT MODEL\n"
          "cfllm inspect MODEL\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl\n"
