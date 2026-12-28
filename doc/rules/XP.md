@@ -111,3 +111,29 @@ generation and long-context prefill.
 The [verification test](../../tests/gptoss-verify.m) checks every
 accepted hidden state against serial execution at positions 0 and 127.
 Matching the winning token alone can miss an incorrect causal mask.
+
+### Background Neural Engine work
+
+Run `python3.11 tools/bench-apple.py --overlap 8184` with a local GPT-OSS
+server. This checks a synthetic 4096 × 2880 Core ML layer against NumPy,
+then rotates three policies over three prompts after one warmup. The
+[worker](../../tools/ane-project.m) processes four alternating input vectors
+through pipes. Its compute plan prefers the Neural Engine. Only results
+received during the foreground HTTP request count. Worker startup is
+excluded. All 48-token direct answers matched for the same prompt, with
+zero completion replay. Each foreground rate includes prefill.
+
+On the M1 Max with server sources at `21af32d` we measured these medians
+and ranges in the checked run.
+
+| Worker policy | Foreground tok/s | Background vectors/s |
+|---|---:|---:|
+| Off | 37.21 (35.23–38.80) | 0 |
+| No pause | 37.29 (32.10–38.74) | 310.77 (305.90–319.04) |
+| 4000 µs requested pause | 42.24 (39.68–43.66) | 9.09 (8.80–9.10) |
+
+Background timers can oversleep substantially. Measure actual completions.
+A preliminary run gave 32.58 tok/s alone and 32.56 tok/s alongside 286
+vectors/s. These short samples show overlap and variability. They do
+not establish a decoder speedup or a sustainable long-run rate. Repeat
+with representative data and watch tail latency and memory pressure.

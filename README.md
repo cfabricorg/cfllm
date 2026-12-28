@@ -118,6 +118,35 @@ and forwards to Ollama on port 11434. On machines with enough memory,
 `./tools/bench-gpt-oss.sh 8184` compares the two servers directly.
 The chat templates may produce different answers and reasoning lengths.
 
+### Independent work on the Apple Neural Engine
+
+On macOS 14.4+ with Xcode, use the optional worker for offline vector
+projections, such as preparing retrieval features for later queries. It
+runs in a separate process at background priority. Supply a compiled Core ML
+neural network with one fixed-width FP32 vector input and one fixed-width
+FP32 vector output. The worker checks that the compute plan prefers the
+Neural Engine for every layer and disables GPU use.
+
+```sh
+make build/ane-project
+xcrun coremlcompiler compile features.mlmodel build
+build/ane-project build/features.mlmodelc < vectors.f32 > features.tmp && mv features.tmp features.f32
+```
+
+Files contain consecutive little-endian float32 rows without a header.
+The worker reuses the loaded network and buffers, completes one row at a
+time and flushes each result. A streaming caller should read each output
+before sending the next row. Pass an optional minimum pause in microseconds
+after the model path to reduce contention. If a row is incomplete or
+non-finite, the worker fails and the output may contain earlier rows.
+Validate precision before caching results. Keep this approximate computation
+independent of target logits, KV and acceptance decisions.
+
+With NumPy and coremltools installed, `python3.11 tools/bench-apple.py --worker`
+checks a generated model. Use `python3.11 tools/bench-apple.py --overlap 8184`
+to compare a running local GPT-OSS server with and without background work.
+See [overlap measurements](doc/rules/XP.md#background-neural-engine-work).
+
 ## Choosing a device for TinyStories
 
 ```sh

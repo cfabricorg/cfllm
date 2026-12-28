@@ -363,3 +363,7 @@ check-chapel-reference: $(BUILD)/chpl/libreference.a
 $(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl tests/chapel-bf16.h | $(BUILD)
 	mkdir -p $(BUILD)/chpl
 	chpl --fast --library --library-makefile --library-dir $(BUILD)/chpl -o reference $^
+
+# Optional standalone background worker. The server has no Core ML dependency.
+$(BUILD)/ane-project: tools/ane-project.m | $(BUILD)
+	xcrun clang -O3 -fobjc-arc -framework Foundation -framework CoreML -o $@ $<

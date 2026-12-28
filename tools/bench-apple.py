@@ -1,5 +1,7 @@
 """Compare one Chapel projection with Core ML on Apple silicon (macOS 14.4+)."""
+import argparse
 import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,14 +40,24 @@ def projection():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--worker", action="store_true", help="test the background worker")
+    mode.add_argument("--overlap", type=int, metavar="PORT", help="also measure a local GPT-OSS server")
+    args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
     run = subprocess.check_call
-    run(["make", "build/gptoss.dylib"])
+    worker = args.worker or args.overlap is not None
+    run(["make", "build/ane-project" if worker else "build/gptoss.dylib"])
     with tempfile.TemporaryDirectory(dir="build") as directory:
         root = Path(directory)
         model = root / "projection.mlmodel"
         model.write_bytes(projection())
         run(["xcrun", "coremlcompiler", "compile", model, root])
+        if worker:
+            port = [] if args.overlap is None else [str(args.overlap)]
+            run([sys.executable, "tests/ane-project.py", model.with_suffix(".mlmodelc"), *port])
+            return
         run([os.environ.get("CFABRIC", "../cfabric/cfabric"), "-c", "src/kernels/gptoss.chpl",
              "-o", root / "linear.o"])
         run(["xcrun", "clang", "-O3", "-fobjc-arc", "-framework", "Metal", "-framework",

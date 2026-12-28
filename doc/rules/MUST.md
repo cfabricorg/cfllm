@@ -95,6 +95,13 @@ Handling a single unit weight directly brought that case to 2.37 µs against
 
 ## Choose the accelerator for the next consumer
 
+- Use [background projections](XP.md#background-neural-engine-work) for
+  independent work with an explicit input and output budget. Bound in-flight
+  rows and respect backpressure. Match foreground answers with replay
+  disabled or excluded. Report both completion rates, including work lost
+  to contention. Validate a cached result against its model revision,
+  precision and input before reuse.
+
 - Run `python3.11 tools/bench-apple.py` from the repository root on Apple
   silicon with macOS 14.4+, Xcode, NumPy and coremltools. The optional
   probe compiles the same Chapel projection for ARM64 and Metal, and a
