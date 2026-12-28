@@ -21,6 +21,15 @@ it. Apply the checks that cover the changed behavior.
   exactly at equality. Mix different widths in one tile and poison skipped
   expert pointers so an accidental read fails the test.
 
+## Reuse GPU buffer bindings
+
+- Separate fixed arguments from mutable offsets and replaceable buffers.
+  Retain mapped views only while the mapping is live. Rebind KV after
+  growth and reset offsets when switching between prefill and decode.
+- Check the first write past the old capacity and compare a batched prompt
+  followed by verification with serial execution. Time command encoding
+  separately from GPU execution and [full decode](XP.md#prepare-fixed-metal-bindings-once).
+
 ## Compare projection layouts
 
 - Count the bytes per element of both operands. Compare sharing one input

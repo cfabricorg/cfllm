@@ -335,3 +335,36 @@ Run `make check-gpt-oss-metal` for direct comparison with independent
 projections, including a NaN-filled spare state. Run
 `make check-gpt-oss-verify` to check the resulting state across local
 cache wraparound and draft rejection.
+
+## Prepare fixed Metal bindings once
+
+The [GPT-OSS decoder](../../src/models/gptoss-metal.m) used to construct
+458 pointer keys and look up their Metal buffers for each single-token
+pass. It now creates the mapped views at setup, retains them in argument
+tables and binds each fixed group with one call. This moves view creation
+from the first forward pass to setup. The tables retain the views without
+copying the GGUF weights.
+
+Two inputs still change during generation. The final normalization reads
+the last prompt row during prefill and starts at row zero for verification.
+Global KV buffers can move when the cache grows. Set the normalization
+offset on every prediction and bind the current KV buffers at dispatch.
+The [verification test](../../tests/gptoss-verify.m) switches between
+these two prediction modes and checks the value written beyond the
+original 1,024-position allocation.
+
+On the M1 Max we alternated the old and prepared paths in one process
+using the same mapped views. Each trial started at token 42 and fed
+24 greedy predictions back one at a time, without prompt reuse, drafting
+or completion replay. After one warmup pair, eight pairs gave these
+medians and ranges. Each hidden state and generated ID matched exactly.
+
+| Measurement | Previous | Prepared |
+|---|---:|---:|
+| Command encoding, ms/token | 0.270 (0.246–0.515) | 0.123 (0.112–0.375) |
+| Fresh decode, tokens/s | 35.31 (16.60–37.77) | 35.23 (14.40–37.01) |
+
+The encoding timer ran from command buffer creation through the end of
+encoding, before commit. Encoding took less time in every pair. Full
+decode included GPU execution and synchronization and showed no clear
+throughput change. Measure setup separately when comparing cold starts.
