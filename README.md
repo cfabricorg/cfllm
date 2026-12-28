@@ -1,7 +1,7 @@
 # CFLLM
 
 CFLLM uses C for the service and storage, Chapel for model math and CFabric for compilation.
-Use [GPT-OSS via Ollama](#gpt-oss-via-ollama), run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor).
+Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor).
 
 ## Run locally
 
@@ -28,23 +28,23 @@ and has a 512-token context. Local profiles never forward
 a prompt. Running `./cfllm` alone loads [the gateway](etc/cfllm.toml) on
 port 8181 and forwards requests to a separately running server on port 8000.
 
-## GPT-OSS via Ollama
+## GPT-OSS on Metal
 
-Start Ollama on this machine and build CFLLM as above. From the project root run
+From the repository root on Apple silicon, build the server and its Metal
+backend, then link the GPT-OSS 20B GGUF and start the native server.
 
 ```sh
+make cfllm
 make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
 ./cfllm etc/gptoss.toml
 ```
 
 The fetch target uses `jq` to find the model in `$OLLAMA_MODELS` (default
-`~/.ollama/models`). It calls `ollama pull gpt-oss:20b` if missing and
-symlinks the GGUF for inspection without copying the weights. Rerun it
-after updating the tag. Ollama runs inference from its own store, so the
-link is optional for serving. Native `cfllm run` does not decode GPT-OSS.
-
-In another terminal try
+`~/.ollama/models`). It calls `ollama pull gpt-oss:20b` if missing. It links
+the existing blob without copying it. Rerun after changing the tag.
+Once linked, the [native profile](etc/gptoss.toml) maps the GGUF directly.
+Ollama can be stopped. Keep the model in its store while the link is in use.
 
 ```sh
 curl -sS http://127.0.0.1:8184/v1/chat/completions \
@@ -52,17 +52,21 @@ curl -sS http://127.0.0.1:8184/v1/chat/completions \
   -d '{"model":"gpt-oss:20b","messages":[{"role":"user","content":"What is 2+2?"}],"reasoning_effort":"low"}'
 ```
 
-The [GPT-OSS profile](etc/gptoss.toml) checks the GGUF directory for
-24 layers of gate, up and down MXFP4 tensors with 32 experts each during
-inspection. In server mode it forwards requests unchanged to Ollama on
-loopback port 11434. Use this as a reference for future native kernels.
-Run `make check-gpt-oss` for inspection, chat and streaming tests.
+For a single prompt, use `./cfllm -n 256 run etc/gptoss.toml 'What is 2+2?'`.
+Both paths use greedy text generation with a 4096-token context. The
+output budget includes reasoning. Only the final answer is displayed.
+The server uses one worker and supports chat completions with optional
+SSE streaming. Tool calls and nonzero temperature are unsupported.
 
-Run `./tools/bench-gpt-oss.sh` to measure Ollama directly after warm-up.
-Pass a candidate server port to compare final answers and end-to-end
-completion tokens per second on three greedy prompts. The measurement
-includes prefill and reasoning. Port 8184 exercises the same Ollama
-backend and can warm its prompt cache, so use it only to test the harness.
+Use `make check-gpt-oss-cpu` for the CPU expert reference,
+`make check-gpt-oss-metal` for projection timing and CPU/GPU comparisons,
+and `make check-gpt-oss` for native HTTP and streaming tests.
+
+For comparison, `./cfllm etc/gptoss-ollama.toml` starts a separate proxy
+on port 8185 to Ollama on port 11434. With Ollama and the native server
+running, `./tools/bench-gpt-oss.sh 8184` compares final answers and warm
+end-to-end throughput, including prefill. The two chat templates may
+produce different answers and reasoning lengths.
 
 ## Choosing a device for TinyStories
 
