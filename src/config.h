@@ -5,7 +5,7 @@ enum { DEVICE_CPU, DEVICE_CUDA, DEVICE_HYBRID, DEVICE_METAL };
 enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
 typedef struct {
     Sampling sampling;
-    int port, workers, max_body, idle, count;
+    int port, workers, warmup, max_body, idle, count;
     int upstream[16], gptoss;
     int max_reasoning_tokens;
     char reasoning_effort[8];

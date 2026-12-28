@@ -65,7 +65,10 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     if (root->as.table.count != 1+(server!=NULL)+(sampling!=NULL)) return 1;
     if (server) {
         CfPkgTomlValue *workers=cfpkg_toml_table_get(server,"workers");
-        if (server->as.table.count != 3+(workers!=NULL)) return 1;
+        CfPkgTomlValue *warmup=cfpkg_toml_table_get(server,"warmup");
+        if (server->as.table.count != 3+(workers!=NULL)+(warmup!=NULL)) return 1;
+        if (warmup && warmup->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->warmup=warmup && warmup->as.boolean;
         cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
         if (workers) cfg->workers=number(workers,MAX_WORKERS);
         cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);

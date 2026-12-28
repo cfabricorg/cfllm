@@ -42,6 +42,7 @@ for mode in target draft; do
         case "$method/$profile" in
             DFlash2/etc/qwen4.toml|DFlash2/etc/qwen4-exuo.toml) set -- ;;
         esac
+        set -- "$@" --no-warmup
     fi
     port=$((port+1))
     base=http://127.0.0.1:$port/v1

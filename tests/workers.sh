@@ -55,4 +55,14 @@ for n in 0 65 '"4"' true; do
     sed "s/^workers = .*/workers = $n/" etc/cfllm.toml >"$profile"
     reject "$profile"
 done
-echo "Server worker defaults, TOML, CLI precedence and bounds passed"
+sed 's/^workers = .*/warmup = "true"/' etc/cfllm.toml >"$profile"
+reject "$profile" --no-warmup
+sed 's/^workers = .*/warmup = true/' etc/cfllm.toml >"$profile"
+# A proxy can only start when warmup is disabled.
+reject "$profile"
+check 4 --no-warmup
+reject "$profile" --warmup --no-warmup
+sed 's/^workers = .*/warmup = false/' etc/cfllm.toml >"$profile"
+check 4
+reject "$profile" --warmup
+echo "Server worker and warmup defaults, TOML, CLI precedence and bounds passed"

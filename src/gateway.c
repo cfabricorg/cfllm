@@ -380,6 +380,7 @@ static void show_usage(void) {
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
          "  --warmup                 Run inference before the server starts listening\n"
+         "  --no-warmup              Skip server warmup configured in TOML\n"
          "  --vocab N                Score at most N output rows (approximate below full size)\n"
          "  -p PORT                  Set the server port\n"
          "  -j COUNT                 Set server workers (1 to 64, default 4)\n"
@@ -411,14 +412,17 @@ int main(int argc, char **argv) {
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
-    int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=0;
+    int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
             show_usage();
             return 0;
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"--warmup")) warmup=1;
+        else if (!strcmp(argv[i],"--warmup") || !strcmp(argv[i],"--no-warmup")) {
+            if (warmup>=0) { fprintf(stderr,"Specify one warmup override\n"); return 1; }
+            warmup=!strcmp(argv[i],"--warmup");
+        }
         else if (!strcmp(argv[i],"--effort")) {
             if (effort || !argv[++i]) {
                 fprintf(stderr,"Specify --effort once with a reasoning level\n");
@@ -510,7 +514,7 @@ int main(int argc, char **argv) {
         show_usage();
         return 1;
     }
-    if (warmup && (inspect || run)) { fprintf(stderr,"--warmup requires a server\n"); return 1; }
+    if (warmup>=0 && (inspect || run)) { fprintf(stderr,"Warmup options require a server\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -530,6 +534,7 @@ int main(int argc, char **argv) {
         strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
     if (workers) cfg.workers=workers;
+    if (warmup<0) warmup=!run && !inspect && cfg.warmup;
     if (warmup && cfg.count) {
         fprintf(stderr,"--warmup requires a local model\n");
         return 1;

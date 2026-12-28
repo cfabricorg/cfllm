@@ -21,6 +21,8 @@ context = 131072
 [server]
 port = 9999
 workers = 4
+# Read routed CUDA experts before listening. Use --no-warmup for lazy loading.
+warmup = true
 idle_seconds = 300
 max_body_bytes = 16777216
 

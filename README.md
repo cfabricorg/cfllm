@@ -53,8 +53,10 @@ compares aggregate throughput and checks the text for every prompt.
 
 ### Warm up a local server
 
-Pass `--warmup` to run a short inference before the server starts
-listening. This moves kernel initialization and initial weight reads to
+Set `warmup = true` in `[server]` to run a short inference before the server
+starts listening. Both Qwen4 profiles enable it. Other profiles default
+to off. The CLI flags `--warmup` and `--no-warmup` override the profile.
+Warmup moves kernel initialization and initial weight reads to
 startup. The first request still has to process its own prompt. Warmup
 discards its output and leaves the conversation cache empty.
 
@@ -65,7 +67,8 @@ read-only mappings. Sparse embedding tables and the MTP expert banks
 still load on demand.
 
 The option works with native GPT-OSS, Qwen4 and TinyStories servers.
-Proxies and one-shot commands reject it. Wait for the listening message
+Proxies reject warmup. One-shot commands ignore the server setting
+and reject explicit warmup flags. Wait for the listening message
 or a successful `GET /health` before sending requests.
 
 On GPT-OSS, `--warmup` also uses idle time after a completed reasoning
