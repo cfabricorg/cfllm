@@ -15,6 +15,9 @@ Read [MUST](rules/MUST.md) and [DONT](rules/DONT.md) before implementing a
 kernel, optimizing a hot path or refactoring the compiler or runtime.
 [XP](rules/XP.md) records measured results and failed experiments.
 
+See the [inference wait and parallelism audit](parallelism.md) for per-kernel
+limits, measured Metal timings and the CUDA and CPU dependency maps.
+
 ## Roadmaps
 
 | Where to start | What to build first |

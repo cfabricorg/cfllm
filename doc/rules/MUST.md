@@ -21,6 +21,16 @@ it. Apply the checks that cover the changed behavior.
   exactly at equality. Mix different widths in one tile and poison skipped
   expert pointers so an accidental read fails the test.
 
+## Measure dependencies and waits
+
+- Identify the producer, first dependent consumer and buffer lifetime
+  before moving a fence. Measure normal wall time, device execution and
+  CPU wait separately. Report the cost of instrumentation and validate
+  its outputs against the uninstrumented path.
+- Update the [parallelism audit](../parallelism.md) for new kernel entry
+  points and run `python3 tests/check-parallelism.py`. Use accepted rows
+  per unit time for speculative work and fresh visible answers for chat.
+
 ## Reuse GPU buffer bindings
 
 - Separate fixed arguments from mutable offsets and replaceable buffers.

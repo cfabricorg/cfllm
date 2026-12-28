@@ -1,0 +1,196 @@
+# Inference waits and parallelism
+
+Scope covers the CFLLM server, local model paths, Chapel sources, Metal
+and CUDA launches, and the CFabric lowering used to build them. A remote
+provider is observable up to the socket boundary. Its scheduler and kernels
+need a provider trace. The Core ML probe is a separate experiment.
+
+## Where to look first
+
+On the Apple M1 Max the largest measured opportunity was **expert
+projection**, especially for prompt processing. The CPU often sits blocked
+during the command because the GPU is busy. Removing the host wait alone
+cannot remove that GPU work.
+
+| Priority | Candidate | Evidence and decision |
+|---|---|---|
+| 1 | Reuse MXFP4 work across rows that actually share an expert | Gate/up and down together accounted for 73.69% of sampled prefill stages and 47.71% of decode. Doubling both models **1.58× prefill** and **1.29× decode** for these shapes. Measure active expert overlap, bytes and unpack instructions first. [Interleaving alone](rules/XP.md#check-expert-scheduling-on-real-token-sequences) did not establish a chat gain. |
+| 2 | Avoid unproductive verification | Four-row verification cost 65.44 ms against 23.25 ms for decode. Require more than 2.82 useful rows on average before draft overhead. Fit thresholds by width, context and prompt class. Test disabling drafts after low acceptance against serial greedy IDs. |
+| 3 | Improve dense Chapel projection and full head | At decode, doubling QKV plus output models 1.15×. Doubling the entire vocabulary stage models 1.08×. Both include memory and math. Check bandwidth and occupancy before choosing wider vectors. |
+| 4 | Skip unnecessary prefix work and isolate serving state | [Edited lookup](rules/XP.md#batch-local-attention-after-the-first-window) avoided 192 prompt tokens. Check hit rate and idle preparation cost in multi-turn use. Independent sequences offer throughput even when one token is sequential. |
+| 5 | Reduce Qwen4 host round trips on Thor | Profile HC residual additions, index selection and routed expert binding at current HEAD. Use the archived trace as a lead. Require a new GPU timeline before predicting speedup. |
+
+Do not extrapolate the attention share at 516 preceding tokens to a 65K
+chat. The KV scan grows, and the index path on Qwen4 changes placement.
+A saturated GPU and an idle CPU are compatible. Distinguish compute,
+memory, scheduling and lack of useful work with device counters before
+calling an individual dispatch bandwidth-bound.
+
+## Measured Metal passes
+
+M1 Max, 32 GiB, GPT-OSS 20B GGUF, full vocabulary, 1,024 context,
+CFabric `394e7df59`. Three processes, five samples per mode per process.
+The workload tokenizes an 80-service lookup and advances through actual
+states. It uses fixed input IDs at each position to isolate execution
+cost, without sampling or network time. The five modes at position 256
+rotate order. Counts cover all layers. Times are independent medians in
+milliseconds, including outliers in the underlying CSV.
+
+| Mode | Position | Rows / predictions | Dispatches | Wall | CPU waiting | GPU | Outside GPU | Split GPU |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Short decode | 64 | 1 / 1 | 195 | 18.56 | 18.43 | 17.95 | 0.58 | 23.21 |
+| Interior prefill | 256 | 4 / 0 | 288 | 57.94 | 57.78 | 57.40 | 0.68 | 60.80 |
+| Decode | 256 | 1 / 1 | 207 | 23.25 | 23.09 | 21.09 | 0.60 | 24.74 |
+| Verify two | 256 | 2 / 2 | 255 | 33.73 | 33.54 | 33.08 | 0.68 | 37.67 |
+| Verify three | 256 | 3 / 3 | 291 | 47.93 | 47.61 | 47.22 | 0.60 | 52.92 |
+| Verify four | 256 | 4 / 4 | 291 | 65.44 | 65.22 | 64.70 | 0.67 | 66.87 |
+| Longer decode | 516 | 1 / 1 | 207 | 19.16 | 19.02 | 17.42 | 0.63 | 23.35 |
+
+The small configured context allocates eight global attention partials.
+Position 256 needs three chunks per query, so only two rows fit at once.
+This adds 36 dispatches at widths three and four compared with width
+two. Test scratch capacity separately from context length. Position 516
+switches to eight query heads per group. Timings varied across processes,
+so a lower median there does not establish that more context is faster.
+
+For verification, let useful rows include the anchor's prediction and
+each additional valid prediction through the correction or bonus. Compare
+`(draft_ms + verify_ms) / mean_useful_rows` with `decode_ms`. Ratios of
+the medians give rough break-even estimates of 1.45, 2.06 and 2.82 useful
+rows for widths two, three and four before drafting. These are costs,
+not observed acceptance. Benchmark real outputs before enabling a policy.
+
+## How to measure
+
+On Apple silicon with the GPT-OSS GGUF installed, from the repository root run
+
+```sh
+make build/profile-waits
+for i in 1 2 3; do
+    ./build/profile-waits build/models/gpt-oss-20b.gguf > "build/lookup-waits-$i.csv" || exit 1
+done
+python3 tools/summarize-waits.py build/lookup-waits-1.csv build/lookup-waits-2.csv build/lookup-waits-3.csv
+python3 tests/check-parallelism.py
+```
+
+[Profiler](../tests/profile-waits.m) · [Measured summary](metal-waits.csv) ·
+[Aggregate script](../tools/summarize-waits.py)
+
+Each ordinary forward uses one command buffer. The host clock covers
+embedding and encoding, commit, synchronous wait, then candidate readback.
+GPU start to end lies largely **inside** the wait. Subtract GPU duration
+from wall time per observation before taking medians. That residual includes
+submission, scheduling, completion notification and CPU work. It is an
+upper bound on the time available to save by hiding host work alone.
+
+A second forward uses one compute pass per dispatch with Metal stage
+timestamps. It replays the bindings, compares every live final state and
+all requested logits byte for byte, and fails on missing samples. Splitting
+passes changes scheduling, encoder costs and cache behavior. Use the split
+command for attribution only. Percentages divide by summed stage time in
+each sample. Independent medians need not sum to 100%. For a stage share
+`s`, the modeled multiplier for doubling that stage is
+`1 / (1 - 0.5 × s × normal_gpu / normal_wall)`. This assumes its share
+transfers to normal execution and other costs stay fixed. Group and member
+rows overlap. Never multiply their modeled gains.
+
+## Request path and waits shared by multiple kernels
+
+| Boundary | What serializes progress | Experiment and correctness check |
+|---|---|---|
+| [Gateway](../src/gateway.c) | Each worker accepts, reads, runs or relays and writes one request synchronously. An idle accept is spare capacity. A slow reader can block `send_all` while requests queue. The route mutex covers selection. | Time client arrival, accept, body complete, model start, first visible byte and last flush separately. Compare one client with multiple clients and one stalled reader. Bound output queues and preserve disconnect handling. |
+| Remote relay | Connect, upstream upload, poll and response forwarding occupy the same worker. Upstream first-byte time includes the provider's queue. | Compare direct provider and relay with identical warmed connections and request bytes. Separate route-lock acquisition from socket waits. |
+| GPT-OSS admission | One worker owns mutable buffer bindings, command encoder, KV, prefix and completion snapshots. Idle preparation polls between tiles. | Isolate per-sequence state before batching independent requests. Share immutable weights. Test cancellation, different sequence lengths, two prefixes, memory per live sequence and p95 first-visible latency. Adding workers to the current globals is unsafe. |
+| Load and warmup | GGUF metadata and vocabulary construction, safetensor index validation, Metal source/pipeline compilation, CUDA module load, weight upload and first-touch faults precede steady state. | Report process-to-ready, cold request and warm requests separately. Compare `--warmup` and demand paging with one resident model. Measure resident and wired bytes before prefetching. |
+| Tokenization and formatting | GPT-OSS regex spans and BPE merges, Qwen4 chat tools, byte encoding, long-span merge heap, Stories encoding, JSON and SSE formatting run on CPU. Merges within a span depend on neighboring symbols. | Cache exact template token spans, partition only independent spans and join in order. Compare token IDs for whitespace, UTF-8, role boundaries and tools. Profile streaming under backpressure. |
+| KV and prompt handling | GPT-OSS matches a contiguous prefix, restores local KV and grows global buffers by copying. Qwen4 clones prefix state including recurrent state and draft caches. Replayed completions avoid inference. | Count cached prompt and replay tokens separately. Record allocation, copy bytes and growth spikes. Test edits on either side of checkpoints and compare fresh logits. Keep replay out of throughput tests. |
+| Generation | Layers depend on residuals. The next unknown token depends on the previous selection. Hidden reasoning and a different chat template can dominate time to visible output. | Compare identical weights, effort, context and answer quality. Count prompt, generated and visible tokens. Use [checked chat](../tools/bench-gpt-chat.py) and [multi-turn client](../tools/bench-pmai.py). Separate first visible text, total time, latency per accepted token and aggregate serving throughput. |
+| CPU sampling | Qwen4 greedy selection can use GPU peaks. Temperature sampling needs top-k heap/sort, cumulative top-p and a seeded draw. Stories sampling needs host logits. | Keep selection resident only with exact tie order, finite-score checks and reproducible RNG. Compare greedy, small k and full vocabulary independently. |
+
+## Apple GPT-OSS dispatch map
+
+[Metal kernels](../src/kernels/gptoss.metal) · [Host schedule](../src/models/gptoss-metal.m)
+
+The 24 blocks run in order. A serial compute encoder enforces GPU dependencies
+without a CPU wait per layer. Profiling names are the pipeline variables.
+The standard grid uses 32-lane SIMD reductions. Within-group barriers only
+synchronize that group. The final prompt tile pays for one prediction,
+interior tiles skip the head, and verification predicts every live row.
+
+| Kernel or algorithm | Parallel work and limiting dependency | Next test |
+|---|---|---|
+| `rms` and final RMS | One group per live row. Partial sums, group barrier, final scale, then broadcasts over 2,880 channels. Very few groups. | Fold loads into the next consumer only if normalization is computed once per row. |
+| `qkv`, `linear`, Chapel `gpt_linear` | Four output rows per SIMD group, one token. Q, K and V share a grid. Output projection depends on attention. Weight traffic and reduction chains dominate the candidate work. | Measure BF16 reads, register occupancy and lane tails before changing the four-row tile. |
+| `qkv_batch`, `out_batch`, `gpt_batch` | Aligned BF16 weights reused across 2–4 live inputs. More rows increase accumulator storage. Sliced unaligned weights use the vector path. | Compare active widths and fallback separately. Test tiled matrix operations with FP32 accumulation and exact selection checks. |
+| `qkv_bias`, `out_bias` | Separate elementwise passes after the generated matrix store. Output also adds the residual. | Test a CFabric epilogue for the owning lane. Bound savings by the two measured passes. |
+| `rope` | Independent head pairs write rotated Q/K and plain V. Consumers need those KV stores. | Preserve global position, local bank offset and causal rows across 128-token boundaries. |
+| `attention_heads` as `attention`, `attention2`, `attention8`, `window_attention` | One, two or eight query heads per group share KV. Local queries use two banks and a 128-position window. Global KV traffic grows with context. Softmax peaks, weights and value reductions have group barriers. | Retune at 128/129 and 512/513, and separately at 2K, 16K and 128K. A wider group cuts loads but may leave too few runnable groups. |
+| `merge_attention` | Global chunks write partial values and masses. Each output merges chunks in order. Partial buffer capacity caps concurrent rows. | Compare extra scratch versus a tree merge at long context. Validate sink contribution and numerical drift. |
+| `route` | A row group normalizes locally, scores 32 experts, synchronizes, then one SIMD group selects four ranks sequentially. | Count duplicate expert IDs per tile and preserve tie order and normalized scores. Route latency is distinct from projection cost. |
+| `gate_up` | For each token, four selected experts each project 2,880 rows twice. SIMD groups unpack 90 MXFP4 blocks per row, reduce, clamp and activate. Different routes limit cross-token reuse. | Benchmark reuse of decoded weights for identical experts across real rows. Include grouping, gather and scatter costs and cold weight misses. |
+| `down_mix` | Four SIMD groups per output tile reduce expert contributions through shared storage and a barrier. One thread combines ranks with the residual. | Compare fewer barriers against extra intermediate writes. Preserve rank order. The down input depends on gate/up. |
+| `vocab`, `gpt_vocab`, `vocab_batch` | Full 201,088 × 2,880 BF16 head streams 1,158,266,880 logical weight bytes per projection if every weight is read once. Verification amortizes across rows. | Test exact projection plus local argmax, including readback. Logical size does not measure DRAM traffic. |
+| `vocab_pages`, `cf_vocab_pages` | Optional host page selection and indirect BF16 head. Skipping rows may change reasoning, continuation and winning IDs. | Keep opt-in. Measure misses on identical histories across languages and code with `make profile-decode`. Excluded from the full-vocabulary trace. |
+| `winners` | Per-128-logit GPU candidates followed by CPU selection after command completion. | Check readback time before adding a device-wide second reduction. A faster argmax cannot avoid computing the scores. |
+| `head4`, `gpt_head` | Reference path for testing the batched head. | Retain as an independent comparison. No steady-state credit for speeding up a test. |
+| `gpt_draft`, `cf_verified_rows` | Bounded CPU period/suffix search, then target verification. Rejecting a row invalidates subsequent guesses. KV banks allow speculative writes without a CPU restore per rejected row. | Collect useful rows including correction per width. Gate on accepted work per millisecond and include drafting overhead. |
+
+## Qwen4 and CUDA
+
+[Model loop](../src/models/qwen4.c) · [CUDA launch groups](../src/kernels/cuda.c) ·
+[Device kernels](../src/kernels/cuda/) · [Generation](../src/models/qgenerate.c)
+
+These are source observations and [existing Thor measurements](qwen4-thor.md),
+not new CUDA timings. In the archived 32-output eight-expert trace at
+`b3d58e7`, 9,584 kernels and 4,057 host waits occupied a 1,484.4 ms
+first-to-last interval with 878.6 ms summed kernel time. The difference
+includes CPU work, page faults and scheduling. It is not a measured
+recoverable delay. A different trace had 5.40 s between host launches
+after waits and subsequent kernel starts. Compare the same revision,
+clocks, residency, prompt, routing and speculation before assigning cause.
+
+The upload has a context-wide fence. In steady state `finish` drains
+the worker stream, including work enqueued before `run` or `pair`.
+Stack arguments and output arrays can be read by device work until that
+drain. To defer it, give in-flight launches independent argument storage,
+retain every mapped input and fence the earliest host consumer. Device
+ordering alone suffices between dependent kernels on the same stream.
+
+| Kernel or algorithm | Parallel limit and consumer | Experiment |
+|---|---|---|
+| PLE, embedding, n-gram and table IDs | Token history and circular state advance in order. Layer residuals feed the next projection. | Batch independent lookups after computing IDs. Preserve wrap, rollback and zero-length cases. |
+| `bf16`, `prefill2`, `prefill3`, `prefill` | One warp per output, decode or 2–4 live rows. Shared inputs can group multiple projection descriptors. More than four rows require another pass. | Inspect register count, spills and reuse by width. Separate small projection launch time from large weight bandwidth. |
+| `hcdown`, `hcmix`, `cf_hc_add` | Four warps join down and injection terms. Up projection feeds four-way mixing. CUDA already queues downstream projections on resident mixed rows. Host additions still consume the attention and MLP outputs each layer. Five DFlash taps require accessible input. | Keep additions, next normalization and injection on device together. Check tap bytes, CPU fallbacks and residual order before removing a fence. |
+| `deltaconv`, `delta`, `gate` | Channels, value rows and heads are independent. The three-sample history and matrix updates recur through time. CUDA chains convolution, DeltaNet, gating and output projection. | Retain per-row state across all live tokens. Compare short tails and output projection with and without a host boundary. Avoid parallel writes to consecutive states. |
+| `replay`, `cf_verified_rows` | Compare predictions in order through first mismatch or stop. CUDA replays accepted recurrent updates in order per matrix entry. | Track replay bytes per committed token. Exercise every rejection length, bonus, stop, PLE wrap and the next step. |
+| `qscore` / `cf_qscore`, `q_select` | Pool four tokens into one key. Up to 2,051 visible positions bypass selection. At 16,384 groups the CUDA or Metal scorer can replace CPU scoring. Metal copies queries, waits, then copies scores. Host heap selects 512 groups and appends the causal tail. | Measure pooling, four dots per group, completion, copying, heap and gather separately. Return stable top IDs from device or keep small scans on CPU. Test ties, group boundaries and partial tails. |
+| `attention`, `attnmerge` | Warps share KV heads and scan index splits with online softmax. Short rows skip excess splits. Each merge channel visits partitions in order and gates the result. The launch chain can include the output projection. | Sweep split size and sparse gather locality. Compare selected indices, softmax masses and long-context error independently. |
+| `cf_budget_experts`, routed and shared experts | Host ranking, normalization, expert binding and sparse page residency precede projection. Widths 4/6/8 change useful work. Shared expert does not depend on selected IDs. | Start shared projection during CPU routing if scratch and argument lifetimes allow. Compare cold pages, route skew and active widths. Keep approximate mass explicit. |
+| `experts`, `expertdown`, `expertmix` | Packed NVFP4 stripes, lookup tables and scales. Inactive warps skip pointers. The selected down rows and shared projection must both finish before the ordered weighted sum. | Measure warp utilization by width, hot expert collisions and gather cost. Queue chain already shares one completion. Do not count four removable waits. |
+| `peaks`, `cuda_head` | Warp maxima over 512-score slices feed a host reduction. Sampled decoding may still need full scores. | Compare smaller device result, stable tie handling and finite-value checks. Avoid reading full logits in greedy mode unless another consumer needs them. |
+| `draft`, DFlash2, `cf_dflash_width` | Five draft blocks, CPU normalization, convolution and rotary work, windowed CUDA attention, shared projection, candidate ranking and confidence adjustment. Warp partial softmax needs a block join. Target taps and accepted rows feed the next draft. | Measure draft, target, replay and serial fallback per accepted output. Test low acceptance and context exhaustion. The projection is already queued after attention. |
+| `mtpbank`, MTP | Bank selection depends on routing. Host activation and combination separate gate/up and down. Proposal and verification require the current hidden state. | Keep the activation between bank projections on device. Compare target-only, MTP and DFlash independently, with matched output IDs and memory budgets. |
+| `stories` CUDA | One 512-thread block owns a sequence. Block barriers join five layers and a serial token chain. The host already overlaps greedy chunks with output. Sampling and reuse after cancellation must wait. | Increase independent sequences before widening a block. Measure latency and throughput by chunk size and concurrent clients. |
+
+## CPU, compiler and placement
+
+[Portable kernels](../src/kernels/qwen4.chpl) · [CPU helpers](../src/kernels/qwen4.c) ·
+[Stories](../src/models/stories.chpl) · [Compiler contract](cfabric.md)
+
+| Path | Limit | Test |
+|---|---|---|
+| Qwen4 CPU projections | One submitting thread and up to 16 total lanes. Broadcast and join per parallel job. Below 500,000 matrix elements the dense path uses one lane. CPU tiles call projections per row. | Sweep lanes and shapes around the threshold. Record submit-to-last-worker time, load balance and bandwidth. Reuse weights across rows before adding threads. |
+| `cf_dot`, `cf_energy`, `cf_gemma_group`, `qwen4_norm`, `qwen4_linear` | Vector accumulation reduces into a scalar. RMS needs the scale before a second pass. Row loops expose independent work. | Inspect SIMD reduction chains, alignment and odd tails. Measure memory throughput with matrices larger than cache. |
+| `cf_bf16_dot`, `qwen4_nvfp4`, `gpt_route`, `gpt_moe` | Conversion, scale decoding, FP32 reductions and ordered experts. Scalar model references are correctness or inspection paths. | Check packed loads against independent reference data. Do not attribute reference-only runtime to production Metal. |
+| `cf_hc_silu_row`, `qwen4_silu`, `cf_swiglu`, `cf_hc_gate_mix`, `cf_hc_add` | Independent channels with exponential activation, ordered four-way mixing and repeated residual traffic. | Inspect vector math lowering and test fusing conversion or residual stores. Preserve numerical policy for exp, extremes and tails. |
+| `cf_delta_conv`, `cf_delta_head` | Channels and output rows parallelize. Within a row prediction precedes the state update and output. Normalization joins rows. | Partition heads and SIMD the contiguous dimension. Include history restore and full multi-step comparisons. |
+| `cf_attention_values`, `cf_sparse_values`, `qwen4_draft_row` | Time scan and softmax normalization, indirect sparse indices and rolling draft window. | Keep contiguous value channels hot, compare dense and gathered layouts, and charge for repacking. |
+| `cf_stories_step` | CPU dot/project, RMS, rotate, attend, residual, activation and greedy selection operate on small 64-wide states. Eight heads and 512 vocabulary rows offer parallelism within a serial five-layer chain. | Compare SIMD and request-level concurrency against per-layer thread wakeups. Check seeded sampling separately. |
+| CFabric generation | On arm64 macOS some Chapel modules lower through generated C. GPT draft helpers use native objects. Metal reductions and matrices use `../cfabric/src/frontend/chapel/metal.inc`, gated by shape, alignment and SIMD width. CUDA entry points compile to embedded PTX. | Run `make inspect-chapel` and inspect actual emitted loops, live accumulators, spills and scalar fallback. Separate shader compilation and driver JIT from execution. Change common lowering only with a reduced compiler regression and downstream timing. |
+| ANE / Core ML experiment | The [Apple probe](../tools/bench-apple.py) measures a separate projection worker. Scheduling, IPC, layout and synchronization may outweigh accelerator time. | Compare an independent overlapping workload with foreground time and output error. A dependent projection cannot overlap its consumer. Verify placement before crediting ANE. |
+
+A local `make bench` pass on the M1 Max (CFabric `394e7df59`) measured
+2,048-wide CPU dot at 3,203.4 ns scalar and 334.0 ns SIMD, Gemma RMS at
+4,253.2 and 638.4 ns, and HC SiLU at 4,983.6 and 4,987.5 ns. These are
+hot microbenchmarks with seven rotated samples per shape. The activation
+showed no gain. Inspect exponential lowering before tuning its loop width.

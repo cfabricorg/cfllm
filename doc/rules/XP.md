@@ -617,3 +617,21 @@ During the remaining pairs wired memory grew from about 16 to 27 GiB
 and baseline times almost doubled. Exclude those pairs from performance
 claims. Keep the original schedule until representative prompts show
 a repeatable gain with stable memory use.
+
+## Separate GPU execution from CPU waits
+
+The [parallelism audit](../parallelism.md) compares ordinary command
+buffers with Metal timestamp samples from separate compute passes.
+On a tokenized service lookup, a four-row interior prompt tile took
+57.94 ms wall time. The host waited 57.78 ms, yet the GPU ran 57.40 ms.
+The median per-trial wall time outside GPU execution was only 0.68 ms.
+Adding the wait to GPU time would count most of the pass twice.
+
+The split passes identified expert gate/up and down projection as the
+first place to look. They represented 73.69% of sampled prompt work and
+47.71% of single-token decode at position 256. All 105 instrumented
+passes matched normal final states and live logits exactly. Splitting
+passes changed GPU duration, so report ordinary wall time separately.
+The 1,024-token test context also limited attention scratch enough to
+split three- and four-row queries. Record both configured capacity and
+actual position before comparing widths.

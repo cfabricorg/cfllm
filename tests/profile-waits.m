@@ -126,9 +126,9 @@ static NSString *kernel_name(Pipeline p) {
 }
 @end
 
-static int profile(Trace *trace,const char *mode,int pos,int batch,int predict) {
-    int tokens[]={42,17,81,39}, out[TILE];
-    for (int r=0;r<RUNS;r++) @autoreleasepool {
+static int profile(Trace *trace,const char *mode,int pos,int batch,int predict,const int *tokens,int r) {
+    int out[TILE];
+    @autoreleasepool {
         trace->split=NO;
         trace->start=now();
         if (forward(tokens,pos,batch,predict,out)) return 1;
@@ -164,13 +164,29 @@ int main(int argc,char **argv) {
         if (gpt_metal_warmup()) return 1;
         queue=(id)trace;
         puts("mode,trial,scope,name,calls,total_us");
-        int tokens[]={42,17,81,39};
+        // A structured lookup with varied IDs exercises real expert routing.
+        NSMutableString *text=[NSMutableString stringWithString:
+            @"Find the deployment region for service 23. Return just the region name."];
+        NSArray *regions=@[@"east",@"west",@"north",@"south"];
+        for (int i=0;i<80;i++) [text appendFormat:@"\nService %d: region %@.",i,regions[i%4]];
+        NSMutableArray *ids=[NSMutableArray array];
+        if (vocabulary() || encode(text,ids) || ids.count<520) return 1;
+        int tokens[520];
+        for (int i=0;i<520;i++) tokens[i]=[ids[i] intValue];
         for (int pos=0;pos<=516;pos+=4) {
-            if (pos==64 && profile(trace,"short",pos,1,1)) return 1;
-            if (pos==256 && (profile(trace,"prefill",pos,4,0) ||
-                profile(trace,"decode",pos,1,1) || profile(trace,"verify",pos,4,4))) return 1;
-            if (pos==516) return profile(trace,"longer",pos,1,1);
-            if (forward(tokens,pos,4,0,NULL)) return 1;
+            if (pos==64 || pos==516) {
+                for (int r=0;r<RUNS;r++)
+                    if (profile(trace,pos==64 ? "short" : "longer",pos,1,1,tokens+pos,r)) return 1;
+            }
+            if (pos==256) {
+                const char *names[]={"prefill","decode","verify2","verify3","verify"};
+                // Rotate order to avoid assigning a cold first pass to one width.
+                for (int r=0;r<RUNS;r++) for (int i=0;i<5;i++) {
+                    int n=(i+r)%5;
+                    if (profile(trace,names[n],pos,n ? n : TILE,n,tokens+pos,r)) return 1;
+                }
+            }
+            if (pos<516 && forward(tokens+pos,pos,4,0,NULL)) return 1;
         }
     }
     return 0;
