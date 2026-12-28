@@ -39,8 +39,9 @@ void q_end(QGeneration *g) {
 }
 
 // The single snapshot worker keeps one immutable tool-template prefix.
-// No user messages or draft state are retained. Match every token on reuse.
+// Snapshot both models before any user message. Match every token on reuse.
 static QState *cache;
+static DFlash *draft_cache;
 static int cache_ids[8192], cached;
 
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client) {
@@ -49,20 +50,26 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->generated=0;
     g->limit=limit;
     g->width=g->cursor=g->proposals=g->hits=g->corrections=g->bonuses=g->blocks=0;
-    g->draft_time=g->verify_time=0;
+    g->draft_time=g->verify_time=g->serial_time=0;
+    g->tile_tokens=g->fallback=g->serial=0;
     g->queued=g->delivered=g->tiles=0;
-    int speculate=dflash_enabled() && limit>1 && n<q_context &&
+    // Prefill already supplies token one. A CUDA verification tile needs
+    // four more positions, including room for the bonus prediction.
+    int minimum=q_on_cuda() ? Q_TILE : 1;
+    int speculate=dflash_enabled() && limit>minimum && q_context-n>=minimum &&
                   (!sampling->temperature || sampling->top_k==1);
     prefix-=prefix%Q_TILE;
-    if (speculate || prefix<128 || prefix>8192 || prefix>=n) prefix=0;
+    if (prefix<128 || prefix>8192 || prefix>=n) prefix=0;
     g->state=NULL;
-    if (prefix && cached==prefix && !memcmp(ids,cache_ids,prefix*sizeof(int)))
+    if (prefix && cached==prefix && (!speculate || draft_cache) &&
+        !memcmp(ids,cache_ids,prefix*sizeof(int)))
         g->state=q_clone(cache);
     g->cached=g->state ? prefix : 0;
     if (!g->state) g->state=q_new();
     g->batch=speculate && q_on_cuda();
     g->scores=malloc((speculate ? Q_TILE : 1)*q_vocab()*sizeof(float));
-    g->draft=speculate ? dflash_new() : NULL;
+    g->draft=NULL;
+    if (speculate) g->draft=g->cached ? dflash_clone_prefix(draft_cache) : dflash_new();
     if (!g->state || !g->scores || (speculate && !g->draft)) { q_end(g); return -2; }
     g->sampling=*sampling;
     struct timespec t;
@@ -80,7 +87,9 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         if (g->next<0 || (g->draft && dflash_append(g->draft,rows))) { q_end(g); return -2; }
         if (i+rows==prefix) {
             q_free(cache);
+            dflash_free(draft_cache);
             cache=q_clone(g->state);
+            draft_cache=cache && g->draft ? dflash_clone_prefix(g->draft) : NULL;
             cached=cache ? prefix : 0;
             if (cache) memcpy(cache_ids,ids,prefix*sizeof(int));
         }
@@ -98,8 +107,18 @@ static int verify_next(QGeneration *g,int anchor) {
     if (g->delivered<g->queued) return g->ready[g->delivered++];
     int remaining=g->limit-g->generated;
     if (remaining>q_context+1-g->pos) remaining=q_context+1-g->pos;
+    // A serial tail cannot benefit from proposals. No subsequent tile
+    // can fit, so neither the draft head nor its KV updates are needed.
+    if (g->batch && (remaining<Q_TILE || g->fallback)) {
+        double start=seconds();
+        int id=q_step(g->state,anchor,1,g->scores);
+        g->serial_time+=seconds()-start;
+        g->serial++;
+        return id;
+    }
     if (!g->width) {
         int count=remaining<DFLASH_STEPS ? remaining : DFLASH_STEPS;
+        if (g->batch && remaining<2*Q_TILE) count=Q_TILE-1;
         double start=seconds();
         if (dflash_propose(g->draft,anchor,count,g->guesses,g->scores)) return -1;
         g->draft_time+=seconds()-start;
@@ -121,13 +140,22 @@ static int verify_next(QGeneration *g,int anchor) {
         n=q_verify_tile(g->state,ids,rows,g->scores,taps,g->ready);
         if (n<1) return -1;
         g->tiles++;
+        // On Thor a verification pass plus drafting costs roughly three
+        // scalar steps. Check four tiles at a time to tolerate a bad guess.
+        // Drain all committed IDs before switching to the same target state.
+        g->tile_tokens+=n;
+        if (g->tiles%4==0) {
+            g->fallback=g->tile_tokens<=10;
+            g->tile_tokens=0;
+        }
     } else {
         g->ready[0]=q_step_tapped(g->state,anchor,1,g->scores,taps);
         if (g->ready[0]<0) return -1;
     }
     g->verify_time+=seconds()-start;
     int last=g->ready[n-1];
-    if (n<remaining && last!=q_eos() && last!=q_eos()+2) {
+    if (!g->fallback && remaining-n>=(g->batch ? Q_TILE : 1) &&
+        last!=q_eos() && last!=q_eos()+2) {
         start=seconds();
         if (dflash_append(g->draft,n)) return -1;
         g->draft_time+=seconds()-start;
@@ -177,6 +205,9 @@ void q_report(QGeneration *g,const char *label) {
         fprintf(stderr,"DFlash2 blocks=%d proposed=%d accepted=%d corrections=%d bonus=%d tiles=%d draft=%.1f ms verify=%.1f ms\n",
                 g->blocks,g->proposals,g->hits,g->corrections,g->bonuses,g->tiles,
                 g->draft_time*1000,g->verify_time*1000);
+    if (g->serial)
+        fprintf(stderr,"DFlash2 %s: %d target steps in %.1f ms\n",
+                g->fallback ? "low acceptance" : "tail",g->serial,g->serial_time*1000);
     if (g->cached) fprintf(stderr,"reused %d template tokens\n",g->cached);
     double prefill=g->first-g->start;
     const char *backend=q_backend();

@@ -139,7 +139,11 @@ Follow-up questions keep the chat history. Use `/new` to clear it.
 Normal mode can send thousands of tokens of tool definitions and project
 instructions before the first question. The target worker caches one
 matching tool template of up to 8,192 tokens. It keeps user messages out
-of this cache. DFlash requests evaluate the full prompt.
+of this cache. Greedy DFlash2 requests can reuse both models’ cached
+tool prefixes. CUDA skips drafting when fewer than four decode positions
+remain after the first token. If four consecutive verification tiles commit
+ten or fewer tokens, generation finishes on the target alone. This heuristic
+applies per request and leaves the target in charge of every token.
 
 The chat endpoint supports function definitions with `tool_choice` set to
 `auto` or `none`. CFLLM returns calls to the client for execution. Send the

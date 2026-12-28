@@ -168,6 +168,17 @@ DFlash *dflash_new(void) {
     return calloc(1,sizeof(DFlash));
 }
 
+// Clone only committed ring state at a prompt tile boundary. The query,
+// proposal and target tap buffers belong to the individual request.
+DFlash *dflash_clone_prefix(const DFlash *src) {
+    DFlash *d=dflash_new();
+    if (d) {
+        d->pos=src->pos;
+        memcpy(d->kv,src->kv,sizeof(d->kv));
+    }
+    return d;
+}
+
 void dflash_free(DFlash *d) { free(d); }
 
 float *dflash_taps(DFlash *d) { return d ? d->taps : NULL; }

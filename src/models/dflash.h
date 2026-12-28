@@ -10,6 +10,7 @@ typedef struct DFlash DFlash;
 int dflash_load(const char *dir);
 int dflash_enabled(void);
 DFlash *dflash_new(void);
+DFlash *dflash_clone_prefix(const DFlash *src);
 void dflash_free(DFlash *d);
 float *dflash_taps(DFlash *d);
 int dflash_append(DFlash *d,int rows);

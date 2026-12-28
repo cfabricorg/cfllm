@@ -10,7 +10,8 @@ typedef struct {
     int guesses[DFLASH_STEPS], width, cursor, limit;
     int proposals, hits, corrections, bonuses, blocks;
     int batch, ready[Q_TILE], queued, delivered, tiles;
-    double draft_time, verify_time;
+    int tile_tokens, fallback, serial;
+    double draft_time, verify_time, serial_time;
     float *scores;
     Sampling sampling;
     unsigned rng;
