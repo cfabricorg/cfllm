@@ -14,7 +14,9 @@ StoryCuda *cuda_story_open(void);
 int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample);
 int cuda_story_wait(void);
 void cuda_story_close(StoryCuda *gpu);
-// Up to four projections of the same 1..4 input rows. The caller owns
+// Five draft layers can append their keys and values together.
+#define CUDA_PROJECTIONS 10
+// Up to ten projections of the same 1..8 input rows. The caller owns
 // each nonoverlapping output until this synchronous call returns.
 typedef struct {
     const void *weights;

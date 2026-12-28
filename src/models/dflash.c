@@ -195,29 +195,44 @@ static void rope(float *x,const float *scale,int pos) {
     }
 }
 
-static int store(Block *b,Cache *cache,int pos,const float *x,int count) {
-    // Retain a full sliding window plus all uncommitted proposal rows.
+static int project_rows(const float *x,Tensor *w,float *out,int n) {
+    Projection op={x,w,out};
+    return q_projections(n,&op,1);
+}
+
+// Committed context supplies all five layers from the same input. A draft
+// block supplies one layer and also needs its queries. Split at ring wrap
+// so both spans are contiguous and already committed rows stay untouched.
+static int store(Block *b,Cache *cache,int pos,const float *x,int count,float *queries) {
     int slot=pos%N;
     if (slot+count>N) {
         int first=N-slot;
-        return store(b,cache,pos,x,first) || store(b,cache,pos+first,x+first*H,count-first);
+        return store(b,cache,pos,x,first,queries) ||
+               store(b,cache,pos+first,x+first*H,count-first,queries ? queries+first*H : NULL);
     }
-    float *key=cache->keys+K*slot;
-    if (q_project_rows(x,&b->k,key,count) ||
-        q_project_rows(x,&b->v,cache->values+K*slot,count)) return 1;
-    for (int r=0; r<count; r++) {
-        rope(key+r*K,b->knorm,pos+r);
-        rope(key+r*K+128,b->knorm,pos+r);
+    int depth=queries ? 1 : 5;
+    Projection ops[10];
+    for (int i=0; i<depth; i++) {
+        ops[2*i]=(Projection){x,&b[i].k,cache[i].keys+slot*K};
+        ops[2*i+1]=(Projection){x,&b[i].v,cache[i].values+slot*K};
+    }
+    if (queries) ops[2]=(Projection){x,&b->q,queries};
+    if (q_projections(count,ops,queries ? 3 : 2*depth)) return 1;
+    for (int i=0; i<depth; i++) {
+        float *key=cache[i].keys+slot*K;
+        for (int r=0; r<count; r++) {
+            rope(key+r*K,b[i].knorm,pos+r);
+            rope(key+r*K+128,b[i].knorm,pos+r);
+        }
     }
     return 0;
 }
 
 int dflash_append(DFlash *d,int rows) {
     if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows ||
-        q_project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
+        project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
     for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
-    for (int i=0; i<5; i++)
-        if (store(model.layer+i,d->kv+i,d->pos,d->tmp,rows)) return 1;
+    if (store(model.layer,d->kv,d->pos,d->tmp,rows,NULL)) return 1;
     d->pos+=rows;
     return 0;
 }
@@ -269,20 +284,19 @@ static int run_block(DFlash *d,int layer,int rows) {
             float a=1.0/sqrt(cf_energy(x,H)/H+1e-6);
             for (int j=0; j<H; j++) d->tmp[r*H+j]=x[j]*a*scale[j];
         }
-        if (q_project_rows(d->tmp,&c->coeff,d->coeff,rows)) return 1;
+        if (project_rows(d->tmp,&c->coeff,d->coeff,rows)) return 1;
         convolve(d,c,rows,0);
         if (!step) {
             Cache *kv=d->kv+layer;
-            if (store(b,kv,d->pos,d->tmp,rows) ||
-                q_project_rows(d->tmp,&b->q,d->q,rows)) return 1;
+            if (store(b,kv,d->pos,d->tmp,rows,d->q)) return 1;
             for (int r=0; r<rows; r++)
                 attend(b,kv,d->pos+r,d->q+r*H,d->y+r*H);
-            if (q_project_rows(d->y,&b->o,d->tmp,rows)) return 1;
+            if (project_rows(d->y,&b->o,d->tmp,rows)) return 1;
         } else {
-            if (q_project_rows(d->tmp,&b->gate,d->gate,rows) ||
-                q_project_rows(d->tmp,&b->up,d->up,rows)) return 1;
+            Projection ops[]={{d->tmp,&b->gate,d->gate},{d->tmp,&b->up,d->up}};
+            if (q_projections(rows,ops,2)) return 1;
             cf_swiglu(d->gate,d->up,rows*6144);
-            if (q_project_rows(d->gate,&b->down,d->tmp,rows)) return 1;
+            if (project_rows(d->gate,&b->down,d->tmp,rows)) return 1;
         }
         convolve(d,c,rows,1);
         for (int j=0; j<rows*H; j++) d->x[j]+=d->tmp[j];
@@ -332,7 +346,7 @@ int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
     for (int i=0; i<5; i++) if (run_block(d,i,count+1)) return 1;
     float *hidden=d->x+H;
     for (int i=0; i<count; i++) norm(hidden+i*H,model.norm,H);
-    if (q_project_rows(hidden,&model.hidden,d->q,count)) return 1;
+    if (project_rows(hidden,&model.hidden,d->q,count)) return 1;
     // The target does not need its logits during greedy drafting. Reuse
     // those four rows. With three masks remaining, include the preceding
     // row in one CUDA tile to stream the vocabulary weights only once.
@@ -340,7 +354,7 @@ int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
         int n=count-r<Q_TILE ? count-r : Q_TILE;
         int pad=n==Q_TILE-1 && q_on_cuda();
         const float *input=d->x+(r+1-pad)*H;
-        if (q_project_rows(input,&model.head,scores,n+pad)) return 1;
+        if (project_rows(input,&model.head,scores,n+pad)) return 1;
         for (int j=0; j<n; j++) {
             anchor=select_id(scores+(j+pad)*q_vocab(),d->q+(r+j)*256,anchor);
             if (anchor<0) return 1;

@@ -19,7 +19,13 @@ int q_on_cuda(void);
 
 // Borrow the target's validated mappings and projection executor.
 int q_shared_weights(Tensor *embedding, Tensor *head);
-int q_project_rows(const float *x, Tensor *w, float *y, int count);
+typedef struct {
+    const float *x;
+    Tensor *w;
+    float *out;
+} Projection;
+
+int q_projections(int n,Projection *ops,int count);
 // CUDA only. ids[0] is committed. Return 1..Q_TILE verified predictions.
 // Provide Q_TILE rows of logits and taps. Discard state on a negative result.
 int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result);

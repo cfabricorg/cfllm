@@ -190,32 +190,35 @@ static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,i
     return run(kernel_fn,args,(rows+3)/4,128);
 }
 
-// A full tile needs one launch. Short tails retain the scalar schedule.
-// The caller owns all argument rows until the final stream wait.
+// Launch four consecutive rows together, then up to three scalar tails.
+// A 1..4-row operation needs at most three argument arrays. A 1..8-row
+// operation needs four. The caller keeps them until the stream wait.
 static int enqueue_projection(int n,const float *x,const CudaOutput *op,
                               unsigned long args[][5]) {
-    for (int r=0; r<(n==4 ? 1 : n); r++) {
-        unsigned long *a=args[r];
+    for (int r=0,i=0; r<n; i++) {
+        int tile=n-r>=4 ? 4 : 1;
+        unsigned long *a=args[i];
         a[0]=(unsigned long)op->weights;
         a[1]=(unsigned long)(x+r*op->cols);
         a[2]=(unsigned long)(op->out+r*op->rows);
         a[3]=op->rows;
         a[4]=op->cols;
-        if (enqueue(n==4 ? prefill : dense,a,(op->rows+3)/4,128,WORKER_STREAM)) return 1;
+        if (enqueue(tile==4 ? prefill : dense,a,(op->rows+3)/4,128,WORKER_STREAM)) return 1;
+        r+=tile;
     }
     return 0;
 }
 
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
-    if (!x || !ops || n<1 || n>4 || count<1 || count>4) return 1;
+    if (!x || !ops || n<1 || n>8 || count<1 || count>CUDA_PROJECTIONS) return 1;
     for (int i=0; i<count; i++)
         if (ops[i].cols!=ops[0].cols || !ops[i].out || !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 1;
-    if (count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
+    if (n<=4 && count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
         unsigned long a[]={(unsigned long)ops[0].weights,(unsigned long)ops[1].weights,
                            (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n,0};
         return run(hcdown,a,260,128);
     }
-    unsigned long args[4][3][5];
+    unsigned long args[CUDA_PROJECTIONS][4][5];
     for (int i=0; i<count; i++)
         if (enqueue_projection(n,x,ops+i,args[i])) return finish(1);
     return finish(0);

@@ -12,34 +12,36 @@ static int different(float x,float ref) {
 }
 
 static int dense(void) {
-    float x[4*8192], actual[9], batch[4*9];
+    float x[8*8192], actual[9], batch[8*9];
     unsigned short w[9*8192];
     for (int cols=256; cols<=8192; cols*=2) {
-        for (int j=0; j<4*cols; j++) x[j]=(j%27-13)*0.03125f;
+        for (int j=0; j<8*cols; j++) x[j]=(j%27-13)*0.03125f;
         for (int i=0; i<9*cols; i++) w[i]=0x3e00+(i%721);
-        if (cuda_bf16_four(w,x,batch,9,cols)) return 1;
-        for (int i=3; i>=0; i--) {
+        if (cuda_bf16_four(w,x,batch,9,cols) ||
+            cuda_bf16_four(w,x+4*cols,batch+36,9,cols)) return 1;
+        for (int i=7; i>=0; i--) {
             if (cuda_bf16(w,x+i*cols,actual,9,cols) ||
                 memcmp(actual,batch+i*9,sizeof(actual))) return 1;
         }
-        float outputs[4][37];
-        CudaOutput group[4];
-        for (int i=0; i<4; i++) {
-            group[i].weights=w+i*cols;
-            group[i].rows=9-i;
+        float outputs[10][73];
+        CudaOutput group[10];
+        for (int i=0; i<10; i++) {
+            group[i].weights=w+(i%9)*cols;
+            group[i].rows=9-i%9;
             group[i].cols=cols;
             group[i].out=outputs[i];
         }
-        for (int n=1; n<=4; n++) {
+        for (int n=1; n<=8; n++) {
             memset(outputs,0,sizeof(outputs));
-            if (cuda_project_group(n,x,group,4)) return 1;
-            for (int i=0; i<4; i++) {
-                int rows=9-i;
+            if (cuda_project_group(n,x,group,10)) return 1;
+            for (int i=0; i<10; i++) {
+                int rows=9-i%9;
                 for (int t=0; t<n; t++)
-                    if (memcmp(outputs[i]+t*rows,batch+t*9+i,rows*sizeof(float))) return 1;
+                    if (memcmp(outputs[i]+t*rows,batch+t*9+i%9,rows*sizeof(float))) return 1;
                 if (outputs[i][n*rows]!=0) return 1;
             }
         }
+        if (!cuda_project_group(9,x,group,10) || !cuda_project_group(8,x,group,11)) return 1;
         group[3].cols=255;
         outputs[0][0]=42;
         if (!cuda_project_group(4,x,group,4) || outputs[0][0]!=42) return 1;

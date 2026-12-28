@@ -77,12 +77,6 @@ static void parallel(ParallelFn fn, void *data) {
     pthread_mutex_unlock(&lock);
 }
 
-typedef struct {
-    const float *x;
-    Tensor *w;
-    float *out;
-} Projection;
-
 static void rows(void *data, int lane, int count) {
     Projection *p=data;
     int n=p->w->shape[0], cols=p->w->shape[1];
@@ -118,9 +112,9 @@ static int project_tile(int n,const float *x,Tensor *w,float *y) {
     return 0;
 }
 
-static int projections(int n,Projection *ops,int count) {
-    CudaOutput targets[4];
-    if (count<1 || count>4) return 1;
+int q_projections(int n,Projection *ops,int count) {
+    CudaOutput targets[CUDA_PROJECTIONS];
+    if (n<1 || n>DFLASH_STEPS+1 || count<1 || count>CUDA_PROJECTIONS) return 1;
     const float *x=ops[0].x;
     for (int i=0; i<count; i++) {
         if (ops[i].x!=x) return 1;
@@ -269,7 +263,7 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     if (gpu && block)
         return cuda_hc_block(n,w[1].data,w[3].data,w[2].data,xn,mix,injection);
     Projection ops[]={{xn,w+1,low},{xn,w+3,injection}};
-    if (projections(n,ops,block ? 2 : 1)) return 1;
+    if (q_projections(n,ops,block ? 2 : 1)) return 1;
     cf_hc_silu_row(low,activated,n*256,4);
     if (gpu) return cuda_hc_mix(n,w[2].data,activated,xn,mix);
     if (project_tile(n,activated,w+2,gates)) return 1;
@@ -319,7 +313,7 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768], w[128];
     float alphas[Q_TILE*32], betas[Q_TILE*32], log_decay[32], dt[32];
     Projection ops[]={{x,&qkv,qkv_rows},{x,&z,gates},{x,&a,alphas},{x,&b,betas}};
-    if (projections(n,ops,4)) return 1;
+    if (q_projections(n,ops,4)) return 1;
     if (!gpu) widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
@@ -495,7 +489,7 @@ static int moe(int n, Layer *f, float *x, float *out) {
     float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512];
     float logit[Q_TILE];
     Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
-    if (projections(n,ops,4)) return 1;
+    if (q_projections(n,ops,4)) return 1;
     cf_swiglu(a,b,n*512);
     for (int t=0; t<n; t++) logit[t]=1.0/(1.0+exp(-logit[t]));
     if (routed(n,f,router.shape[0],scores,x,out,down.data,a,logit)) return 1;
@@ -803,7 +797,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
     Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
-    if (projections(n,ops,kv->index ? 4 : 3)) return 1;
+    if (q_projections(n,ops,kv->index ? 4 : 3)) return 1;
     int selected[Q_TILE*ATTENTION_STRIDE];
     widen(knorm,kn.data,256);
     widen(qnorm,qn.data,256);
@@ -905,7 +899,7 @@ static int ple(Layer *l, QState *s, int token, float *x) {
         get(l,PLE "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
         conv.bytes!=8192*4*2) return 1;
     Projection ops[]={{input,&k,key},{input,&v,value}};
-    if (projections(1,ops,2)) return 1;
+    if (q_projections(1,ops,2)) return 1;
     int slot=s->pos%9;
     for (int h=0; h<8192; h+=2048) {
         float a[2048], b[2048], filter[8192];
@@ -934,14 +928,6 @@ int q_shared_weights(Tensor *embedding, Tensor *head) {
     Layer layer={NULL,0};
     return bf16(&layer,EMBED,embedding,vocab_size,2048) ||
            bf16(&layer,"lm_head.weight",head,vocab_size,2048);
-}
-
-int q_project_rows(const float *x, Tensor *w, float *y, int count) {
-    for (int r=0; r<count; r+=Q_TILE) {
-        int n=count-r<Q_TILE ? count-r : Q_TILE;
-        if (project_tile(n,x+r*w->shape[1],w,y+r*w->shape[0])) return 1;
-    }
-    return 0;
 }
 
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
