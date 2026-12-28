@@ -811,6 +811,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
     Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     if (projections(n,ops,kv->index ? 4 : 3)) return 1;
+    int selected[Q_TILE*ATTENTION_STRIDE];
     widen(knorm,kn.data,256);
     widen(qnorm,qn.data,256);
     for (int r=0; r<n; r++) {
@@ -818,14 +819,23 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         int now=pos+r;
         for (int h=0; h<512; h+=256)
             rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
-        int rows[Q_VISIBLE];
+        int *list=selected+r*ATTENTION_STRIDE;
+        int *rows=list+1;
         int count=kv->index ? index_row(kv,index+r*640,ik,iq,now,rows) : now+1;
         int sparse=count<now+1;
+        if (gpu) {
+            list[0]=count;
+            if (!sparse) for (int i=0; i<count; i++) rows[i]=i;
+        }
         for (int h=0; h<16; h++) {
             int base=h/8*256;
             float query[256], scores[Q_VISIBLE];
             float *gate=query_gate+h*512+256;
             rope_norm(query,query_gate+h*512,qnorm,now,256);
+            if (gpu) {
+                memcpy(query_gate+h*512,query,sizeof(query));
+                continue;
+            }
             float high=-1e30f;
             for (int t=0; t<count; t++) {
                 int row=sparse ? rows[t] : t;
@@ -837,6 +847,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
             else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
         }
     }
+    if (gpu && cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,y)) return 1;
     return project_tile(n,y,&o,out);
 }
 

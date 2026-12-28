@@ -1,5 +1,10 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
+#include "cuda/attention.h"
+// 1..4 consecutive positions, 16 query/gate heads each at stride 512.
+// indices holds a count and up to 2051 absolute positions per row.
+int cuda_attention(int n,const float *queries,const float *keys,const float *values,
+                   int length,const int *indices,float *out);
 int cuda_start(void);
 // Only this control block is mapped into both address spaces. The weights
 // and both KV spans stay in device allocations throughout generation.

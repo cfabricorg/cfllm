@@ -34,6 +34,9 @@ static int (*error_name)(int,const char **);
 static void *prefill, *hcdown, *hcmix;
 static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
+static void *attention, *attnmerge;
+static unsigned long attn_scratch;
+
 static int check(int rc,const char *op) {
     if (!rc) return 0;
     const char *why="unknown";
@@ -66,6 +69,7 @@ static int open_device(int host_weights) {
     BIND(error_name,"cuGetErrorName")
     int device;
     if (check(init(0),"init") || check(device_get(&device,0),"device")) return 1;
+    BIND(alloc_device,"cuMemAlloc_v2")
     if (host_weights) {
         BIND(attribute,"cuDeviceGetAttribute")
         int pageable, tables;
@@ -76,7 +80,6 @@ static int open_device(int host_weights) {
             return 1;
         }
     } else {
-        BIND(alloc_device,"cuMemAlloc_v2")
         BIND(free_device,"cuMemFree_v2")
         BIND(upload,"cuMemcpyHtoD_v2")
         BIND(alloc_host,"cuMemHostAlloc")
@@ -132,7 +135,9 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
-    return kernel(&prefill,"prefill",ptx_prefill) ||
+    return kernel(&attention,"attention",ptx_attention) ||
+           kernel(&attnmerge,"attnmerge",ptx_attnmerge) ||
+           kernel(&prefill,"prefill",ptx_prefill) ||
            kernel(&hcdown,"hcdown",ptx_hcdown) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
            kernel(&expertmix,"expertmix",ptx_expertmix) ||
@@ -282,4 +287,29 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {
     unsigned long args[]={(unsigned long)layers,(unsigned long)steps,count,stride};
     return run(replay,args,depth*4096,128);
+}
+
+
+// The snapshot has a single CUDA worker. Its allocations live with the
+// context and launches reuse the same stream and bounded split storage.
+int cuda_attention(int n,const float *queries,const float *keys,const float *values,
+                   int length,const int *indices,float *out) {
+    if (n<1 || n>4 || !queries || !keys || !values || !indices || !out || length<n || length>1048576) return 1;
+    int parts=0;
+    for (int i=0; i<n; i++) {
+        const int *list=indices+i*ATTENTION_STRIDE;
+        if (list[0]<1 || list[0]>=ATTENTION_STRIDE) return 1;
+        for (int t=1; t<=list[0]; t++) if (list[t]<0 || list[t]>length-n+i) return 1;
+        int blocks=(list[0]+ATTENTION_SPLIT-1)/ATTENTION_SPLIT;
+        if (blocks>parts) parts=blocks;
+    }
+    int capacity=(ATTENTION_STRIDE-2+ATTENTION_SPLIT)/ATTENTION_SPLIT;
+    if (!attn_scratch && check(alloc_device(&attn_scratch,
+        4*16*capacity*ATTENTION_PARTIAL*sizeof(float)),"attention scratch")) return 1;
+    unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
+                       (unsigned long)indices,attn_scratch,parts};
+    unsigned long b[]={attn_scratch,(unsigned long)indices,(unsigned long)queries,
+                       (unsigned long)out,parts};
+    if (enqueue(attention,a,n*4*parts,128,WORKER_STREAM)) return finish(1);
+    return run(attnmerge,b,n*32,128);
 }
