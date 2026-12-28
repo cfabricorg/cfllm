@@ -501,3 +501,11 @@ $(BUILD)/ink-pack: tests/ink-pack.c src/models/ink-pack.c src/models/inkling.h $
 
 $(BUILD)/ink-token: tests/ink-token.c src/models/qtoken.c $(FORMATS) $(JSON) | $(BUILD)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+INK_MODEL ?= build/models/Inkling-2-Mini-SQ-15-abliterated.strata
+INK_DEVICE ?= --hip
+.PHONY: check-inkling
+check-inkling: cfllm $(BUILD)/ink-token $(BUILD)/ink-pack
+	./$(BUILD)/ink-pack "$(INK_MODEL)"
+	./$(BUILD)/ink-token "$(dir $(INK_MODEL))strata-tokenizer"
+	python3 tests/inkling.py $(INK_DEVICE) "$(INK_MODEL)"

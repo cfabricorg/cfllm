@@ -428,6 +428,15 @@ static int message(QTokens *t,int role,const char *s) {
 static Model *server;
 static int server_context,predicted,previous;
 
+// At effort zero start the text channel explicitly. The checkpoint may
+// otherwise choose a thinking message despite the system instruction.
+static int text_channel(QTokens *t) {
+    if (t->count+2>t->capacity) return 1;
+    t->ids[t->count++]=200001;
+    t->ids[t->count++]=200004;
+    return 0;
+}
+
 int ink_main(int argc,char **argv) {
     int port=0,context=8192;
     int cpu=0,limit=32,threads=8,raw=0,i=2;
@@ -473,7 +482,7 @@ int ink_main(int argc,char **argv) {
         return ink_listen(port,context);
     }
     int bad=raw ? q_text(&t,prompt) :
-        message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt);
+        message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt) || text_channel(&t);
     if (bad || t.count<1 || t.count+limit>context) goto usage;
     fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",cpu ? "CPU" : "gfx1030",threads,t.count);
     if (prepare(m,t.count+limit,threads)) return 1;
@@ -544,7 +553,7 @@ static int chat_tokens(QTokens *t,const char *body) {
             t->ids[t->count++]=200006;
         }
     }
-    bad=!effort;
+    bad=!effort || (!strcmp(level,"0") && text_channel(t));
 done:
     json_free(&j);
     return bad;

@@ -1,4 +1,4 @@
-"""Start SC117 Inkling SQ15 on a local Strata HIP engine behind CFLLM."""
+"""Run SC117 Inkling SQ15 directly in CFLLM or compare against an optional Strata engine."""
 import argparse
 import hashlib
 import http.client
@@ -161,7 +161,7 @@ def benchmark(port, model_id, tokens):
         if not rate and timing.get("predicted_ms"):
             rate = 1000*timing.get("predicted_n", n)/timing["predicted_ms"]
         if not rate or not math.isfinite(rate) or rate <= 0 or n < 32:
-            raise SystemExit(f"Need Strata decode timings and a long answer, got {n} tokens and {timing}")
+            raise SystemExit(f"Need decode timings and a long answer, got {n} tokens and {timing}")
         message = json.dumps(data["choices"][0]["message"], sort_keys=True)
         signature = hashlib.sha256(message.encode()).hexdigest()[:12]
         print(f"prompt {i}: {n} completion tokens, {rate:.2f} decode tok/s, "
@@ -265,6 +265,9 @@ def serve(home, cfg, bench_tokens, width=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", nargs="?", type=Path, default=ROOT/"build/models"/NAME)
+    parser.add_argument("--strata", action="store_true", help="Use the optional external reference engine")
+    parser.add_argument("--cpu", action="store_true", help="Run the native decoder without HIP")
+    parser.add_argument("--download-only", action="store_true", help="Verify model files and exit")
     parser.add_argument("--kv", choices=["fp8", "fp16"], default="fp8")
     parser.add_argument("--draft", choices=["off", "dflash2"], default="off")
     parser.add_argument("--draft-width", type=int, choices=range(1, 8),
@@ -273,7 +276,7 @@ def main():
                         help="Compare DFlash 2 widths, confirm the winner and serve it unless --bench")
     parser.add_argument("--fetch-draft", action="store_true", help="Download the 552 MB DFlash 2 sidecar")
     parser.add_argument("--bench", action="store_true", help="Warm up, measure three greedy prompts and exit")
-    parser.add_argument("--running-port", type=int, help="Benchmark an existing loopback Strata server")
+    parser.add_argument("--running-port", type=int, help="Benchmark an existing loopback server")
     parser.add_argument("--model-id", default=MODEL_ID, help="Model name on the existing server")
     parser.add_argument("--tokens", type=int, default=192)
     parser.add_argument("--context", type=int, default=8192)
@@ -305,6 +308,33 @@ def main():
         fetch(model.parent, NAME)
     else:
         check_weights(model, args.verify or args.fetch)
+    if args.download_only:
+        return
+    if not (args.strata or args.tune or args.fetch_draft or args.draft != "off"):
+        if args.context > 32768:
+            parser.error("native context limit is 32768")
+        cmd = [str(ROOT/"cfllm"), "inkling", "--cpu" if args.cpu else "--hip",
+               "--context", str(args.context), "--port", "8181", str(model)]
+        if args.check:
+            return print(json.dumps(cmd))
+        if not args.bench:
+            os.execv(cmd[0], cmd)
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", 8181)) == 0:
+                parser.error("port 8181 in use, try --running-port 8181")
+        proc = subprocess.Popen(cmd)
+        try:
+            deadline = time.monotonic()+600
+            while not ready(8181):
+                if proc.poll() is not None or time.monotonic()>deadline:
+                    raise SystemExit("Native CFLLM failed to start")
+                time.sleep(.2)
+            return benchmark(8181, MODEL_ID, args.tokens)
+        finally:
+            proc.terminate()
+            proc.wait()
+    if args.cpu:
+        parser.error("--cpu requires native inference")
     home = Path(os.environ.get("STRATA_DIR", ROOT.parent/"Strata")).expanduser().resolve()
     if args.fetch_draft:
         fetch_draft(model.parent)
