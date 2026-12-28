@@ -1,5 +1,48 @@
 # XP — lessons from inference experiments
 
+## Pair mixer channels only when both token groups are active
+
+On Thor, CFLLM `851f850` halves the grid from 520 to 260 blocks for
+the 256 × 8,192 down projection and four injection outputs. Each block
+computes two channels over up to four tokens with 4 KiB of shared
+partials. One barrier joins the same four pair sums in the original
+order. Guard token loads before the barrier, then skip the stores for
+inactive warps. Apply SiLU only to the down projection. Use the original
+grid for one to four rows or a four-byte shift of the FP32 input. A
+four-row prototype had mixed results with rotating weights.
+
+Median kernel µs on 24 rotating sets of synthetic weights in the
+[tail sweep](../thor-mixer-channels.csv). Each set occupies 4,259,840
+bytes. Alternate forward and reverse order, rotate the first variant,
+discard two rounds, then record twelve rounds in Nsight Systems. Check
+the final outputs and the adjacent guard of each batch byte for byte.
+`make check-qwen4-cuda` compares the mixed rows and injection outputs
+against the same data shifted by one float to exercise both grids.
+
+| Tokens | Single channel | Two channels |
+|---|---:|---:|
+| 5 | 53.04 / 54.43 | 41.18 / 41.95 |
+| 6 | 59.28 / 61.04 | 45.20 / 44.96 |
+| 7 | 63.17 / 62.56 | 46.21 / 45.82 |
+| 8 | 64.67 / 63.78 | 49.25 / 46.21 |
+
+Keep the guards even with eight tokens. In the separate guard sweep,
+removing them raised register use from 40 to 48 without spilling.
+With repeated weights, the guarded kernel took 36.03 / 38.88 µs
+against 41.87 / 45.49 µs for the full tile. With rotating weights it
+took 47.68 / 39.63 µs against 48.99 / 43.44 µs. The `unrolled_offsets`
+variant spells out every offset in the load expression.
+
+Use `tools/thor-codegen.py` for the two mixer projections, residual
+update and four-way mix. On sm_110 both compilers give `hcdown8`
+40 registers, one barrier, 4 KiB of shared memory and zero spills.
+NVCC emits 408 non-NOP instructions and CFabric emits 533. In the
+compiler sweep, the NVCC reference won for five input rows with rotating weights
+at 38.10 / 39.87 µs against 40.06 / 40.19 µs. CFabric won for six
+through eight rows. Eight took 46.02 / 45.76 µs with CFabric and
+54.30 / 54.70 µs with NVCC. Keep assembly inspection and GPU timings
+together. The toolkit is only needed for the offline comparison.
+
 ## Share FP32 loads across two BF16 output channels
 
 For eight tokens on Thor, give each warp four tokens and two adjacent
