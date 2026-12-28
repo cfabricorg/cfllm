@@ -383,8 +383,64 @@ static int mtp_bank(int down,int bench) {
     return bad;
 }
 
+static int head(int vocab,int n,int bench) {
+    unsigned short *w=calloc((long)vocab*2048,2);
+    float *scores=malloc((long)vocab*n*sizeof(float));
+    float x[4*2048]={0}, peaks[4*HEAD_PARTS];
+    int best[4], ref[4];
+    if (!w || !scores) return 1;
+    for (int i=0; i<vocab; i++) w[i*2048]=0xbf80;
+    // Both signs and equal maxima in different lanes and slices.
+    w[29*2048]=w[32*2048]=w[519*2048]=w[(vocab-1)*2048]=0x4000;
+    for (int i=0; i<n; i++) x[i*2048]=i==1 ? -1 : (i==2 ? 0 : 1);
+    CudaOutput projection={w,scores,vocab,2048};
+    double elapsed[2]={0};
+    int reps=bench ? 16 : 1;
+    for (int r=0; r<reps; r++) {
+        for (int j=0; j<2; j++) {
+            int device=(r+j)%2;
+            double start=micros();
+            if (device) {
+                if (cuda_head(n,w,x,vocab,scores,best,peaks)) return 1;
+            } else {
+                if (cuda_project_group(n,x,&projection,1)) return 1;
+                for (int t=0; t<n; t++) {
+                    float *p=scores+t*vocab;
+                    int id=0;
+                    for (int i=0; i<vocab; i++) {
+                        if (!(p[i]>-1e20f && p[i]<1e20f)) return 1;
+                        if (p[i]>p[id]) id=i;
+                    }
+                    ref[t]=id;
+                }
+            }
+            elapsed[device]+=micros()-start;
+        }
+    }
+    if (bench) printf("head rows=%d vocab=%d CPU scan=%.1f us CUDA scan=%.1f us\n",
+                      n,vocab,elapsed[0]/reps,elapsed[1]/reps);
+    for (int r=0; r<n; r++) {
+        if (best[r]!=ref[r] || best[r]!=(x[r*2048]>0 ? 29 : 0)) return 1;
+        for (int i=0; i<vocab; i+=HEAD_SLICE) {
+            float high=scores[r*vocab+i];
+            for (int k=i+1; k<i+HEAD_SLICE && k<vocab; k++)
+                if (scores[r*vocab+k]>high) high=scores[r*vocab+k];
+            if (peaks[r*HEAD_PARTS+i/HEAD_SLICE]!=high) return 1;
+        }
+    }
+    w[(vocab-1)*2048]=0x7fc0;
+    int bad=!cuda_head(n,w,x,vocab,scores,best,NULL);
+    free(scores);
+    free(w);
+    return bad;
+}
+
 int main(int argc,char **argv) {
     if (cuda_start()) return 1;
+    if (argc==2 && !strcmp(argv[1],"--bench-head"))
+        return head(142742,1,1) || head(142742,4,1) || head(248320,1,1) || head(248320,2,1);
+    for (int n=1; n<=4; n++)
+        if (head(1023+n,n,0)) { puts("CUDA vocabulary peak mismatch"); return 1; }
     int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
     if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }
     if (bench) return 0;

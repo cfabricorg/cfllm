@@ -1068,6 +1068,21 @@ int q_mtp_append(QState *s,const int *next,int rows) {
     return 0;
 }
 
+static int head_ids(int n,Tensor *head,float *x,float *logits,int *best) {
+    if (gpu) return cuda_head(n,head->data,x,vocab_size,logits,best,NULL);
+    if (project_tile(n,x,head,logits)) return 1;
+    for (int r=0; r<n; r++) {
+        const float *scores=logits+r*vocab_size;
+        int id=0;
+        for (int i=0; i<vocab_size; i++) {
+            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
+            if (scores[i]>scores[id]) id=i;
+        }
+        best[r]=id;
+    }
+    return 0;
+}
+
 // One trained next-token prediction per tile. The first input is known,
 // so its KV row is committed whether the proposal matches or not.
 int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
@@ -1081,13 +1096,7 @@ int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
     cf_hc_add(x,out,inject);
     if (mix_streams(1,&l,"mlp",x,mix,inject) || moe(1,&l,mix,out)) return 1;
     cf_hc_add(x,out,inject);
-    if (mix_streams(1,&l,NULL,x,mix,NULL) || project(mix,&mtp.head,logits)) return 1;
-    int best=0;
-    for (int j=0; j<vocab_size; j++) {
-        if (!(logits[j]>-1e20f && logits[j]<1e20f)) return 1;
-        if (logits[j]>logits[best]) best=j;
-    }
-    *guess=best;
+    if (mix_streams(1,&l,NULL,x,mix,NULL) || head_ids(1,&mtp.head,mix,logits,guess)) return 1;
     d->pos++;
     return 0;
 }
@@ -1131,20 +1140,12 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     if (!sample) return 0;
     Tensor head;
     int rows=trial ? n : 1;
+    int best[Q_TILE];
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
-        project_tile(rows,mix,&head,logits)) return -1;
-    int best=0;
-    for (int r=0; r<rows; r++) {
-        const float *scores=logits+r*vocab_size;
-        best=0;
-        for (int i=0; i<vocab_size; i++) {
-            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return -1;
-            if (scores[i]>scores[best]) best=i;
-        }
-        if (trial) trial->best[r]=best;
-    }
-    return best;
+        head_ids(rows,&head,mix,logits,best)) return -1;
+    if (trial) memcpy(trial->best,best,rows*sizeof(int));
+    return best[rows-1];
 }
 
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {

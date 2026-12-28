@@ -37,7 +37,7 @@ static int (*error_name)(int,const char **);
 static void *prefill, *prefill2, *prefill3, *hcdown, *hcmix;
 static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *mtpbank, *qscore, *attention, *attnmerge, *draft;
+static void *peaks, *mtpbank, *qscore, *attention, *attnmerge, *draft;
 // Qwen4 has one worker. Each chain drains its stream before the next
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
@@ -158,7 +158,8 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
-    return kernel(&mtpbank,"mtpbank",ptx_mtpbank) ||
+    return kernel(&peaks,"peaks",ptx_peaks) ||
+           kernel(&mtpbank,"mtpbank",ptx_mtpbank) ||
            kernel(&qscore,"qscore",ptx_qscore) ||
            kernel(&draft,"draft",ptx_draft) ||
            kernel(&attention,"attention",ptx_attention) ||
@@ -252,6 +253,29 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,
         a[4]=op->cols;
         if (enqueue(projection_kernel(tile),a,(op->rows+3)/4,128,WORKER_STREAM)) return 1;
         r+=tile;
+    }
+    return 0;
+}
+
+int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
+              int *best,float *maxima) {
+    if (n<1 || n>4 || !x || !logits || vocab>HEAD_SLICE*HEAD_PARTS ||
+        !valid_dense(weights,vocab,2048)) return 1;
+    CudaOutput projection={weights,logits,vocab,2048};
+    unsigned long args[2][5];
+    float winners[2*4*HEAD_PARTS];
+    unsigned long b[]={(unsigned long)logits,(unsigned long)winners,vocab};
+    if (enqueue_projection(n,x,&projection,args)) return finish(1);
+    if (run(peaks,b,n*(HEAD_PARTS/4),128)) return 1;
+    int count=(vocab+HEAD_SLICE-1)/HEAD_SLICE;
+    for (int r=0; r<n; r++) {
+        int first=r*HEAD_PARTS, chosen=first;
+        for (int i=first; i<first+count; i++) {
+            if (!(winners[i]>-1e20f && winners[i]<1e20f)) return 1;
+            if (winners[i]>winners[chosen]) chosen=i;
+        }
+        if (best) best[r]=(int)winners[4*HEAD_PARTS+chosen];
+        if (maxima) memcpy(maxima+first,winners+first,count*sizeof(float));
     }
     return 0;
 }

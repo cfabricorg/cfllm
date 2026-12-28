@@ -1,9 +1,14 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
 #include "cuda/attention.h"
+#include "cuda/peaks.h"
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
 int cuda_start(void);
+// BF16 [vocab,2048] head on 1..4 rows. Return all logits and optional
+// greedy IDs and/or per-slice maxima at HEAD_PARTS stride.
+int cuda_head(int n,const void *weights,const float *x,int vocab,float *logits,
+              int *best,float *maxima);
 // Gather eight of 256 BF16 matrices. Gate/up uses [1024,2048] per expert
 // and one input. Down uses [2048,512] and eight inputs at stride 1024.
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down);

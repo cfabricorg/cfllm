@@ -313,13 +313,18 @@ static int run_block(DFlash *d,int layer,int rows) {
 
 // Evaluate just the predecessor row selected by the greedy path through
 // the 16 candidates. Other rows of the 16 by 16 edge matrix are unused.
-static int select_id(const float *scores,float *h,int previous) {
+static int select_id(const float *scores,float *h,int previous,const float *maxima) {
     float pred[256];
     int ids[16]={0};
     float logits[16];
     for (int j=0; j<16; j++) logits[j]=-1e30f;
     int vocab=q_vocab();
     for (int i=0; i<vocab; i++) {
+        // Later equal scores cannot displace an earlier candidate.
+        if (maxima && !(i%HEAD_SLICE) && maxima[i/HEAD_SLICE]<=logits[15]) {
+            i+=HEAD_SLICE-1;
+            continue;
+        }
         float v=scores[i];
         if (!(v>-1e20f && v<1e20f)) return -1;
         if (v<=logits[15]) continue;
@@ -358,9 +363,13 @@ int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
     // those four rows. Each tail streams the vocabulary weights once.
     for (int r=0; r<count; r+=Q_TILE) {
         int n=count-r<Q_TILE ? count-r : Q_TILE;
-        if (project_rows(hidden+r*H,&model.head,scores,n)) return 1;
+        float peaks[Q_TILE*HEAD_PARTS];
+        int gpu=q_on_cuda();
+        if (gpu) {
+            if (cuda_head(n,model.head.data,hidden+r*H,q_vocab(),scores,NULL,peaks)) return 1;
+        } else if (project_rows(hidden+r*H,&model.head,scores,n)) return 1;
         for (int j=0; j<n; j++) {
-            anchor=select_id(scores+j*q_vocab(),d->q+(r+j)*256,anchor);
+            anchor=select_id(scores+j*q_vocab(),d->q+(r+j)*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL);
             if (anchor<0) return 1;
             ids[r+j]=anchor;
         }
