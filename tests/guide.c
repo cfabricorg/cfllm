@@ -38,6 +38,15 @@ static const char *candidate(void *ctx,int row,size_t *length) {
 }
 
 int main(void) {
+    Guide *args=guide_parameters("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}");
+    CHECK(args && !guide_accepts(args,"{}") && !guide_accepts(args,"{\"n\":true}"));
+    CHECK(guide_accepts(args,"{\"n\":2}") && !guide_accepts(args,"{\"n\":1,\"n\":2}"));
+    CHECK(!guide_accepts(args,"{\"n\":1") && guide_accepts(args,"{\"n\":-1}"));
+    guide_free(args);
+    args=guide_parameters(NULL);
+    CHECK(guide_accepts(args,"{}") && !guide_accepts(args,"{\"x\":3}"));
+    guide_free(args);
+    CHECK(!guide_parameters("{\"type\":\"string\"}"));
     CHECK(accept(test_schema,"{\"name\":\"abd\",\"list\":[-42,null,0],\"obj\":{},\"flag\":false}",1));
     CHECK(accept(test_schema,"{\"list\":[],\"name\":\"abc\"}",1));
     CHECK(!accept(test_schema,"{\"name\":\"abz",0));

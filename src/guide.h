@@ -6,6 +6,10 @@
 typedef struct Guide Guide;
 // The request owns its decoder until the synchronous generation finishes.
 const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
+// Native tool syntaxes are validated after conversion to compact JSON.
+// A missing schema describes a function taking no arguments.
+Guide *guide_parameters(const char *schema);
+int guide_accepts(const Guide *g,const char *object);
 void guide_free(Guide *g);
 int guide_auto_tools(const Guide *g);
 int guide_done(const Guide *g);

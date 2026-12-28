@@ -291,6 +291,32 @@ static int consume(Cursor *c,const char *p,size_t n) {
     return 1;
 }
 
+static Rule *parameters(Guide *g,Json *j,size_t params,int strict) {
+    Rule *args=params ? compile(g,j,params,1,strict) : new_rule(g,OBJECT);
+    if (args && args->type==ANY) args->type=OBJECT;
+    if (args && !params) args->closed=1;
+    if (!args || args->type!=OBJECT || (args->count && !args->child[0])) return NULL;
+    return args;
+}
+
+Guide *guide_parameters(const char *schema) {
+    Json j={0};
+    if (schema && !json_parse(&j,schema)) return NULL;
+    Guide *g=calloc(1,sizeof(Guide));
+    if (g && !(g->cursor.rule=parameters(g,&j,schema ? 1 : 0,1))) {
+        guide_free(g);
+        g=NULL;
+    }
+    json_free(&j);
+    return g;
+}
+
+int guide_accepts(const Guide *g,const char *object) {
+    if (!g || !object) return 0;
+    Cursor c=g->cursor;
+    return consume(&c,object,strlen(object)) && c.mode==DONE;
+}
+
 int guide_auto_tools(const Guide *g) { return g && g->automatic; }
 
 int guide_done(const Guide *g) { return g && g->cursor.mode==DONE; }
@@ -489,11 +515,8 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
             free(s);
             if (!valid || !eq(j,json_get(j,i,"type"),"function")) return "Invalid function name or type";
             if (!selected) continue;
-            Rule *args=params ? compile(g,j,params,1,json_is(j,json_get(j,fn,"strict"),'t')) : new_rule(g,OBJECT);
-            if (args && args->type==ANY) args->type=OBJECT;
-            if (args && !params) args->closed=1;
-            if (!args || args->type!=OBJECT || (args->count && !args->child[0]) ||
-                !add(root,raw(j,name),args))
+            Rule *args=parameters(g,j,params,json_is(j,json_get(j,fn,"strict"),'t'));
+            if (!args || !add(root,raw(j,name),args))
                 return "Unsupported function parameters, duplicate name or too many tools";
         }
         if (!root->count) return "Unknown function in tool_choice";
