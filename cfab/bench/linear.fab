@@ -14,3 +14,14 @@ fab_direct(x: *f32, w: *f32, y: *f32, m: i64, k: i64, n: i64):
         for col in 0..<n:
             value: f32 = sum(inner in k, x[row*k + inner] * w[inner*n + col])
             y[row*n + col] = value
+
+fab_indexed(x: *f32, w: *f32, y: *f32, m: i64, k: i64, n: i64):
+    for row in 0..<m:
+        dst: i64 = row * n
+        for col in 0..<n:
+            y[dst + col] = 0.0
+        for inner in 0..<k:
+            a: f32 = x[row * k + inner]
+            src: i64 = inner * n
+            for col in 0..<n:
+                y[dst + col] += a * w[src + col]

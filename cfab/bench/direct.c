@@ -19,3 +19,15 @@ void c_rows(float *restrict x, float *restrict w, float *restrict y, long m, lon
         }
     }
 }
+
+void c_indexed(float *restrict x, float *restrict w, float *restrict y, long m, long k, long n) {
+    for (long row = 0; row < m; ++row) {
+        const long dst = row*n;
+        for (long col = 0; col < n; ++col) y[dst + col] = 0;
+        for (long inner = 0; inner < k; ++inner) {
+            float a = x[row*k + inner];
+            const long src = inner*n;
+            for (long col = 0; col < n; ++col) y[dst + col] += a * w[src + col];
+        }
+    }
+}

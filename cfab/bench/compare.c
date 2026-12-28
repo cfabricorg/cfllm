@@ -2,10 +2,14 @@
 #include <time.h>
 
 typedef void Projection(float *, float *, float *, long, long, long);
-extern Projection c_direct, c_rows, fab_direct, fab_rows;
-static Projection *paths[] = {c_direct, fab_direct, c_rows, fab_rows};
-static const char *names[] = {"c_direct", "fab_direct", "c_rows", "fab_rows"};
-enum { rows = 32, depth = 1024, cols = 1024, variants = 4, trials = 9 };
+extern Projection c_direct, fab_direct, chapel_direct;
+extern Projection c_indexed, fab_indexed, chapel_indexed;
+extern Projection c_rows, fab_rows;
+static Projection *paths[] = {c_direct, fab_direct, chapel_direct,
+                              c_indexed, fab_indexed, chapel_indexed, c_rows, fab_rows};
+static const char *names[] = {"c_direct", "fab_direct", "chapel_direct",
+                              "c_indexed", "fab_indexed", "chapel_indexed", "c_rows", "fab_rows"};
+enum { rows = 32, depth = 1024, cols = 1024, variants = 8, trials = 9 };
 static float x[rows * depth], w[depth * cols], y[rows * cols + 2], expected[rows * cols];
 
 static int check(long m, long k, long n) {
