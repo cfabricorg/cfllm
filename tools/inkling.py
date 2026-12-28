@@ -103,7 +103,8 @@ def serve(home, cfg):
         path.write_text(json.dumps(cfg))
         try:
             server = subprocess.Popen([python, "-m", "serve.server", "--engine", "strata",
-                                       "--config", str(path)], cwd=terminal)
+                                       "--config", str(path), "--host", cfg["host"],
+                                       "--port", str(cfg["port"])], cwd=terminal)
             children.append(server)
             deadline = time.monotonic()+600
             while not ready():
