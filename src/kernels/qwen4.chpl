@@ -24,3 +24,16 @@ export proc cf_dot(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
                    n: int(32)): real(32) {
     return + reduce [i in 0..<n] x[i] * w[i];
 }
+
+// Layer input is the mean of four independently gated, normalized streams.
+export proc cf_hc_gate_mix(x: c_ptrConst(real(32)), gate: c_ptrConst(real(32)),
+                            y: c_ptr(real(32)), width: int(32)) {
+    forall j in 0..<width {
+        var sum: real(32);
+        for stream in 0..<4 {
+            const i = stream*width+j;
+            sum += x[i] / (1.0:real(32) + exp(-gate[i]));
+        }
+        y[j] = sum * 0.25:real(32);
+    }
+}

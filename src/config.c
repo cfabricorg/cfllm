@@ -1,6 +1,7 @@
 #include "config.h"
 #include "toml.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int number(CfPkgTomlValue *v, int max) {
@@ -12,6 +13,13 @@ static int file_path(CfPkgTomlValue *local, const char *name, char *path, const 
     size_t n = 0;
     const char *s = cfpkg_toml_table_get_string(local, name, &n);
     if (!s || !n || n >= 1024 || strlen(s) != n) return 1;
+    if (!strncmp(s,"~/",2)) {
+        const char *home=getenv("HOME");
+        if (!home || !*home || strlen(home)+n>1024) return 1;
+        strcpy(path,home);
+        strcat(path,s+1);
+        return 0;
+    }
     const char *slash = strrchr(config,'/');
     size_t dir = slash && s[0] != '/' ? (size_t)(slash-config+1) : 0;
     if (dir >= 1024-n) return 1;
@@ -21,6 +29,19 @@ static int file_path(CfPkgTomlValue *local, const char *name, char *path, const 
 }
 
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
+    CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
+    if (snapshot) {
+        if (root->as.table.count!=1 || snapshot->kind!=CFPKG_TOML_TABLE ||
+            snapshot->as.table.count!=4) return 1;
+        CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
+        if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
+            token->as.integer>=248320) return 1;
+        cfg->snapshot=1;
+        cfg->token=token->as.integer;
+        return file_path(snapshot,"target",cfg->weights,config) ||
+               file_path(snapshot,"draft",cfg->draft,config) ||
+               file_path(snapshot,"tokenizer",cfg->tokenizer,config);
+    }
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
@@ -82,7 +103,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [server] and either [local] or [qwen4]\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [snapshot] or [server] with [local] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }

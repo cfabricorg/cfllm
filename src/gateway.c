@@ -3,6 +3,7 @@
 #include "timing.h"
 #include "local.h"
 #include "models/formats.h"
+#include "models/safetensors.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -275,12 +276,17 @@ int main(int argc, char **argv) {
         strcpy(cfg.weights,path);
         memcpy(cfg.tokenizer,path,dir);
         strcpy(cfg.tokenizer+dir,"tok512.bin");
-    } else
-    if (ext && !strcmp(ext,".gguf")) {
+    } else if (ext && !strcmp(ext,".gguf")) {
         if (inspect) return gguf(path,NULL);
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
-    } else if (inspect || read_config(path,&cfg)) return 1;
+    } else if (read_config(path,&cfg)) return 1;
+    if (cfg.snapshot) {
+        if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
+        fprintf(stderr,"Qwen4 generation is incomplete. Use cfllm inspect %s for the native model check.\n",path);
+        return 1;
+    }
+    if (inspect) return 1;
     if (port) {
         for (int i=0; i<cfg.count; i++) {
             if (cfg.upstream[i]==port) { puts("Listener would route to itself"); return 1; }

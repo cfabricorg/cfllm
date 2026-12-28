@@ -21,5 +21,6 @@ void tensor_close(TensorFile *file);
 int tensor_at(TensorFile *file, size_t object, Tensor *view);
 int tensor_get(TensorFile *file, const char *name, Tensor *view);
 long json_integer(Json *json, size_t key);
+int qwen4_first_mix(TensorFile *f, long vocab, long token, float *mix, float *injection);
 int inspect_qwen4(const char *target, const char *draft, const char *tokenizer, long token);
 #endif
