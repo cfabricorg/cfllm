@@ -84,6 +84,7 @@ static int dense(void) {
 
 extern void cf_hc_silu_row(const float *, float *, int, int);
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
+extern void cf_hc_add(float *,const float *,const float *);
 static int hc_down(void) {
     static unsigned short w[260*8192];
     float x[8*8192+1], low[8*256+1], inject[8*4+1], ref[260];
@@ -115,6 +116,35 @@ static int hc_down(void) {
         CudaMixer mixer={w,w+256*8192,w,x+1,cuda_mixed_rows(),scales};
         if (cuda_hc_project(n,&mixer,group,2) || memcmp(direct,chained,n*17*sizeof(float)) ||
             chained[17*n]!=23 || memcmp(scales,inject,n*4*sizeof(float))) return 1;
+#ifdef __aarch64__
+        // Recreate the CPU residual and BF16 normalization, then compare
+        // all updated streams and the next mixer's two outputs exactly.
+        float streams[8*8192+1], cpu[8*8192], norm[8*8192], block[8*2048];
+        float residual_scales[32];
+        for (int i=0; i<n*8192; i++) streams[i]=cpu[i]=(i%101-50)/61.0f;
+        for (int i=0; i<n*2048; i++) block[i]=(i%113-56)/71.0f;
+        for (int i=0; i<n*4; i++) {
+            residual_scales[i]=(i-17)/3.7f;
+            scales[i]=2.0f/(1.0f+expf(-residual_scales[i]*0.25f));
+        }
+        streams[n*8192]=17;
+        for (int i=0; i<n; i++) {
+            cf_hc_add(cpu+i*8192,block+i*2048,residual_scales+i*4);
+            for (int j=0; j<8192; j+=2048)
+                cf_gemma_bf16(cpu+i*8192+j,w+j,norm+i*8192+j,2048,1e-6f);
+        }
+        if (cuda_hc_block(n,w,w+256*8192,w,norm,expected,inject)) return 1;
+        mixer.block=block;
+        mixer.normalized=NULL;
+        mixer.residual=streams;
+        mixer.rows=out;
+        if (!cuda_hc_project(n,&mixer,NULL,0)) return 1;
+        mixer.norm=w;
+        if (cuda_hc_project(n,&mixer,NULL,0) || streams[n*8192]!=17 ||
+            memcmp(streams,cpu,n*8192*sizeof(float)) ||
+            memcmp(out,expected,n*2048*sizeof(float)) ||
+            memcmp(scales,inject,n*4*sizeof(float))) return 1;
+#endif
         // An invalid consumer must fail before even the injection store.
         group[1].cols=256;
         scales[0]=42;

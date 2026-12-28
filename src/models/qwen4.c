@@ -306,8 +306,13 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     float *xn=block && f->mixer ? f->normalized : local;
     float low[Q_TILE*256], activated[Q_TILE*256];
     const unsigned short *row=(const unsigned short *)w[0].data;
-    for (int i=0; i<n*8192; i+=2048)
-        cf_gemma_bf16(x+i,row+i%8192,xn+i,2048,0.000001f);
+    if (block && f->mixer && f->mixer->block) {
+        f->mixer->norm=row;
+        f->mixer->residual=x;
+    } else {
+        for (int i=0; i<n*8192; i+=2048)
+            cf_gemma_bf16(x+i,row+i%8192,xn+i,2048,0.000001f);
+    }
     // The target resolves the consumer weights before launching the mixer.
     // Diagnostic, final-head and prediction-layer calls remain standalone.
     if (block && f->mixer) {
@@ -1391,6 +1396,20 @@ int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
     return 0;
 }
 
+// The PLE convolution, final head and MTP consume the residual on CPU.
+// Otherwise fold the update into the next mixer's CUDA chain.
+static void residual(int n,CudaMixer *next,float *x,float *out,float *injection) {
+#ifdef __aarch64__
+    if (next) {
+        for (int i=0; i<n*4; i++)
+            injection[i]=2.0f/(1.0f+expf(-injection[i]*0.25f));
+        next->block=out;
+        return;
+    }
+#endif
+    for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
+}
+
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    int *predictions) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
@@ -1419,10 +1438,11 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         // Only the five draft taps need host-visible attention inputs.
         if (tap) for (int r=0; r<n; r++)
             memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,input+r*2048,2048*sizeof(float));
-        for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
+        residual(n,layer.mixer,x,out,injection);
         input=gpu ? cuda_mixed_rows() : mix;
         if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) return -1;
-        for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
+        mixer.block=NULL;
+        residual(n,i==0 || i==39 ? NULL : layer.mixer,x,out,injection);
     }
     if (s->mtp) memcpy(s->mtp->hidden,x,n*8192*sizeof(float));
     if (!sample) return 0;

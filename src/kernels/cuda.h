@@ -58,6 +58,11 @@ typedef struct {
     const void *down, *inject, *up;
     const float *normalized;
     float *rows, *scales;
+    // With block, add the previous output to each residual stream and
+    // normalize on device. Read old scales before hcdown replaces them.
+    const float *block;
+    float *residual;
+    const unsigned short *norm;
 } CudaMixer;
 float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);

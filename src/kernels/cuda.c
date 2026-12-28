@@ -34,7 +34,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
-static void *prefill, *prefill2, *prefill3, *prefill8, *hcdown, *hcmix;
+static void *prefill, *prefill2, *prefill3, *prefill8, *hcres, *hcdown, *hcmix;
 static void *dense, *experts, *expertdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *swiglu;
@@ -46,7 +46,7 @@ typedef struct {
     union {
         float partial[8*16*MAX_SPLITS*ATTENTION_PARTIAL];
         float routed[EXPERT_ROWS*8*2048];
-        float gates[8*8192];
+        struct { float gates[8*8192], normalized[8*8192]; } hc;
         float draft[2][8*6144];
     } work;
     float hidden[8*4096];
@@ -173,6 +173,7 @@ int cuda_start(void) {
            LOAD_KERNEL(prefill,prefill) ||
            LOAD_KERNEL(prefill2,prefill2) ||
            LOAD_KERNEL(prefill3,prefill3) ||
+           LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
            LOAD_KERNEL(prefill8,prefill8) ||
            LOAD_KERNEL(dense,bf16) || LOAD_KERNEL(experts,experts) ||
@@ -432,7 +433,7 @@ float *cuda_mixed_rows(void) { return scratch->mixed; }
 // reduced outputs per token are consumed by the CPU.
 int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) {
     if (n<1 || n>8 || !low || !x || !out || !valid_dense(w,8192,256)) return 1;
-    float *gates=scratch->work.gates;
+    float *gates=scratch->work.hc.gates;
     CudaOutput projection={w,gates,8192,256};
     unsigned long args[2][5];
     if (enqueue_projection(n,low,&projection,args)) return finish(1);
@@ -442,20 +443,33 @@ int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) 
 
 // Keep all argument arrays live until the last consumer drains the stream.
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) {
-    if (n<1 || n>8 || !mix || !mix->normalized || !mix->rows || !mix->scales ||
+    if (n<1 || n>8 || !mix || (!mix->block && !mix->normalized) || !mix->rows || !mix->scales ||
         !valid_dense(mix->down,256,8192) || !valid_dense(mix->inject,4,8192) ||
         !valid_dense(mix->up,8192,256)) return 1;
     float *rows=mix->rows;
     if (ops || count) {
         if (!valid_group(n,rows,ops,count) || ops[0].cols!=2048) return 1;
     }
+    const float *normalized=mix->normalized;
+    unsigned long residual[5];
+    if (mix->block) {
+        if (!mix->residual || !mix->norm || ((unsigned long)mix->norm&1)) return 1;
+        // The split attention scratch is idle until after this projection.
+        normalized=scratch->work.hc.normalized;
+        residual[0]=(unsigned long)mix->residual;
+        residual[1]=(unsigned long)mix->block;
+        residual[2]=(unsigned long)mix->scales;
+        residual[3]=(unsigned long)mix->norm;
+        residual[4]=(unsigned long)normalized;
+        if (enqueue(hcres,residual,n*4,256,WORKER_STREAM)) return finish(1);
+    }
     float *low=scratch->hidden;
     unsigned long down[]={(unsigned long)mix->down,(unsigned long)mix->inject,
-                          (unsigned long)mix->normalized,(unsigned long)low,
+                          (unsigned long)normalized,(unsigned long)low,
                           (unsigned long)mix->scales,n,1};
-    CudaOutput projection={mix->up,scratch->work.gates,8192,256};
+    CudaOutput projection={mix->up,scratch->work.hc.gates,8192,256};
     unsigned long up[2][5];
-    unsigned long reduce[]={(unsigned long)mix->normalized,(unsigned long)scratch->work.gates,
+    unsigned long reduce[]={(unsigned long)normalized,(unsigned long)scratch->work.hc.gates,
                             (unsigned long)rows};
     if (enqueue(hcdown,down,n>4 ? 520 : 260,128,WORKER_STREAM) ||
         enqueue_projection(n,low,&projection,up) ||
