@@ -40,8 +40,10 @@ int main(int argc,char **argv) {
     if (q_prefill(batch,bad,2,b)>=0 || q_prefill(batch,ids,0,b)>=0 ||
         q_prefill(batch,ids,Q_CONTEXT+1,b)>=0 || !q_same_state(serial,batch)) return 1;
     ids[7]=q_eos();
-    int sizes[]={4,5,2,3,1,16,16,16};
-    for (int i=0; i<(argc>2 ? 8 : 5); i++)
+    // An eight-row tile ends with EOS. The next tile crosses the PLE ring
+    // and must reset the second n-gram predecessor exactly as serial does.
+    int sizes[]={4,5,2,3,1,8,7,16,16,16};
+    for (int i=0; i<(argc>2 ? 10 : 5); i++)
         if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
     free(a);
     free(b);

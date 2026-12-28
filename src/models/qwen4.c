@@ -457,6 +457,17 @@ typedef struct {
     float factors[3];
 } ExpertView;
 
+// Layer 1 is the only PLE user. Keep the sparse embedding shards
+// borrowed and decode just the bytes selected by each token.
+enum { NGRAM_SHARDS=128, SHARD_ROWS=1250028 };
+typedef struct {
+    long mult[3], offsets[16], sizes[16];
+    float decode[256], filter[8192*4];
+    Tensor key, value, kn, qn, cn, shard[NGRAM_SHARDS];
+    int ready;
+} PleWeights;
+static PleWeights ple_weights;
+
 static ExpertView experts_by_layer[40][256];
 // Every layer in a tile shares the same rotary angles, including the
 // compressed key at the start of the preceding (possibly partial) group.
@@ -681,6 +692,7 @@ static int target_check(const char *dir, long vocab, long token) {
     }
     if (token<0 && !bad && bytes==total && tensors==idx.tensors) {
         memset(experts_by_layer,0,sizeof(experts_by_layer));
+        memset(&ple_weights,0,sizeof(ple_weights));
         model=idx;
         return 0;
     }
@@ -1037,76 +1049,102 @@ static int table_ids(Layer *l, const char *name, long *values, int n) {
     return 0;
 }
 
-static int ngram(Layer *l, QState *s, int token, float *out) {
-    long mult[3], offsets[16], sizes[16];
-    Tensor t;
-    if (table_ids(l,NGRAM "layer_multipliers",mult,3) ||
-        table_ids(l,NGRAM "ngram_heads_offsets",offsets,16) ||
-        table_ids(l,NGRAM "ngram_heads_vocab_sizes",sizes,16) ||
+static int prepare_ple(Layer *l,PleWeights *p) {
+    Tensor t,conv;
+    if (table_ids(l,NGRAM "layer_multipliers",p->mult,3) ||
+        table_ids(l,NGRAM "ngram_heads_offsets",p->offsets,16) ||
+        table_ids(l,NGRAM "ngram_heads_vocab_sizes",p->sizes,16) ||
         get(l,NGRAM "ngram_embedding.weight_scale",&t) ||
-        strcmp(t.dtype,"F32") || t.bytes!=4) return 1;
+        strcmp(t.dtype,"F32") || t.bytes!=4 ||
+        bf16(l,PLE "key_proj.weight",&p->key,8192,2048) ||
+        bf16(l,PLE "value_proj.weight",&p->value,2048,2048) ||
+        bf16(l,PLE "norm_key.weight",&p->kn,8192,0) ||
+        bf16(l,PLE "norm_query.weight",&p->qn,8192,0) ||
+        bf16(l,PLE "norm_conv.weight",&p->cn,8192,0) ||
+        get(l,PLE "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
+        conv.bytes!=8192*4*2) return 1;
+    for (int h=0; h<16; h++)
+        if (p->sizes[h]<=0 || p->offsets[h]<0 ||
+            p->sizes[h]>NGRAM_SHARDS*SHARD_ROWS-p->offsets[h]) return 1;
+    widen(p->filter,conv.data,8192*4);
     float scale;
     memcpy(&scale,t.data,4);
+    for (int u=0; u<127; u++) {
+        int e=u>>3;
+        double v=ldexp((u&7)+(e?8:0),e?e-10:-9);
+        p->decode[u]=scale*v;
+        p->decode[u+128]=-scale*v;
+    }
+    p->ready=1;
+    return 0;
+}
+
+static int ngram(Layer *l,PleWeights *p,QState *s,int token,float *out) {
     int ids[]={token,s->previous[0],s->previous[1]};
     if (ids[1]==eos_id) ids[2]=eos_id;
     unsigned long term[3];
     for (int i=0; i<3; i++)
-        term[i]=(unsigned long)mult[i]*(original ? original[ids[i]] : ids[i]);
+        term[i]=(unsigned long)p->mult[i]*(original ? original[ids[i]] : ids[i]);
     long hash=term[0]^term[1];
     for (int h=0; h<16; h++) {
         if (h==8) hash^=term[2];
-        if (sizes[h]<=0 || offsets[h]<0 || sizes[h]>160003584-offsets[h]) return 1;
-        long id=hash%sizes[h];
-        if (id<0) id+=sizes[h];
-        id+=offsets[h];
-        char key[160];
-        snprintf(key,sizeof(key),NGRAM "ngram_embedding.shard_%ld.weight",id/1250028);
-        if (get(l,key,&t) || strcmp(t.dtype,"F8_E4M3") || t.rank!=2 ||
-            t.shape[1]!=128 || id%1250028>=t.shape[0]) return 1;
-        const unsigned char *p=(const unsigned char *)t.data+(id%1250028)*128;
+        long id=hash%p->sizes[h];
+        if (id<0) id+=p->sizes[h];
+        id+=p->offsets[h];
+        Tensor *shard=p->shard+id/SHARD_ROWS;
+        if (!shard->data) {
+            char key[160];
+            Tensor t;
+            snprintf(key,sizeof(key),NGRAM "ngram_embedding.shard_%ld.weight",id/SHARD_ROWS);
+            if (get(l,key,&t) || strcmp(t.dtype,"F8_E4M3") || t.rank!=2 || t.shape[1]!=128) return 1;
+            *shard=t;
+        }
+        long row=id%SHARD_ROWS;
+        if (row>=shard->shape[0]) return 1;
+        const unsigned char *data=(const unsigned char *)shard->data+row*128;
         for (int j=0; j<128; j++) {
-            int u=p[j], e=(u>>3)&15;
+            int u=data[j];
             if ((u&127)==127) return 1;
-            double v=ldexp((u&7)+(e?8:0),e?e-10:-9);
-            out[h*128+j]=(u&128 ? -scale : scale)*v;
+            out[h*128+j]=p->decode[u];
         }
     }
     return 0;
 }
 
-static int ple(Layer *l, QState *s, int token, float *x) {
-    Tensor k,v,kn,qn,cn,conv;
-    float input[2048], key[8192], value[2048], row[2048];
-    if (ngram(l,s,token,input) ||
-        bf16(l,PLE "key_proj.weight",&k,8192,2048) ||
-        bf16(l,PLE "value_proj.weight",&v,2048,2048) ||
-        bf16(l,PLE "norm_key.weight",&kn,8192,0) ||
-        bf16(l,PLE "norm_query.weight",&qn,8192,0) ||
-        bf16(l,PLE "norm_conv.weight",&cn,8192,0) ||
-        get(l,PLE "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
-        conv.bytes!=8192*4*2) return 1;
-    Projection ops[]={{input,&k,key},{input,&v,value}};
-    if (q_projections(1,ops,2)) return 1;
-    int slot=s->pos%9;
-    for (int h=0; h<8192; h+=2048) {
-        float a[2048], b[2048], filter[8192];
-        widen(row,kn.data+h*2,2048);
-        cf_gemma_group(key+h,row,a,2048,1e-6f);
-        widen(row,qn.data+h*2,2048);
-        cf_gemma_group(x+h,row,b,2048,1e-6f);
-        double d=cf_dot(a,b,2048)/sqrt(2048.0);
-        double mag=sqrt(fmax(fabs(d),1e-6));
-        float gate=1.0/(1+exp(d<0 ? mag : -mag));
-        for (int i=0; i<2048; i++) a[i]=gate*value[i];
-        widen(row,cn.data+h*2,2048);
-        cf_gemma_group(a,row,b,2048,1e-6f);
-        widen(filter,conv.data+h*8,8192);
-        for (int i=0; i<2048; i++) {
-            float z=filter[i*4+3]*b[i];
-            for (int j=0; j<3; j++) z+=s->ple[(slot+j*3)%9][h+i]*filter[i*4+j];
-            x[h+i]+=a[i]+z/(1+exp(-z));
-            s->ple[slot][h+i]=b[i];
+// Only the three-token hash and nine-slot convolution are causal.
+// Project the entire input tile between these two ordered passes.
+static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
+    PleWeights *p=&ple_weights;
+    if (!p->ready && prepare_ple(l,p)) return 1;
+    float input[Q_TILE*2048], keys[Q_TILE*8192], values[Q_TILE*2048];
+    for (int r=0; r<n; r++) {
+        if (ngram(l,p,s,ids[r],input+r*2048)) return 1;
+        s->previous[1]=s->previous[0];
+        s->previous[0]=ids[r];
+    }
+    Projection ops[]={{input,&p->key,keys},{input,&p->value,values}};
+    if (q_projections(n,ops,2)) return 1;
+    for (int r=0; r<n; r++) {
+        int slot=s->pos%9;
+        float *x=streams+r*8192;
+        for (int h=0; h<8192; h+=2048) {
+            float a[2048], b[2048];
+            const float *filter=p->filter+h*4;
+            cf_gemma_bf16(keys+r*8192+h,(const unsigned short *)p->kn.data+h,a,2048,1e-6f);
+            cf_gemma_bf16(x+h,(const unsigned short *)p->qn.data+h,b,2048,1e-6f);
+            double d=cf_dot(a,b,2048)/sqrt(2048.0);
+            double mag=sqrt(fmax(fabs(d),1e-6));
+            float gate=1.0/(1+exp(d<0 ? mag : -mag));
+            for (int i=0; i<2048; i++) a[i]=gate*values[r*2048+i];
+            cf_gemma_bf16(a,(const unsigned short *)p->cn.data+h,b,2048,1e-6f);
+            for (int i=0; i<2048; i++) {
+                float z=filter[i*4+3]*b[i];
+                for (int j=0; j<3; j++) z+=s->ple[(slot+j*3)%9][h+i]*filter[i*4+j];
+                x[h+i]+=a[i]+z/(1+exp(-z));
+                s->ple[slot][h+i]=b[i];
+            }
         }
+        s->pos++;
     }
     return 0;
 }
@@ -1256,14 +1294,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     int start=s->pos;
     for (int i=0; i<40; i++) {
         layer.number=i;
-        if (i==1) {
-            for (int r=0; r<n; r++) {
-                if (ple(&layer,s,ids[r],x+r*8192)) return -1;
-                s->previous[1]=s->previous[0];
-                s->previous[0]=ids[r];
-                s->pos++;
-            }
-        }
+        if (i==1 && ple(&layer,s,ids,n,x)) return -1;
         int tap=taps && i>=20 && i<=36 && i%4==0;
         float *input=gpu && !tap ? cuda_mixed_rows() : mix;
         if (mix_streams(n,&layer,"attn",x,input,injection)) return -1;
