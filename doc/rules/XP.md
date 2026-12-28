@@ -1,12 +1,96 @@
 # XP — lessons from inference experiments
 
+## Choose the loop index and load policy per projection on Thor
+
+CFabric `ccd2da924` follows a local write immediately consumed by a
+read of the same slot. This lets the grouped down kernel use 32 unsigned
+clamps. The offline SASS count fell from 2,093 to 2,021 instructions
+excluding NOPs. CFLLM `ed9caf4` starts the native gate/up loop at zero
+and adds the lane at each indexed use. The loop counter and index both
+use pointer width. Gate/up fell from 1,341 to 1,315 instructions.
+Down still uses 72 registers and gate/up uses 64. Neither spills.
+
+Check the [index variants](../thor-stripe-trace.csv) on actual routes.
+With the new compiler and the old lane-relative indices (`slot`),
+gate/up took 73.37 ms and down took 33.92 ms. Making both indices
+wide and the loop uniform (`wide`) took 69.23 and 35.02 ms. Keep
+lane-relative down even though the wide version has only 1,913
+instructions. Widening just the index (`id`), just the counter
+(`offset`) or the original lane-relative index (`jonly`) missed
+the gate/up gain.
+
+Test cache hints against the real sequence of layers. Streaming FP4
+weights and FP8 scales helped on repeated synthetic groups but raised
+[grouped expert time](../thor-cache-trace.csv) from 103.39 ms
+(`final`) to 105.63 ms (`cache1`). The alternatives also lost.
+`cache3` bypasses L1 allocation, `cache4` requests early eviction,
+and `cache11` and `cache12` stream only weights or only scales.
+Keep ordinary loads for experts.
+
+For dense projections, CFLLM `aa151d5` uses CFabric `550fb5132` to
+stream only packed BF16 weights. Activations use ordinary loads.
+The [dense trace](../thor-dense-trace.csv) alternated the original
+and compiled streaming kernels in ABBA order. All 58 completions
+matched, with 40 of 45 proposals accepted in seven blocks each.
+Medians below are independent, in milliseconds per decode.
+
+| Weight loads | Samples | Four rows | Eight rows | Split eight | Three kernels | All GPU kernels | Decode span |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 21 | 24.28 | 67.24 | 34.10 | 125.88 | 329.31 | 367.12 |
+| Streaming | 22 | 22.82 | 63.39 | 29.65 | 116.44 | 320.49 | 358.14 |
+
+For each trace, use a temporary one-worker Exuo server with all
+variants resident. Switch per request, cycling forward then backward.
+Discard the first full cycle and incomplete trace windows. Each
+48-token greedy completion of `def fibonacci(n):` has 5,789 decode
+grids after the prefill peak reduction. The 47 decode tokens have
+313.33 ms at 150 tok/s. Even with zero gaps, the streaming run still
+needs about 7 ms less device work.
+
+Keep the current Chapel packed weight layout. A [layout trial](../thor-tiled-loads.csv)
+placed four words for each lane together and replaced four 32-bit
+loads with one `ld.global.v2.u64`. Both layouts were packed once
+and stayed resident. Across 75 matching requests the vector version
+reduced registers from 40 to 38. Median combined mixer and QKVZ time
+with 128 threads moved from 56.34 to 56.04 ms. With 64 threads it
+went from 56.03 to 56.12 ms and with 256 from 55.97 to 56.25 ms.
+This small difference does not justify a new packing format.
+
+For [HTTP pairs](../thor-stripe-http.csv) and [concurrent rounds](../thor-stripe-clients.csv),
+hold the rest of the source at `1d9a141` with CFabric `697311bd9`
+as the baseline. Compare the expert changes alone (`exp`) and with
+streaming (`stream`) separately. Launch both servers with
+`./cfllm -p PORT etc/qwen4-exuo.toml`, keeping four workers and
+142,742 target rows. Run `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2`
+then `tools/bench-qwen4-workers.py --clients 4 --rounds 1 PORT1 PORT2`.
+Restart in reverse order and repeat. Exclude rounds 0–3 for one
+client and round 0 for four clients. All texts matched.
+
+| Run | Kernels | Median decode tok/s | Median HTTP tok/s | Pooled HTTP tok/s | Four clients pooled tok/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Expert | Base | 114.15 | 102.84 | 101.60 | 43.54 |
+| Expert | Expert changes | 114.54 | 103.84 | 104.39 | 40.76 |
+| Combined | Base | 118.65 | 107.44 | 107.42 | 73.32 |
+| Combined | Expert changes and streaming | 126.44 | 114.06 | 111.64 | 76.10 |
+
+Experts alone won 14 of 24 warm HTTP pairs. The combined build won
+18 of 24, including a majority in each launch order. Compare within
+each run. Other jobs shared the machine and each four-client result
+has just two warm rounds.
+
+A [single-worker repeat](../thor-stripe-vocab.csv) of the vocabulary
+test below raised median Fibonacci decode from 120.85 to 135.99 tok/s
+with `--vocab 8192`. It changed ten of eleven other completions and
+lowered their pooled HTTP throughput from 61.36 to 58.87 tok/s.
+Leave the target cap opt-in.
+
 ## Decode both NVFP4 weights and scales in registers on Thor
 
 CFLLM `a787aeb` selects `expertgroup110` and `groupdown110` at startup
 on compute capability 11.0. Keep the portable pair for other devices
 and for drivers that reject the native modules. Confirm selection by
 kernel name in the CUDA trace. The native kernels use CFabric
-`fa9b9280d` to convert each E4M3 scale byte through FP16 to FP32.
+`ae3005679` to convert each E4M3 scale byte through FP16 to FP32.
 Apply it to the same group of four products as before. Preserve the
 odd product's rounding and the even product's fused add. Map codes
 127 through 255 to NaN just as the lookup table does.
@@ -19,7 +103,7 @@ grouped expert time per 48-token Fibonacci decode was 119.88, 118.66,
 per path. Removing the dependent table load helped most when combined
 with hardware weight unpacking.
 
-CFabric `495f41279` selects half lane zero directly and recognizes
+CFabric `2d175c39c` selects half lane zero directly and recognizes
 unsigned clamps when the input fits in 32 bits and the comparison and
 selection constants match. The gate/up kernel gets 16 `min.u32`
 instructions. The down kernel reloads the value from a local slot and
@@ -60,7 +144,7 @@ For the [single-client pairs](../thor-expert-http.csv) and
 [four-client rounds](../thor-expert-clients.csv), launch two servers
 with `./cfllm -p PORT etc/qwen4-exuo.toml`. Keep all 142,742 target
 rows. Compare `8af2ce3` with `a787aeb` in the first run (`speed`) and
-with `b44ea7b` built using CFabric `495f41279` in the second (`all`).
+with `b44ea7b` built using CFabric `2d175c39c` in the second (`all`).
 Use `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2` followed by
 `tools/bench-qwen4-workers.py --clients 4 --rounds N PORT1 PORT2`.
 Restart in reverse order and repeat. Exclude rounds zero through three

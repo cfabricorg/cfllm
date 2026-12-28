@@ -1,0 +1,17 @@
+run,launch,round,kernels,output_tokens,http_seconds,http_tok_s
+server,1,0,base,576,9.406,61.24
+server,1,0,exp,576,9.235,62.37
+server,1,1,exp,576,16.003,35.99
+server,1,1,base,576,16.737,34.41
+server,2,0,exp,576,7.232,79.64
+server,2,0,base,576,7.930,72.63
+server,2,1,base,576,9.721,59.25
+server,2,1,exp,576,12.259,46.99
+combined,1,0,base,576,8.223,70.04
+combined,1,0,stream,576,7.854,73.34
+combined,1,1,stream,576,7.272,79.21
+combined,1,1,base,576,7.563,76.16
+combined,2,0,stream,576,9.059,63.58
+combined,2,0,base,576,12.867,44.77
+combined,2,1,base,576,8.148,70.69
+combined,2,1,stream,576,7.866,73.23
