@@ -108,6 +108,13 @@ $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC
 check-gpt-oss-metal: $(BUILD)/gptoss-metal
 	./$< build/models/gpt-oss-20b.gguf
 
+$(BUILD)/gptoss.dylib: src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
+	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c,$^)
+
+ifeq ($(shell uname -s),Darwin)
+cfllm: | $(BUILD)/gptoss.dylib
+endif
+
 .PHONY: fetch-gpt-oss
 fetch-gpt-oss:
 	./tools/fetch-gpt-oss.sh

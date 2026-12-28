@@ -1,4 +1,4 @@
-# GPT-OSS 20B. Inspect the local GGUF, serve the Ollama reference.
+# Native GPT-OSS 20B on Apple Metal. No upstream.
 [server]
 port = 8184
 workers = 1
@@ -7,4 +7,3 @@ idle_seconds = 120
 
 [gptoss]
 weights = "../build/models/gpt-oss-20b.gguf"
-ollama_port = 11434

@@ -1,0 +1,10 @@
+# GPT-OSS 20B. Inspect the local GGUF, serve the Ollama reference.
+[server]
+port = 8185
+workers = 1
+max_body_bytes = 8388608
+idle_seconds = 120
+
+[gptoss]
+weights = "../build/models/gpt-oss-20b.gguf"
+ollama_port = 11434
