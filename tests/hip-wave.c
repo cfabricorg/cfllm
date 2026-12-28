@@ -1,8 +1,9 @@
 // Execute the actual gfx1030 projection words on the CPU. Only the emitted
 // instruction subset is supported. This checks addresses, masks and math,
 // not scheduling hazards or the runtime loader.
-#include "../src/kernels/hip-abi.h"
-#include "gfx1030.h"
+#define cfllm_hip_init real_hip_init
+#include "../src/kernels/hip.c"
+#undef cfllm_hip_init
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +22,8 @@ static unsigned word(int pc) {
 static uintptr_t address(unsigned *s,int pair) {
     return s[pair]+((uintptr_t)s[pair+1]<<32);
 }
+
+static unsigned weights_read, outputs_written;
 
 static int wave(HipGroup *g,unsigned block,unsigned first) {
     unsigned s[128]={0};
@@ -74,6 +77,7 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
                 uintptr_t p=base+v[spec&255][i].u+(op&4095);
                 if (code==0xdc70) {
                     if (p<(uintptr_t)g->out || p>=(uintptr_t)(g->out+8*248320)) abort();
+                    outputs_written++;
                     memcpy((void *)p,&v[(spec>>8)&255][i],4);
                 } else if (code==0xdc28) {
                     int valid=0;
@@ -82,6 +86,7 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
                         if (p>=start && p<start+2*g->matrix[m].rows*g->cols) valid=1;
                     }
                     if (!valid) abort();
+                    weights_read++;
                     v[spec>>24][i].u=*(const unsigned short *)p;
                 } else if (code==0xdc30) {
                     if (p<(uintptr_t)g->x || p>=(uintptr_t)(g->x+g->batch*g->cols)) abort();
@@ -112,27 +117,69 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
     return 1;
 }
 
-static int run(int n,const float *x,const CudaOutput *ops,int count) {
-    float *out=calloc(8*248320,4);
-    HipGroup g={0};
-    g.x=x;
-    g.out=out;
-    g.batch=n;
-    g.cols=ops[0].cols;
-    g.count=count;
-    int blocks=0,total=0;
-    for (int i=0;i<count;i++) {
-        g.matrix[i]=(HipMatrix){ops[i].weights,ops[i].rows,total};
-        blocks+=(ops[i].rows+3)/4;
-        total+=n*ops[i].rows;
+// Keep the production worker, cache, launch arguments and staging logic.
+// Replace only the runtime calls, including one wait after the readback.
+static int stage,uploads;
+static int simulate(void *fn,unsigned blocks,unsigned gy,unsigned gz,unsigned threads,
+                    unsigned by,unsigned bz,unsigned shared,void *stream,void **params,void **extra) {
+    if (stage!=1 || gy!=1 || gz!=1 || threads!=128 || by!=1 || bz!=1 || shared || extra) abort();
+    HipGroup *g=params[0];
+    unsigned rows=0;
+    for (unsigned i=0;i<g->count;i++) rows+=g->matrix[i].rows;
+    weights_read=outputs_written=0;
+    for (unsigned block=0;block<blocks;block++)
+        for (unsigned first=0;first<128;first+=32)
+            if (wave(g,block,first)) abort();
+    if (weights_read!=rows*g->cols*((g->batch+3)/4) || outputs_written!=rows*g->batch) {
+        fprintf(stderr,"Unexpected weight loads %u or output stores %u\n",weights_read,outputs_written);
+        abort();
     }
-    for (int block=0;block<blocks;block++)
-        for (int first=0;first<128;first+=32)
-            if (wave(&g,block,first)) return 1;
-    for (int i=0;i<count;i++)
-        memcpy(ops[i].out,g.out+g.matrix[i].offset,n*ops[i].rows*4);
-    free(out);
+    stage=2;
     return 0;
 }
 
-HipProject cfllm_hip_init(void) { return run; }
+static int allocate(void **p,size_t size) { *p=malloc(size); return !*p; }
+static int release(void *p) { free(p); return 0; }
+static int pinned(void **p,size_t size,unsigned flags) { return allocate(p,size); }
+static int select_device(int i) { return i; }
+static int stream_create(void **p,unsigned flags) { *p=&stage; return flags!=1; }
+static int stream_destroy(void *p) { return 0; }
+static int upload(void *p,const void *src,size_t bytes,int kind) {
+    if (stage || kind!=TO_DEVICE) abort();
+    uploads++;
+    memcpy(p,src,bytes);
+    return 0;
+}
+static int transfer(void *p,const void *src,size_t bytes,int kind,void *stream) {
+    if (stream!=&stage || stage!=(kind==TO_DEVICE ? 0 : 2)) abort();
+    memcpy(p,src,bytes);
+    stage++;
+    return 0;
+}
+static int sync_stream(void *stream) {
+    if (stream!=&stage || stage!=3) abort();
+    stage=0;
+    return 0;
+}
+static int checked(int n,const float *x,const CudaOutput *ops,int count) {
+    int before=uploads;
+    int rc=hip_project(n,x,ops,count);
+    if (stage || uploads-before!=(n==1 ? count : 0)) abort();
+    return rc;
+}
+HipProject cfllm_hip_init(void) {
+    set_device=select_device;
+    device_alloc=allocate;
+    device_free=release;
+    host_alloc=pinned;
+    host_free=release;
+    new_stream=stream_create;
+    drop_stream=stream_destroy;
+    wait_stream=sync_stream;
+    copy_sync=upload;
+    copy_async=transfer;
+    dispatch=simulate;
+    hip_budget=1ULL<<30;
+    if (pthread_key_create(&hip_key,hip_release)) return NULL;
+    return checked;
+}

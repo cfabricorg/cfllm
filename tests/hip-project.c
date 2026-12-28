@@ -24,11 +24,8 @@ static double now(void) {
     return t.tv_sec+1e-9*t.tv_nsec;
 }
 
-int main(int argc,char **argv) {
-    HipProject run=cfllm_hip_init();
-    if (!run) return 1;
-    int bench=argc>1;
-    int rows=bench ? 8192 : 19, cols=bench ? 2048 : 515;
+static int check_shape(HipProject run,int cols,int bench) {
+    int rows=bench ? 8192 : 19;
     unsigned short *w=malloc(rows*cols*2), *z=malloc((rows/2)*cols*2);
     float *x=malloc(8*cols*4), *a=malloc((8*rows+1)*4), *b=malloc((8*(rows/2)+1)*4);
     if (!w || !z || !x || !a || !b) return 1;
@@ -60,6 +57,20 @@ int main(int argc,char **argv) {
             printf("batch %d: %.2f us/group, %.2f tokens/s (projection only)\n",n,us,1e6*n/us);
         }
     }
-    puts("Grouped BF16 projections passed for batches 1..8");
+    free(x);
+    free(a);
+    free(b);
+    // Keep mapped weights valid for the process-lifetime device cache.
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    HipProject run=cfllm_hip_init();
+    if (!run) return 1;
+    if (argc>1) return check_shape(run,2048,1);
+    int widths[]={1,31,32,33,63,64,65,127,128,129,515};
+    for (int i=0;i<sizeof(widths)/sizeof(int);i++)
+        if (check_shape(run,widths[i],0)) return 1;
+    puts("Grouped BF16 projections passed for batches 1..8 and 11 column counts");
     return 0;
 }

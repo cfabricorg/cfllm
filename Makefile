@@ -471,8 +471,8 @@ check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache
 	./$<
 	./$(BUILD)/hip-cache
 
-$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c $(HIP_HEADERS)
-	$(CF) -I$(BUILD) --link -o $@ $(filter %.c,$^)
+$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c src/kernels/hip.c $(HIP_HEADERS)
+	$(CF) -I$(BUILD) --link -o $@ tests/hip-wave.c tests/hip-project.c
 
 $(BUILD)/hip-cache: tests/hip-cache.c src/kernels/hip-cache.h $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<
