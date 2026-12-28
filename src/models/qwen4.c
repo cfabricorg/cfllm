@@ -1,6 +1,7 @@
 // Qwen4-35B-A3B native checkpoint CPU and CUDA decoder.
 #include "safetensors.h"
 #include "qwen4.h"
+#include "qindex.h"
 #include "dflash.h"
 #include "../kernels/cuda.h"
 #include "../kernels/cuda/replay.h"
@@ -430,7 +431,11 @@ typedef struct {
 } ExpertView;
 
 static ExpertView experts_by_layer[40][256];
-static float cosine[Q_CONTEXT][32], sine[Q_CONTEXT][32];
+// Every layer in a tile shares the same rotary angles, including the
+// compressed key at the start of the preceding (possibly partial) group.
+static float cosine[Q_GROUP+Q_TILE][32], sine[Q_GROUP+Q_TILE][32];
+static double frequency[32];
+static int rotary_position[Q_GROUP+Q_TILE];
 
 static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down) {
     ExpertView *view=&experts_by_layer[f->number][id];
@@ -613,9 +618,33 @@ int inspect_qwen4(const char *target, const char *draft, const char *tokenizer, 
     return bad;
 }
 
+int q_context=Q_CONTEXT;
+
 typedef struct {
-    float keys[Q_CONTEXT][512], values[Q_CONTEXT*512];
+    float *keys, *values, *index, *scores;
+    // Keep the last incomplete group intact even during a speculative tile.
+    float raw[Q_GROUP+Q_TILE][128];
+    int capacity;
 } KV;
+
+static int grow(float **buffer,size_t floats) {
+    float *next=realloc(*buffer,floats*sizeof(float));
+    if (!next) return 1;
+    *buffer=next;
+    return 0;
+}
+
+static int reserve(KV *kv,int count) {
+    if (count<=kv->capacity) return 0;
+    int cap=512;
+    while (cap<count) cap*=2;
+    if (cap>q_context) cap=q_context;
+    if (grow(&kv->keys,cap*512) || grow(&kv->values,cap*512)) return 1;
+    if (q_context>Q_VISIBLE && (grow(&kv->index,cap/Q_GROUP*128) ||
+                                grow(&kv->scores,cap/Q_GROUP))) return 1;
+    kv->capacity=cap;
+    return 0;
+}
 
 struct QState {
     DeltaState delta[30];
@@ -640,8 +669,38 @@ QState *q_new(void) {
 }
 
 void q_free(QState *s) {
-    if (s) free(s->trial);
+    if (!s) return;
+    for (int i=0; i<10; i++) {
+        free(s->kv[i].keys);
+        free(s->kv[i].values);
+        free(s->kv[i].index);
+        free(s->kv[i].scores);
+    }
+    free(s->trial);
     free(s);
+}
+
+// Copy only committed rows. Speculative scratch belongs to its original state.
+QState *q_clone(const QState *src) {
+    QState *dst=q_new();
+    if (!dst) return NULL;
+    memcpy(dst->delta,src->delta,sizeof(dst->delta));
+    memcpy(dst->ple,src->ple,sizeof(dst->ple));
+    memcpy(dst->previous,src->previous,sizeof(dst->previous));
+    dst->pos=src->pos;
+    for (int i=0; i<10 && src->pos; i++) {
+        const KV *a=&src->kv[i];
+        KV *b=&dst->kv[i];
+        if (reserve(b,src->pos)) { q_free(dst); return NULL; }
+        size_t bytes=src->pos*512*sizeof(float);
+        memcpy(b->keys,a->keys,bytes);
+        memcpy(b->values,a->values,bytes);
+        if (a->index) {
+            memcpy(b->index,a->index,src->pos/Q_GROUP*128*sizeof(float));
+            memcpy(b->raw,a->raw,sizeof(b->raw));
+        }
+    }
+    return dst;
 }
 
 int q_load(const char *dir) {
@@ -656,6 +715,12 @@ int q_load(const char *dir) {
         json_integer(j,json_get(j,text,"num_hidden_layers"))!=40 ||
         json_integer(j,json_get(j,text,"hidden_size"))!=2048 ||
         json_integer(j,json_get(j,text,"hc_count"))!=4 ||
+        json_integer(j,json_get(j,text,"max_position_embeddings"))<q_context ||
+        json_integer(j,json_get(j,text,"indexer_budget"))!=Q_BUDGET ||
+        json_integer(j,json_get(j,text,"indexer_compress_ratio"))!=Q_GROUP ||
+        json_integer(j,json_get(j,text,"indexer_head_dim"))!=128 ||
+        json_integer(j,json_get(j,text,"indexer_n_heads"))!=4 ||
+        json_integer(j,json_get(j,text,"indexer_kv_heads"))!=1 ||
         vocab<=0 || vocab>248320 || eos<=0 || eos+2>=vocab;
     free(type);
     tensor_close(&f);
@@ -676,21 +741,24 @@ int q_load(const char *dir) {
         tensor_close(&f);
         if (n!=vocab) return 1;
     }
-    for (int i=0; i<32; i++) {
-        double frequency=pow(10000000.0,-i/32.0);
-        for (int pos=0; pos<Q_CONTEXT; pos++) {
-            double angle=pos*frequency;
-            cosine[pos][i]=cos(angle);
-            sine[pos][i]=sin(angle);
-        }
-    }
+    for (int i=0; i<32; i++) frequency[i]=pow(10000000.0,-i/32.0);
+    for (int i=0; i<Q_GROUP+Q_TILE; i++) rotary_position[i]=-1;
     return target_check(dir,vocab,-1);
 }
 
-static void rope_norm(float *dst, float *src, float *weight, int pos) {
-    cf_gemma_group(src,weight,dst,256,1e-6f);
+static void rope_norm(float *dst, float *src, float *weight, int pos,int width) {
+    int slot=pos%(Q_GROUP+Q_TILE);
+    if (rotary_position[slot]!=pos) {
+        for (int i=0; i<32; i++) {
+            double angle=pos*frequency[i];
+            cosine[slot][i]=cos(angle);
+            sine[slot][i]=sin(angle);
+        }
+        rotary_position[slot]=pos;
+    }
+    cf_gemma_group(src,weight,dst,width,1e-6f);
     for (int i=0; i<32; i++) {
-        float c=cosine[pos][i], s=sine[pos][i];
+        float c=cosine[slot][i], s=sine[slot][i];
         float a=dst[i], b=dst[i+32];
         dst[i]=a*c-b*s;
         dst[i+32]=a*s+b*c;
@@ -698,8 +766,39 @@ static void rope_norm(float *dst, float *src, float *weight, int pos) {
 }
 
 #define ATTN LAYER "self_attn."
-// All keys fit in the indexer's selection budget for this context length.
+// Pool raw keys before normalization. The rotary position of a complete
+// group is that of its first token. Never inspect a future tile row.
+static int index_row(KV *kv,float *row,float *knorm,float *qnorm,int pos,int *rows) {
+    int ring=Q_GROUP+Q_TILE;
+    memcpy(kv->raw[pos%ring],row+512,128*sizeof(float));
+    int tokens=pos+1;
+    if (!(tokens%Q_GROUP)) {
+        int start=tokens-Q_GROUP;
+        float pooled[128];
+        for (int j=0; j<128; j++) {
+            float sum=0;
+            for (int i=0; i<Q_GROUP; i++) sum+=kv->raw[(start+i)%ring][j];
+            pooled[j]=sum/Q_GROUP;
+        }
+        rope_norm(kv->index+start/Q_GROUP*128,pooled,knorm,start,128);
+    }
+    if (tokens<=Q_VISIBLE) return tokens;
+    float queries[512];
+    for (int h=0; h<512; h+=128) rope_norm(queries+h,row+h,qnorm,pos,128);
+    return q_select(queries,kv->index,tokens,kv->scores,rows);
+}
+
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
+    if (reserve(kv,pos+n)) return 1;
+    float index[Q_TILE*640], ik[128], iq[128];
+    Tensor proj,ink,inq;
+    if (kv->index) {
+        if (bf16(l,ATTN "indexer.index_qk_proj.weight",&proj,640,2048) ||
+            bf16(l,ATTN "indexer.k_layernorm.weight",&ink,128,0) ||
+            bf16(l,ATTN "indexer.q_layernorm.weight",&inq,128,0)) return 1;
+        widen(ik,ink.data,128);
+        widen(iq,inq.data,128);
+    }
     Tensor q,k,v,o,qn,kn;
     if (bf16(l,ATTN "q_proj.weight",&q,8192,2048) ||
         bf16(l,ATTN "k_proj.weight",&k,512,2048) ||
@@ -708,26 +807,32 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
-    Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512}};
-    if (projections(n,ops,3)) return 1;
+    Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
+    if (projections(n,ops,kv->index ? 4 : 3)) return 1;
     widen(knorm,kn.data,256);
     widen(qnorm,qn.data,256);
     for (int r=0; r<n; r++) {
         float *query_gate=queries+r*8192, *keys=all_keys+r*512;
         int now=pos+r;
         for (int h=0; h<512; h+=256)
-            rope_norm(kv->keys[now]+h,keys+h,knorm,now);
+            rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
+        int rows[Q_VISIBLE];
+        int count=kv->index ? index_row(kv,index+r*640,ik,iq,now,rows) : now+1;
+        int sparse=count<now+1;
         for (int h=0; h<16; h++) {
             int base=h/8*256;
-            float query[256], scores[Q_CONTEXT];
+            float query[256], scores[Q_VISIBLE];
             float *gate=query_gate+h*512+256;
-            rope_norm(query,query_gate+h*512,qnorm,now);
+            rope_norm(query,query_gate+h*512,qnorm,now,256);
             float high=-1e30f;
-            for (int t=0; t<=now; t++) {
-                scores[t]=cf_dot(query,kv->keys[t]+base,256)/16;
+            for (int t=0; t<count; t++) {
+                int row=sparse ? rows[t] : t;
+                scores[t]=cf_dot(query,kv->keys+row*512+base,256)/16;
                 if (scores[t]>high) high=scores[t];
             }
-            cf_attention_values(scores,kv->values+base,gate,y+r*4096+h*256,now+1,high);
+            float *dst=y+r*4096+h*256;
+            if (sparse) cf_sparse_values(scores,kv->values+base,gate,dst,rows,count,high);
+            else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
         }
     }
     return project_tile(n,y,&o,out);
@@ -832,7 +937,7 @@ int q_project_rows(const float *x, Tensor *w, float *y, int count) {
 
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    Verification *trial) {
-    if (!s || !ids || n<1 || n>Q_TILE || s->pos>Q_CONTEXT-n || (sample && !logits)) return -1;
+    if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
     Layer layer={NULL,0};
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
@@ -892,7 +997,7 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
 // The first input is an already emitted anchor. Keep its update in place.
 // Later inputs consume scratch state until the target confirms the prefix.
 int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result) {
-    if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>Q_CONTEXT-Q_TILE) return -1;
+    if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>q_context-Q_TILE) return -1;
     for (int i=0; i<Q_TILE; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     if (!s->trial) {
         s->trial=malloc(sizeof(Verification));
@@ -931,7 +1036,7 @@ int q_step_tapped(QState *s,int token,int sample,float *logits,float *taps) {
 }
 
 int q_prefill(QState *s,const int *ids,int n,float *logits) {
-    if (!s || !ids || n<1 || n>Q_CONTEXT-s->pos || !logits) return -1;
+    if (!s || !ids || n<1 || n>q_context-s->pos || !logits) return -1;
     for (int i=0; i<n; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     while (n>Q_TILE) {
         if (q_tile(s,ids,Q_TILE,0,NULL,NULL)<0) return -1;
@@ -947,6 +1052,15 @@ int q_same_state(const QState *a,const QState *b) {
         memcmp(a->delta,b->delta,sizeof(a->delta)) || memcmp(a->ple,b->ple,sizeof(a->ple))) return 0;
     for (int i=0; i<10; i++) {
         size_t bytes=a->pos*512*sizeof(float);
+        if (!bytes) continue;
+        if (q_context>Q_VISIBLE) {
+            size_t groups=a->pos/Q_GROUP;
+            if (groups && memcmp(a->kv[i].index,b->kv[i].index,groups*128*sizeof(float))) return 0;
+            for (int t=groups*Q_GROUP; t<a->pos; t++) {
+                int r=t%(Q_GROUP+Q_TILE);
+                if (memcmp(a->kv[i].raw[r],b->kv[i].raw[r],128*sizeof(float))) return 0;
+            }
+        }
         if (memcmp(a->kv[i].keys,b->kv[i].keys,bytes) ||
             memcmp(a->kv[i].values,b->kv[i].values,bytes)) return 0;
     }

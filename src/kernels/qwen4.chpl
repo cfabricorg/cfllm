@@ -65,6 +65,25 @@ export proc cf_attention_values(scores: c_ptrConst(real(32)), values: c_ptrConst
     }
 }
 
+// Same reduction as cf_attention_values, with absolute token positions
+// selected by Qwen4's compressed-key indexer.
+export proc cf_sparse_values(scores: c_ptrConst(real(32)), values: c_ptrConst(real(32)),
+                             gate: c_ptrConst(real(32)), y: c_ptr(real(32)),
+                             rows: c_ptrConst(int(32)), count: int(32), peak: real(32)) {
+    var mass = 0.0:real(32);
+    for j in 0..<256 do y[j] = 0.0:real(32);
+    for t in 0..<count {
+        const weight = exp((scores[t] - peak):real(64)):real(32);
+        mass += weight;
+        const base = rows[t]*512;
+        for j in 0..<256 do y[j] += weight*values[base+j];
+    }
+    for j in 0..<256 {
+        const divisor = 1.0 + exp((-gate[j]):real(64));
+        y[j] = ((y[j]/mass):real(64) / divisor):real(32);
+    }
+}
+
 // Layer input is the mean of four independently gated, normalized streams.
 export proc cf_hc_gate_mix(x: c_ptrConst(real(32)), gate: c_ptrConst(real(32)),
                             y: c_ptr(real(32)), width: int(32)) {

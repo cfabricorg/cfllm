@@ -29,16 +29,18 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
-SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(BUILD)/cuda.o $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
-cfllm: $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qtopk.h src/models/qtoken.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+cfllm: $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o
 	$(CF) --link -o $@ $^
 
-check: cfllm kernels $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test
+check: cfllm kernels $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test
+	./tests/qcontext.sh
+	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
 	./$(BUILD)/effort-test
 	./$(BUILD)/speculative-test
@@ -97,7 +99,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -138,7 +140,7 @@ check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
 	./cfllm inspect etc/qwen4.toml
 	./$(BUILD)/qwen4-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target/model-00006-of-00011.safetensors"
 
-$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
+$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(BUILD)/route.o src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
 	$(CF) -I$(LSP) --link -o $@ $^
 
 .PHONY: check-qwen4-inference
@@ -172,6 +174,9 @@ $(BUILD)/qwen4-prefill-test: tests/qwen4-prefill.c src/timing.c src/kernels/qwen
 .PHONY: check-qwen4-prefill
 check-qwen4-prefill: $(BUILD)/qwen4-prefill-test
 	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target" --cuda
+
+$(BUILD)/qindex-test: tests/qindex.c src/models/qindex.h src/models/qtopk.h src/models/qwen4.h $(BUILD)/qwen4.o
+	$(CF) --link -o $@ $< $(BUILD)/qwen4.o
 
 $(BUILD)/qtopk-test: tests/qtopk.c src/models/qtopk.h $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<

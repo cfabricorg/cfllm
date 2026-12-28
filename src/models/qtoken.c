@@ -10,7 +10,7 @@
 typedef struct { int a,b,id; } Pair;
 static Pair *pairs;
 static char **pieces;
-static int byte_ids[256], end_text, num_tokens, think, end_think;
+static int byte_ids[256], end_text, num_tokens, controls[Q_CONTROLS];
 static void *pattern;
 static void *(*match_new)(void *,void *);
 static void (*match_free)(void *);
@@ -133,11 +133,12 @@ static int vocab(const char *dir, Symbol *table) {
         char *word=json_string(j,json_get(j,i+1,"content"));
         if (!word || strlen(word)>128 || id<end_text || id>=num_tokens) return 1;
         pieces[id]=word;
-        if (!strcmp(word,"<think>")) think=id;
-        if (!strcmp(word,"</think>")) end_think=id;
+        const char *names[]={"<|im_start|>","<|im_end|>","<think>","</think>","<tool_call>","</tool_call>"};
+        for (int k=0; k<Q_CONTROLS; k++) if (!strcmp(word,names[k])) controls[k]=id;
     }
     tensor_close(&f);
-    return !think || !end_think;
+    for (int k=0; k<Q_CONTROLS; k++) if (!controls[k]) return 1;
+    return controls[Q_START]!=end_text+1 || controls[Q_END]!=end_text+2;
 }
 
 int qtoken_load(const char *dir, int count, int eos) {
@@ -158,9 +159,74 @@ const char *q_piece(int id) {
     return pieces[id];
 }
 
+// For long spans, a merge can change only its two neighboring pairs.
+// Positions never move. Rank ties prefer the leftmost surviving position.
+typedef struct { int id,prev,next; } ByteNode;
+typedef struct { int rank,left; } Merge;
+
+static int earlier(Merge *a,Merge *b) {
+    return a->rank<b->rank || (a->rank==b->rank && a->left<b->left);
+}
+
+static void candidate(Merge *heap,int *count,ByteNode *nodes,int i) {
+    if (i<0 || nodes[i].next<0) return;
+    int rank=pair(nodes[i].id,nodes[nodes[i].next].id)->id;
+    if (!rank) return;
+    Merge m={rank,i};
+    int j=(*count)++;
+    while (j && earlier(&m,&heap[(j-1)/2])) {
+        heap[j]=heap[(j-1)/2];
+        j=(j-1)/2;
+    }
+    heap[j]=m;
+}
+
+static int long_span(const char *s,int len,int *out,int cap) {
+    if (len>128L*cap) return -1;
+    ByteNode *nodes=malloc(len*sizeof(ByteNode));
+    // At most len-1 initial pairs, plus one net entry per merge.
+    Merge *heap=malloc(2*len*sizeof(Merge));
+    if (!nodes || !heap) { free(nodes); free(heap); return -1; }
+    int count=0;
+    for (int i=0; i<len; i++) {
+        nodes[i].id=byte_ids[(unsigned char)s[i]];
+        nodes[i].prev=i-1;
+        nodes[i].next=i+1<len ? i+1 : -1;
+        candidate(heap,&count,nodes,i-1);
+    }
+    int live=len;
+    while (count) {
+        Merge m=heap[0], tail=heap[--count];
+        int i=0;
+        while (2*i+1<count) {
+            int k=2*i+1;
+            if (k+1<count && earlier(heap+k+1,heap+k)) k++;
+            if (!earlier(heap+k,&tail)) break;
+            heap[i]=heap[k];
+            i=k;
+        }
+        heap[i]=tail;
+        int a=m.left, b=nodes[a].next;
+        if (b<0 || pair(nodes[a].id,nodes[b].id)->id!=m.rank) continue;
+        nodes[a].id=m.rank;
+        int next=nodes[b].next;
+        nodes[a].next=next;
+        nodes[b].next=-1;
+        if (next>=0) nodes[next].prev=a;
+        live--;
+        candidate(heap,&count,nodes,nodes[a].prev);
+        candidate(heap,&count,nodes,a);
+    }
+    int n=0;
+    if (live<=cap) for (int i=0; i>=0; i=nodes[i].next) out[n++]=nodes[i].id;
+    free(heap);
+    free(nodes);
+    return live<=cap ? n : -1;
+}
+
 static int encode_span(const char *s,int len,int *out,int cap) {
-    if (len>8192) return -1;
-    int ids[8192];
+    if (len>256) return long_span(s,len,out,cap);
+    int ids[256];
     for (int i=0; i<len; i++) ids[i]=byte_ids[(unsigned char)s[i]];
     while (len>1) {
         int rank=end_text, best=-1;
@@ -178,49 +244,42 @@ static int encode_span(const char *s,int len,int *out,int cap) {
     return len;
 }
 
-static int encode_text(const char *s,int *out,int n,void *data) {
-    size_t pos=0, len=strlen(s);
-    while (pos<len) {
-        if (match(pattern,s,len,pos,0x80000000u,data,NULL)<1) return -1;
-        size_t *range=bounds(data);
-        if (range[0]!=pos || range[1]<=pos || range[1]>len) return -1;
-        int count=encode_span(s+pos,range[1]-pos,out+n,Q_CONTEXT-n);
-        if (count<0) return -1;
-        n+=count;
-        pos=range[1];
-    }
-    return n;
+int q_tokens(QTokens *t,int capacity) {
+    t->count=0;
+    t->capacity=capacity;
+    t->ids=malloc(capacity*sizeof(int));
+    t->match=match_new(pattern,NULL);
+    return !t->ids || !t->match;
 }
 
-int q_encode(const char *prompt,int chat,int *out) {
-    void *data=match_new(pattern,NULL);
-    if (!data) return -1;
-    int n=0;
-    if (chat) {
-        out[n++]=end_text+1;
-        n=encode_text("system\nReasoning effort is set to off.",out,n,data);
-        if (n<0 || n>Q_CONTEXT-3) goto fail;
-        out[n++]=end_text+2;
-        out[n++]=byte_ids[10];
-        out[n++]=end_text+1;
-        n=encode_text("user\n",out,n,data);
-        if (n<0) goto fail;
+void q_tokens_free(QTokens *t) {
+    free(t->ids);
+    if (t->match) match_free(t->match);
+}
+
+int q_control(int kind) { return controls[kind]; }
+
+int q_special(QTokens *t,int kind) {
+    if (t->count>=t->capacity) return 1;
+    t->ids[t->count++]=controls[kind];
+    return 0;
+}
+
+// Only the template can insert control IDs. Untrusted text goes through
+// byte-level BPE even when it spells the name of a special token.
+int q_text(QTokens *t,const char *s) {
+    size_t pos=0, len=strlen(s);
+    while (pos<len) {
+        // The first anchored match validates the entire UTF-8 subject.
+        // Subsequent offsets are character boundaries from that same match loop.
+        unsigned flags=pos ? 0xc0000000u : 0x80000000u;
+        if (match(pattern,s,len,pos,flags,t->match,NULL)<1) return 1;
+        size_t *range=bounds(t->match);
+        if (range[0]!=pos || range[1]<=pos || range[1]>len) return 1;
+        int n=encode_span(s+pos,range[1]-pos,t->ids+t->count,t->capacity-t->count);
+        if (n<0) return 1;
+        t->count+=n;
+        pos=range[1];
     }
-    n=encode_text(prompt,out,n,data);
-    if (n<0) goto fail;
-    if (chat) {
-        if (n>Q_CONTEXT-3) goto fail;
-        out[n++]=end_text+2;
-        out[n++]=byte_ids[10];
-        out[n++]=end_text+1;
-        n=encode_text("assistant\n",out,n,data);
-        if (n<0 || n>Q_CONTEXT-2) goto fail;
-        out[n++]=think;
-        out[n++]=end_think;
-    }
-    match_free(data);
-    return n;
-fail:
-    match_free(data);
-    return -1;
+    return 0;
 }

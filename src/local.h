@@ -4,7 +4,7 @@
 typedef struct {
     Sampling sampling;
     char *prompt;
-    int limit, stream, qwen;
+    int limit, stream, qwen, usage;
 } Request;
 int parse_local(char *json, int chat, Request *req);
 int send_all(int fd, const char *data, int n);

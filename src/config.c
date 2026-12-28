@@ -1,4 +1,5 @@
 #include "config.h"
+#include "models/qwen4.h"
 #include "toml.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +38,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->port=8183;
         cfg->workers=1;
         cfg->idle=300;
-        cfg->max_body=65536;
+        cfg->max_body=16777216;
     } else if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
     CfPkgTomlValue *sampling=cfpkg_toml_table_get(root,"sampling");
     if (sampling) {
@@ -78,7 +79,9 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         CfPkgTomlValue *threads=cfpkg_toml_table_get(snapshot,"threads");
         cfg->threads=threads ? number(threads,16) : 8;
         if (!cfg->threads || cfg->workers!=1) return 1;
-        if (snapshot->as.table.count!=4+(threads!=NULL)+device) return 1;
+        CfPkgTomlValue *context=cfpkg_toml_table_get(snapshot,"context");
+        cfg->context=context ? number(context,Q_MAX_CONTEXT) : Q_CONTEXT;
+        if (!cfg->context || snapshot->as.table.count!=4+(threads!=NULL)+(context!=NULL)+device) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
         if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
             token->as.integer>=248320) return 1;

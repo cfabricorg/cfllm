@@ -1,0 +1,36 @@
+#!/bin/sh
+# Use a missing target to observe parsed settings without opening any weights.
+set -eu
+cd "$(dirname "$0")/.."
+profile=$(mktemp build/context.XXXXXX)
+trap 'unlink "$profile"' EXIT
+write_profile() {
+    printf '%s\n' '[snapshot]' 'target = "missing-target"' 'draft = "missing-draft"' \
+        'tokenizer = "missing-tokenizer"' 'token = 42' "$1" >"$profile"
+}
+expect() {
+    want=$1
+    shift
+    log=$(./cfllm "$@" "$profile" 2>&1 || :)
+    printf '%s\n' "$log" | grep -Fxq "Qwen4 context: $want tokens"
+}
+reject() {
+    if ./cfllm "$@" "$profile" 2>&1 | grep -q '^Qwen4 context:'; then exit 1; fi
+}
+write_profile ''
+expect 131072
+write_profile 'context = 4096'
+expect 4096
+expect 65536 -c 65536
+expect 1048576 --context 1048576
+reject --context 1048577
+reject -c 0
+reject -c 2 --context 3
+reject --context 1foo
+write_profile 'context = 1048577'
+reject
+write_profile 'context = 0'
+reject
+write_profile 'context = "4096"'
+reject
+echo "Qwen4 context defaults, CLI precedence and bounds passed"

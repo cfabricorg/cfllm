@@ -190,7 +190,8 @@ static void serve(int client, Story *state) {
         }
         chat[length] = 0;
         if (local) {
-            local_reply(client,state,chat,is_chat,&cfg.sampling);
+            if (memchr(chat,0,length)) fail(client,400,"Invalid JSON body");
+            else local_reply(client,state,chat,is_chat,&cfg.sampling);
             free(chat);
             return;
         }
@@ -252,7 +253,7 @@ static void *worker(void *gpu) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0, limit=0, device=-1;
+    int port = 0, limit=0, device=-1, context=0;
     int args=1, dflash=0;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
@@ -261,11 +262,18 @@ int main(int argc, char **argv) {
             if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
             device=!strcmp(argv[i],"--cpu") ? DEVICE_CPU :
                    !strcmp(argv[i],"--cuda") ? DEVICE_CUDA : DEVICE_HYBRID;
+        } else if (!strcmp(argv[i],"-c") || !strcmp(argv[i],"--context")) {
+            const char *s=argv[++i];
+            if (context || !s || !*s || strlen(s)>7 || strspn(s,"0123456789")!=strlen(s) ||
+                (context=atoi(s))<1 || context>Q_MAX_CONTEXT) {
+                fprintf(stderr,"Specify -c or --context once with 1 to %d tokens\n",Q_MAX_CONTEXT);
+                return 1;
+            }
         } else if (!strcmp(argv[i],"-n")) {
             const char *s=argv[++i];
-            if (limit || !s || !*s || strlen(s)>3 || strspn(s,"0123456789")!=strlen(s) ||
-                (limit=atoi(s))<1 || limit>512) {
-                fprintf(stderr,"-n requires an output limit from 1 to 512\n");
+            if (limit || !s || !*s || strlen(s)>7 || strspn(s,"0123456789")!=strlen(s) ||
+                (limit=atoi(s))<1 || limit>Q_MAX_CONTEXT) {
+                fprintf(stderr,"-n requires an output limit from 1 to %d\n",Q_MAX_CONTEXT);
                 return 1;
             }
         } else if (!strcmp(argv[i],"-p")) {
@@ -285,7 +293,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -304,6 +312,12 @@ int main(int argc, char **argv) {
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
+    if (context && !cfg.snapshot) { fprintf(stderr,"--context requires a Qwen4 profile\n"); return 1; }
+    if (cfg.snapshot) q_context=context ? context : cfg.context;
+    if (limit>(cfg.snapshot ? q_context : 512)) {
+        fprintf(stderr,"-n exceeds the configured context\n");
+        return 1;
+    }
     if (device>=0) cfg.device=device;
     if (device>=0 && cfg.count) {
         fprintf(stderr,"Device selection requires a local model\n");
@@ -319,6 +333,7 @@ int main(int argc, char **argv) {
     }
     if (cfg.snapshot) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
+        if (!quiet) fprintf(stderr,"Qwen4 context: %d tokens\n",q_context);
         if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
         if (qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");

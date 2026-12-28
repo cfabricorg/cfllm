@@ -5,12 +5,13 @@ draft = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-Dflash2/snapsh
 tokenizer = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/7d83fac3c8f038eebf69d6373e332853fb5001a7/tokenizer-compat"
 token = 42
 threads = 8
+context = 131072
 
 [server]
 port = 8183
 workers = 1
 idle_seconds = 300
-max_body_bytes = 65536
+max_body_bytes = 16777216
 
 [sampling]
 temperature = 0.0

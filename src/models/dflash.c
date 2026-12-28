@@ -10,7 +10,7 @@
 
 extern float cf_dot(const float *, const float *, int);
 extern void cf_dflash_swiglu(float *, const float *, int);
-enum { H=2048, K=256, B=DFLASH_STEPS+1, N=Q_CONTEXT+B };
+enum { H=2048, K=256, B=DFLASH_STEPS+1, WINDOW=2048, N=WINDOW+B };
 
 typedef struct {
     Tensor coeff;
@@ -28,7 +28,8 @@ static struct {
     Tensor embed, head, fc, hidden, predecessor, successor;
     float context[H], norm[H], cosine[N][64], sine[N][64];
     Block layer[5];
-    int mask, ready;
+    int mask, ready, position[N];
+    float inverse[64];
 } model;
 
 typedef struct {
@@ -111,7 +112,7 @@ static int config(Json *j) {
     size_t d=json_get(j,1,"dflash_config");
     if (!d || q_vocab()<16 || !json_is(j,json_get(j,1,"is_causal"),'t') ||
         !json_is(j,json_get(j,1,"rope_is_neox_style"),'t') ||
-        json_integer(j,json_get(j,1,"sliding_window"))<N ||
+        json_integer(j,json_get(j,1,"sliding_window"))!=WINDOW ||
         json_integer(j,json_get(j,1,"block_size"))!=B ||
         json_integer(j,json_get(j,1,"vocab_size"))!=q_vocab() ||
         json_integer(j,json_get(j,1,"draft_vocab_size"))!=q_vocab() ||
@@ -154,13 +155,8 @@ int dflash_load(const char *dir) {
     // Resolve mapped pages once on the CPU before the first GPU read.
     const volatile char *data=model.file.data;
     for (long i=0; i<model.file.size; i+=4096) (void)data[i];
-    for (int i=0; i<64; i++) {
-        float inv=pow(10000000.0,-i/64.0);
-        for (int t=0; t<N; t++) {
-            model.cosine[t][i]=cos(inv*t);
-            model.sine[t][i]=sin(inv*t);
-        }
-    }
+    for (int i=0; i<64; i++) model.inverse[i]=pow(10000000.0,-i/64.0);
+    for (int i=0; i<N; i++) model.position[i]=-1;
     model.ready=1;
     return 0;
 }
@@ -183,18 +179,33 @@ static void norm(float *x,const float *scale,int n) {
 
 static void rope(float *x,const float *scale,int pos) {
     norm(x,scale,128);
+    int slot=pos%N;
+    if (model.position[slot]!=pos) {
+        for (int i=0; i<64; i++) {
+            double angle=model.inverse[i]*(double)pos;
+            model.cosine[slot][i]=cos(angle);
+            model.sine[slot][i]=sin(angle);
+        }
+        model.position[slot]=pos;
+    }
     for (int i=0; i<64; i++) {
         float a=x[i], b=x[i+64];
-        float c=model.cosine[pos][i], s=model.sine[pos][i];
+        float c=model.cosine[slot][i], s=model.sine[slot][i];
         x[i]=a*c-b*s;
         x[i+64]=b*c+a*s;
     }
 }
 
 static int store(Block *b,Cache *cache,int pos,const float *x,int count) {
-    float *key=cache->keys+K*pos;
+    // Retain a full sliding window plus all uncommitted proposal rows.
+    int slot=pos%N;
+    if (slot+count>N) {
+        int first=N-slot;
+        return store(b,cache,pos,x,first) || store(b,cache,pos+first,x+first*H,count-first);
+    }
+    float *key=cache->keys+K*slot;
     if (q_project_rows(x,&b->k,key,count) ||
-        q_project_rows(x,&b->v,cache->values+K*pos,count)) return 1;
+        q_project_rows(x,&b->v,cache->values+K*slot,count)) return 1;
     for (int r=0; r<count; r++) {
         rope(key+r*K,b->knorm,pos+r);
         rope(key+r*K+128,b->knorm,pos+r);
@@ -203,7 +214,7 @@ static int store(Block *b,Cache *cache,int pos,const float *x,int count) {
 }
 
 int dflash_append(DFlash *d,int rows) {
-    if (!d || rows<1 || rows>Q_TILE || d->pos>Q_CONTEXT-rows ||
+    if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows ||
         q_project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
     for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
     for (int i=0; i<5; i++)
@@ -227,22 +238,23 @@ static void convolve(DFlash *d,Conv *c,int rows,int side) {
 }
 
 static void attend(Block *b,Cache *cache,int pos,float *query,float *y) {
-    float scores[N];
+    float scores[WINDOW];
+    int start=pos>=WINDOW ? pos+1-WINDOW : 0;
     for (int h=0; h<16; h++) {
         float *q=query+128*h, *v=y+128*h;
         int offset=h/8*128;
         rope(q,b->qnorm,pos);
         float peak=-1e30f;
-        for (int t=0; t<=pos; t++) {
-            scores[t]=cf_dot(q,cache->keys+t*K+offset,128)*0.08838834765f;
-            if (scores[t]>peak) peak=scores[t];
+        for (int t=start; t<=pos; t++) {
+            scores[t-start]=cf_dot(q,cache->keys+(t%N)*K+offset,128)*0.08838834765f;
+            if (scores[t-start]>peak) peak=scores[t-start];
         }
         float mass=0;
         for (int j=0; j<128; j++) v[j]=0;
-        for (int t=0; t<=pos; t++) {
-            float a=exp(scores[t]-peak);
+        for (int t=start; t<=pos; t++) {
+            float a=exp(scores[t-start]-peak);
             mass+=a;
-            const float *row=cache->values+t*K+offset;
+            const float *row=cache->values+(t%N)*K+offset;
             for (int j=0; j<128; j++) v[j]+=a*row[j];
         }
         for (int j=0; j<128; j++) v[j]/=mass;
@@ -314,7 +326,7 @@ static int select_id(const float *scores,float *h,int previous) {
 
 int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
     if (!d || !ids || !scores || anchor<0 || anchor>=q_vocab() ||
-        count<1 || count>DFLASH_STEPS || d->pos+count>Q_CONTEXT) return 1;
+        count<1 || count>DFLASH_STEPS || d->pos+count>q_context) return 1;
     unpack(d->x,model.embed.data+anchor*H*2,H);
     unpack(d->x+H,model.embed.data+model.mask*H*2,H);
     for (int i=2; i<=count; i++) memcpy(d->x+i*H,d->x+H,H*sizeof(float));

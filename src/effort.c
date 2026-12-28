@@ -143,10 +143,10 @@ int qwen4_chat(char *body, int length) {
 }
 
 #include "local.h"
+#include "models/qwen4.h"
 #include <stdlib.h>
 
-// The first local model is a continuation model. The chat adapter accepts
-// exactly one plain user message, without silently discarding prior turns.
+// Common sampling and model checks. Qwen4 chat keeps the structured body.
 int parse_local(char *json, int chat, Request *req) {
     Field f;
     char *end = value_end(space(json));
@@ -156,7 +156,7 @@ int parse_local(char *json, int chat, Request *req) {
     if (has < 0) return -1;
     req->stream = has && match(f.start,f.end,"true");
     if (has && !req->stream && !match(f.start,f.end,"false")) return -1;
-    req->limit = req->qwen ? 16 : 64;
+    req->limit = req->qwen ? (chat ? 512 : 16) : 64;
     has = find_field(json,"\"max_tokens\"",&f);
     if (has < 0) return -1;
     if (has) {
@@ -164,7 +164,7 @@ int parse_local(char *json, int chat, Request *req) {
         for (char *p = f.start; p < f.end; p++) {
             if (*p < '0' || *p > '9') return -1;
             n = n*10 + *p-'0';
-            if (n > 512) return -1;
+            if (n > (req->qwen ? Q_MAX_CONTEXT : 512)) return -1;
         }
         if (!n) return -1;
         req->limit = n;
@@ -179,10 +179,21 @@ int parse_local(char *json, int chat, Request *req) {
         if (*f.start<'0' || *f.start>'9' || tail!=f.end ||
             set_sampling(&req->sampling,i,x)) return -1;
     }
-    if (find_field(json,"\"tools\"",&f) || find_field(json,"\"stop\"",&f)) return -1;
-    has=find_field(json,"\"reasoning_effort\"",&f);
-    if (has && (has<0 || !req->qwen || !chat ||
-        (!match(f.start,f.end,"\"none\"") && !match(f.start,f.end,"\"off\"")))) return -1;
+    if (find_field(json,"\"stop\"",&f)) return -1;
+    req->usage=0;
+    has=find_field(json,"\"stream_options\"",&f);
+    if (has<0) return -1;
+    if (has && find_field(f.start,"\"include_usage\"",&f)==1)
+        req->usage=match(f.start,f.end,"true");
+    if (req->qwen && chat) {
+        if (find_field(json,"\"messages\"",&f)!=1 || *f.start!='[' ||
+            find_field(json,"\"tools\"",&f)<0 || find_field(json,"\"tool_choice\"",&f)<0 ||
+            find_field(json,"\"reasoning_effort\"",&f)<0) return -1;
+        req->prompt=json;
+        return 0;
+    }
+    if (find_field(json,"\"tools\"",&f)) return -1;
+    if (find_field(json,"\"reasoning_effort\"",&f)) return -1;
     if (chat) {
         if (find_field(json,"\"messages\"",&f) != 1 || *f.start != '[') return -1;
         char *user = space(f.start+1);

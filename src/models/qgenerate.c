@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
+#include <string.h>
+#include <poll.h>
 
 static int choose(QGeneration *g,int best) {
     if (best<0 || !g->sampling.temperature || g->sampling.top_k==1) return best;
@@ -36,19 +38,28 @@ void q_end(QGeneration *g) {
     free(g->scores);
 }
 
-int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampling *sampling) {
+// The single snapshot worker keeps one immutable tool-template prefix.
+// No user messages or draft state are retained. Match every token on reuse.
+static QState *cache;
+static int cache_ids[8192], cached;
+
+int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client) {
+    if (n<1 || n>q_context) return -1;
     g->start=seconds();
     g->generated=0;
     g->limit=limit;
     g->width=g->cursor=g->proposals=g->hits=g->corrections=g->bonuses=g->blocks=0;
     g->draft_time=g->verify_time=0;
     g->queued=g->delivered=g->tiles=0;
-    int ids[Q_CONTEXT];
-    int n=q_encode(prompt,chat,ids);
-    if (n<=0) return -1;
-    g->state=q_new();
-    int speculate=dflash_enabled() && limit>1 && n<Q_CONTEXT &&
+    int speculate=dflash_enabled() && limit>1 && n<q_context &&
                   (!sampling->temperature || sampling->top_k==1);
+    prefix-=prefix%Q_TILE;
+    if (speculate || prefix<128 || prefix>8192 || prefix>=n) prefix=0;
+    g->state=NULL;
+    if (prefix && cached==prefix && !memcmp(ids,cache_ids,prefix*sizeof(int)))
+        g->state=q_clone(cache);
+    g->cached=g->state ? prefix : 0;
+    if (!g->state) g->state=q_new();
     g->batch=speculate && q_on_cuda();
     g->scores=malloc((speculate ? Q_TILE : 1)*q_vocab()*sizeof(float));
     g->draft=speculate ? dflash_new() : NULL;
@@ -57,16 +68,22 @@ int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampl
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     g->rng=sampling->seed<0 ? (unsigned)t.tv_nsec : (unsigned)sampling->seed;
-    if (g->draft) {
-        float *taps=dflash_taps(g->draft);
-        for (int i=0; i<n; i+=Q_TILE) {
-            int rows=n-i<Q_TILE ? n-i : Q_TILE;
-            g->next=q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
-            if (g->next<0 || dflash_append(g->draft,rows)) { q_end(g); return -2; }
+    float *taps=g->draft ? dflash_taps(g->draft) : NULL;
+    for (int i=g->cached; i<n; i+=Q_TILE) {
+        struct pollfd fd={client,0,0};
+        if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) {
+            q_end(g);
+            return -3;
         }
-    } else {
-        g->next=q_prefill(g->state,ids,n,g->scores);
-        if (g->next<0) { q_end(g); return -2; }
+        int rows=n-i<Q_TILE ? n-i : Q_TILE;
+        g->next=q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
+        if (g->next<0 || (g->draft && dflash_append(g->draft,rows))) { q_end(g); return -2; }
+        if (i+rows==prefix) {
+            q_free(cache);
+            cache=q_clone(g->state);
+            cached=cache ? prefix : 0;
+            if (cache) memcpy(cache_ids,ids,prefix*sizeof(int));
+        }
     }
     g->prompt=n;
     g->pos=n;
@@ -80,7 +97,7 @@ int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampl
 static int verify_next(QGeneration *g,int anchor) {
     if (g->delivered<g->queued) return g->ready[g->delivered++];
     int remaining=g->limit-g->generated;
-    if (remaining>Q_CONTEXT+1-g->pos) remaining=Q_CONTEXT+1-g->pos;
+    if (remaining>q_context+1-g->pos) remaining=q_context+1-g->pos;
     if (!g->width) {
         int count=remaining<DFLASH_STEPS ? remaining : DFLASH_STEPS;
         double start=seconds();
@@ -132,7 +149,7 @@ static int verify_next(QGeneration *g,int anchor) {
 }
 
 int q_next(QGeneration *g,const char **piece) {
-    if (g->pos>Q_CONTEXT || g->generated>=g->limit) return 0;
+    if (g->pos>q_context || g->generated>=g->limit) return 0;
     int best=g->next;
     if (best<0) best=g->draft ? verify_next(g,-best-1) : q_step(g->state,-best-1,1,g->scores);
     int id=choose(g,best);
@@ -141,6 +158,7 @@ int q_next(QGeneration *g,const char **piece) {
     g->last=seconds();
     if (!g->generated) g->first=g->last;
     g->generated++;
+    g->token=id;
     *piece=q_piece(id);
     g->next=-id-1;
     g->pos++;
@@ -156,6 +174,7 @@ void q_report(QGeneration *g,const char *label) {
         fprintf(stderr,"DFlash2 blocks=%d proposed=%d accepted=%d corrections=%d bonus=%d tiles=%d draft=%.1f ms verify=%.1f ms\n",
                 g->blocks,g->proposals,g->hits,g->corrections,g->bonuses,g->tiles,
                 g->draft_time*1000,g->verify_time*1000);
+    if (g->cached) fprintf(stderr,"reused %d template tokens\n",g->cached);
     double prefill=g->first-g->start;
     const char *backend=q_backend();
     char decode[64]="n/a";
@@ -163,14 +182,19 @@ void q_report(QGeneration *g,const char *label) {
         snprintf(decode,sizeof(decode),"%.2f tok/s",(g->generated-1)/(g->last-g->first));
     if (elapsed>0 && prefill>0)
         fprintf(stderr,"%s (%s): prefill %.2f tok/s (%d), decode %s, output %.2f tok/s (%d)\n",
-                label,backend,g->prompt/prefill,g->prompt,decode,g->generated/elapsed,g->generated);
+                label,backend,(g->prompt-g->cached)/prefill,g->prompt-g->cached,decode,g->generated/elapsed,g->generated);
 }
 
 int q_run(const char *prompt,int limit,const Sampling *sampling) {
     QGeneration g;
-    int n=q_begin(&g,prompt,0,limit,sampling);
+    QTokens t;
+    int n=-1;
+    if (!q_tokens(&t,q_context) && !q_text(&t,prompt))
+        n=q_begin(&g,t.ids,t.count,0,limit,sampling,-1);
+    q_tokens_free(&t);
     if (n<0) {
-        fprintf(stderr,"%s\n",n==-1 ? "Expected a nonempty prompt of at most 512 tokens" : "Qwen4 prefill failed");
+        if (n==-1) fprintf(stderr,"Expected a nonempty prompt of at most %d tokens\n",q_context);
+        else fprintf(stderr,"Qwen4 prefill failed\n");
         return 1;
     }
     printf("%s",prompt);

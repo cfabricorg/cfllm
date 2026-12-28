@@ -5,12 +5,13 @@ draft = "~/.cache/vllmqwen/qwen4-exuo/draft"
 tokenizer = "~/.cache/vllmqwen/qwen4-exuo/target"
 token = 42
 threads = 8
+context = 131072
 
 [server]
 port = 8183
 workers = 1
 idle_seconds = 300
-max_body_bytes = 65536
+max_body_bytes = 16777216
 
 [sampling]
 temperature = 0.0

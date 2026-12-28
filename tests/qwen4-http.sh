@@ -25,4 +25,11 @@ test "$code" = 400
 events=$(request "$base/chat/completions" -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 2+2? Answer with one digit."}],"stream":true,"max_tokens":6}')
 printf '%s\n' "$events" | grep -Fq '"content":"4"'
 printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
-echo "Native Qwen4 CLI, completions, model isolation and streaming chat passed"
+history='{"model":"qwen4","messages":[{"role":"system","content":"Answer with a number."},{"role":"user","content":"Remember 73."},{"role":"assistant","content":"OK."},{"role":"user","content":"Which number?"}],"max_tokens":12,"stream":true,"stream_options":{"include_usage":true}}'
+events=$(request "$base/chat/completions" -d "$history")
+printf '%s\n' "$events" | grep -Fq '"choices":[],"usage":{"prompt_tokens":'
+printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' |
+    jq -es 'map(.choices[0].delta.content) | join("") | contains("73")' >/dev/null
+result=$(request "$base/chat/completions" -d '{"model":"qwen4","tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}],"tool_choice":"auto","messages":[{"role":"user","content":"Which number did lookup return?"},{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"a","content":"73"}],"max_tokens":16}')
+printf '%s\n' "$result" | jq -e '.choices[0].message.content | contains("73")' >/dev/null
+echo "Qwen4 CLI, model isolation, streaming, conversation history and tool results passed"

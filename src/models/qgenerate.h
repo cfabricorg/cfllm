@@ -14,11 +14,11 @@ typedef struct {
     float *scores;
     Sampling sampling;
     unsigned rng;
-    int pos, next, prompt, generated;
+    int pos, next, prompt, generated, cached, token;
     double start, first, last;
 } QGeneration;
 
-int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampling *sampling);
+int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client);
 int q_next(QGeneration *g, const char **piece);
 void q_report(QGeneration *g, const char *label);
 void q_end(QGeneration *g);

@@ -22,6 +22,8 @@ float cf_energy(const float *x, int n);
 // the selected head of token zero, with 256 floats per head and stride 512.
 void cf_attention_values(const float *scores, const float *values, const float *gate,
                          float *y, int tokens, float peak);
+void cf_sparse_values(const float *scores, const float *values, const float *gate,
+                      float *y, const int *rows, int count, float peak);
 void cf_delta_head(const float *, const float *, const float *, const float *,
                    const float *, float *, float *, float, float);
 #endif

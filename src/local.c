@@ -1,6 +1,8 @@
 #include "local.h"
 #include "timing.h"
 #include "models/qgenerate.h"
+#include "models/qchat.h"
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -49,103 +51,215 @@ static int utf8_piece(char *data, int n, int final) {
     return pos;
 }
 
-static int chunk(int fd, int chat, const char *model, long id, const char *text, const char *finish) {
-    char data[1536];
-    const char *kind = chat ? "chat.completion.chunk" : "text_completion";
-    const char *field = chat ? "\"delta\":{\"content\":\"" : "\"text\":\"";
-    const char *close = chat ? "\"}" : "\"";
-    int n = snprintf(data,sizeof(data),
-        "data: {\"id\":\"cmpl-%ld\",\"object\":\"%s\",\"created\":%ld,\"model\":\"%s\","
-        "\"choices\":[{\"index\":0,%s%s%s,\"finish_reason\":%s}]}\n\n",
-        id,kind,id/1000000,model,field,text,close,finish);
-    return n<0 || n>=sizeof(data) || send_all(fd,data,n);
+typedef struct {
+    char *data;
+    size_t used, capacity;
+} Buffer;
+
+static int append(Buffer *b,const char *s) {
+    size_t n=strlen(s);
+    if (b->used+n+1>b->capacity) {
+        size_t cap=2*(b->used+n+1);
+        char *p=realloc(b->data,cap);
+        if (!p) return 1;
+        b->capacity=cap;
+        b->data=p;
+    }
+    memcpy(b->data+b->used,s,n+1);
+    b->used+=n;
+    return 0;
 }
 
-void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults) {
-    Request req;
-    req.qwen=!s;
-    const char *model=req.qwen ? "qwen4" : "stories260K";
-    req.sampling=*defaults;
-    if (parse_local(json,chat,&req)) {
-        fail(client,400,"Expected the loaded model, a prompt or one user message, and valid sampling options");
+typedef struct {
+    int fd, chat, stream, thinking, calling, count;
+    Buffer text, reason, calls, function;
+    char header[256];
+} Output;
+
+static int event(Output *o,const char *field,const char *value,const char *finish) {
+    const char *part=o->chat ? "\"delta\":{" : "";
+    const char *end=o->chat ? "}" : "";
+    char data[1536];
+    int n=snprintf(data,sizeof(data),"data: %s\"choices\":[{\"index\":0,%s%s%s%s,\"finish_reason\":%s}]}\n\n",
+                   o->header,part,field,value,end,finish);
+    return n<0 || n>=sizeof(data) || send_all(o->fd,data,n);
+}
+
+static int emit(Output *o,const char *raw) {
+    if (o->calling) return append(&o->function,raw);
+    char escaped[136*6+3];
+    int n=quote_piece(escaped+1,raw);
+    if (!o->stream) return append(o->thinking ? &o->reason : &o->text,escaped+1);
+    escaped[0]=escaped[n+1]='"';
+    escaped[n+2]=0;
+    const char *field=o->thinking ? "\"reasoning_content\":" : o->chat ? "\"content\":" : "\"text\":";
+    return event(o,field,escaped,"null");
+}
+
+// Incomplete, malformed or unadvertised calls remain inert text.
+static int end_call(Output *o,QChat *chat,long id,int complete) {
+    o->calling=0;
+    char *copy=complete && o->function.data ? strdup(o->function.data) : NULL;
+    char *call=copy ? q_tool_call(chat,copy,id,o->count,o->stream) : NULL;
+    free(copy);
+    int bad=0;
+    if (call) {
+        if (o->stream) {
+            bad=send_text(o->fd,"data: ") || send_text(o->fd,o->header) ||
+                send_text(o->fd,"\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[") ||
+                send_text(o->fd,call) || send_text(o->fd,"]},\"finish_reason\":null}]}\n\n");
+        } else bad=(o->count && append(&o->calls,",")) || append(&o->calls,call);
+        free(call);
+        o->count++;
+    } else {
+        bad=emit(o,"<tool_call>");
+        for (size_t i=0; !bad && i<o->function.used;) {
+            char part[129];
+            size_t n=o->function.used-i;
+            if (n>128) n=128;
+            while (n && (o->function.data[i+n]&192)==128) n--;
+            if (!n) return 1;
+            memcpy(part,o->function.data+i,n);
+            part[n]=0;
+            bad=emit(o,part);
+            i+=n;
+        }
+        if (!bad && complete) bad=emit(o,"</tool_call>");
+    }
+    o->function.used=0;
+    if (o->function.data) o->function.data[0]=0;
+    return bad;
+}
+
+static void finish_reply(Output *o,int prompt,int generated,const char *finish,int usage) {
+    char counts[160];
+    snprintf(counts,sizeof(counts),"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d}}",
+             prompt,generated,prompt+generated);
+    int fd=o->fd;
+    if (o->stream) {
+        if (event(o,o->chat ? "\"content\":" : "\"text\":","\"\"",finish)) return;
+        if (usage && (send_text(fd,"data: ") || send_text(fd,o->header) || send_text(fd,"\"choices\":[],") ||
+                      send_text(fd,counts) || send_text(fd,"\n\n"))) return;
+        send_text(fd,"data: [DONE]\n\n");
         return;
     }
-    double start=seconds();
-    QGeneration g;
-    int prompt;
-    if (req.qwen) prompt=q_begin(&g,req.prompt,chat,req.limit,&req.sampling);
-    else {
-        s->sampling=req.sampling;
-        s->limit=req.limit;
-        s->stream=req.stream;
-        prompt=stories_begin(s,req.prompt);
-    }
-    if (prompt==-2) { fail(client,500,"Model evaluation failed"); return; }
-    if (prompt<0) { fail(client,400,"Invalid prompt or context exceeds 512 tokens"); return; }
+    if (send_text(fd,o->header) || send_text(fd,"\"choices\":[{\"index\":0,") ||
+        send_text(fd,o->chat ? "\"message\":{\"role\":\"assistant\",\"content\":\"" : "\"text\":\"") ||
+        send_text(fd,o->text.data ? o->text.data : "") || send_text(fd,"\"")) return;
+    if (o->reason.used && (send_text(fd,",\"reasoning_content\":\"") ||
+        send_text(fd,o->reason.data) || send_text(fd,"\""))) return;
+    if (o->count && (send_text(fd,",\"tool_calls\":[") || send_text(fd,o->calls.data) ||
+        send_text(fd,"]"))) return;
+    if ((o->chat && send_text(fd,"}")) || send_text(fd,",\"finish_reason\":") ||
+        send_text(fd,finish) || send_text(fd,"}],") || send_text(fd,counts)) return;
+    send_text(fd,"\n");
+}
+
+static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,int prompt,double start) {
     struct timespec now;
     clock_gettime(CLOCK_REALTIME,&now);
-    long id = now.tv_sec*1000000L + now.tv_nsec/1000;
-    const char *headers = req.stream ?
+    long id=now.tv_sec*1000000L+now.tv_nsec/1000;
+    const char *kind=o->chat ? (req->stream ? "chat.completion.chunk" : "chat.completion") : "text_completion";
+    snprintf(o->header,sizeof(o->header),"{\"id\":\"cmpl-%ld\",\"object\":\"%s\",\"created\":%ld,\"model\":\"%s\",",
+             id,kind,now.tv_sec,req->qwen ? "qwen4" : "stories260K");
+    const char *headers = req->stream ?
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" :
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
-    if (send_text(client,headers)) { if (req.qwen) q_end(&g); return; }
-    char text[512*128*6+1], raw[136], escaped[136*6+1];
-    text[0]=0;
-    int used=0, generated=0, pending=0;
+    if (send_text(o->fd,headers)) return;
+    char raw[136];
+    int generated=0, pending=0;
     const char *finish="\"length\"";
-    int limit=req.limit;
-    if (limit>513-prompt) limit=513-prompt;
+    int limit=(s ? 512 : q_context)+1-prompt;
+    if (limit>req->limit) limit=req->limit;
     while (generated<limit) {
         char story_piece[8];
         const char *piece=story_piece;
-        int token=req.qwen ? q_next(&g,&piece) : stories_next(s,story_piece);
-        if (token<0) { if (req.qwen) q_end(&g); return; }
+        int token=s ? stories_next(s,story_piece) : q_next(g,&piece);
+        if (token<0) return;
+        int marker=-1;
         if (!token) finish="\"stop\"";
         else {
-            if (!req.qwen && token<259 && (token==3 || (unsigned char)piece[0]>=128))
-                piece="\xef\xbf\xbd";
-            strcpy(raw+pending,piece);
-            pending+=strlen(piece);
             generated++;
+            if (!s && o->chat) {
+                if (o->thinking && g->token==q_control(Q_THINK_END)) marker=Q_THINK_END;
+                else if (chat->tools && !o->thinking && !o->calling && g->token==q_control(Q_CALL)) marker=Q_CALL;
+                else if (o->calling && g->token==q_control(Q_CALL_END)) marker=Q_CALL_END;
+            }
+            if (s && token<259 && (token==3 || (unsigned char)piece[0]>=128)) piece="\xef\xbf\xbd";
+            if (marker<0) {
+                strcpy(raw+pending,piece);
+                pending+=strlen(piece);
+            }
         }
-        int complete=utf8_piece(raw,pending,!token || generated==limit);
+        int complete=utf8_piece(raw,pending,!token || marker>=0 || generated==limit);
         if (complete) {
             char carry[4];
             pending-=complete;
             memcpy(carry,raw+complete,pending);
             raw[complete]=0;
-            int n=quote_piece(escaped,raw);
+            if (emit(o,raw)) return;
             memcpy(raw,carry,pending);
-            if (req.stream) {
-                if (chunk(client,chat,model,id,escaped,"null")) {
-                    if (req.qwen) q_end(&g);
-                    return;
-                }
-            } else {
-                memcpy(text+used,escaped,n+1);
-                used+=n;
-            }
         }
         if (!token) break;
+        if (marker==Q_THINK_END) o->thinking=0;
+        if (marker==Q_CALL) o->calling=1;
+        if (marker==Q_CALL_END && end_call(o,chat,id,1)) return;
     }
-    const char *label=chat ? "chat" : "completion";
-    if (s && s->cuda) label=chat ? "chat (CUDA)" : "completion (CUDA)";
-    if (req.qwen) {
-        q_report(&g,label);
-        q_end(&g);
-    } else report_rate(label,start,generated);
-    if (req.stream) {
-        if (!chunk(client,chat,model,id,"",finish)) send_text(client,"data: [DONE]\n\n");
+    if (o->calling && end_call(o,chat,id,0)) return;
+    if (o->count) finish="\"tool_calls\"";
+    const char *label=o->chat ? "chat" : "completion";
+    if (s && s->cuda) label=o->chat ? "chat (CUDA)" : "completion (CUDA)";
+    if (s) report_rate(label,start,generated);
+    else q_report(g,label);
+    finish_reply(o,prompt,generated,finish,req->usage);
+}
+
+void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults) {
+    Request req;
+    req.qwen=!s;
+    req.sampling=*defaults;
+    if (parse_local(json,chat,&req)) {
+        fail(client,400,s && chat ? "Expected stories260K, one user message and valid sampling options" :
+            "Check the loaded model, prompt or messages, and sampling options");
         return;
     }
-    char info[512];
-    snprintf(info,sizeof(info),"{\"id\":\"cmpl-%ld\",\"object\":\"%s\",\"created\":%ld,"
-        "\"model\":\"%s\",\"choices\":[{\"index\":0,%s", id,
-        chat ? "chat.completion" : "text_completion",now.tv_sec,model,
-        chat ? "\"message\":{\"role\":\"assistant\",\"content\":\"" : "\"text\":\"");
-    if (send_text(client,info) || send_all(client,text,used)) return;
-    snprintf(info,sizeof(info),"%s,\"finish_reason\":%s}],\"usage\":{\"prompt_tokens\":%d,"
-        "\"completion_tokens\":%d,\"total_tokens\":%d}}\n",
-        chat ? "\"}" : "\"",finish,prompt,generated,prompt+generated);
-    send_text(client,info);
+    double start=seconds();
+    QGeneration g;
+    QChat c={0};
+    int prompt;
+    if (s) {
+        s->sampling=req.sampling;
+        s->limit=req.limit;
+        s->stream=req.stream;
+        prompt=stories_begin(s,req.prompt);
+    } else {
+        QTokens t;
+        const char *error=NULL;
+        if (q_tokens(&t,q_context)) error="Cannot allocate tokenizer";
+        else if (chat) error=q_chat(&c,&t,req.prompt);
+        else if (q_text(&t,req.prompt)) error="Invalid prompt or context exceeded";
+        prompt=error ? -1 : q_begin(&g,t.ids,t.count,c.prefix,req.limit,&req.sampling,client);
+        q_tokens_free(&t);
+        if (error) {
+            fail(client,400,error);
+            json_free(&c.json);
+            return;
+        }
+    }
+    if (prompt==-2) fail(client,500,"Model evaluation failed");
+    else if (prompt==-1) fail(client,400,s ? "Invalid prompt or context exceeds 512 tokens" : "Empty Qwen4 prompt");
+    else if (prompt>0) {
+        Output o={0};
+        o.fd=client;
+        o.chat=chat;
+        o.stream=req.stream;
+        o.thinking=c.thinking;
+        generate(&o,s,&g,&c,&req,prompt,start);
+        free(o.text.data);
+        free(o.reason.data);
+        free(o.calls.data);
+        free(o.function.data);
+        if (!s) q_end(&g);
+    }
+    json_free(&c.json);
 }
