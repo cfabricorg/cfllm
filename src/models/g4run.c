@@ -164,8 +164,9 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit) {
         generated++;
         if (generated<limit && forward(m,s,&best,1)) return 1;
     }
+    if (putchar('\n')==EOF || fflush(stdout)) return 1;
     report_rate("Gemma 4 CPU including prompt",start,generated);
-    return putchar('\n')==EOF || fflush(stdout);
+    return 0;
 }
 
 int g4_run(const char *path,const char *prompt,int limit) {
