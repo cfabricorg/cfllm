@@ -8,6 +8,7 @@ typedef struct {
     const char *arch,*name,*pre;
     int family,layers,width,ff,heads,kv,head,rot,vocab,eos;
     float base,eps;
+    int tensors;
 } FlashShape;
 
 // A matrix has slices contiguous in the third dimension. All strides are

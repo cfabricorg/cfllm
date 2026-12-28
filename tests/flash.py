@@ -106,6 +106,12 @@ def run(*args, ok=False):
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "flash.gguf"
+    # Sharing a tokenizer with Sophon does not make a Qwen3 a 4B model.
+    path.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 2)
+                     + string("general.architecture") + struct.pack("<I", 8) + string("qwen3")
+                     + string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 151936)
+                     + bytes(8 * 151936))
+    assert "architecture=qwen3" in run("inspect", path, ok=True)
     for hub in (False, True):
         fixture(path, hub)
         text = run("inspect", path, ok=True)

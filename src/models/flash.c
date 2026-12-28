@@ -7,22 +7,25 @@
 #include <unistd.h>
 
 static const FlashShape shapes[]={
-    {"glm4moelite","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,20,256,64,154880,154820,1e6f,1e-5f},
-    {"deepseek2","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,1,256,64,154880,154820,1e6f,1e-5f},
-    {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f},
-    {"llama","Reka-Flash-3","dbrx",FLASH_REKA,44,6144,19648,64,8,96,96,100352,100257,8e6f,1e-5f},
-    {"qwen2","Sky-T1-Flash","qwen2",FLASH_SKY,64,5120,27648,40,8,128,128,152064,151643,1e6f,1e-6f},
-    {"qwen3","Sophon-4B","qwen2",FLASH_Q3,36,2560,9728,32,8,128,128,151936,151645,1e6f,1e-6f},
-    {"qwen3vl","Sophon-32B","qwen2",FLASH_VL,64,5120,25600,64,8,128,128,151936,151645,5e6f,1e-6f},
-    {"qwen3vlmoe","Salience-Flash","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,5e6f,1e-6f},
-    {"qwen35","CoPaw-Flash","qwen35",FLASH_HYBRID,32,4096,12288,16,4,256,64,248320,248046,1e7f,1e-6f},
-    {"qwen35","Micius-Flash","qwen35",FLASH_HYBRID,64,5120,17408,24,4,256,64,248320,248046,1e7f,1e-6f}
+    {"glm4moelite","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,20,256,64,154880,154820,1e6f,1e-5f,844},
+    {"deepseek2","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,1,256,64,154880,154820,1e6f,1e-5f,844},
+    {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f,523},
+    {"llama","Reka-Flash-3","dbrx",FLASH_REKA,44,6144,19648,64,8,96,96,100352,100257,8e6f,1e-5f,399},
+    {"qwen2","Sky-T1-Flash","qwen2",FLASH_SKY,64,5120,27648,40,8,128,128,152064,151643,1e6f,1e-6f,771},
+    {"qwen3","Sophon-4B","qwen2",FLASH_Q3,36,2560,9728,32,8,128,128,151936,151645,1e6f,1e-6f,398},
+    {"qwen3vl","Sophon-32B","qwen2",FLASH_VL,64,5120,25600,64,8,128,128,151936,151645,5e6f,1e-6f,707},
+    {"qwen3vlmoe","Salience-Flash","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,5e6f,1e-6f,579},
+    {"qwen35","CoPaw-Flash","qwen35",FLASH_HYBRID,32,4096,12288,16,4,256,64,248320,248046,1e7f,1e-6f,427},
+    {"qwen35","Micius-Flash","qwen35",FLASH_HYBRID,64,5120,17408,24,4,256,64,248320,248046,1e7f,1e-6f,755}
 };
 
 int flash_candidate(const GgufInfo *info) {
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
         if (!strcmp(info->arch,shapes[i].arch) && info->vocab==shapes[i].vocab &&
-            (shapes[i].family!=FLASH_GLM || info->pairs==321649)) return 1;
+            // Other exports reuse the same tokenizer. Keep generic
+            // inspection for unrelated Llama and Qwen directories.
+            (shapes[i].family==FLASH_GLM ? info->pairs==321649 :
+             info->tensors==shapes[i].tensors)) return 1;
     return !strcmp(info->arch,"glm4moelite");
 }
 
