@@ -258,14 +258,6 @@ static void serve(int client, Story *state) {
         else fail(client,500,"Cannot format model list");
         return;
     }
-    if (local && (cfg.gptoss || gemma) && strcmp(buf,"POST /v1/chat/completions HTTP/1.1")) {
-        fail(client,404,gemma ? "Gemma 4 supports chat completions" : "GPT-OSS supports chat completions");
-        return;
-    }
-    if (local && !strcmp(buf,"POST /v1/responses HTTP/1.1")) {
-        fail(client,404,"Local model supports completions and chat completions");
-        return;
-    }
     char *chat = NULL;
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
@@ -283,7 +275,13 @@ static void serve(int client, Story *state) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
             if (!error && is_chat && !ink_context && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
-            if (error) fail(client,400,error);
+            // Consume the bounded POST body before closing so a late body packet
+            // cannot reset the connection while the client reads the 404.
+            if (!is_chat && (cfg.gptoss || gemma))
+                fail(client,404,gemma ? "Gemma 4 supports chat completions" : "GPT-OSS supports chat completions");
+            else if (!strcmp(buf,"POST /v1/responses HTTP/1.1"))
+                fail(client,404,"Local model supports completions and chat completions");
+            else if (error) fail(client,400,error);
             else if (ink_context) ink_reply(client,chat,is_chat,ink_context);
             else if (cfg.flash) flash_reply(client,flash_session,chat,is_chat,cfg.thinking,&sampling);
             else if (metal_chat) {
