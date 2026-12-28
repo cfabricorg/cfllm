@@ -148,7 +148,9 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
 
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best) {
-    if (!g || pos!=g->pos || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
+    if (!g || (pos && pos!=g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
+    // A new prompt starts at zero. Causal attention only reads rows written since then.
+    g->pos=pos;
     G4Work *s=g->work;
     const G4Model *m=g->m;
     int bad=check(upload((unsigned long)s->x,x,n*G4_D*sizeof(float)),"Gemma embeddings") ||

@@ -1,6 +1,7 @@
 // Greedy Gemma 4 31B text generation. Only the prompt is tiled. The cache
 // holds at most one sliding window, so all layers see the same causal prefix.
 #include "gemma4.h"
+#include "g4chat.h"
 #include "qwen4.h"
 #include "../config.h"
 #include "../kernels/dense.h"
@@ -15,7 +16,7 @@
 extern float cf_dot(const float *,const float *,int);
 
 typedef struct {
-    int pos,cap;
+    int pos,cap,best,pending;
     G4Cuda *gpu;
     float *cache;
     float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
@@ -154,8 +155,8 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
     return 0;
 }
 
-static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int device) {
-    s->cap=n+limit-1;
+static int prepare(const G4Model *m,State *s,int cap,int device) {
+    s->cap=cap;
     if (device==DEVICE_CUDA) {
         s->gpu=cuda_g4_open(m,s->cap);
         if (!s->gpu) return 1;
@@ -168,19 +169,75 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
         if (!s->cache) return 1;
         for (int i=0;i<512;i++) s->ones[i]=1;
     }
-    double start=seconds();
-    int best;
+    return 0;
+}
+
+static void release(State *s) {
+    if (!s) return;
+    cuda_g4_close(s->gpu);
+    free(s->cache);
+    free(s);
+}
+
+static int prefill(const G4Model *m,State *s,const int *ids,int n) {
+    s->pos=0;
+    s->pending=0;
     while (s->pos<n) {
         int count=n-s->pos;
         if (count>G4_TILE) count=G4_TILE;
-        if (forward(m,s,ids+s->pos,count,s->pos+count==n ? &best : NULL)) return 1;
+        if (forward(m,s,ids+s->pos,count,s->pos+count==n ? &s->best : NULL)) return 1;
     }
+    return 0;
+}
+
+static int next_token(const G4Model *m,State *s) {
+    if (s->pending && forward(m,s,&s->best,1,&s->best)) return -1;
+    if (s->best==1 || s->best==106 || s->best==50) return 0;
+    s->pending=1;
+    return 1;
+}
+
+static G4Model model;
+static State *worker;
+
+int g4_start(const char *path,int device) {
+    if (g4_open(&model,path)) return 1;
+    worker=calloc(1,sizeof(*worker));
+    if (!worker || prepare(&model,worker,G4_CONTEXT,device)) {
+        release(worker);
+        g4_close(&model);
+        return 1;
+    }
+    if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d tokens\n",
+                        device==DEVICE_CUDA ? "CUDA" : "CPU",G4_CONTEXT);
+    return 0;
+}
+
+int g4_begin(const char *json,int limit) {
+    G4Chat chat={0};
+    int result=-1;
+    if (!g4_chat_prompt(&chat,model.tokenizer,json) && limit>0 && limit<=G4_CONTEXT-chat.n+1)
+        result=prefill(&model,worker,chat.ids,chat.n) ? -2 : chat.n;
+    g4_chat_free(&chat);
+    return result;
+}
+
+int g4_next(char *piece) {
+    int rc=next_token(&model,worker);
+    if (rc<=0) return rc;
+    return g4_piece(model.tokenizer,worker->best,piece);
+}
+
+static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int device) {
+    if (prepare(m,s,n+limit-1,device)) return 1;
+    double start=seconds();
+    if (prefill(m,s,ids,n)) return 1;
     int generated=0;
     while (generated<limit) {
-        if (best==1 || best==106 || best==50) break;
-        if (g4_write(m->tokenizer,best,stdout) || fflush(stdout)) return 1;
+        int rc=next_token(m,s);
+        if (!rc) break;
+        if (rc<0 || g4_write(m->tokenizer,s->best,stdout) || fflush(stdout)) return 1;
         generated++;
-        if (generated<limit && forward(m,s,&best,1,&best)) return 1;
     }
     if (putchar('\n')==EOF || fflush(stdout)) return 1;
     report_rate(s->gpu ? "Gemma 4 CUDA including prompt" : "Gemma 4 CPU including prompt",start,generated);
@@ -204,8 +261,7 @@ int g4_run(const char *path,const char *prompt,int limit,int device) {
         State *s=calloc(1,sizeof(*s));
         bad=!s || generate(&m,s,ids,n,limit,device);
         if (bad) fprintf(stderr,"Gemma 4 %s generation failed\n",name);
-        if (s) { cuda_g4_close(s->gpu); free(s->cache); }
-        free(s);
+        release(s);
     }
     g4_close(&m);
     return bad;
