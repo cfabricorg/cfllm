@@ -1,0 +1,37 @@
+#!/bin/sh
+# Measure full chat requests including prefill and reasoning, after one warm-up.
+set -eu
+candidate=${1:-}
+case "$candidate" in *[!0-9]*) echo "Usage: $0 [candidate-port]" >&2; exit 1;; esac
+request() {
+    curl --noproxy '*' -fsS --max-time 180 -H 'Content-Type: application/json' \
+        -d "$body" -w '\n%{time_total}\n' "http://127.0.0.1:$1/v1/chat/completions"
+}
+measure() {
+    result=$(request "$1")
+    elapsed=$(printf '%s\n' "$result" | tail -1)
+    response=$(printf '%s\n' "$result" | sed '$d')
+    answer=$(printf '%s\n' "$response" | jq -er '.choices[0].message.content | select(length>0)')
+    tokens=$(printf '%s\n' "$response" | jq -er '.usage.completion_tokens | select(.>0)')
+    rate=$(awk -v n="$tokens" -v t="$elapsed" 'BEGIN {printf "%.2f",n/t}')
+    echo "$2,$i,$tokens,$elapsed,$rate"
+}
+echo 'server,trial,completion_tokens,seconds,end_to_end_tok_s'
+for i in 0 1 2 3; do
+    body=$(jq -nc --arg n "$i" '{model:"gpt-oss:20b",temperature:0,reasoning_effort:"low",
+        max_tokens:256,messages:[{role:"user",content:("Starting at "+$n+", list 40 consecutive integers separated by commas. Output only the numbers.")}]}')
+    if [ "$i" = 0 ]; then
+        request 11434 >/dev/null
+        if [ -n "$candidate" ]; then request "$candidate" >/dev/null; fi
+        continue
+    fi
+    measure 11434 ollama
+    if [ -n "$candidate" ]; then
+        reference=$answer
+        measure "$candidate" candidate
+        if [ "$reference" != "$answer" ]; then
+            echo "Trial $i differs from Ollama" >&2
+            exit 1
+        fi
+    fi
+done

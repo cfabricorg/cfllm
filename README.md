@@ -58,6 +58,12 @@ inspection. In server mode it forwards requests unchanged to Ollama on
 loopback port 11434. Use this as a reference for future native kernels.
 Run `make check-gpt-oss` for inspection, chat and streaming tests.
 
+Run `./tools/bench-gpt-oss.sh` to measure Ollama directly after warm-up.
+Pass a candidate server port to compare final answers and end-to-end
+completion tokens per second on three greedy prompts. The measurement
+includes prefill and reasoning. Port 8184 exercises the same Ollama
+backend and can warm its prompt cache, so use it only to test the harness.
+
 ## Choosing a device for TinyStories
 
 ```sh
