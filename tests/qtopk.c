@@ -34,6 +34,17 @@ int main(void) {
             scores[i]=mode==0 ? 1 : mode==1 ? i : mode==2 ? -i : (int)(rng%101)-50;
             sorted[i].score=scores[i];
             sorted[i].id=i;
+            sorted[i].mass=0;
+        }
+        // Match a full sort at every router width, including tied cutoffs.
+        for (int n=8; n<=256; n++) {
+            Choice rank[256];
+            int ids[8];
+            float weights[8];
+            for (int i=0; i<n; i++) rank[i]=sorted[i];
+            qsort(rank,n,sizeof(Choice),descending);
+            if (select_experts(0,n,scores,ids,weights)!=8) return 1;
+            for (int i=0; i<8; i++) if (ids[i]!=rank[i].id) return 1;
         }
         qsort(sorted,N,sizeof(Choice),descending);
         for (int j=0; j<7; j++) {

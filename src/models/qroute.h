@@ -2,18 +2,26 @@
 #define CFLLM_QROUTE_H
 #include <math.h>
 
+static inline void insert_expert(const float *scores,int *top,int i,int j) {
+    while (j>0 && scores[i]>scores[top[j-1]]) {
+        top[j]=top[j-1];
+        j--;
+    }
+    top[j]=i;
+}
+
 // Caller validates 8..256 scores. Ties favor lower IDs. Zero percent
 // preserves the full top eight. Otherwise keep the smallest even prefix
 // of at least four covering the requested fraction of their softmax mass.
 // Only the returned prefix of top and weights may be consumed.
 static int select_experts(int percent,int count,const float *scores,int *top,float *weights) {
-    for (int i=0; i<count; i++) {
-        int j=i<8 ? i : 8;
-        while (j>0 && scores[i]>scores[top[j-1]]) {
-            if (j<8) top[j]=top[j-1];
-            j--;
-        }
-        if (j<8) top[j]=i;
+    for (int i=0; i<8; i++) insert_expert(scores,top,i,i);
+    // Strict improvement preserves earlier IDs at the eighth-place tie.
+    float cutoff=scores[top[7]];
+    for (int i=8; i<count; i++) {
+        if (!(scores[i]>cutoff)) continue;
+        insert_expert(scores,top,i,7);
+        cutoff=scores[top[7]];
     }
     double mass[8], sum=0, four=0, six=0;
     for (int k=0; k<8; k++) {
