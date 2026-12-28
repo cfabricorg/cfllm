@@ -32,6 +32,10 @@ it. Apply the checks that cover the changed behavior.
 
 ## Measure dependencies and waits
 
+- Size shared memory from the highest live index across all warps and
+  helper calls. Include tails, reduction slots and padding. Check static
+  bytes and spills in the assembled kernel, then measure one stream and
+  concurrent streams separately. See the [Thor results](XP.md#size-block-scratch-from-the-kernel).
 - Identify the producer, first dependent consumer and buffer lifetime
   before moving a fence. Measure normal wall time, device execution and
   CPU wait separately. Report the cost of instrumentation and validate

@@ -1,5 +1,33 @@
 # XP — lessons from inference experiments
 
+## Size block scratch from the kernel
+
+CFabric `29a37f648` lets kernels request a constant number of shared
+bytes. With CFLLM `5b1ff8c`, `ptxas -arch=sm_110 -v` reported 2,048
+bytes for `hcdown`, 8,224 for `hcres`, 2,080 for draft attention and
+1,840 for Stories. All four had zero spills. Older compilers keep the
+16 KiB allocation and emitted identical PTX to the previous build.
+
+On Thor the 128-thread mixer down block writes four sums per thread.
+Reserving 4 KiB alone reduced median kernel time from 30.62 to 21.27 ms
+across three warm 48-token Exuo Fibonacci decodes in Nsight Systems.
+Reserving exactly 2 KiB gave 21.22 ms in a repeat. Removing token guards
+alone gave 30.51 ms. Doubling the work to eight inputs per block took
+25.28–25.90 ms with 4 KiB. Preserve the four-input reduction tree.
+
+Against `34cfb79`, the single-client HTTP result was inconclusive.
+After four discarded pairs per launch and reversing server order halfway,
+the new build won 10/20 pairs at 92.39 versus 93.87 median tokens/s.
+With four workers and four concurrent clients, each warm round of
+`tools/bench-qwen4-workers.py` returned 576 matching tokens. Aggregate
+throughput rose from 61.25 and 60.98 to 66.06 and 65.58 tokens/s.
+The first pass gave 57.06 and 62.15 respectively.
+
+In the original four-stream trace, only 2.23% of an 8.71 s interval
+with all streams active had no running kernel. To measure this, take
+the union of kernel intervals within the common time range. Summing
+individual stream gaps double counts overlapping work.
+
 ## Publish a validated expert once per checkpoint
 
 The expert views on Thor borrow immutable weights, scales and factors
