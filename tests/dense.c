@@ -40,6 +40,24 @@ static int packed(void) {
     return 0;
 }
 
+static int mixed(void) {
+    unsigned char q8[204]={0},q5[44]={0},k[352]={0},h[]={0,60,0,188};
+    float out[512];
+    if (gg_row_bytes(GG_Q8_0,192)!=204 || gg_row_bytes(GG_Q5_0,64)!=44 ||
+        gg_row_bytes(GG_Q5_K,512)!=352 || gg_row_bytes(GG_Q8_0,191) ||
+        !gg_unpack(q5,GG_Q5_0,out,33) || !gg_unpack(k,GG_Q5_K,out,192)) return 1;
+    q8[1]=60; q8[2]=128; q8[33]=127; q8[171]=56; q8[203]=255;
+    if (gg_unpack(q8,GG_Q8_0,out,192) || out[0]!=-128 || out[31]!=127 ||
+        out[32] || out[191]!=-0.5f) return 1;
+    q5[1]=60; q5[5]=128; q5[21]=240; q5[23]=56;
+    if (gg_unpack(q5,GG_Q5_0,out,64) || out[15]!=-16 || out[31]!=15 || out[32]!=-8) return 1;
+    k[1]=60; k[4]=1; k[15]=3; k[47]=129; k[48+127]=32;
+    if (gg_unpack(k,GG_Q5_K,out,512) || out[31]!=16 || out[63] || out[255]!=54 || out[511]) return 1;
+    if (gg_unpack(h,GG_F16,out,2) || out[0]!=1 || out[1]!=-1) return 1;
+    h[0]=128; h[1]=63; h[2]=128; h[3]=191;
+    return gg_unpack(h,GG_BF16,out,2) || out[0]!=1 || out[1]!=-1;
+}
+
 static int dense(int n) {
     float x[512],w[512],angle[512],y[512],scores[3],kv[3*1024];
     double energy=0;
@@ -69,8 +87,8 @@ static int dense(int n) {
 }
 
 int main(void) {
-    if (packed()) { puts("Packed row mismatch"); return 1; }
+    if (packed() || mixed()) { puts("Packed row mismatch"); return 1; }
     if (dense(256) || dense(512)) { puts("Dense kernel mismatch"); return 1; }
-    puts("Q4_K, Q6_K and dense FP32 rows passed");
+    puts("GGML mixed quantization and dense FP32 rows passed");
     return 0;
 }

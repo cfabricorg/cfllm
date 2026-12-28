@@ -10,7 +10,7 @@ static float half(const unsigned char *src) {
     return v.f;
 }
 
-static void q4_block(const unsigned char *p,float *out) {
+static void q45_block(const unsigned char *p,float *out,int high) {
     float scale=half(p),min=half(p+2);
     const unsigned char *s=p+4;
     for (int g=0;g<8;g++) {
@@ -19,9 +19,13 @@ static void q4_block(const unsigned char *p,float *out) {
         int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
         int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
         float d=scale*a,offset=min*b;
-        const unsigned char *q=p+16+32*(g/2);
+        const unsigned char *q=p+16+high*32+32*(g/2);
         int shift=(g%2)*4;
-        for (int j=0;j<32;j++) out[g*32+j]=d*((q[j]>>shift)&15)-offset;
+        for (int j=0;j<32;j++) {
+            int v=(q[j]>>shift)&15;
+            if (high) v|=((p[16+j]>>g)&1)<<4;
+            out[g*32+j]=d*v-offset;
+        }
     }
 }
 
@@ -42,10 +46,32 @@ static void q6_block(const unsigned char *p,float *out) {
 }
 
 int gg_unpack(const unsigned char *src,int type,float *out,int width) {
-    if ((type!=GG_Q4_K && type!=GG_Q6_K) || width<=0 || width%256) return 1;
-    for (int i=0;i<width;i+=256) {
-        if (type==GG_Q4_K) { q4_block(src,out+i); src+=144; }
-        else { q6_block(src,out+i); src+=210; }
+    if (!src || !out || !gg_row_bytes(type,width) || type==GG_F32) return 1;
+    if (type==GG_F16 || type==GG_BF16) {
+        for (int i=0;i<width;i++,src+=2) {
+            union { unsigned u; float f; } v;
+            v.u=((unsigned)src[0]<<16)|((unsigned)src[1]<<24);
+            out[i]=type==GG_F16 ? half(src) : v.f;
+        }
+    } else if (type==GG_Q8_0 || type==GG_Q5_0) {
+        for (int i=0;i<width;i+=32) {
+            float scale=half(src);
+            for (int j=0;j<32;j++) {
+                int v;
+                if (type==GG_Q8_0) v=(signed char)src[2+j];
+                else {
+                    int high=(src[2+j/8]>>(j%8))&1;
+                    v=((src[6+j%16]>>(j/16*4))&15)+16*high-16;
+                }
+                out[i+j]=scale*v;
+            }
+            src+=type==GG_Q8_0 ? 34 : 22;
+        }
+    } else {
+        for (int i=0;i<width;i+=256) {
+            if (type==GG_Q6_K) { q6_block(src,out+i); src+=210; }
+            else { q45_block(src,out+i,type==GG_Q5_K); src+=type==GG_Q5_K ? 176 : 144; }
+        }
     }
     return 0;
 }

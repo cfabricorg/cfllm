@@ -130,7 +130,7 @@ int gguf_magic(const char *path) {
 // Exact byte count for known encodings. Zero means an unrecognized type,
 // which can still be downloaded and inspected. Negative means malformed.
 long gguf_bytes(const GgufTensor *t) {
-    if (t->type!=GG_F32 && t->type!=GG_F16 && t->type!=GG_Q4_K && t->type!=GG_Q6_K) return 0;
+    if (!gg_row_bytes(t->type,256)) return 0;
     if (t->dim[0]>INT_MAX) return -1;
     long bytes=gg_row_bytes(t->type,t->dim[0]);
     if (!bytes) return -1;
