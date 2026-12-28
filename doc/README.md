@@ -1,8 +1,9 @@
 # CFLLM documentation
 
 Start with the [implementation plan](PLAN.md) and its [delivery order](PLAN.md#delivery-order).
-The first release will stream requests to existing model servers. Local inference
-will replace individual routes as each model passes the same API and correctness tests.
+The gateway can stream requests to a remote pool or run TinyStories locally.
+Local inference can replace additional routes as each model passes the same
+API and correctness tests.
 
 The roadmaps describe intended behavior. The [experiments](#experiments-you-can-run)
 below can run independently from the CFLLM repository root with CFabric in
@@ -26,18 +27,26 @@ The plan also covers [model acquisition](PLAN.md#from-a-model-id-to-a-token),
 ## Experiments you can run
 
 ```sh
+# Build the gateway and check Qwen4 kernels, routing and greedy verification.
+make check
+
+# Fetch the pinned TinyStories weights and tokenizer, then test offline decoding and HTTP.
+make fetch-stories
+make check-local
+
 # Compile and check a Chapel ReLU in the sibling CFabric checkout.
 ../cfabric/cfabric --parallel=4 --explain-parallel ../cfabric/examples/chapel/relu.chpl
 
-# Compare C and Fab projections on Linux ARM64.
+# Compare Chapel, C and Fab projections on Linux ARM64.
 ./cfab/bench/run.sh
 
 # Check attention and packed arithmetic independently of the product build.
 python3 cfab/tests/reference.py -v
 ```
 
-See the [CPU measurements](cfab/bench/README.md) for the benchmark setup.
-The Python checks are a mathematical reference. They do not execute the model examples.
+See the [CPU measurements](cfab/bench/README.md#shared-vector-lowering-on-thor)
+for the benchmark setup and before-and-after timings. The Python checks are a
+mathematical reference. They do not execute the model examples.
 
 ## Earlier designs
 

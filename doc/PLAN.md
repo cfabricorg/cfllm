@@ -8,14 +8,18 @@ CUDA C++ and separate shader toolchains out of the product build.
 
 The first useful release puts a stable OpenAI-compatible address in front of existing servers. Replace one model and device at a time behind that address. The first performance target is a real coding session on Jetson AGX Thor, including the first token after editing a long prompt.
 
-**First implementation task.** Add `make check` for the CPU build. Compile a V
-routing callback with a C transport and compare a Chapel projection with a
-scalar C reference. Exercise all 15 effort cases, the capacity-one V queue and
-the CPU [safety checks](safety.md#acceptance-tests). Trace the compiler processes.
-Keep GPU tests in a separate `make check-cuda` target so CPU checks work without
-a driver. See the [delivery order](#delivery-order) for subsequent milestones.
+**Current CPU baseline.** The [build and test commands](README.md#experiments-you-can-run)
+exercise the V routing callback, C transport, all 15 effort cases, Chapel
+kernels, greedy verification and TinyStories decoding. The local HTTP test
+checks completions, streaming and isolation from other models. The
+[projection comparison](cfab/bench/README.md#shared-vector-lowering-on-thor)
+measures a single CPU kernel. Measure full requests separately.
 
-This is a design and a set of acceptance tests. The measurements below are feasibility probes. There is no CFLLM inference throughput result yet.
+**Next checks.** Extend the CPU suite with the capacity-one V queue and
+[negative safety cases](safety.md#acceptance-tests). Trace compiler processes
+and pin the toolchain. Keep GPU tests in a separate `make check-cuda` target
+so CPU checks work without a driver. The [delivery order](#delivery-order)
+lists the full acceptance criteria for each milestone.
 
 ## What “only CFabric” means
 
@@ -49,11 +53,13 @@ None is required to define a model or build the service.
 
 ### Chapel pilot and remaining gaps
 
-The [Chapel roadmap](chapel.md) starts alongside the gateway. The current
-frontend runs a borrowed-array ReLU on Linux ARM64. The next steps are checked
-array interop, a portable projection and a decoder block. Keep one ABI for
-views, a shared worker budget and a C reference for each operation. A new
-frontend should never force a model rewrite.
+The [Chapel roadmap](chapel.md) builds on a borrowed-array ReLU, the
+[Qwen4 row kernels](../src/kernels/qwen4.chpl) and a
+[TinyStories decoder](../src/models/stories.chpl). Replace raw pointer
+contracts at model boundaries with checked borrowed views. Keep one ABI for
+views, a shared worker budget and a C reference for each operation. Share
+[vector lowering](cfabric.md#shared-vector-lowering) across frontends while
+preserving language-specific checks.
 
 | CFLLM need | What still has to be built or verified | Owner and first proof |
 |---|---|---|
