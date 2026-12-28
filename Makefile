@@ -97,7 +97,8 @@ SERVER += src/train/split.c
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c
-cfllm: $(GEMMA4_HEADERS) src/kernels/dense.h
+G4_CUDA_HEADERS := src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
+cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
 SERVER += src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
@@ -349,7 +350,7 @@ $(BUILD)/embed-ptx: tools/embed-ptx.c $(CF) | $(BUILD)
 $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 	$< $(PTX) > $@.new && mv $@.new $@
 
-$(BUILD)/cuda.o: src/kernels/cuda.c src/kernels/draft.h src/kernels/cuda.h src/kernels/cuda/replay.h $(BUILD)/device.h $(CF)
+$(BUILD)/cuda.o: src/kernels/cuda.c $(G4_CUDA_HEADERS) src/kernels/draft.h src/kernels/cuda.h src/kernels/cuda/replay.h $(BUILD)/device.h $(CF)
 	$(CF) --grow-buffers -I$(BUILD) -c -o $@ $<
 
 .PHONY: check-qwen4-cuda
@@ -591,7 +592,7 @@ check-qwen3: cfllm $(BUILD)/q3decode-test
 check-qwen3-tune: cfllm
 	./tests/q3tune.sh "$(QWEN3_DIR)"
 
-$(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda.h $(GEMMA4_HEADERS) src/kernels/dense.h src/kernels/ggml.c $(DENSE)
+$(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda.h $(G4_CUDA_HEADERS) src/kernels/dense.h src/kernels/ggml.c $(DENSE)
 	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c $(DENSE)
 
 .PHONY: check-gemma4-cuda

@@ -1,0 +1,161 @@
+// Gemma 4 launch schedule, sharing cuda.c's private driver bindings.
+#include "../g4cuda.h"
+#include "../ggml.h"
+
+typedef struct {
+    float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
+    float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
+    float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF],logits[G4_VOCAB];
+    float local[G4_TILE*256],global[G4_TILE*512];
+    float cache[];
+} G4Work;
+
+// Every enqueued grid reads a distinct record until the tile completes.
+// Local layers use 14 launches. Global layers skip the V projection.
+enum { G4_GRIDS=14*G4_LAYERS+3 };
+typedef struct {
+    unsigned long args[G4_GRIDS][8];
+    float winners[2*HEAD_ROWS*HEAD_PARTS];
+} G4Control;
+
+struct G4Cuda {
+    const G4Model *m;
+    unsigned long weights;
+    G4Control *host,*device;
+    G4Work *work;
+    int pos,cap,used;
+    void *q4,*q6,*norm,*rope,*attend,*act,*top;
+};
+
+void cuda_g4_close(G4Cuda *g) {
+    if (!g) return;
+    if (g->work) check(free_device((unsigned long)g->work),"free Gemma workspace");
+    if (g->weights) check(free_device(g->weights),"free Gemma weights");
+    if (g->host) check(free_host(g->host),"free Gemma arguments");
+    free(g);
+}
+
+static int g4_setup(G4Cuda *g) {
+    if (open_device(0) || LOAD_KERNEL(g->q4,ggq4) || LOAD_KERNEL(g->q6,ggq6) ||
+        LOAD_KERNEL(g->norm,g4norm) || LOAD_KERNEL(g->rope,g4rope) ||
+        LOAD_KERNEL(g->attend,g4attend) || LOAD_KERNEL(g->act,geglu) ||
+        LOAD_KERNEL(g->top,peaks)) return 1;
+    unsigned long address;
+    void *host;
+    if (check(alloc_host(&host,sizeof(G4Control),CU_MEMHOSTALLOC_DEVICEMAP),"Gemma arguments")) return 1;
+    g->host=host;
+    if (check(map_host(&address,host,0),"map Gemma arguments")) return 1;
+    g->device=(G4Control *)address;
+    const G4Model *m=g->m;
+    size_t width=0;
+    for (int i=0;i<G4_LAYERS;i++) width+=m->layers[i].kv;
+    size_t bytes=sizeof(G4Work)+2*width*g->cap*sizeof(float);
+    if (check(alloc_device(&address,bytes),"allocate Gemma workspace and KV")) return 1;
+    g->work=(G4Work *)address;
+
+    // Thor shares the host page tables. Otherwise upload the packed GGUF
+    // once and translate each checked view by its byte offset in the file.
+    int device,pageable=0,tables=0;
+    if (check(device_get(&device,0),"Gemma device")) return 1;
+    if (!attribute(&pageable,88,device) && pageable &&
+        !attribute(&tables,100,device) && tables) return 0;
+    if (check(alloc_device(&address,m->size),"allocate packed Gemma weights")) return 1;
+    g->weights=address;
+    return check(upload(address,m->mapping,m->size),"upload Gemma weights") ||
+           check(sync_stream(NULL),"finish Gemma weight upload");
+}
+
+G4Cuda *cuda_g4_open(const G4Model *m,int cap) {
+    if (!m || !m->mapping || cap<1 || cap>G4_CONTEXT) return NULL;
+    G4Cuda *g=calloc(1,sizeof(*g));
+    if (!g) return NULL;
+    g->m=m;
+    g->cap=cap;
+    if (g4_setup(g)) { cuda_g4_close(g); return NULL; }
+    return g;
+}
+
+static unsigned long g4_weight(G4Cuda *g,const void *p) {
+    if (!p || !g->weights) return (unsigned long)p;
+    return g->weights+((const unsigned char *)p-(const unsigned char *)g->m->mapping);
+}
+
+static int g4_grid(G4Cuda *g,void *fn,int blocks,int threads,const unsigned long *args,size_t bytes) {
+    if (g->used>=G4_GRIDS || bytes>sizeof(g->host->args[0])) return 1;
+    int i=g->used++;
+    memcpy(g->host->args[i],args,bytes);
+    return enqueue(fn,g->device->args[i],blocks,threads,WORKER_STREAM);
+}
+
+static int g4_project(G4Cuda *g,const G4Matrix *w,const float *x,float *y,int n) {
+    unsigned long args[]={g4_weight(g,w->data),(unsigned long)x,(unsigned long)y,w->rows,w->cols,n};
+    int warps=w->rows*((n+3)/4);
+    return g4_grid(g,w->type==GG_Q4_K ? g->q4 : g->q6,(warps+3)/4,128,args,sizeof(args));
+}
+
+static int g4_norm(G4Cuda *g,int n,const float *x,const float *w,float *out,int add,const float *scale) {
+    unsigned long args[]={(unsigned long)x,g4_weight(g,w),(unsigned long)out,G4_D,add,g4_weight(g,scale)};
+    return g4_grid(g,g->norm,n,256,args,sizeof(args));
+}
+
+static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) {
+    G4Work *s=g->work;
+    float *k=keys+g->pos*b->kv,*v=values+g->pos*b->kv;
+    const float *angle=b->width==256 ? s->local : s->global;
+    unsigned long rope[]={(unsigned long)s->q,(unsigned long)k,(unsigned long)v,
+        g4_weight(g,b->qnorm),g4_weight(g,b->knorm),(unsigned long)angle,b->width,b->kv};
+    unsigned long attn[]={(unsigned long)s->q,(unsigned long)keys,(unsigned long)values,
+        (unsigned long)s->a,g->pos,b->width,b->kv};
+    unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*G4_FF};
+    return g4_norm(g,n,s->x,b->input,s->h,0,NULL) ||
+           g4_project(g,&b->q,s->h,s->q,n) ||
+           g4_project(g,&b->k,s->h,k,n) ||
+           (b->v.data && g4_project(g,&b->v,s->h,v,n)) ||
+           g4_grid(g,g->rope,n*(G4_HEADS+b->kv/b->width),b->width/2,rope,sizeof(rope)) ||
+           g4_grid(g,g->attend,n*G4_HEADS,256,attn,sizeof(attn)) ||
+           g4_project(g,&b->o,s->a,s->h,n) ||
+           g4_norm(g,n,s->h,b->post,s->x,1,NULL) ||
+           g4_norm(g,n,s->x,b->ffn,s->h,0,NULL) ||
+           g4_project(g,&b->gate,s->h,s->gate,n) ||
+           g4_project(g,&b->up,s->h,s->up,n) ||
+           g4_grid(g,g->act,n*G4_FF/256,256,act,sizeof(act)) ||
+           g4_project(g,&b->down,s->gate,s->h,n) ||
+           g4_norm(g,n,s->h,b->out,s->x,1,b->scale);
+}
+
+int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
+                    const float *global,int *best) {
+    if (!g || pos!=g->pos || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
+    G4Work *s=g->work;
+    const G4Model *m=g->m;
+    int bad=check(upload((unsigned long)s->x,x,n*G4_D*sizeof(float)),"Gemma embeddings") ||
+            check(upload((unsigned long)s->local,local,n*256*sizeof(float)),"Gemma local angles") ||
+            check(upload((unsigned long)s->global,global,n*512*sizeof(float)),"Gemma global angles");
+    if (check(sync_stream(NULL),"finish Gemma inputs") || bad) return 1;
+    g->used=0;
+    float *kv=s->cache;
+    for (int i=0;i<G4_LAYERS && !bad;i++) {
+        const G4Layer *b=m->layers+i;
+        long span=(long)g->cap*b->kv;
+        bad=g4_layer(g,b,kv,kv+span,n);
+        kv+=2*span;
+    }
+    if (!bad && best) {
+        unsigned long args[]={(unsigned long)s->logits,(unsigned long)g->device->winners,G4_VOCAB};
+        bad=g4_norm(g,1,s->x+(n-1)*G4_D,m->norm,s->h,0,NULL) ||
+            g4_project(g,&m->embed,s->h,s->logits,1) ||
+            g4_grid(g,g->top,HEAD_PARTS/4,128,args,sizeof(args));
+    }
+    if (check(sync_stream(WORKER_STREAM),"synchronize Gemma") || bad) return 1;
+    if (best) {
+        const float *scores=g->host->winners;
+        int chosen=0;
+        for (int i=0;i<HEAD_PARTS;i++) {
+            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
+            if (scores[i]>scores[chosen]) chosen=i;
+        }
+        *best=(int)scores[HEAD_ROWS*HEAD_PARTS+chosen];
+    }
+    g->pos+=n;
+    return 0;
+}

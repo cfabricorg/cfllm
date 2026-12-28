@@ -116,8 +116,8 @@ static int open_device(int host_weights) {
     if (check(init(0),"init") || check(device_get(&device,0),"device")) return 1;
     BIND(alloc_device,"cuMemAlloc_v2")
     BIND(free_device,"cuMemFree_v2")
+    BIND(attribute,"cuDeviceGetAttribute")
     if (host_weights) {
-        BIND(attribute,"cuDeviceGetAttribute")
         int pageable, tables;
         if (check(attribute(&pageable,88,device),"pageable access") ||
             check(attribute(&tables,100,device),"host page tables")) return 1;
@@ -962,3 +962,5 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
         (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
     return launch ? 0 : finish(0);
 }
+
+#include "cuda/gemma4.inc"
