@@ -1,6 +1,8 @@
-// Qwen4-35B-A3B native checkpoint validation and first attention input.
+// Qwen4-35B-A3B native checkpoint validation and first decoder layer.
 #include "safetensors.h"
+#include "../kernels/qwen4.h"
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -36,37 +38,172 @@ static int bf16(TensorFile *f, const char *name, Tensor *t, long rows, long cols
     return 0;
 }
 
-#define HC "model.language_model.layers.0.attn_hyper_connection."
+#define LAYER "model.language_model.layers.0."
 #define EMBED "model.language_model.embed_tokens.weight"
-int qwen4_first_mix(TensorFile *f, long vocab, long token, float *mix, float *injection) {
-    if (token<0 || token>=vocab || !mix || !injection) return 1;
-    Tensor emb,norm,down,up,inject;
-    if (bf16(f,EMBED,&emb,vocab,2048) || bf16(f,HC "hc_norm.weight",&norm,8192,0) ||
-        bf16(f,HC "input_mix_weight_down.weight",&down,256,8192) ||
-        bf16(f,HC "input_mix_weight_up.weight",&up,8192,256) ||
-        bf16(f,HC "block_inject_weight.weight",&inject,4,8192)) return 1;
-    float x[2048], row[8192], xn[8192], gates[8192];
-    float low[256], activated[256];
+#define LINEAR LAYER "linear_attn."
+#define MLP LAYER "mlp."
+
+extern void cf_delta_conv(float *, const float *, float *);
+extern void cf_hc_add(float *, const float *, const float *);
+
+static int embedding(TensorFile *f, long vocab, long token, float *x) {
+    Tensor emb;
+    if (token<0 || token>=vocab || bf16(f,EMBED,&emb,vocab,2048)) return 1;
     widen(x,emb.data+token*4096,2048);
-    widen(row,norm.data,8192);
+    for (int i=1; i<4; i++) memcpy(x+i*2048,x,8192);
+    return 0;
+}
+
+static int mix_streams(TensorFile *f, const char *block, float *x, float *mix, float *injection) {
+    const char *names[]={"hc_norm","input_mix_weight_down","input_mix_weight_up","block_inject_weight"};
+    int rows[]={8192,256,8192,4}, cols[]={0,8192,256,8192};
+    Tensor w[4];
+    for (int i=0; i<4; i++) {
+        char name[160];
+        snprintf(name,sizeof(name),LAYER "%s_hyper_connection.%s.weight",block,names[i]);
+        if (bf16(f,name,w+i,rows[i],cols[i])) return 1;
+    }
+    float row[8192], xn[8192], gates[8192], low[256], activated[256];
+    widen(row,w[0].data,8192);
     for (int i=0; i<8192; i+=2048)
-        cf_gemma_group(x,row+i,xn+i,2048,0.000001f);
-    project(xn,&down,low,row);
-    project(xn,&inject,injection,row);
+        cf_gemma_group(x+i,row+i,xn+i,2048,0.000001f);
+    project(xn,w+1,low,row);
+    project(xn,w+3,injection,row);
     cf_hc_silu_row(low,activated,256,4);
-    project(activated,&up,gates,row);
+    project(activated,w+2,gates,row);
     cf_hc_gate_mix(xn,gates,mix,2048);
     return 0;
 }
 
-static int first_mix(TensorFile *f, long vocab, long token) {
-    float mix[2048], injection[4];
-    if (qwen4_first_mix(f,vocab,token,mix,injection)) return 1;
+int qwen4_first_mix(TensorFile *f, long vocab, long token, float *mix, float *injection) {
+    float x[8192];
+    return !mix || !injection || embedding(f,vocab,token,x) ||
+           mix_streams(f,"attn",x,mix,injection);
+}
+
+typedef struct {
+    float history[8192*3];
+    float memory[32*128*128];
+} DeltaState;
+
+static int linear_attention(TensorFile *f, DeltaState *state, float *x, float *out) {
+    Tensor qkv,z,a,b,conv,log_a,bias,norm,proj;
+    if (bf16(f,LINEAR "in_proj_qkv.weight",&qkv,8192,2048) ||
+        bf16(f,LINEAR "in_proj_z.weight",&z,4096,2048) ||
+        bf16(f,LINEAR "in_proj_a.weight",&a,32,2048) ||
+        bf16(f,LINEAR "in_proj_b.weight",&b,32,2048) ||
+        bf16(f,LINEAR "A_log",&log_a,32,0) ||
+        bf16(f,LINEAR "dt_bias",&bias,32,0) ||
+        bf16(f,LINEAR "norm.weight",&norm,128,0) ||
+        bf16(f,LINEAR "out_proj.weight",&proj,2048,4096) ||
+        tensor_get(f,LINEAR "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
+        conv.rank!=3 || conv.shape[0]!=8192 || conv.shape[1]!=1 || conv.shape[2]!=4) return 1;
+    float packed[8192], gate[4096], y[4096], row[4096], filter[32768], w[128];
+    float alpha[32], beta[32], log_decay[32], dt[32];
+    project(x,&qkv,packed,row);
+    project(x,&z,gate,row);
+    project(x,&a,alpha,row);
+    project(x,&b,beta,row);
+    widen(filter,conv.data,32768);
+    widen(w,norm.data,128);
+    widen(log_decay,log_a.data,32);
+    widen(dt,bias.data,32);
+    cf_delta_conv(packed,filter,state->history);
+    for (int h=0; h<32; h++) {
+        float *q=packed+h/2*128;
+        double u=alpha[h]+dt[h];
+        double step=u>20 ? u : log1p(exp(u));
+        float decay=exp(-exp(log_decay[h])*step);
+        float rate=1.0/(1.0+exp(-beta[h]));
+        cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
+                      state->memory+h*16384,y+h*128,decay,rate);
+    }
+    project(y,&proj,out,row);
+    return 0;
+}
+
+// NVFP4 uses low nibble first, one E4M3 scale per 16 weights and one
+// FP32 scale for the entire matrix. Keep activations in FP32 on the CPU.
+static int packed_projection(TensorFile *f, int id, const char *part, int rows,
+                             int cols, float *x, float *out) {
+    char key[160];
+    int n=snprintf(key,sizeof(key),MLP "experts.%d.%s_proj.weight",id,part);
+    Tensor w,scale,global;
+    if (tensor_get(f,key,&w) || strcmp(w.dtype,"U8") || w.rank!=2 ||
+        w.shape[0]!=rows || w.shape[1]!=cols/2) return 1;
+    strcpy(key+n,"_scale");
+    if (tensor_get(f,key,&scale) || strcmp(scale.dtype,"F8_E4M3") || scale.rank!=2 ||
+        scale.shape[0]!=rows || scale.shape[1]!=cols/16) return 1;
+    strcpy(key+n,"_scale_2");
+    if (tensor_get(f,key,&global) || strcmp(global.dtype,"F32") || global.rank) return 1;
+    float factor;
+    memcpy(&factor,global.data,4);
+    return qwen4_nvfp4((const unsigned char *)w.data,(const unsigned char *)scale.data,
+                       factor,x,out,rows,cols);
+}
+
+static int moe(TensorFile *f, float *x, float *out) {
+    Tensor router,gate,up,down,shared;
+    if (tensor_get(f,MLP "gate.weight",&router) || strcmp(router.dtype,"BF16") ||
+        router.rank!=2 || router.shape[0]<8 || router.shape[0]>256 || router.shape[1]!=2048 ||
+        bf16(f,MLP "shared_expert.gate_proj.weight",&gate,512,2048) ||
+        bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
+        bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
+        bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
+    float scores[256], row[2048], a[512], b[512], hidden[512], y[2048], logit;
+    project(x,&router,scores,row);
+    project(x,&shared,&logit,row);
+    int top[8];
+    for (int i=0; i<router.shape[0]; i++) {
+        int j=i<8 ? i : 8;
+        while (j>0 && scores[i]>scores[top[j-1]]) {
+            if (j<8) top[j]=top[j-1];
+            j--;
+        }
+        if (j<8) top[j]=i;
+    }
+    double sum=0;
+    for (int k=0; k<8; k++) sum+=exp(scores[top[k]]-scores[top[0]]);
+    memset(out,0,2048*sizeof(float));
+    for (int k=0; k<=8; k++) {
+        float weight;
+        if (k==8) {
+            project(x,&gate,a,row);
+            project(x,&up,b,row);
+            weight=1.0/(1.0+exp(-logit));
+        } else {
+            if (packed_projection(f,top[k],"gate",512,2048,x,a) ||
+                packed_projection(f,top[k],"up",512,2048,x,b)) return 1;
+            weight=exp(scores[top[k]]-scores[top[0]])/sum;
+        }
+        cf_hc_silu_row(a,hidden,512,1);
+        for (int i=0; i<512; i++) hidden[i]*=b[i];
+        if (k==8) project(hidden,&down,y,row);
+        else if (packed_projection(f,top[k],"down",2048,512,hidden,y)) return 1;
+        for (int i=0; i<2048; i++) out[i]+=weight*y[i];
+    }
+    printf("router=%ld top_expert=%d ",router.shape[0],top[0]);
+    return 0;
+}
+
+static int first_layer(TensorFile *f, long vocab, long token) {
+    float x[8192], mix[2048], injection[4], out[2048];
+    if (embedding(f,vocab,token,x) || mix_streams(f,"attn",x,mix,injection)) return 1;
     float energy=cf_dot(mix,mix,2048);
     if (!(energy>0 && energy<1e30f)) return 1;
     printf("token=%ld layer=0 attention_input[0]=%.8g squared_norm=%.8g injection[0]=%.8g\n",
            token,(double)mix[0],(double)energy,(double)injection[0]);
-    return 0;
+    DeltaState *state=calloc(1,sizeof(DeltaState));
+    if (!state) return 1;
+    int bad=linear_attention(f,state,mix,out);
+    free(state);
+    if (bad) return 1;
+    cf_hc_add(x,out,injection);
+    if (mix_streams(f,"mlp",x,mix,injection) || moe(f,mix,out)) return 1;
+    cf_hc_add(x,out,injection);
+    energy=cf_dot(x,x,8192);
+    printf("layer_output_squared_norm=%.8g\n",(double)energy);
+    return !(energy>0 && energy<1e30f);
 }
 
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
@@ -138,7 +275,7 @@ static int check_shard(Index *idx, int shard, TensorFile *f, long vocab, long to
     }
     Entry *emb=find(idx,EMBED);
     if (!emb->key) return 1;
-    if (emb->shard==shard) return first_mix(f,vocab,token);
+    if (emb->shard==shard) return first_layer(f,vocab,token);
     return 0;
 }
 

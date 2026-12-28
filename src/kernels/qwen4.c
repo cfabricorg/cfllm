@@ -1,4 +1,5 @@
 #include "qwen4.h"
+#include <math.h>
 
 extern void cf_gemma_group(const float *, const float *, float *, int, float);
 extern void cf_hc_silu_row(const float *, float *, int, int);
@@ -40,5 +41,30 @@ int qwen4_linear(Rows x, Rows w, Rows y, int rows, int depth, int outputs) {
     for (int r = 0; r < rows; r++)
         for (int i = 0; i < outputs; i++)
             y.data[r*y.stride + i] = cf_dot(x.data + r*x.stride, w.data + i*w.stride, depth);
+    return 0;
+}
+
+int qwen4_nvfp4(const unsigned char *src, const unsigned char *scales, float factor,
+                const float *x, float *out, int rows, int cols) {
+    if (!src || !scales || !x || !out || rows<1 || cols<16 || cols>2048 || cols%16) return 1;
+    if (!(factor>0 && factor<1e30f)) return 1;
+    const float fp4[]={0,0.5,1,1.5,2,3,4,6,0,-0.5,-1,-1.5,-2,-3,-4,-6};
+    float table[127], row[2048];
+    for (int i=0; i<127; i++) {
+        int e=i/8;
+        table[i]=factor*ldexp((i%8)+(e ? 8 : 0),e ? e-10 : -9);
+    }
+    for (int r=0; r<rows; r++) {
+        for (int j=0; j<cols; j+=16) {
+            unsigned sc=*scales++;
+            if (sc>126) return 1;
+            for (int k=0; k<16; k+=2) {
+                unsigned pair=*src++;
+                row[j+k]=fp4[pair&15]*table[sc];
+                row[j+k+1]=fp4[pair>>4]*table[sc];
+            }
+        }
+        out[r]=cf_dot(x,row,cols);
+    }
     return 0;
 }

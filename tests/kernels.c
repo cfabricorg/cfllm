@@ -52,6 +52,68 @@ static int check(int n, int groups, int shared) {
     return 0;
 }
 
+static int test_packed(void) {
+    unsigned char data[127*8], scales[127];
+    float x[16], y[127];
+    for (int i=0; i<127; i++) {
+        scales[i]=i;
+        for (int j=0; j<8; j++) data[i*8+j]=2*j+16*(2*j+1);
+    }
+    for (int col=0; col<16; col++) {
+        for (int i=0; i<16; i++) x[i]=i==col;
+        if (qwen4_nvfp4(data,scales,0.25f,x,y,127,16)) return 1;
+        int e=col%8/2;
+        double value=e ? (1+0.5*(col%2))*pow(2,e-1) : 0.5*(col%2);
+        if (col>=8) value=-value;
+        for (int i=0; i<127; i++) {
+            double scale=i<8 ? i/512.0 : (1+(i%8)/8.0)*pow(2,i/8-7);
+            if (y[i]!=value*scale*0.25) return 1;
+        }
+    }
+    scales[0]=127;
+    return !qwen4_nvfp4(data,scales,1,x,y,127,16);
+}
+
+static int test_delta(void) {
+    static float state[16384];
+    static double ref[16384];
+    float q[128], k[128], v[128], z[128], w[128], out[128];
+    double y[128];
+    for (int step=0; step<5; step++) {
+        double qq=1e-6, kk=1e-6, ss=0;
+        for (int i=0; i<128; i++) {
+            q[i]=input[step*57+i];
+            k[i]=affine[step*61+i];
+            v[i]=input[step*63+i];
+            z[i]=input[step*69+i];
+            w[i]=affine[i];
+            qq+=q[i]*q[i];
+            kk+=k[i]*k[i];
+        }
+        cf_delta_head(q,k,v,z,w,state,out,0.875f,0.625f);
+        for (int i=0; i<128; i++) {
+            double pred=0;
+            for (int j=0; j<128; j++) {
+                ref[i*128+j]*=0.875;
+                pred+=ref[i*128+j]*k[j]/sqrt(kk);
+            }
+            y[i]=0;
+            for (int j=0; j<128; j++) {
+                int p=i*128+j;
+                ref[p]+=(v[i]-pred)*0.625*k[j]/sqrt(kk);
+                if (!(fabs(state[p]-ref[p])<1e-5)) return 1;
+                y[i]+=ref[p]*q[j]/sqrt(qq*128);
+            }
+            ss+=y[i]*y[i];
+        }
+        for (int i=0; i<128; i++) {
+            double expected=y[i]*w[i]/sqrt(ss/128+1e-6)/(1+exp(-z[i]));
+            if (!(fabs(out[i]-expected)<1e-5)) return 1;
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     int sizes[] = {1, 3, 7, 8, 15, 16, 17, 31, 33, 257, 512, 2048};
     for (int i = 0; i < 25000; i++) {
@@ -64,6 +126,9 @@ int main(void) {
             if (rc) { printf("failed n=%d shared=%d check=%d\n", sizes[i], shared, rc); return rc; }
         }
     }
+    if (test_packed()) { puts("NVFP4 mismatch"); return 10; }
+    if (test_delta()) { puts("Gated delta mismatch"); return 11; }
+    puts("NVFP4 encodings and five recurrent state updates passed");
     printf("Qwen4 FP32 kernels passed 24 cases\n");
     return 0;
 }

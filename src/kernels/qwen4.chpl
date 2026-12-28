@@ -37,3 +37,49 @@ export proc cf_hc_gate_mix(x: c_ptrConst(real(32)), gate: c_ptrConst(real(32)),
         y[j] = sum * 0.25:real(32);
     }
 }
+
+// A value head owns 128 rows of 128 key coefficients. Two value heads
+// share each Q/K pair. State is private to this sequence and layer.
+export proc cf_delta_head(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
+                          v: c_ptrConst(real(32)), z: c_ptrConst(real(32)),
+                          w: c_ptrConst(real(32)), state: c_ptr(real(32)),
+                          y: c_ptr(real(32)), decay: real(32), beta: real(32)) {
+    const qq = + reduce [i in 0..<128] q[i]*q[i];
+    const kk = + reduce [i in 0..<128] k[i]*k[i];
+    const qs = 1.0:real(32)/sqrt((qq+1e-6:real(32))*128.0:real(32));
+    const ks = 1.0:real(32)/sqrt(kk+1e-6:real(32));
+    forall j in 0..<128 {
+        const base = j*128;
+        const pred = + reduce [i in 0..<128] state[base+i]*k[i];
+        const delta = (v[j]-decay*pred*ks)*beta*ks;
+        for i in 0..<128 do state[base+i] = decay*state[base+i]+delta*k[i];
+        const value = + reduce [i in 0..<128] state[base+i]*q[i];
+        y[j] = value*qs;
+    }
+    const ss = + reduce [j in 0..<128] y[j]*y[j];
+    const scale = 1.0:real(32)/sqrt(ss/128.0:real(32)+1e-6:real(32));
+    forall j in 0..<128 do y[j] = y[j]*scale*w[j]/(1.0:real(32)+exp(-z[j]));
+}
+
+// Depthwise causal convolution with three preceding tokens per channel.
+export proc cf_delta_conv(x: c_ptr(real(32)), w: c_ptrConst(real(32)),
+                          history: c_ptr(real(32))) {
+    forall j in 0..<8192 {
+        const i = 3*j;
+        const u = x[j];
+        const a = history[i]*w[4*j] + history[i+1]*w[4*j+1]
+                + history[i+2]*w[4*j+2] + u*w[4*j+3];
+        history[i] = history[i+1];
+        history[i+1] = history[i+2];
+        history[i+2] = u;
+        x[j] = a/(1.0:real(32)+exp(-a));
+    }
+}
+
+export proc cf_hc_add(x: c_ptr(real(32)), block: c_ptrConst(real(32)),
+                      injection: c_ptrConst(real(32))) {
+    for h in 0..<4 {
+        const scale = 2.0:real(32)/(1.0:real(32)+exp(-injection[h]*0.25:real(32)));
+        forall i in 0..<2048 do x[h*2048+i] += scale*block[i];
+    }
+}

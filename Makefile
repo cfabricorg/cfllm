@@ -29,7 +29,7 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
-SERVER := src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+SERVER := src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
 cfllm: $(SERVER) src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
@@ -110,7 +110,7 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
 	cmp build/reference.txt build/safe.txt
 
-$(BUILD)/qwen4-test: tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o $(BUILD)/qwen4.o
+$(BUILD)/qwen4-test: src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o $(BUILD)/qwen4.o
 	$(CF) -I$(LSP) --link -o $@ $^
 
 .PHONY: check-qwen4
