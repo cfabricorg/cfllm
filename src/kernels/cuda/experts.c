@@ -36,7 +36,7 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
     unsigned expert=down ? idx/2048 : idx/512;
-    unsigned keep=(widths>>((expert/8)*8))&255;
+    unsigned keep=(widths>>((expert/8)*4))&15;
     if (expert%8>=keep) return;
     unsigned m=down ? expert : expert*2;
     unsigned base=down ? (idx%2048)*128 : (idx%512)*512;

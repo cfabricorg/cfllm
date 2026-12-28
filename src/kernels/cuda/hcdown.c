@@ -16,6 +16,14 @@ void hcdown(const unsigned *down,const unsigned *inject,const float *x,
             float *low,float *scales,unsigned n,unsigned activate) {
     unsigned lane=cf_cuda_lane();
     unsigned row=cf_cuda_block();
+    // A second grid segment owns tokens 4..7, including short tails.
+    if (row>=260) {
+        row-=260;
+        n-=4;
+        x+=4*8192;
+        low+=4*256;
+        scales+=4*4;
+    }
     unsigned tid=cf_cuda_thread();
     float *s=cf_cuda_shared();
     const unsigned *w=down;

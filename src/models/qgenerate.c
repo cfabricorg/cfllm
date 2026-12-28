@@ -9,6 +9,10 @@
 #include <string.h>
 #include <poll.h>
 
+// Full target tiles amortize prompt projections. Split speculation so a
+// rejection can skip the second half of a seven-token draft.
+#define VERIFY_ROWS 4
+
 static int choose(QGeneration *g,int best) {
     if (best<0 || !g->sampling.temperature || g->sampling.top_k==1) return best;
     int vocab=q_output_rows(g->state), count=g->sampling.top_k;
@@ -55,7 +59,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->queued=g->delivered=g->tiles=0;
     // Prefill supplies token one. Reserve a full verification tile
     // including the possible target bonus before paying for the draft.
-    int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? Q_TILE : 1);
+    int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? VERIFY_ROWS : 1);
     int speculate=(dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
                   q_context-n>=minimum && (!sampling->temperature || sampling->top_k==1);
     g->mtp=speculate && q_mtp_enabled();
@@ -132,7 +136,7 @@ static int verify_next(QGeneration *g,int anchor) {
     if (remaining>q_context+1-g->pos) remaining=q_context+1-g->pos;
     // A partial tile can use existing guesses. Avoid another draft when
     // there is no room for its target verification tile.
-    int minimum=g->mtp ? 2 : (g->batch ? Q_TILE : 1);
+    int minimum=g->mtp ? 2 : (g->batch ? VERIFY_ROWS : 1);
     if (g->fallback || (remaining<minimum && (!g->width || remaining==1))) {
         double start=seconds();
         int id=q_step(g->state,anchor,1,g->scores);
@@ -148,8 +152,8 @@ static int verify_next(QGeneration *g,int anchor) {
         } else {
             count=remaining<DFLASH_STEPS ? remaining : DFLASH_STEPS;
             // The final row can supply the bonus token.
-            if (g->batch && remaining<2*Q_TILE)
-                count=remaining>=Q_TILE+2 ? remaining-1 : Q_TILE-1;
+            if (g->batch && remaining<2*VERIFY_ROWS)
+                count=remaining>=VERIFY_ROWS+2 ? remaining-1 : VERIFY_ROWS-1;
             if (dflash_propose(g->draft,g->state,anchor,count,g->guesses,g->scores)) return -1;
         }
         g->draft_time+=seconds()-start;
@@ -163,7 +167,7 @@ static int verify_next(QGeneration *g,int anchor) {
     int n=1;
     if (g->batch && remaining>1 && g->cursor<g->width) {
         int rows=g->width-g->cursor+1;
-        if (rows>Q_TILE) rows=Q_TILE;
+        if (rows>VERIFY_ROWS) rows=VERIFY_ROWS;
         if (rows>remaining) rows=remaining;
         int ids[Q_TILE];
         ids[0]=anchor;

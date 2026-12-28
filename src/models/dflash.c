@@ -374,19 +374,15 @@ int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,
     float *hidden=d->x+H;
     for (int i=0; i<count; i++) norm(hidden+i*H,model.norm,H);
     if (project_rows(hidden,&model.hidden,d->q,count)) return 1;
-    // The target does not need its logits during greedy drafting. Reuse
-    // those four rows. Each tail streams the vocabulary weights once.
-    for (int r=0; r<count; r+=Q_TILE) {
-        int n=count-r<Q_TILE ? count-r : Q_TILE;
-        float peaks[Q_TILE*HEAD_PARTS];
-        int gpu=q_on_cuda();
-        int rows=q_output_rows(target);
-        if (q_project_head(target,n,&model.head,hidden+r*H,scores,NULL,gpu ? peaks : NULL)) return 1;
-        for (int j=0; j<n; j++) {
-            anchor=select_id(target,scores+j*rows,d->q+(r+j)*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL);
-            if (anchor<0) return 1;
-            ids[r+j]=anchor;
-        }
+    // Reuse the target's logit storage for all seven proposals.
+    float peaks[Q_TILE*HEAD_PARTS];
+    int gpu=q_on_cuda();
+    int rows=q_output_rows(target);
+    if (q_project_head(target,count,&model.head,hidden,scores,NULL,gpu ? peaks : NULL)) return 1;
+    for (int j=0; j<count; j++) {
+        anchor=select_id(target,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL);
+        if (anchor<0) return 1;
+        ids[j]=anchor;
     }
     return 0;
 }

@@ -248,12 +248,12 @@ check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
 $(BUILD)/bf16.ptx $(BUILD)/prefill.ptx: src/kernels/cuda/projection.h
-$(BUILD)/prefill2.ptx $(BUILD)/prefill3.ptx: $(BUILD)/prefill%.ptx: src/kernels/cuda/prefill.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+$(BUILD)/prefill2.ptx $(BUILD)/prefill3.ptx $(BUILD)/prefill8.ptx: $(BUILD)/prefill%.ptx: src/kernels/cuda/prefill.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DPREFILL_ROWS=$* --gpu=cuda --gpu-kernel=prefill $< -o $@
 $(BUILD)/peaks.ptx: src/kernels/cuda/peaks.h
 $(BUILD)/draft.ptx: src/kernels/draft.h
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
-PTX := $(addprefix $(BUILD)/,qscore.ptx peaks.ptx mtpbank.ptx draft.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx hcdown.ptx experts.ptx expertdown.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,qscore.ptx peaks.ptx mtpbank.ptx draft.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill8.ptx hcdown.ptx experts.ptx expertdown.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/mtpbank.ptx: src/kernels/cuda/bf16.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DMTP_BANK --gpu=cuda --gpu-kernel=mtpbank $< -o $@
 $(BUILD)/expertdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)

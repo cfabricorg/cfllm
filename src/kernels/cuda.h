@@ -5,7 +5,7 @@
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
 int cuda_start(void);
-// BF16 [vocab,2048] head on 1..4 rows. Return all logits and optional
+// BF16 [vocab,2048] head on 1..8 rows. Return all logits and optional
 // greedy IDs and/or per-slice maxima at HEAD_PARTS stride. Pass NULL for
 // the full head or sorted 128-row pages with an optional short final page.
 // Winners index the compact logits. The caller maps them back to token IDs.
@@ -53,7 +53,7 @@ typedef struct {
 } CudaMixer;
 float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
-// 1..4 consecutive positions, 16 query/gate heads each at stride 512.
+// 1..8 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.
 // Optionally project the gated [n,4096] rows before the worker stream waits.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
@@ -67,7 +67,7 @@ int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
 int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 
-#define EXPERT_ROWS 4
+#define EXPERT_ROWS 8
 typedef struct {
     const unsigned char *weights[EXPERT_ROWS*16], *scales[EXPERT_ROWS*16];
     float factors[EXPERT_ROWS*16];
@@ -88,7 +88,7 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
                     float *scratch,const ExpertMix *mix);
 // A non-null [8192,4] BF16 filter convolves packed in place using
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
-// Update 1..4 consecutive rows. Non-null steps commits only row zero and
+// Update 1..8 consecutive rows. Non-null steps commits only row zero and
 // receives update coefficients for the remaining rows in replay.h layout.
 // Optionally project the gated rows before the worker stream waits.
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,

@@ -39,7 +39,7 @@ int main(int argc,char **argv) {
             b=copy;
         }
     }
-    if (skipped!=84 || compare(a,b,x,y)) return 1;
+    if (skipped!=80 || compare(a,b,x,y)) return 1;
     dflash_free(a);
     dflash_free(b);
     free(x);

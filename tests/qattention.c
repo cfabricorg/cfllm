@@ -10,8 +10,8 @@
 extern float cf_dot(const float *,const float *,int);
 
 enum { LEN=4099 };
-static float query[4*8192], keys[LEN*512], values[LEN*512], ref[4*4096], out[4*4096+2];
-static int indices[4*ATTENTION_STRIDE];
+static float query[8*8192], keys[LEN*512], values[LEN*512], ref[8*4096], out[8*4096+2];
+static int indices[8*ATTENTION_STRIDE];
 
 static void reference(int n,int sparse) {
     for (int r=0; r<n; r++) {
@@ -37,7 +37,7 @@ static int gpu(int n) {
 
 static int projected(int n,int bench) {
     static unsigned short w[2048*4096];
-    static float gated[4*4096], merged[4*4096], separate[4*2048], queued[4*2048];
+    static float gated[8*4096], merged[8*4096], separate[8*2048], queued[8*2048];
     if (n==1) for (int i=0; i<2048*4096; i++) w[i]=0x3c00+(i*37)%1021;
     CudaOutput a={w,separate,2048,4096}, b={w,queued,2048,4096};
     int trials=bench ? 50 : 1;
@@ -68,8 +68,8 @@ static int projected(int n,int bench) {
 static int compare(int n,int tokens,int sparse,int bench) {
     for (int r=0; r<n; r++) {
         int *list=indices+r*ATTENTION_STRIDE;
-        list[0]=tokens+r;
-        for (int i=0; i<list[0]; i++) list[i+1]=sparse ? (i*37)%(LEN-4) : i;
+        list[0]=tokens+r<ATTENTION_STRIDE ? tokens+r : ATTENTION_STRIDE-1;
+        for (int i=0; i<list[0]; i++) list[i+1]=sparse ? (i*37)%(LEN-8) : i;
     }
     out[0]=out[n*4096+1]=-123;
     reference(n,sparse);
@@ -144,11 +144,11 @@ static int scoring(int groups,int bench) {
 int main(int argc,char **argv) {
     int bench=argc==2 && !strcmp(argv[1],"--bench");
     if (cuda_start()) return 1;
-    fill(query,4*8192);
+    fill(query,8*8192);
     fill(keys,LEN*512);
     fill(values,LEN*512);
     int lengths[]={1,8,15,16,17,31,32,33,64,128,256,512,1024,2048};
-    for (int n=1; n<=4; n++) {
+    for (int n=1; n<=8; n++) {
         for (int i=0; i<14; i++)
             if (compare(n,lengths[i],0,bench && (n==1 || n==4))) return 1;
         if (compare(n,2048,1,bench) || projected(n,bench)) return 1;
@@ -157,7 +157,7 @@ int main(int argc,char **argv) {
     if (!gpu(1)) return 1;
     indices[0]=1;
     indices[1]=LEN-1;
-    if (!gpu(2) || !gpu(0) || !gpu(5)) return 1;
+    if (!gpu(2) || !gpu(0) || !gpu(9)) return 1;
     if (scoring(513,bench) || scoring(4096,bench) || scoring(16384,bench) ||
         scoring(32768,bench) || scoring(262144,bench) ||
         !cuda_qscore(query,keys,ref,0) || !cuda_qscore(query,keys,ref,262145)) return 1;

@@ -7,7 +7,7 @@ void expertmix(const float *rows,const float *weights,
     unsigned i=__cf_tid();
     unsigned t=i/2048;
     const float *p=rows+t*16384+i%2048;
-    unsigned keep=(widths>>(t*8))&255;
+    unsigned keep=(widths>>(t*4))&15;
     float sum=0;
     for (unsigned j=0; j<keep; j++) sum+=weights[t*8+j]*p[j*2048];
     out[i]=sum+gate[t]*out[i];

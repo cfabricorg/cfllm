@@ -86,11 +86,11 @@ extern void cf_hc_silu_row(const float *, float *, int, int);
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
 static int hc_down(void) {
     static unsigned short w[260*8192];
-    float x[4*8192+1], low[4*256+1], inject[4*4+1], ref[260];
+    float x[8*8192+1], low[8*256+1], inject[8*4+1], ref[260];
     CudaOutput ops[]={{w,low,256,8192},{w+256*8192,inject,4,8192}};
     for (int i=0; i<260*8192; i++) w[i]=0x3c00+(i%721);
-    for (int i=0; i<=4*8192; i++) x[i]=(i%27-13)*0.03125f;
-    for (int n=1; n<=4; n++) {
+    for (int i=0; i<=8*8192; i++) x[i]=(i%27-13)*0.03125f;
+    for (int n=1; n<=8; n++) {
         low[n*256]=inject[n*4]=17;
         if (cuda_project_group(n,x+1,ops,2) || low[n*256]!=17 || inject[n*4]!=17) return 1;
         for (int r=0; r<n; r++) {
@@ -98,7 +98,7 @@ static int hc_down(void) {
                 memcmp(low+r*256,ref,256*sizeof(float)) ||
                 memcmp(inject+r*4,ref+256,4*sizeof(float))) return 1;
         }
-        float out[4*2048+1], expected[4*2048], scales[4*4+1], activated[4*256];
+        float out[8*2048+1], expected[8*2048], scales[8*4+1], activated[8*256];
         out[n*2048]=scales[n*4]=17;
         cf_hc_silu_row(low,activated,n*256,4);
         if (cuda_hc_mix(n,w,activated,x+1,expected) ||
@@ -106,7 +106,7 @@ static int hc_down(void) {
             memcmp(scales,inject,n*4*sizeof(float)) ||
             out[n*2048]!=17 || scales[n*4]!=17) return 1;
         for (int i=0; i<n*2048; i++) if (different(out[i],expected[i])) return 1;
-        float direct[4*17], chained[4*17+1];
+        float direct[8*17], chained[8*17+1];
         CudaOutput group[]={{w,direct,13,2048},{w+13*2048,direct+13*n,4,2048}};
         if (cuda_project_group(n,out,group,2)) return 1;
         group[0].out=chained;
@@ -125,11 +125,11 @@ static int hc_down(void) {
 
 static int hc_mix(void) {
     static unsigned short w[8192*256];
-    float low[4*256], x[4*8192], gates[8192], ref[2048], out[4*2048+1];
+    float low[8*256], x[8*8192], gates[8192], ref[2048], out[8*2048+1];
     for (int i=0; i<8192*256; i++) w[i]=0x3c00+(i%721);
-    for (int i=0; i<4*8192; i++) x[i]=(i%27-13)*0.03125f;
-    for (int i=0; i<4*256; i++) low[i]=(i%37-18)*0.125f;
-    for (int n=1; n<=4; n++) {
+    for (int i=0; i<8*8192; i++) x[i]=(i%27-13)*0.03125f;
+    for (int i=0; i<8*256; i++) low[i]=(i%37-18)*0.125f;
+    for (int n=1; n<=8; n++) {
         out[n*2048]=17;
         if (cuda_hc_mix(n,w,low,x,out) || out[n*2048]!=17) return 1;
         for (int r=0; r<n; r++) {
@@ -179,8 +179,8 @@ static int experts(void) {
         for (int j=0; j<2048; j++) if (different(out[2048*i+j],ref[j])) return 1;
     }
     // Rotate the experts and vary the activation for every token.
-    float inputs[4*2048], batch[4*8*2048+1], serial[4*8*2048];
-    for (int t=0; t<4; t++) {
+    float inputs[8*2048], batch[8*8*2048+1], serial[8*8*2048];
+    for (int t=0; t<8; t++) {
         for (int j=0; j<2048; j++) inputs[t*2048+j]=x[(j+17*t)%2048];
         PackedBatch pair, proj;
         for (int k=0; k<8; k++) {
@@ -196,25 +196,25 @@ static int experts(void) {
         if (cuda_experts(1,&pair,&proj,inputs+t*2048,serial+t*8*2048)) return 1;
     }
     if (!cuda_experts(0,&first,&down,inputs,batch) ||
-        !cuda_experts(5,&first,&down,inputs,batch)) return 1;
-    for (int n=2; n<=4; n++) {
+        !cuda_experts(EXPERT_ROWS+1,&first,&down,inputs,batch)) return 1;
+    for (int n=2; n<=8; n++) {
         int end=n*8*2048;
         batch[end]=123;
         if (cuda_experts(n,&first,&down,inputs,batch) || batch[end]!=123 ||
             memcmp(batch,serial,end*sizeof(float))) return 1;
     }
-    float weights[32], gates[4], out_mix[4*2048+1];
-    for (int i=0; i<32; i++) weights[i]=(i+1)/33.0f;
-    for (int i=0; i<4; i++) gates[i]=(i+1)/7.0f;
+    float weights[64], gates[8], out_mix[8*2048+1];
+    for (int i=0; i<64; i++) weights[i]=(i+1)/33.0f;
+    for (int i=0; i<8; i++) gates[i]=(i+1)/7.0f;
     static unsigned short shared[2048*512];
-    float shared_out[4*2048];
+    float shared_out[8*2048];
     for (int i=0; i<2048*512; i++) shared[i]=0x3b00+(i%321);
-    for (int t=0; t<4; t++)
+    for (int t=0; t<8; t++)
         if (cuda_bf16(shared,inputs+t*512,shared_out+t*2048,2048,512)) return 1;
     ExpertMix mix={weights,inputs,gates,out_mix,NULL,NULL};
     if (!cuda_expert_mix(1,&first,&down,inputs,batch,&mix)) return 1;
     mix.shared_weights=shared;
-    for (int n=1; n<=4; n++) {
+    for (int n=1; n<=8; n++) {
         out_mix[n*2048]=17;
         if (cuda_expert_mix(n,&first,&down,inputs,batch,&mix) || out_mix[n*2048]!=17) return 1;
         for (int i=0; i<n*2048; i++) {
@@ -227,19 +227,19 @@ static int experts(void) {
     }
     // Poison unused views. Rejected ranks must neither load a pointer nor
     // write the routed scratch slot. Each row makes an independent decision.
-    int widths[4]={4,6,8,5};
+    int widths[8]={4,6,8,4,8,4,6,5};
     mix.widths=widths;
-    if (!cuda_expert_mix(4,&first,&down,inputs,batch,&mix)) return 1;
-    widths[3]=4;
-    for (int t=0; t<4; t++) {
+    if (!cuda_expert_mix(8,&first,&down,inputs,batch,&mix)) return 1;
+    widths[7]=8;
+    for (int t=0; t<8; t++) {
         for (int k=widths[t]; k<8; k++) {
             int j=t*8+k;
             first.weights[j*2]=first.weights[j*2+1]=down.weights[j]=NULL;
             batch[j*2048]=123;
         }
     }
-    if (cuda_expert_mix(4,&first,&down,inputs,batch,&mix)) return 1;
-    for (int t=0; t<4; t++) {
+    if (cuda_expert_mix(8,&first,&down,inputs,batch,&mix)) return 1;
+    for (int t=0; t<8; t++) {
         for (int k=widths[t]; k<8; k++) if (batch[(t*8+k)*2048]!=123) return 1;
         for (int i=0; i<2048; i++) {
             float expected=0;
@@ -248,11 +248,11 @@ static int experts(void) {
             if (different(out_mix[t*2048+i],expected)) return 1;
         }
     }
-    float device_mix[4*2048];
+    float device_mix[8*2048];
     mix.out=device_mix;
-    if (cuda_expert_mix(4,&first,&down,inputs,NULL,&mix) ||
+    if (cuda_expert_mix(8,&first,&down,inputs,NULL,&mix) ||
         memcmp(device_mix,out_mix,sizeof(device_mix)) ||
-        !cuda_expert_mix(4,&first,&down,inputs,NULL,NULL)) return 1;
+        !cuda_expert_mix(8,&first,&down,inputs,NULL,NULL)) return 1;
     free(s);
     free(w);
     return 0;

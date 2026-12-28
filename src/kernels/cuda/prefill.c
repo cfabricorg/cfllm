@@ -2,7 +2,7 @@
 #include "projection.h"
 
 // One warp per output column. Each lane loads eight weights once for
-// two to four rows. Compile out missing rows so tails never overread x
+// two, three, four or eight rows. Compile out missing rows so tails never overread x
 // or allocate their accumulators. Preserve the scalar decode reduction tree.
 #ifndef PREFILL_ROWS
 #define PREFILL_ROWS 4
@@ -30,6 +30,14 @@
 #else
 #define FOURTH(OP)
 #endif
+#if PREFILL_ROWS == 8
+#define UPPER(OP) p+=cols; OP(a4,b4,c4,d4,e4,f4,g4,h4); \
+    p+=cols; OP(a5,b5,c5,d5,e5,f5,g5,h5); \
+    p+=cols; OP(a6,b6,c6,d6,e6,f6,g6,h6); \
+    p+=cols; OP(a7,b7,c7,d7,e7,f7,g7,h7)
+#else
+#define UPPER(OP)
+#endif
 #define PROJECT_ROWS(OP) \
     for (unsigned j=lane; j<cols/2; j+=128) { \
         const unsigned *q=w+j; \
@@ -45,6 +53,7 @@
         OP(a1,b1,c1,d1,e1,f1,g1,h1); \
         THIRD(OP); \
         FOURTH(OP); \
+        UPPER(OP); \
     }
 
 void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigned cols) {
@@ -59,6 +68,12 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
 #endif
 #if PREFILL_ROWS >= 4
     float a3=0,b3=0,c3=0,d3=0,e3=0,f3=0,g3=0,h3=0;
+#endif
+#if PREFILL_ROWS == 8
+    float a4=0,b4=0,c4=0,d4=0,e4=0,f4=0,g4=0,h4=0;
+    float a5=0,b5=0,c5=0,d5=0,e5=0,f5=0,g5=0,h5=0;
+    float a6=0,b6=0,c6=0,d6=0,e6=0,f6=0,g6=0,h6=0;
+    float a7=0,b7=0,c7=0,d7=0,e7=0,f7=0,g7=0,h7=0;
 #endif
     w+=row*(cols/2);
     // Two adjacent FP32 activations per lane fit one aligned load.
@@ -77,6 +92,12 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
 #if PREFILL_ROWS >= 4
     float r3=REDUCE(a3,b3,c3,d3,e3,f3,g3,h3);
 #endif
+#if PREFILL_ROWS == 8
+    float r4=REDUCE(a4,b4,c4,d4,e4,f4,g4,h4);
+    float r5=REDUCE(a5,b5,c5,d5,e5,f5,g5,h5);
+    float r6=REDUCE(a6,b6,c6,d6,e6,f6,g6,h6);
+    float r7=REDUCE(a7,b7,c7,d7,e7,f7,g7,h7);
+#endif
     if (!lane) {
         y[row]=r0;
         y[row+rows]=r1;
@@ -85,6 +106,12 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
 #endif
 #if PREFILL_ROWS >= 4
         y[row+rows*3]=r3;
+#endif
+#if PREFILL_ROWS == 8
+        y[row+rows*4]=r4;
+        y[row+rows*5]=r5;
+        y[row+rows*6]=r6;
+        y[row+rows*7]=r7;
 #endif
     }
 }

@@ -9,11 +9,14 @@ void attention(const float *queries,const float *keys,const float *values,
     unsigned warp=__cf_tid()/32;
     unsigned lane=cf_cuda_lane();
     unsigned head=warp%16;
-    // At most four query rows. Three boundaries replace a dynamic
-    // quotient and remainder for every warp in the grid.
+    // Split the eight possible rows in half before locating the
+    // query within its four-row group. Avoid a variable division.
     unsigned group=warp/16;
-    unsigned row=(group>=parts)+(group>=2*parts)+(group>=3*parts);
-    unsigned start=(group-row*parts)*ATTENTION_SPLIT;
+    unsigned base=group>=4*parts ? 4 : 0;
+    group-=base*parts;
+    unsigned local=(group>=parts)+(group>=2*parts)+(group>=3*parts);
+    unsigned row=base+local;
+    unsigned start=(group-local*parts)*ATTENTION_SPLIT;
     const unsigned *list=indices+row*ATTENTION_STRIDE;
     unsigned end=list[0];
     if (start>=end) return;

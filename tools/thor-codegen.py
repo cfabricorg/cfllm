@@ -40,6 +40,7 @@ CASES = {
     "prefill": ("prefill", "", DENSE),
     "prefill2": ("prefill", "PREFILL_ROWS 2", DENSE),
     "prefill3": ("prefill", "PREFILL_ROWS 3", DENSE),
+    "prefill8": ("prefill", "PREFILL_ROWS 8", DENSE),
     "experts": ("experts", "", EXPERT),
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),
 }

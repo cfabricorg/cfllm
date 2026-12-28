@@ -10,7 +10,7 @@ int q_same_state(const QState *a,const QState *b);
 static int mtp_case(QState *prefix,int *ids,float *ref,float *block) {
     QState *serial=q_new(), *batch=q_clone_prefix(prefix,1);
     if (!serial || !batch || q_mtp_start(serial)) return 1;
-    if (q_mtp_append(batch,ids+5,4)) return 1;
+    if (q_mtp_append(batch,ids+1,8)) return 1;
     for (int i=0; i<10; i++) {
         if (q_step(serial,ids[i],0,NULL)<0 ||
             q_mtp_append(serial,ids+i+1,i<9)) return 1;
@@ -53,8 +53,7 @@ static int mtp_verify(void) {
     QState *prefix=q_new();
     float *scores=malloc(3*q_vocab()*sizeof(float));
     if (!prefix || !scores || q_mtp_load() || q_mtp_start(prefix) ||
-        q_tile(prefix,ids,4,0,NULL,NULL)<0 || q_mtp_append(prefix,ids+1,4) ||
-        q_tile(prefix,ids+4,4,0,NULL,NULL)<0) return 1;
+        q_tile(prefix,ids,8,0,NULL,NULL)<0) return 1;
     if (mtp_case(prefix,ids,scores,scores+q_vocab())) return 1;
     // Vary the very first ID beyond the snapshot, which shifts into row 7.
     ids[8]=1042;
@@ -65,7 +64,7 @@ static int mtp_verify(void) {
     return 0;
 }
 
-// Force rejection in each of the three guesses. Reuse the same sequence
+// Force rejection in each of the seven guesses. Reuse the same sequence
 // across rounds so stale KV tails and wrapped PLE slots affect later logits.
 int main(int argc,char **argv) {
     int mtp=argc==3 && !strcmp(argv[2],"--mtp");
@@ -73,18 +72,18 @@ int main(int argc,char **argv) {
     if (mtp) return mtp_verify();
     QState *serial=q_new(), *batch=q_new();
     int vocab=q_vocab();
-    float *scores=malloc(vocab*sizeof(float));
+    float *scores=malloc(Q_TILE*vocab*sizeof(float));
     float *block=malloc(Q_TILE*vocab*sizeof(float));
     float taps[Q_TILE*DFLASH_FEATURES], ref[Q_TILE*DFLASH_FEATURES];
     if (!serial || !batch || !scores || !block) return 1;
-    int bad[]={1,-1,2,3}, result[Q_TILE];
+    int bad[Q_TILE]={1,-1,2,3}, result[Q_TILE];
     if (q_verify_tile(batch,bad,1,block,taps,result)>=0 ||
         q_verify_tile(batch,bad,Q_TILE+1,block,taps,result)>=0 ||
         q_verify_tile(batch,bad,Q_TILE,block,taps,result)>=0 || !q_same_state(serial,batch)) return 1;
     for (int rows=Q_TILE; rows>=2; rows--) for (int used=1; used<=rows; used++) {
-        int ids[]={791,6864,315,9822}, expected[Q_TILE];
+        int ids[]={791,6864,315,9822,23,123,271,584}, expected[Q_TILE];
         for (int r=0; r<used; r++) {
-            int best=q_step_tapped(serial,ids[r],1,scores,ref+r*DFLASH_FEATURES);
+            int best=q_step_tapped(serial,ids[r],1,scores+r*vocab,ref+r*DFLASH_FEATURES);
             if (best<0 || best==q_eos() || best==q_eos()+2) return 1;
             expected[r]=best;
             if (r+1<used) ids[r+1]=best;
@@ -98,13 +97,13 @@ int main(int argc,char **argv) {
         if (rows<Q_TILE && (block[rows*vocab]!=123 || taps[rows*DFLASH_FEATURES]!=123)) return 1;
         if (got!=used || memcmp(result,expected,used*sizeof(int)) ||
             memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float)) ||
-            memcmp(scores,block+(used-1)*vocab,vocab*sizeof(float)) ||
+            memcmp(scores,block,used*vocab*sizeof(float)) ||
             !q_same_state(serial,batch)) {
             fprintf(stderr,"State or prediction mismatch after %d rows (got %d)\n",used,got);
             return 1;
         }
     }
-    puts("Verified all commit lengths for 2..4 rows, recurrent and convolution state, live KV, PLE, logits and taps");
+    puts("Verified all commit lengths for 2..8 rows, recurrent and convolution state, live KV, PLE, logits and taps");
     q_free(serial);
     q_free(batch);
     free(scores);

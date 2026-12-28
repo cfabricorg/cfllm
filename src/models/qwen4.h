@@ -5,7 +5,7 @@
 #define Q_MAX_CONTEXT 1048576
 extern int q_context;
 extern int q_expert_mass; // 0 selects all eight, otherwise 50..99 percent.
-#define Q_TILE 4
+#define Q_TILE 8
 typedef struct QState QState;
 int q_metal(const QMetal *api);
 int q_cuda(void);

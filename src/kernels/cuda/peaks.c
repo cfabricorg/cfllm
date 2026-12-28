@@ -27,6 +27,6 @@ void peaks(const float *scores,float *out,unsigned vocab) {
     float winner=cf_cuda_warp_max(high==peak ? -(float)id : -1e30f);
     if (!lane) {
         out[warp]=peak;
-        out[4*HEAD_PARTS+warp]=-winner;
+        out[HEAD_ROWS*HEAD_PARTS+warp]=-winner;
     }
 }
