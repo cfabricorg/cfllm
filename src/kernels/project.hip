@@ -3,16 +3,11 @@
 #include <cstring>
 #include <mutex>
 #include "hip.h"
-#include "batch.hip.inc"
+#include "hip-group.h"
 
-using Slot = unsigned long long;
-
-// Launch arguments travel with the dispatch. The compiler can fold the
-// private argument array into registers and specialize the decode case.
 template<bool single>
-__global__ void project(const float *x,const void *w,float *y,int rows,int cols,int n) {
-    Slot args[]={(Slot)x,(Slot)w,(Slot)y,(Slot)rows,(Slot)cols,single ? 1ULL : (Slot)n};
-    cf_chapel_grid(args);
+__global__ void project(HipGroup group,const float *x,float *out,int cols,int n) {
+    grouped_grid<single>(group,x,out,cols,n);
 }
 
 static bool failed(hipError_t rc) {
@@ -82,30 +77,26 @@ static int run(int n,const float *x,const CudaOutput *ops,int count) {
         total+=n*ops[i].rows;
     }
     if (!worker.ready()) return 1;
-    void *weights[CUDA_PROJECTIONS];
+    HipGroup group{};
     for (int i=0;i<count;i++) {
-        int rc=resident(ops[i],&weights[i]);
+        void *weights;
+        int rc=resident(ops[i],&weights);
         if (rc) return rc;
+        group.append(weights,ops[i].rows,n);
     }
     hipStream_t stream=worker.stream;
     float *out=worker.device+Worker::inputs, *stage=worker.host+Worker::inputs;
     size_t bytes=n*cols*sizeof(float);
     memcpy(worker.host,x,bytes);
     if (failed(hipMemcpyAsync(worker.device,worker.host,bytes,hipMemcpyHostToDevice,stream))) return 1;
-    int offset=0;
-    bool error=false;
-    for (int i=0;i<count;i++) {
-        int rows=ops[i].rows, blocks=(rows+3)/4;
-        if (n==1)
-            project<true><<<blocks,128,0,stream>>>(worker.device,weights[i],out+offset,rows,cols,n);
-        else
-            project<false><<<blocks,128,0,stream>>>(worker.device,weights[i],out+offset,rows,cols,n);
-        if (failed(hipGetLastError())) { error=true; break; }
-        offset+=n*rows;
-    }
+    if (n==1)
+        project<true><<<group.blocks,128,0,stream>>>(group,worker.device,out,cols,n);
+    else
+        project<false><<<group.blocks,128,0,stream>>>(group,worker.device,out,cols,n);
+    bool error=failed(hipGetLastError());
     if (!error) error=failed(hipMemcpyAsync(stage,out,total*sizeof(float),hipMemcpyDeviceToHost,stream));
     if (failed(hipStreamSynchronize(stream)) || error) return 1;
-    offset=0;
+    int offset=0;
     for (int i=0;i<count;i++) {
         int len=n*ops[i].rows;
         memcpy(ops[i].out,stage+offset,len*sizeof(float));

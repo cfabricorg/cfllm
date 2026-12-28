@@ -452,7 +452,7 @@ hip: cfllm $(BUILD)/project-$(HIP_ARCH).so
 $(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=hip --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
-$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc
+$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc
 	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
 
 .PHONY: check-hip bench-hip
@@ -469,5 +469,5 @@ bench-hip: $(BUILD)/hip-test-$(HIP_ARCH)
 check-hip-wave: $(BUILD)/hip-wave
 	./$<
 
-$(BUILD)/hip-wave: tests/hip-wave.cpp tests/hip-project.cpp $(BUILD)/batch.hip.inc src/kernels/hip.h
+$(BUILD)/hip-wave: tests/hip-wave.cpp tests/hip-project.cpp $(BUILD)/batch.hip.inc src/kernels/hip-group.h src/kernels/hip.h
 	$(CXX) -O2 -std=c++17 -I$(BUILD) -o $@ $(filter %.cpp,$^)
