@@ -12,7 +12,7 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     unsigned expert=idx/rows;
     unsigned m=down ? expert : expert*2;
     unsigned base=(idx%rows)*(cols/4);
-    unsigned offset=down ? expert*512 : 0;
+    unsigned offset=down ? expert*512 : (expert/8)*2048;
     float a=0, b=0;
     for (unsigned j=lane; j<cols/4; j+=32) {
         unsigned p=base+j;

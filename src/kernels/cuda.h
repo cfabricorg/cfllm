@@ -17,12 +17,13 @@ void cuda_story_close(StoryCuda *gpu);
 int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 
+#define EXPERT_ROWS 4
 typedef struct {
-    const unsigned char *weights[16], *scales[16];
-    float factors[16];
+    const unsigned char *weights[EXPERT_ROWS*16], *scales[EXPERT_ROWS*16];
+    float factors[EXPERT_ROWS*16];
 } PackedBatch;
 
-int cuda_experts(PackedBatch *first, PackedBatch *down, const float *x, float *out);
+int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
 // previous and next may be identical. A separate destination leaves the
 // input state intact for verification. A null gate skips output gating.
 // Optional updates receives one rank-one coefficient per value row.

@@ -36,6 +36,12 @@ static int dense(void) {
     return 0;
 }
 
+static void copy_matrix(PackedBatch *dst,int to,const PackedBatch *src,int from) {
+    dst->weights[to]=src->weights[from];
+    dst->scales[to]=src->scales[from];
+    dst->factors[to]=src->factors[from];
+}
+
 static int experts(void) {
     PackedBatch first, down;
     unsigned char *w=malloc(24*524288), *s=malloc(24*65536);
@@ -51,7 +57,7 @@ static int experts(void) {
     }
     float x[2048], out[8*2048], ref[2048], hidden[512], gate[512], up[512];
     for (int j=0; j<2048; j++) x[j]=(j%37-18)*0.0625f;
-    if (cuda_experts(&first,&down,x,out)) return 1;
+    if (cuda_experts(1,&first,&down,x,out)) return 1;
     for (int i=0; i<8; i++) {
         int a=2*i, b=a+1;
         if (qwen4_nvfp4(first.weights[a],first.scales[a],first.factors[a],x,gate,512,2048) ||
@@ -59,6 +65,31 @@ static int experts(void) {
         for (int j=0; j<512; j++) hidden[j]=gate[j]*up[j]/(1+exp(-gate[j]));
         if (qwen4_nvfp4(down.weights[i],down.scales[i],down.factors[i],hidden,ref,2048,512)) return 1;
         for (int j=0; j<2048; j++) if (different(out[2048*i+j],ref[j])) return 1;
+    }
+    // Rotate the experts and vary the activation for every token.
+    float inputs[4*2048], batch[4*8*2048+1], serial[4*8*2048];
+    for (int t=0; t<4; t++) {
+        for (int j=0; j<2048; j++) inputs[t*2048+j]=x[(j+17*t)%2048];
+        PackedBatch pair, proj;
+        for (int k=0; k<8; k++) {
+            int id=(k+t)%8;
+            for (int i=0; i<2; i++) {
+                int slot=2*k+i;
+                copy_matrix(&pair,slot,&first,2*id+i);
+                copy_matrix(&first,16*t+slot,&pair,slot);
+            }
+            copy_matrix(&proj,k,&down,id);
+            copy_matrix(&down,8*t+k,&proj,k);
+        }
+        if (cuda_experts(1,&pair,&proj,inputs+t*2048,serial+t*8*2048)) return 1;
+    }
+    if (!cuda_experts(0,&first,&down,inputs,batch) ||
+        !cuda_experts(5,&first,&down,inputs,batch)) return 1;
+    for (int n=2; n<=4; n++) {
+        int end=n*8*2048;
+        batch[end]=123;
+        if (cuda_experts(n,&first,&down,inputs,batch) || batch[end]!=123 ||
+            memcmp(batch,serial,end*sizeof(float))) return 1;
     }
     free(s);
     free(w);

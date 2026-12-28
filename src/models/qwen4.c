@@ -370,7 +370,7 @@ typedef struct {
     Layer *layer;
     int *top;
     float *x;
-    float output[8][2048];
+    float *output;
     int bad[8];
 } Experts;
 
@@ -384,12 +384,11 @@ static void expert_rows(void *data, int lane, int count) {
             packed_projection(p->layer,id,"up",512,2048,p->x,b)) continue;
         cf_hc_silu_row(a,hidden,512,1);
         for (int i=0; i<512; i++) hidden[i]*=b[i];
-        p->bad[k]=packed_projection(p->layer,id,"down",2048,512,hidden,p->output[k]);
+        p->bad[k]=packed_projection(p->layer,id,"down",2048,512,hidden,p->output+k*2048);
     }
 }
 
-static int routed(Layer *f, int count, float *scores, float *x, float *out) {
-    int top[8];
+static void select_experts(int count,const float *scores,int *top,float *weights) {
     for (int i=0; i<count; i++) {
         int j=i<8 ? i : 8;
         while (j>0 && scores[i]>scores[top[j-1]]) {
@@ -400,26 +399,40 @@ static int routed(Layer *f, int count, float *scores, float *x, float *out) {
     }
     double sum=0;
     for (int k=0; k<8; k++) sum+=exp(scores[top[k]]-scores[top[0]]);
-    Experts experts;
-    experts.layer=f;
-    experts.top=top;
-    experts.x=x;
-    if (gpu) {
-        PackedBatch first, down_batch;
-        for (int i=0; i<8; i++) {
-            if (packed_weights(f,top[i],"gate",512,2048,&first,2*i) ||
-                packed_weights(f,top[i],"up",512,2048,&first,2*i+1) ||
-                packed_weights(f,top[i],"down",2048,512,&down_batch,i)) return 1;
+    for (int k=0; k<8; k++) weights[k]=exp(scores[top[k]]-scores[top[0]])/sum;
+}
+
+static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out) {
+    PackedBatch first, down;
+    float weights[Q_TILE*8], output[Q_TILE*8*2048];
+    if (n>EXPERT_ROWS) return 1;
+    for (int t=0; t<n; t++) {
+        int top[8];
+        select_experts(count,scores+t*count,top,weights+t*8);
+        if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
+        if (gpu) {
+            for (int k=0; k<8; k++) {
+                int slot=t*8+k;
+                if (packed_weights(f,top[k],"gate",512,2048,&first,2*slot) ||
+                    packed_weights(f,top[k],"up",512,2048,&first,2*slot+1) ||
+                    packed_weights(f,top[k],"down",2048,512,&down,slot)) return 1;
+            }
+        } else {
+            Experts experts;
+            experts.layer=f;
+            experts.top=top;
+            experts.x=x+t*2048;
+            experts.output=output+t*8*2048;
+            parallel(expert_rows,&experts);
+            for (int k=0; k<8; k++) if (experts.bad[k]) return 1;
         }
-        if (cuda_experts(&first,&down_batch,x,&experts.output[0][0])) return 1;
-    } else parallel(expert_rows,&experts);
-    memset(out,0,2048*sizeof(float));
-    for (int k=0; k<8; k++) {
-        if (!gpu && experts.bad[k]) return 1;
-        float weight=exp(scores[top[k]]-scores[top[0]])/sum;
-        for (int i=0; i<2048; i++) out[i]+=weight*experts.output[k][i];
     }
-    if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
+    if (gpu && cuda_experts(n,&first,&down,x,output)) return 1;
+    memset(out,0,n*2048*sizeof(float));
+    for (int k=0; k<n*8; k++) {
+        float *row=out+k/8*2048;
+        for (int i=0; i<2048; i++) row[i]+=weights[k]*output[k*2048+i];
+    }
     return 0;
 }
 
@@ -438,10 +451,9 @@ static int moe(int n, Layer *f, float *x, float *out) {
     cf_hc_silu_row(a,hidden,n*512,1);
     for (int i=0; i<n*512; i++) hidden[i]*=b[i];
     if (project_tile(n,hidden,&down,y)) return 1;
-    int count=router.shape[0];
+    if (routed(n,f,router.shape[0],scores,x,out)) return 1;
     for (int t=0; t<n; t++) {
         int base=t*2048;
-        if (routed(f,count,scores+t*count,x+base,out+base)) return 1;
         float weight=1.0/(1.0+exp(-logit[t]));
         for (int i=0; i<2048; i++) out[base+i]+=weight*y[base+i];
     }
