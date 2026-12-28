@@ -8,12 +8,12 @@
     float lo=cf_cuda_from_bf16(V&65535), hi=cf_cuda_from_bf16(V>>16); \
     const float *p=base+I; \
     ACC(a,b,0); \
-    ACC(c,d,8192); \
+    if (n>1) { ACC(c,d,8192); } \
     if (n>2) { ACC(e,f,16384); } \
     if (n>3) { ACC(g,h,24576); } }
 
 void hcdown(const unsigned *down,const unsigned *inject,const float *x,
-            float *low,float *scales,unsigned n) {
+            float *low,float *scales,unsigned n,unsigned activate) {
     unsigned lane=cf_cuda_lane();
     unsigned row=cf_cuda_block();
     unsigned tid=cf_cuda_thread();
@@ -48,5 +48,12 @@ void hcdown(const unsigned *down,const unsigned *inject,const float *x,
     if (token>=n) return;
     unsigned i=token*128+lane;
     float sum=cf_cuda_warp_sum((s[i]+s[i+32])+(s[i+64]+s[i+96]));
-    if (!lane) out[row+token*width]=sum;
+    if (!lane) {
+        // Only the low projection feeds SiLU. Injection is always linear.
+        if (activate && width==256) {
+            float z=sum*0.25f;
+            sum=z/(1.0f+cf_cuda_exp2(-1.44269504f*z));
+        }
+        out[row+token*width]=sum;
+    }
 }

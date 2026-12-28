@@ -57,6 +57,7 @@ static int dense(void) {
     return 0;
 }
 
+extern void cf_hc_silu_row(const float *, float *, int, int);
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
 static int hc_down(void) {
     static unsigned short w[260*8192];
@@ -72,6 +73,14 @@ static int hc_down(void) {
                 memcmp(low+r*256,ref,256*sizeof(float)) ||
                 memcmp(inject+r*4,ref+256,4*sizeof(float))) return 1;
         }
+        float out[4*2048+1], expected[4*2048], scales[4*4+1], activated[4*256];
+        out[n*2048]=scales[n*4]=17;
+        cf_hc_silu_row(low,activated,n*256,4);
+        if (cuda_hc_mix(n,w,activated,x+1,expected) ||
+            cuda_hc_block(n,w,w+256*8192,w,x+1,out,scales) ||
+            memcmp(scales,inject,n*4*sizeof(float)) ||
+            out[n*2048]!=17 || scales[n*4]!=17) return 1;
+        for (int i=0; i<n*2048; i++) if (different(out[i],expected[i])) return 1;
     }
     return 0;
 }

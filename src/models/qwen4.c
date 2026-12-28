@@ -266,6 +266,8 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     widen(row,w[0].data,8192);
     for (int i=0; i<n*8192; i+=2048)
         cf_gemma_group(x+i,row+i%8192,xn+i,2048,0.000001f);
+    if (gpu && block)
+        return cuda_hc_block(n,w[1].data,w[3].data,w[2].data,xn,mix,injection);
     Projection ops[]={{xn,w+1,low},{xn,w+3,injection}};
     if (projections(n,ops,block ? 2 : 1)) return 1;
     cf_hc_silu_row(low,activated,n*256,4);

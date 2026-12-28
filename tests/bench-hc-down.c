@@ -33,7 +33,7 @@ int main(void) {
     for (int i=0; i<260*8192; i++) w[i]=0x3c00+(i%721);
     for (int i=0; i<4*8192; i++) x[i]=(i%27-13)*0.03125f;
     puts("rows,trial,grouped_us,fused_us");
-    for (int n=2; n<=4; n++) {
+    for (int n=1; n<=4; n++) {
         for (int trial=0; trial<=9; trial++) {
             double times[2];
             for (int step=0; step<2; step++) {

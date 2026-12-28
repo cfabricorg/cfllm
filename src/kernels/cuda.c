@@ -210,9 +210,9 @@ int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
     if (!x || !ops || n<1 || n>4 || count<1 || count>4) return 1;
     for (int i=0; i<count; i++)
         if (ops[i].cols!=ops[0].cols || !ops[i].out || !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 1;
-    if (n>1 && count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
+    if (count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
         unsigned long a[]={(unsigned long)ops[0].weights,(unsigned long)ops[1].weights,
-                           (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n};
+                           (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n,0};
         return run(hcdown,a,260,128);
     }
     unsigned long args[4][3][5];
@@ -231,6 +231,19 @@ int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) 
     if (enqueue_projection(n,low,&projection,args)) return finish(1);
     unsigned long b[]={(unsigned long)x,(unsigned long)gates,(unsigned long)out};
     return run(hcmix,b,n*16,128);
+}
+
+// Keep both projections and the gate reduction on the same stream.
+// cuda_hc_mix drains queued work before these argument arrays expire.
+int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
+                  const float *x,float *out,float *scales) {
+    if (n<1 || n>4 || !x || !out || !scales || !valid_dense(down,256,8192) ||
+        !valid_dense(inject,4,8192) || !valid_dense(up,8192,256)) return 1;
+    float low[4*256];
+    unsigned long args[]={(unsigned long)down,(unsigned long)inject,(unsigned long)x,
+                          (unsigned long)low,(unsigned long)scales,n,1};
+    if (enqueue(hcdown,args,260,128,WORKER_STREAM)) return finish(1);
+    return cuda_hc_mix(n,up,low,x,out);
 }
 
 int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
