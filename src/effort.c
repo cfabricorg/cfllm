@@ -148,25 +148,39 @@ int qwen4_chat(char *body, int length) {
 #include "json.h"
 #include <stdlib.h>
 
-// Common sampling and model checks. Qwen4 chat keeps the structured body.
-static int parse_request(char *json,int chat,Request *req,const char *name) {
+const char *local_name(int model) {
+    if (model==LOCAL_QWEN) return "qwen4";
+    if (model==LOCAL_GPT) return "gpt-oss:20b";
+    if (model==LOCAL_GEMMA4) return "gemma4:31b";
+    if (model==LOCAL_INK) return INK_NAME;
+    return "stories260K";
+}
+
+// Qwen4 and Gemma 4 render their chat templates from the structured body.
+int parse_local(char *json, int chat, Request *req) {
     Field f;
     char *end = value_end(space(json));
     if (!end || *space(end)) return -1;
-    if (find_field(json,"\"model\"",&f) != 1 || !match(f.start,f.end,name)) return -1;
+    if (find_field(json,"\"model\"",&f)!=1 || *f.start!='"' ||
+        !match(f.start+1,f.end-1,local_name(req->model))) return -1;
     int has = find_field(json,"\"stream\"",&f);
     if (has < 0) return -1;
     req->stream = has && match(f.start,f.end,"true");
     if (has && !req->stream && !match(f.start,f.end,"false")) return -1;
-    req->limit = req->qwen ? (chat ? 512 : 16) : 64;
+    req->limit = req->model==LOCAL_STORY || req->model==LOCAL_GEMMA4 ? 64 : chat ? 512 : 16;
     has = find_field(json,"\"max_tokens\"",&f);
+    if (req->model==LOCAL_GEMMA4) {
+        int newer=find_field(json,"\"max_completion_tokens\"",&f);
+        if (newer<0 || (has && newer)) return -1;
+        if (newer) has=1;
+    }
     if (has < 0) return -1;
     if (has) {
         int n = 0;
         for (char *p = f.start; p < f.end; p++) {
             if (*p < '0' || *p > '9') return -1;
             n = n*10 + *p-'0';
-            if (n > (req->qwen ? Q_MAX_CONTEXT : 512)) return -1;
+            if (n > (req->model ? Q_MAX_CONTEXT : 512)) return -1;
         }
         if (!n) return -1;
         req->limit = n;
@@ -187,7 +201,7 @@ static int parse_request(char *json,int chat,Request *req,const char *name) {
     if (has<0) return -1;
     if (has && find_field(f.start,"\"include_usage\"",&f)==1)
         req->usage=match(f.start,f.end,"true");
-    if (req->qwen && chat) {
+    if ((req->model==LOCAL_QWEN || req->model==LOCAL_INK) && chat) {
         if (find_field(json,"\"messages\"",&f)!=1 || *f.start!='[' ||
             find_field(json,"\"tools\"",&f)<0 || find_field(json,"\"tool_choice\"",&f)<0 ||
             find_field(json,"\"reasoning_effort\"",&f)<0) return -1;
@@ -195,7 +209,21 @@ static int parse_request(char *json,int chat,Request *req,const char *name) {
         return 0;
     }
     if (find_field(json,"\"tools\"",&f)) return -1;
-    if (find_field(json,"\"reasoning_effort\"",&f)) return -1;
+    has=find_field(json,"\"reasoning_effort\"",&f);
+    int direct=req->model==LOCAL_GEMMA4;
+    if (has<0 || (has && (!direct ||
+        (!match(f.start,f.end,"\"none\"") && !match(f.start,f.end,"\"off\""))))) return -1;
+    if (direct) {
+        has=find_field(json,"\"max_reasoning_tokens\"",&f);
+        if (has<0 || (has && !match(f.start,f.end,"0"))) return -1;
+    }
+    if (req->model==LOCAL_GEMMA4) {
+        if (!chat || req->sampling.temperature!=0 || find_field(json,"\"tool_choice\"",&f) ||
+            find_field(json,"\"response_format\"",&f) || find_field(json,"\"messages\"",&f)!=1 ||
+            *f.start!='[') return -1;
+        req->prompt=json;
+        return 0;
+    }
     if (chat) {
         if (find_field(json,"\"messages\"",&f) != 1 || *f.start != '[') return -1;
         char *user = space(f.start+1);
@@ -226,11 +254,7 @@ static int parse_request(char *json,int chat,Request *req,const char *name) {
     return 0;
 }
 
-int parse_local(char *json,int chat,Request *req) {
-    return parse_request(json,chat,req,req->qwen ? "\"qwen4\"" : "\"stories260K\"");
-}
-
 int parse_ink(char *json,int chat,Request *req) {
-    req->qwen=1;
-    return parse_request(json,chat,req,"\"" INK_NAME "\"") || req->sampling.temperature!=0;
+    req->model=LOCAL_INK;
+    return parse_local(json,chat,req) || req->sampling.temperature!=0;
 }

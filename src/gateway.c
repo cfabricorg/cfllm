@@ -243,20 +243,22 @@ static void serve(int client, Story *state) {
         fail(client, 400, "Invalid request length");
         return;
     }
-    int local=ink_context || cfg.flash || state || cfg.snapshot || metal_chat;
+    int local=!cfg.count;
+    int gemma=cfg.profile==PROFILE_GEMMA4;
+    int model=ink_context ? LOCAL_INK : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
     if (local && get) {
         char models[384];
         int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
-            "\"max_model_len\":%d}]}\n",ink_context ? INK_NAME : metal_chat ? "gpt-oss:20b" : cfg.flash ? "flash" : cfg.snapshot ? "qwen4" : "stories260K",
-            ink_context ? ink_context : metal_chat ? cfg.context : cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
+            "\"max_model_len\":%d}]}\n",cfg.flash ? "flash" : local_name(model),
+            ink_context ? ink_context : gemma ? G4_CONTEXT : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
         return;
     }
-    if (metal_chat && strcmp(buf,"POST /v1/chat/completions HTTP/1.1")) {
-        fail(client,404,"GPT-OSS Metal supports chat completions");
+    if (local && (cfg.gptoss || gemma) && strcmp(buf,"POST /v1/chat/completions HTTP/1.1")) {
+        fail(client,404,gemma ? "Gemma 4 supports chat completions" : "GPT-OSS supports chat completions");
         return;
     }
     if (local && !strcmp(buf,"POST /v1/responses HTTP/1.1")) {
@@ -279,7 +281,7 @@ static void serve(int client, Story *state) {
         if (local) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
-            if (!error && is_chat && !ink_context) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
+            if (!error && is_chat && !ink_context && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
             if (error) fail(client,400,error);
             else if (ink_context) ink_reply(client,chat,is_chat,ink_context);
             else if (cfg.flash) flash_reply(client,flash_session,chat,is_chat,cfg.thinking,&sampling);
@@ -288,7 +290,7 @@ static void serve(int client, Story *state) {
                 if (rc==404) fail(client,404,"Model not available. This server provides gpt-oss:20b. Check the chat and tool agent models.");
                 else if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS messages, sampling options or context length" : "Metal decode failed");
             }
-            else local_reply(client,state,chat,is_chat,&sampling);
+            else local_reply(client,state,chat,is_chat,&sampling,model);
             guide_free(sampling.guide);
             free(chat);
             return;
@@ -362,8 +364,9 @@ static void *worker(void *gpu) {
         flash_session=gpu;
         if (fs_bind(flash_session)) exit(1);
     }
-    Story *state = ink_context || cfg.flash || cfg.count || cfg.snapshot || metal_chat ? NULL : calloc(1,sizeof(Story));
-    if (!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !metal_chat && !state) exit(1);
+    int story=!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && cfg.profile!=PROFILE_GEMMA4;
+    Story *state = story ? calloc(1,sizeof(Story)) : NULL;
+    if (story && !state) exit(1);
     if (state && gpu) {
         state->cuda=cuda_story_open();
         if (!state->cuda) exit(1);
@@ -654,18 +657,39 @@ int main(int argc, char **argv) {
         }
     }
     const char *ext = strrchr(path,'.');
-    if ((ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path))) {
-        if (inspect) {
-            GgufInfo probe;
-            if (gguf_probe(path,&probe,0)) return 1;
-            printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
-                   probe.arch,probe.version,probe.tensors,probe.keys);
-            if (flash_candidate(&probe)) return flash_inspect(path,context ? context : 8192);
-            return 0;
+    int gguf=(ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path));
+    int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
+    if (!gguf && !story_file) {
+        if (read_config(path,&cfg)) return 1;
+        if (cfg.profile && device<0) device=cfg.device;
+        if (cfg.profile==PROFILE_GEMMA4) {
+            if (!run && !inspect) {
+                if (!cfg.port) { fprintf(stderr,"Use run or inspect, or add [server] to the Gemma 4 profile\n"); return 1; }
+                if (workers) cfg.workers=workers;
+                if (cfg.workers!=1) { fprintf(stderr,"Gemma 4 requires one worker\n"); return 1; }
+                if (port) cfg.port=port;
+            }
+            if (!(path=model_path(cfg.weights,cache))) return 1;
+            gguf=1;
         }
-        if (!run) { fprintf(stderr,"Use run or inspect with a GGUF file\n"); return 1; }
+    }
+    if (gguf) {
+        if (!run && !inspect && cfg.profile!=PROFILE_GEMMA4) {
+            fprintf(stderr,"Use run or inspect with a GGUF file\n");
+            return 1;
+        }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
+        if (cfg.profile==PROFILE_GEMMA4 && strcmp(info.arch,"gemma4")) {
+            fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
+            return 1;
+        }
+        if (inspect) {
+            printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
+                   info.arch,info.version,info.tensors,info.keys);
+            if (flash_candidate(&info)) return flash_inspect(path,context ? context : 8192);
+            return 0;
+        }
         if (flash_candidate(&info)) {
             if (device>DEVICE_CUDA || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
                 mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
@@ -676,11 +700,19 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(info.arch,"gemma4")) {
             if (device>DEVICE_CUDA || adapter || context || vocab || draft_vocab || effort ||
-                reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
+                reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0 ||
+                thinking>=0 || flash_budget) {
                 fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, -q and -n for greedy text generation\n");
                 return 1;
             }
-            return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);
+            if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);
+            if (g4_start(path,device)) return 1;
+            const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
+            if ((warmup>=0 ? warmup : cfg.warmup) && g4_begin(hello,1)<0) {
+                fprintf(stderr,"Gemma 4 warmup failed\n");
+                return 1;
+            }
+            return start_server(0);
         }
         if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
             fprintf(stderr,"Unsupported GGUF for run (architecture=%s, tensors=%ld)\n",
@@ -689,7 +721,7 @@ int main(int argc, char **argv) {
         }
         if (strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
-    } else if (ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")))) {
+    } else if (story_file) {
         if (inspect) return safetensors(path,NULL);
         const char *slash=strrchr(path,'/');
         int dir=slash ? slash-path+1 : 0;
@@ -697,7 +729,7 @@ int main(int argc, char **argv) {
         strcpy(cfg.weights,path);
         memcpy(cfg.tokenizer,path,dir);
         strcpy(cfg.tokenizer+dir,"tok512.bin");
-    } else if (read_config(path,&cfg)) return 1;
+    }
     if (workers) cfg.workers=workers;
     if (cfg.flash) {
         if (device>=0) cfg.device=device;

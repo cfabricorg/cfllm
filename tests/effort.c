@@ -16,7 +16,7 @@ static int prompt(const char *text,const char *expected) {
     char body[256];
     snprintf(body,sizeof(body),"{\"model\":\"qwen4\",\"prompt\":\"%s\",\"max_tokens\":1}",text);
     Request req={0};
-    req.qwen=1;
+    req.model=LOCAL_QWEN;
     if (parse_local(body,0,&req)) return expected!=NULL;
     return !expected || strcmp(req.prompt,expected) || req.limit!=1;
 }

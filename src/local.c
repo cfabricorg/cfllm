@@ -1,5 +1,6 @@
 #include "models/inkling.h"
 #include "local.h"
+#include "models/gemma4.h"
 #include "guide.h"
 #include "timing.h"
 #include "models/qgenerate.h"
@@ -168,14 +169,17 @@ static void finish_reply(Output *o,int prompt,int generated,int reasoning,const 
     send_text(fd,"\n");
 }
 
-static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,int prompt,double start,int ink) {
+static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,int prompt,double start) {
+    int gemma=req->model==LOCAL_GEMMA4;
+    int qwen=req->model==LOCAL_QWEN;
+    int ink=req->model==LOCAL_INK;
     double first=seconds(), last=first;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME,&now);
     long id=now.tv_sec*1000000L+now.tv_nsec/1000;
     const char *kind=o->chat ? (req->stream ? "chat.completion.chunk" : "chat.completion") : "text_completion";
     snprintf(o->header,sizeof(o->header),"{\"id\":\"cmpl-%ld\",\"object\":\"%s\",\"created\":%ld,\"model\":\"%s\",",
-             id,kind,now.tv_sec,ink ? INK_NAME : req->qwen ? "qwen4" : "stories260K");
+             id,kind,now.tv_sec,local_name(req->model));
     const char *headers = req->stream ?
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" :
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
@@ -183,18 +187,18 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
     char raw[136];
     int generated=0, pending=0, reasoning=0;
     const char *finish="\"length\"";
-    int limit=(ink ? ink : s ? 512 : q_context)+1-prompt;
+    int limit=ink || gemma ? req->limit : (s ? 512 : q_context)+1-prompt;
     if (limit>req->limit) limit=req->limit;
     while (generated<limit) {
-        char story_piece[8];
-        const char *piece=story_piece;
+        char buffer[G4_PIECE];
+        const char *piece=buffer;
         int marker=-1;
-        int token=ink ? ink_next(&piece,&marker) : s ? stories_next(s,story_piece) : q_next(g,&piece);
+        int token=ink ? ink_next(&piece,&marker) : gemma ? g4_next(buffer) : s ? stories_next(s,buffer) : q_next(g,&piece);
         if (token<0) return;
         if (req->sampling.guide) {
             if (!token) break;
             generated++;
-            if (s || ink) last=seconds();
+            if (!qwen) last=seconds();
             if (!guide_done(req->sampling.guide)) continue;
             int call;
             char *value=guide_result(req->sampling.guide,o->stream,&call);
@@ -220,13 +224,14 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
         if (!token) finish="\"stop\"";
         else {
             generated++;
-            if (s || ink) last=seconds();
-            if (!ink && !s && o->chat) {
+            if (!qwen) last=seconds();
+            if (qwen && o->chat) {
                 if (o->thinking && g->token==q_control(Q_THINK_END)) marker=Q_THINK_END;
                 else if (chat->tools && !o->thinking && !o->calling && g->token==q_control(Q_CALL)) marker=Q_CALL;
                 else if (o->calling && g->token==q_control(Q_CALL_END)) marker=Q_CALL_END;
             }
-            if (s && token<259 && (token==3 || (unsigned char)piece[0]>=128)) piece="\xef\xbf\xbd";
+            if ((gemma && !piece[0]) || (s && token<259 && (token==3 || (unsigned char)piece[0]>=128)))
+                piece="\xef\xbf\xbd";
             if (marker<0) {
                 if (o->thinking) reasoning++;
                 strcpy(raw+pending,piece);
@@ -252,20 +257,21 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
     if (o->count) finish="\"tool_calls\"";
     const char *label=o->chat ? "chat" : "completion";
     if (s && s->cuda) label=o->chat ? "chat (CUDA)" : "completion (CUDA)";
-    if (s || ink) report_rate(label,start,generated);
-    else q_report(g,label);
+    if (qwen) q_report(g,label);
+    else report_rate(label,start,generated);
     GenerationTiming timing;
-    generation_timing(&timing,prompt,s || ink ? 0 : g->cached,generated,0,start,
-                      s || ink ? first : g->first,s || ink ? last : g->last);
+    generation_timing(&timing,prompt,qwen ? g->cached : 0,generated,0,start,
+                      qwen ? g->first : first,qwen ? g->last : last);
     finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
 }
 
-void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults) {
+void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model) {
     Request req;
-    req.qwen=!s;
+    req.model=model;
     req.sampling=*defaults;
     if (parse_local(json,chat,&req)) {
-        fail(client,400,s && chat ? "Expected stories260K, one user message and valid sampling options" :
+        fail(client,400,model==LOCAL_GEMMA4 ? "Expected gemma4:31b, text messages and greedy decoding (temperature 0)" :
+            s && chat ? "Expected stories260K, one user message and valid sampling options" :
             "Check the loaded model, prompt or messages, and sampling options");
         return;
     }
@@ -273,7 +279,8 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     QGeneration g;
     QChat c={0};
     int prompt;
-    if (s) {
+    if (model==LOCAL_GEMMA4) prompt=g4_begin(req.prompt,req.limit);
+    else if (s) {
         s->sampling=req.sampling;
         s->limit=req.limit;
         s->stream=req.stream;
@@ -300,19 +307,21 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         }
     }
     if (prompt==-2) fail(client,500,"Model evaluation failed");
-    else if (prompt==-1) fail(client,400,s ? "Invalid prompt or context exceeds 512 tokens" : "Empty Qwen4 prompt");
+    else if (prompt==-1) fail(client,400,s ? "Invalid prompt or context exceeds 512 tokens" :
+                            model==LOCAL_GEMMA4 ? "Invalid Gemma 4 prompt or context exceeds 1024 tokens" :
+                            "Empty Qwen4 prompt");
     else if (prompt>0) {
         Output o={0};
         o.fd=client;
         o.chat=chat;
         o.stream=req.stream;
         o.thinking=c.thinking;
-        generate(&o,s,&g,&c,&req,prompt,start,0);
+        generate(&o,s,&g,&c,&req,prompt,start);
         free(o.text.data);
         free(o.reason.data);
         free(o.calls.data);
         free(o.function.data);
-        if (!s) q_end(&g);
+        if (model==LOCAL_QWEN) q_end(&g);
     }
     json_free(&c.json);
 }
@@ -333,7 +342,8 @@ void ink_reply(int client,char *json,int chat,int context) {
     o.fd=client;
     o.chat=chat;
     o.stream=req.stream;
-    generate(&o,NULL,NULL,NULL,&req,prompt,start,context);
+    if (req.limit>context+1-prompt) req.limit=context+1-prompt;
+    generate(&o,NULL,NULL,NULL,&req,prompt,start);
     free(o.reason.data);
     free(o.text.data);
 }
