@@ -288,7 +288,7 @@ $(BUILD)/draft.ptx $(BUILD)/draftnorm.ptx $(BUILD)/draftrope.ptx $(BUILD)/hcdown
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
-PTX := $(addprefix $(BUILD)/,pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,inkproj.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/mtpbank.ptx: src/kernels/cuda/bf16.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DMTP_BANK --gpu=cuda --gpu-kernel=mtpbank $< -o $@
 $(BUILD)/expertdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
@@ -458,7 +458,7 @@ $(BUILD)/embed-hsaco: tools/embed-hsaco.c $(CF) | $(BUILD)
 $(BUILD)/gfx1030.h: $(BUILD)/embed-hsaco $(BUILD)/gfx1030.hsaco
 	$< $(BUILD)/gfx1030.hsaco > $@.new && mv $@.new $@
 
-$(BUILD)/hip-test: tests/hip-project.c src/kernels/hip.c src/models/ink-pack.c src/models/inkling.h $(HIP_HEADERS)
+$(BUILD)/hip-test: tests/hip-project.c tests/ink-indexed.h src/kernels/hip.c src/models/ink-pack.c src/models/inkling.h $(HIP_HEADERS)
 	$(CF) -I$(BUILD) --link -o $@ $(filter %.c,$^)
 
 check-hip: $(BUILD)/hip-test
@@ -471,7 +471,7 @@ check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache
 	./$<
 	./$(BUILD)/hip-cache
 
-$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c src/kernels/hip.c src/models/ink-pack.c src/models/inkling.h $(HIP_HEADERS)
+$(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c tests/ink-indexed.h src/kernels/hip.c src/models/ink-pack.c src/models/inkling.h $(HIP_HEADERS)
 	$(CF) -I$(BUILD) --link -o $@ tests/hip-wave.c tests/hip-project.c src/models/ink-pack.c
 
 $(BUILD)/hip-cache: tests/hip-cache.c src/kernels/hip-cache.h $(CF) | $(BUILD)
@@ -495,6 +495,7 @@ check: check-ink
 .PHONY: check-ink
 check-ink: $(BUILD)/ink-pack
 	./$(BUILD)/ink-pack
+	./$(BUILD)/ink-cuda-sim
 
 $(BUILD)/ink-pack: tests/ink-pack.c src/models/ink-pack.c src/models/inkling.h $(CF) | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/ink-pack.c src/models/ink-pack.c
@@ -520,3 +521,14 @@ check-ink-wave: cfllm $(BUILD)/ink-wave
 	./cfllm inkling --cpu --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-cpu.txt
 	./$(BUILD)/ink-wave inkling --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-gfx1030.txt
 	cmp $(BUILD)/ink-cpu.txt $(BUILD)/ink-gfx1030.txt
+
+INK_CHECK := tests/ink-cuda-project.c tests/ink-indexed.h src/models/ink-pack.c src/models/inkling.h
+INK_SIM := tests/ink-cuda.c src/kernels/cuda.c src/kernels/cuda.h src/kernels/cuda/inkproj.c $(BUILD)/device.h
+$(BUILD)/ink-cuda-sim: $(INK_CHECK) $(INK_SIM)
+	$(CF) -I$(BUILD) -I$(dir $(CF))include -DSIMULATE_CUDA --grow-buffers --link -o $@ tests/ink-cuda-project.c src/models/ink-pack.c
+$(BUILD)/ink-cuda-test: $(INK_CHECK) $(CUDA)
+	$(CF) -I$(BUILD) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+.PHONY: check-ink-cuda
+check-ink-cuda: $(BUILD)/ink-cuda-test
+	./$<
+check-ink: $(BUILD)/ink-cuda-sim

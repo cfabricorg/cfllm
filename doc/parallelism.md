@@ -377,3 +377,14 @@ budget and capacity limits, and 11 column counts through 515 across all
 eight batch sizes. The simulator checks one input transfer, one dispatch,
 one output transfer and one stream wait per group. It counts BF16 reads
 to catch redundant matrix walks on partial four-token tiles.
+
+## Inkling CUDA projections
+
+CFabric emits the `inkproj` PTX kernel for NVIDIA GPUs. One warp computes
+one output row, with four independent accumulators per lane and a final
+warp reduction. Each group uses a pinned input transfer including the
+argument table, one launch, one output transfer and one stream wait.
+The single decoder owns the staging buffers. It passes device addresses
+for dense BF16 weights and for packed SF4, S3 and S4 experts. Warp
+shuffles select the four codes per lane from a register-held table.
+The host performs attention, routing, activation and fallback expert work.

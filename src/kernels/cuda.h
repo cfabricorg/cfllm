@@ -1,5 +1,6 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
+#include <stddef.h>
 #include "cuda/attention.h"
 #include "cuda/peaks.h"
 // Set before the first Qwen4 context is retained.
@@ -56,6 +57,12 @@ typedef struct {
     float *out;
     int rows, cols;
 } CudaOutput;
+// Inkling weights are resident device addresses, inputs and outputs are host spans.
+int cuda_ink_start(void);
+size_t cuda_ink_capacity(void);
+int cuda_ink_upload(const void *src,size_t bytes,void **result);
+int cuda_ink_project(const float *x,int inputs,const CudaOutput *ops,int count,
+                     const unsigned char *indices,int packed,unsigned compact);
 // DFlash2 two-tap filters. Project [512,2048] BF16 weights into
 // [n,512] FP32 deltas shared by the input and output filters.
 // The four FP32 base rows and [n,2048] residual stay live through

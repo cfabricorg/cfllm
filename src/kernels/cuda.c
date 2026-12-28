@@ -11,6 +11,10 @@
 #include "device.h"
 #include <math.h>
 
+static int (*ink_send)(unsigned long,const void *,size_t,void *);
+static int (*ink_recv)(void *,unsigned long,size_t,void *);
+static int (*ink_memory)(size_t *,size_t *);
+
 static int (*init)(unsigned);
 static int (*device_get)(int *,int);
 static int (*attribute)(int *,int,int);
@@ -123,6 +127,9 @@ static int open_device(int host_weights) {
         }
     } else {
         BIND(upload,"cuMemcpyHtoD_v2")
+        BIND(ink_send,"cuMemcpyHtoDAsync_v2")
+        BIND(ink_recv,"cuMemcpyDtoHAsync_v2")
+        BIND(ink_memory,"cuMemGetInfo_v2")
         BIND(alloc_host,"cuMemHostAlloc")
         BIND(free_host,"cuMemFreeHost")
         BIND(map_host,"cuMemHostGetDevicePointer_v2")
@@ -224,6 +231,79 @@ static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned thread
     unsigned long globals=0;
     void *params[]={&args,&globals};
     return check(launch(fn,blocks,1,1,threads,1,1,0,stream,params,NULL),"launch");
+}
+
+// Inkling uses explicit VRAM allocations on discrete cards. Keep the
+// argument vector, group descriptors and inputs in one pinned transfer.
+// The single decoder owns this staging area for the life of the process.
+enum { INK_INPUTS=8*3072, INK_OUTPUTS=201024 };
+typedef struct {
+    unsigned long args[5],groups[4*CUDA_PROJECTIONS];
+    float x[INK_INPUTS],y[INK_OUTPUTS];
+} InkStage;
+static InkStage *ink_host;
+static unsigned long ink_device;
+static void *ink_kernel;
+int cuda_ink_start(void) {
+    if (open_device(0) || LOAD_KERNEL(ink_kernel,inkproj)) return 1;
+    return check(alloc_host((void **)&ink_host,sizeof(InkStage),0),"Inkling staging") ||
+           check(alloc_device(&ink_device,sizeof(InkStage)),"Inkling scratch");
+}
+
+size_t cuda_ink_capacity(void) {
+    size_t available,total;
+    size_t reserve=384ULL<<20;
+    if (check(ink_memory(&available,&total),"Inkling free memory")) return 0;
+    return available>reserve ? available-reserve : 0;
+}
+
+int cuda_ink_upload(const void *src,size_t bytes,void **result) {
+    unsigned long device;
+    if (check(current(ctx),"Inkling worker") ||
+        check(alloc_device(&device,bytes),"Inkling weights")) return 1;
+    if (check(upload(device,src,bytes),"Inkling upload") ||
+        check(sync_stream(NULL),"Inkling publish")) {
+        free_device(device);
+        return 1;
+    }
+    *result=(void *)device;
+    return 0;
+}
+
+int cuda_ink_project(const float *x,int inputs,const CudaOutput *ops,int count,
+                     const unsigned char *indices,int packed,unsigned compact) {
+    if (!ink_host || !x || !ops || inputs<1 || inputs>8 || count<1 || count>CUDA_PROJECTIONS) return 1;
+    int cols=ops[0].cols,total=0;
+    if (cols<128 || cols%128 || cols>INK_INPUTS/inputs) return 1;
+    for (int i=0;i<count;i++) {
+        unsigned row=indices ? indices[i] : 0;
+        if (row>=inputs || !ops[i].weights || !ops[i].out || ops[i].cols!=cols ||
+            ops[i].rows<1 || ops[i].rows>INK_OUTPUTS-total) return 1;
+        total+=ops[i].rows;
+        unsigned long *g=ink_host->groups+4*i;
+        g[0]=total;
+        g[1]=(unsigned long)ops[i].weights;
+        g[2]=row*cols;
+        g[3]=packed ? ((compact>>i)&1 ? 34 : 40) : 0;
+    }
+    unsigned long *a=ink_host->args;
+    a[0]=ink_device+offsetof(InkStage,groups);
+    a[1]=ink_device+offsetof(InkStage,x);
+    a[2]=ink_device+offsetof(InkStage,y);
+    a[3]=total;
+    a[4]=cols;
+    size_t bytes=inputs*cols*sizeof(float);
+    memcpy(ink_host->x,x,bytes);
+    if (check(ink_send(ink_device,ink_host,offsetof(InkStage,x)+bytes,WORKER_STREAM),"Inkling inputs")) return 1;
+    int failed=enqueue(ink_kernel,(unsigned long *)ink_device,(total+3)/4,128,WORKER_STREAM) ||
+               check(ink_recv(ink_host->y,a[2],total*sizeof(float),WORKER_STREAM),"Inkling outputs");
+    if (check(sync_stream(WORKER_STREAM),"Inkling group") || failed) return 1;
+    int offset=0;
+    for (int i=0;i<count;i++) {
+        memcpy(ops[i].out,ink_host->y+offset,ops[i].rows*sizeof(float));
+        offset+=ops[i].rows;
+    }
+    return 0;
 }
 
 int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows) {
