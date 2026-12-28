@@ -58,6 +58,7 @@ float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // 1..8 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.
+// NULL selects the dense causal prefix ending at length-n+row (inclusive).
 // Optionally project the gated [n,4096] rows before the worker stream waits.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection);

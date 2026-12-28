@@ -36,6 +36,22 @@ int main(int argc,char **argv) {
     float *a=malloc(q_vocab()*sizeof(float)), *b=malloc(q_vocab()*sizeof(float));
     if (!serial || !batch || !a || !b) return 1;
     int ids[]={791,6864,315,9822,374,12395,13,198,785,220,17,10,17,28,19,13};
+    if (argc==4 && !strcmp(argv[3],"--boundary")) {
+        // A complete dense prefix, then three dense queries followed by
+        // five sparse queries. The serial path changes layout mid-tile.
+        for (int i=0; i<2048; i+=Q_TILE)
+            if (q_tile(serial,ids+(i/8%2)*8,Q_TILE,0,NULL,NULL)<0) return 1;
+        q_free(batch);
+        batch=q_clone_prefix(serial,0);
+        if (!batch || compare(serial,batch,ids,8,a,b) ||
+            compare(serial,batch,ids+8,8,a,b)) return 1;
+        puts("Dense to sparse transition and following tile agree with serial");
+        free(a);
+        free(b);
+        q_free(serial);
+        q_free(batch);
+        return 0;
+    }
     int bad[]={1,-1};
     if (q_prefill(batch,bad,2,b)>=0 || q_prefill(batch,ids,0,b)>=0 ||
         q_prefill(batch,ids,Q_CONTEXT+1,b)>=0 || !q_same_state(serial,batch)) return 1;

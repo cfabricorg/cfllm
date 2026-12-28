@@ -5,7 +5,7 @@
 // warps read the same KV head. Keep all eight output channels per lane
 // live while merging each new score into an online softmax.
 void attention(const float *queries,const float *keys,const float *values,
-               const unsigned *indices,float *partial,unsigned parts) {
+               const unsigned *indices,float *partial,unsigned parts,unsigned first) {
     unsigned warp=__cf_tid()/32;
     unsigned lane=cf_cuda_lane();
     unsigned head=warp%16;
@@ -17,8 +17,11 @@ void attention(const float *queries,const float *keys,const float *values,
     unsigned local=(group>=parts)+(group>=2*parts)+(group>=3*parts);
     unsigned row=base+local;
     unsigned start=(group-local*parts)*ATTENTION_SPLIT;
-    const unsigned *list=indices+row*ATTENTION_STRIDE;
-    unsigned end=list[0];
+    unsigned end=first+row;
+    if (indices) {
+        indices+=row*ATTENTION_STRIDE;
+        end=indices[0];
+    }
     if (start>=end) return;
     if (end>start+ATTENTION_SPLIT) end=start+ATTENTION_SPLIT;
     const float *q=queries+(row*16+head)*512+lane;
@@ -27,7 +30,7 @@ void attention(const float *queries,const float *keys,const float *values,
     float v0=0, v1=0, v2=0, v3=0, v4=0, v5=0, v6=0, v7=0;
     float peak=-3.4e38f, mass=0;
     for (unsigned t=start; t<end; t++) {
-        unsigned offset=list[t+1]*512+(head/8)*256+lane;
+        unsigned offset=(indices ? indices[t+1] : t)*512+(head/8)*256+lane;
         const float *k=keys+offset;
         const float *v=values+offset;
         float a=q0*k[0]+q1*k[32];

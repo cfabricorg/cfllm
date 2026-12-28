@@ -4,12 +4,12 @@
 // Merge independent softmax partitions in increasing time order. Gate
 // the normalized result once. Ignore every excess split in a short row.
 void attnmerge(const float *partial,const unsigned *indices,const float *queries,
-               float *output,unsigned parts) {
+               float *output,unsigned parts,unsigned first) {
     unsigned id=__cf_tid();
     unsigned channel=id%256;
     unsigned head=(id/256)%16;
     unsigned row=id/4096;
-    unsigned count=indices[row*ATTENTION_STRIDE];
+    unsigned count=indices ? indices[row*ATTENTION_STRIDE] : first+row;
     const float *p=partial+(row*parts*16+head)*ATTENTION_PARTIAL;
     float peak=p[256], mass=p[257], sum=p[channel];
     for (unsigned i=ATTENTION_SPLIT; i<count; i+=ATTENTION_SPLIT) {

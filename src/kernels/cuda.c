@@ -523,10 +523,11 @@ int cuda_replay(float *layers,const float *steps,int count,int stride,int depth)
 // context and launches reuse the same stream and bounded split storage.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection) {
-    if (n<1 || n>8 || !queries || !keys || !values || !indices || (!out && !projection) || length<n || length>1048576) return 1;
+    if (n<1 || n>8 || !queries || !keys || !values || (!out && !projection) || length<n || length>1048576) return 1;
     if (projection && !valid_projection(projection)) return 1;
-    int parts=0;
-    for (int i=0; i<n; i++) {
+    if (!indices && length>=ATTENTION_STRIDE) return 1;
+    int parts=indices ? 0 : (length+ATTENTION_SPLIT-1)/ATTENTION_SPLIT;
+    for (int i=0; indices && i<n; i++) {
         const int *list=indices+i*ATTENTION_STRIDE;
         if (list[0]<1 || list[0]>=ATTENTION_STRIDE) return 1;
         for (int t=1; t<=list[0]; t++) if (list[t]<0 || list[t]>length-n+i) return 1;
@@ -536,9 +537,9 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
     unsigned long attn_scratch=(unsigned long)scratch->work.partial;
     if (!out) out=scratch->hidden;
     unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
-                       (unsigned long)indices,attn_scratch,parts};
+                       (unsigned long)indices,attn_scratch,parts,length-n+1};
     unsigned long b[]={attn_scratch,(unsigned long)indices,(unsigned long)queries,
-                       (unsigned long)out,parts};
+                       (unsigned long)out,parts,length-n+1};
     if (enqueue(attention,a,n*4*parts,128,WORKER_STREAM) ||
         enqueue(attnmerge,b,n*32,128,WORKER_STREAM)) return finish(1);
     unsigned long args[2][5];

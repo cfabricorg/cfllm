@@ -74,6 +74,14 @@ static int compare(int n,int tokens,int sparse,int bench) {
     out[0]=out[n*4096+1]=-123;
     reference(n,sparse);
     if (gpu(n) || out[0]!=-123 || out[n*4096+1]!=-123) return 1;
+    // A dense tile starts at tokens-1 and advances one key per row.
+    // Its implicit grid must agree bit for bit with explicit lists.
+    if (!sparse && tokens+n<=ATTENTION_STRIDE) {
+        float dense[8*4096+1];
+        dense[n*4096]=42;
+        if (cuda_attention(n,query,keys,values,tokens+n-1,NULL,dense,NULL) ||
+            dense[n*4096]!=42 || memcmp(dense,out+1,n*4096*sizeof(float))) return 1;
+    }
     double max=0;
     for (int i=0; i<n*4096; i++) {
         double err=fabs(out[i+1]-ref[i]);
@@ -153,6 +161,8 @@ int main(int argc,char **argv) {
             if (compare(n,lengths[i],0,bench && (n==1 || n==4))) return 1;
         if (compare(n,2048,1,bench) || projected(n,bench)) return 1;
     }
+    if (!cuda_attention(8,query,keys,values,ATTENTION_STRIDE,NULL,out,NULL) ||
+        !cuda_attention(8,query,keys,values,7,NULL,out,NULL)) return 1;
     indices[0]=ATTENTION_STRIDE;
     if (!gpu(1)) return 1;
     indices[0]=1;

@@ -982,9 +982,9 @@ static void rope_norm(float *dst, float *src, float *weight, int pos,int width) 
 #define ATTN LAYER "self_attn."
 // Pool raw keys before normalization. The rotary position of a complete
 // group is that of its first token. Never inspect a future tile row.
-static int index_row(KV *kv,float *row,float *knorm,float *qnorm,int pos,int *rows) {
+static int index_row(KV *kv,float *row,float *key,float *knorm,float *qnorm,int pos,int *rows) {
     int ring=Q_GROUP+Q_TILE;
-    memcpy(kv->raw[pos%ring],row+512,128*sizeof(float));
+    memcpy(kv->raw[pos%ring],key,128*sizeof(float));
     int tokens=pos+1;
     if (!(tokens%Q_GROUP)) {
         int start=tokens-Q_GROUP;
@@ -1012,13 +1012,22 @@ static int index_row(KV *kv,float *row,float *knorm,float *qnorm,int pos,int *ro
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (reserve(kv,pos+n)) return 1;
     float index[Q_TILE*640], ik[128], iq[128];
+    // Only pooled keys survive a dense tile or an MTP KV-only append.
+    // The last 128 rows of the packed index projection produce these keys.
+    int search=out && pos+n>Q_VISIBLE;
+    int stride=search ? 640 : 128;
     Tensor proj,ink,inq;
     if (kv->index) {
         if (bf16(l,ATTN "indexer.index_qk_proj.weight",&proj,640,2048) ||
             bf16(l,ATTN "indexer.k_layernorm.weight",&ink,128,0) ||
             bf16(l,ATTN "indexer.q_layernorm.weight",&inq,128,0)) return 1;
         widen(ik,ink.data,128);
-        widen(iq,inq.data,128);
+        if (search) widen(iq,inq.data,128);
+        else {
+            proj.data+=512*2048*2;
+            proj.shape[0]=128;
+            proj.bytes=128*2048*2;
+        }
     }
     Tensor q,k,v,o,qn,kn;
     if (bf16(l,ATTN "q_proj.weight",&q,8192,2048) ||
@@ -1040,16 +1049,15 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         int now=pos+r;
         for (int h=0; h<512; h+=256)
             rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
-        if (!out) {
-            if (kv->index) index_row(kv,index+r*640,ik,iq,now,NULL);
-            continue;
-        }
         int *list=selected+r*ATTENTION_STRIDE;
         int *rows=list+1;
-        int count=kv->index ? index_row(kv,index+r*640,ik,iq,now,rows) : now+1;
+        float *row=index+r*stride;
+        int count=kv->index ? index_row(kv,row,row+stride-128,ik,iq,now,search ? rows : NULL) : now+1;
+        if (!out) continue;
         if (count<1) return 1;
         int sparse=count<now+1;
-        if (gpu) {
+        if (gpu && search) {
+            // A tile crossing the threshold has a few dense rows.
             list[0]=count;
             if (!sparse) for (int i=0; i<count; i++) rows[i]=i;
         }
@@ -1076,7 +1084,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (!out) return 0;
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
-        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,selected,NULL,&projection);
+        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,NULL,&projection);
     }
     return project_tile(n,y,&o,out);
 }
