@@ -1,14 +1,13 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Four adjacent rows share each pair of activation loads. Each lane
+// Adjacent rows share each pair of activation loads. Each lane
 // expands four split E2M1 pairs with parallel 16-bit masks. The two
 // halves of each uint hold bytes 0 and 2, then 1 and 3.
-template<bool paired>
-inline float4 project_rows(device const uchar *w, device const float *x, uint lane,
-    uint stride, thread float4 &second) {
+template<bool paired, uint rows, typename T>
+inline void accumulate_rows(device const uchar *w, device const float *x, uint lane,
+    uint stride, thread T &sum, thread T &other) {
     device const float4 *input=(device const float4 *)x;
-    float4 sum=0, other=0;
     uint j=lane%4;
     for (uint b=lane/4;b<90;b+=8) {
         float4 x0=input[b*8+j], x1=input[b*8+j+4], y0, y1;
@@ -16,7 +15,7 @@ inline float4 project_rows(device const uchar *w, device const float *x, uint la
             y0=input[stride+b*8+j];
             y1=input[stride+b*8+j+4];
         }
-        for (uint r=0;r<4;r++) {
+        for (uint r=0;r<rows;r++) {
             device const uchar *p=w+r*1530+17*b;
             uint v=as_type<uint>(uchar4(*(device const packed_uchar4 *)(p+1+4*j)));
             // Align each packed byte with the high byte of a half.
@@ -32,6 +31,13 @@ inline float4 project_rows(device const uchar *w, device const float *x, uint la
             if (paired) other[r]+=(dot(a,y0)+dot(c,y1))*scale;
         }
     }
+}
+
+template<bool paired>
+inline float4 project_rows(device const uchar *w, device const float *x, uint lane,
+    uint stride, thread float4 &second) {
+    float4 sum=0, other=0;
+    accumulate_rows<paired,4>(w,x,lane,stride,sum,other);
     if (paired) second=simd_sum(other);
     return simd_sum(sum);
 }

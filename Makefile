@@ -163,6 +163,13 @@ $(BUILD)/shortlist.o: src/kernels/shortlist.chpl $(CF) | $(BUILD)
 $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD)
 	xcrun clang -O3 -DCFLLM_METAL_TEST -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
 
+$(BUILD)/profile-experts: tests/profile-experts.m src/kernels/gptoss-metal.h $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD) $(GPT_METAL)
+	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
+
+.PHONY: profile-experts
+profile-experts: $(BUILD)/profile-experts
+	./$<
+
 .PHONY: check-gpt-oss-metal
 check-gpt-oss-metal: $(BUILD)/gptoss-metal
 	./$< build/models/gpt-oss-20b.gguf
@@ -189,7 +196,7 @@ fetch-stories:
 .PHONY: clean
 clean:
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
-	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
+	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \

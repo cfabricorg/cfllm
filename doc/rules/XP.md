@@ -1463,3 +1463,41 @@ on turn 4 and used 21 reasoning tokens. The local estimate chose high,
 reached the 64-token limit and produced different text. These single
 runs illustrate the cost of a cold decision and the benefit of a stable
 prefix. They do not measure answer quality or System One latency.
+
+## Vary the down projection tile independently
+
+On the Apple M1 Max, a wider MXFP4 tile helped the single-token down
+projection more consistently than gate/up. Moving from four to six rows
+reduces the number of threadgroups per token from 720 to 480. Each group
+still has four SIMD groups, one per expert, and one barrier. The lane now
+holds six FP32 sums and the group shares 96 bytes of partials instead of
+64. Actual register allocation and occupancy were not measured.
+
+Run `make -s profile-experts` for repeated reads of the same 17,625,600
+bytes and `build/profile-experts --stream` for 12 disjoint copies. Both
+use generated data without opening a model. Each token visits the same
+four experts in a different order with distinct hidden states. Small
+binary fractions keep the scalar sums exact. Every output must match
+`gpt_dot`, bias, ordered score mixing and residual addition bit for bit.
+The CSV reports GPU time per dispatch and logical weight GB/s. Repeated
+expert reads may hit cache, so physical bandwidth needs hardware counters.
+
+Two runs per mode in repeated, streaming, streaming, repeated order.
+Each run warmed every shape once, then rotated and reversed five variants
+for 20 trials of 12 dispatches each. Times are median microseconds per
+dispatch with quartiles in brackets. Wins compare the same trial.
+A server held the model reservation throughout, so GPU load was uncontrolled.
+
+| Weights | Tokens | Production 4 | Candidate 6 | Six-row wins |
+|---|---:|---:|---:|---:|
+| Repeated | 1 | 84.8 [84.5, 105.2] | 75.3 [74.9, 93.2] | 36/40 |
+| Repeated | 2 | 196.7 [194.7, 234.1] | 179.3 [177.6, 212.9] | 29/40 |
+| Repeated | 3 | 339.0 [286.3, 401.5] | 258.7 [214.5, 383.8] | 30/40 |
+| Streaming | 1 | 85.6 [67.5, 86.3] | 76.5 [62.0, 76.9] | 37/40 |
+| Streaming | 2 | 199.0 [185.9, 236.9] | 180.7 [178.9, 214.3] | 30/40 |
+| Streaming | 3 | 301.0 [234.1, 435.4] | 311.1 [261.0, 415.2] | 22/40 |
+
+For one streaming token the generic four-row control took 87.0 µs,
+five rows took 81.0 µs and eight took 82.8 µs. Keep the candidate in
+the profiler. The three-token median regressed and a full decode still
+needs an isolated comparison with real routes, logits and token IDs.
