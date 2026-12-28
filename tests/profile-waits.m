@@ -7,6 +7,7 @@ static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 static NSString *kernel_name(Pipeline p) {
 #define NAME(fn) if (p==fn) return @#fn
+    if (p==gateBatch) return @"gate";
     NAME(rms); NAME(qkv); NAME(qkvBias); NAME(rope); NAME(attention);
     NAME(attention2); NAME(attention8); NAME(windowAttention); NAME(merge);
     NAME(linear); NAME(outBias); NAME(route); NAME(gate); NAME(down);
@@ -154,10 +155,54 @@ static int profile(Trace *trace,const char *mode,int pos,int batch,int predict,c
     return 0;
 }
 
+static NSString *lookup(int count) {
+    NSMutableString *text=[NSMutableString stringWithString:
+        @"Find the deployment region for service 23. Return just the region name."];
+    NSArray *regions=@[@"east",@"west",@"north",@"south"];
+    for (int i=0;i<count;i++) [text appendFormat:@"\nService %d: region %@.",i,regions[i%4]];
+    return text;
+}
+
+// Compare entire prompt passes, including routing and the final full head.
+// Run the original kernel over exactly the same batch, not serial prefill.
+static int compare_experts(void) {
+    NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
+    if (vocabulary() || encode(@"system",tokens)) return 1;
+    [tokens addObject:@200008];
+    if (encode(@"Reasoning: low",tokens)) return 1;
+    [tokens addObjectsFromArray:@[@200007,@200006]];
+    if (encode(@"user",tokens)) return 1;
+    [tokens addObject:@200008];
+    if (encode(lookup(40),tokens)) return 1;
+    [tokens addObjectsFromArray:@[@200007,@200006]];
+    if (encode(@"assistant",tokens)) return 1;
+    Pipeline paired=gateBatch;
+    NSData *reference=nil;
+    puts("trial,paired,tokens,seconds");
+    for (int r=0;r<RUNS;r++) for (int k=0;k<2;k++) @autoreleasepool {
+        int usePair=(r+k)%2, cached;
+        gateBatch=usePair ? paired : gate;
+        cachedPrompt=nil;
+        double start=now();
+        if (prefill(tokens,0,&cached)<0 || cached) return 1;
+        double elapsed=now()-start;
+        if (!reference) reference=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
+        if (memcmp(reference.bytes,logits.contents,reference.length)) {
+            fprintf(stderr,"Paired expert logits changed in trial %d\n",r);
+            return 1;
+        }
+        printf("%d,%d,%lu,%.6f\n",r,usePair,(unsigned long)tokens.count,elapsed);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     @autoreleasepool {
-        context=1024;
-        if (argc!=2 || setup(argv[1])) return 1;
+        BOOL compare=argc==3 && !strcmp(argv[2],"--compare-experts");
+        context=compare ? 65536 : 1024;
+        if ((!compare && argc!=2) || setup(argv[1])) return 1;
+        if (compare) return compare_experts();
         Trace *trace=[Trace new];
         if (![trace prepare]) { fprintf(stderr,"Metal stage timestamps unavailable\n"); return 1; }
         fprintf(stderr,"%s, full vocabulary, four-token tile\n",gpu.name.UTF8String);
@@ -165,12 +210,8 @@ int main(int argc,char **argv) {
         queue=(id)trace;
         puts("mode,trial,scope,name,calls,total_us");
         // A structured lookup with varied IDs exercises real expert routing.
-        NSMutableString *text=[NSMutableString stringWithString:
-            @"Find the deployment region for service 23. Return just the region name."];
-        NSArray *regions=@[@"east",@"west",@"north",@"south"];
-        for (int i=0;i<80;i++) [text appendFormat:@"\nService %d: region %@.",i,regions[i%4]];
         NSMutableArray *ids=[NSMutableArray array];
-        if (vocabulary() || encode(text,ids) || ids.count<520) return 1;
+        if (vocabulary() || encode(lookup(80),ids) || ids.count<520) return 1;
         int tokens[520];
         for (int i=0;i<520;i++) tokens[i]=[ids[i] intValue];
         for (int pos=0;pos<=516;pos+=4) {

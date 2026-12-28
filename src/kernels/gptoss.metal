@@ -4,12 +4,18 @@ using namespace metal;
 // Four adjacent rows share each pair of activation loads. Each lane
 // expands four split E2M1 pairs with parallel 16-bit masks. The two
 // halves of each uint hold bytes 0 and 2, then 1 and 3.
-inline float4 project(device const uchar *w, device const float *x, uint lane) {
+template<bool paired>
+inline float4 project_rows(device const uchar *w, device const float *x, uint lane,
+    uint stride, thread float4 &second) {
     device const float4 *input=(device const float4 *)x;
-    float4 sum=0;
+    float4 sum=0, other=0;
     uint j=lane%4;
     for (uint b=lane/4;b<90;b+=8) {
-        float4 x0=input[b*8+j], x1=input[b*8+j+4];
+        float4 x0=input[b*8+j], x1=input[b*8+j+4], y0, y1;
+        if (paired) {
+            y0=input[stride+b*8+j];
+            y1=input[stride+b*8+j+4];
+        }
         for (uint r=0;r<4;r++) {
             device const uchar *p=w+r*1530+17*b;
             uint v=as_type<uint>(uchar4(*(device const packed_uchar4 *)(p+1+4*j)));
@@ -18,12 +24,25 @@ inline float4 project(device const uchar *w, device const float *x, uint lane) {
             uint2 hi=((m&0x00700070)<<5)|((m&0x00800080)<<8);
             // Half values are E2M1 times 2^-14. Restore the exponent once
             // per block and preserve the original dot product order.
-            float partial=dot(float4(as_type<half4>(lo)).xzyw,x0)
-                         +dot(float4(as_type<half4>(hi)).xzyw,x1);
-            sum[r]+=partial*as_type<float>((uint(p[0])+14)<<23);
+            float4 a=float4(as_type<half4>(lo)).xzyw, c=float4(as_type<half4>(hi)).xzyw;
+            float scale=as_type<float>((uint(p[0])+14)<<23);
+            sum[r]+=(dot(a,x0)+dot(c,x1))*scale;
+            if (paired) other[r]+=(dot(a,y0)+dot(c,y1))*scale;
         }
     }
+    if (paired) second=simd_sum(other);
     return simd_sum(sum);
+}
+
+inline float4 project(device const uchar *w, device const float *x, uint lane) {
+    float4 unused;
+    return project_rows<false>(w,x,lane,0,unused);
+}
+
+inline float4 activate(float4 g,float4 u,device const float *gb,device const float *ub) {
+    g=min(7.f,g+float4(*(device const packed_float4 *)gb));
+    u=clamp(u+float4(*(device const packed_float4 *)ub),-7.f,7.f);
+    return (u+1)*g/(1+exp(-1.702f*g));
 }
 
 kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *up [[buffer(1)]],
@@ -35,11 +54,44 @@ kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *
     uint i=tid/32*4, lane=tid%32, r=ids[i/2880]*2880+i%2880;
     float4 g=project(gate+r*1530,x,lane);
     float4 u=project(up+r*1530,x,lane);
-    if (!lane) {
-        g=min(7.f,g+float4(*(device const packed_float4 *)(gb+r)));
-        u=clamp(u+float4(*(device const packed_float4 *)(ub+r)),-7.f,7.f);
-        *(device float4 *)(hidden+i)=(u+1)*g/(1+exp(-1.702f*g));
+    if (!lane) *(device float4 *)(hidden+i)=activate(g,u,gb+r,ub+r);
+}
+
+// Pair consecutive occurrences of each expert within the tile. An expert
+// can have a different rank in each row. Its first and third occurrences
+// own the stores for their partners, preserving the original rank layout.
+kernel void gate_batch(device const uchar *gate [[buffer(0)]],device const uchar *up [[buffer(1)]],
+    device const float *gb [[buffer(2)]],device const float *ub [[buffer(3)]],
+    device const float *x [[buffer(4)]],device const uint *ids [[buffer(5)]],
+    device float *hidden [[buffer(6)]],uint3 gid [[thread_position_in_grid]],
+    uint3 grid [[threads_per_grid]]) {
+    uint i=gid.x/32*4, lane=gid.x%32, expert=ids[gid.y*4+i/2880];
+    uint mask=0;
+    for (uint t=0;t<grid.y;t++) {
+        uint4 row=((device const uint4 *)ids)[t];
+        if (any(row==expert)) mask|=1u<<t;
     }
+    if (popcount(mask&((1u<<gid.y)-1))&1) return;
+    uint next=mask&(~0u<<(gid.y+1));
+    uint r=expert*2880+i%2880;
+    x+=gid.y*2880;
+    float4 g,u;
+    if (next) {
+        uint peer=ctz(next), stride=(peer-gid.y)*720;
+        float4 ga,ua;
+        g=project_rows<true>(gate+r*1530,x,lane,stride,ga);
+        u=project_rows<true>(up+r*1530,x,lane,stride,ua);
+        if (!lane) {
+            uint slot=0;
+            for (uint k=1;k<4;k++) if (ids[peer*4+k]==expert) slot=k;
+            uint offset=peer*11520+slot*2880+i%2880;
+            *(device float4 *)(hidden+offset)=activate(ga,ua,gb+r,ub+r);
+        }
+    } else {
+        g=project(gate+r*1530,x,lane);
+        u=project(up+r*1530,x,lane);
+    }
+    if (!lane) *(device float4 *)(hidden+gid.y*11520+i)=activate(g,u,gb+r,ub+r);
 }
 
 kernel void down_mix(device const uchar *down [[buffer(0)]], device const float *bias [[buffer(1)]],

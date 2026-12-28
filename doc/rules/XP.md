@@ -676,3 +676,49 @@ passes changed GPU duration, so report ordinary wall time separately.
 The 1,024-token test context also limited attention scratch enough to
 split three- and four-row queries. Record both configured capacity and
 actual position before comparing widths.
+
+## Short copied phrases need less verification
+
+A four-token suffix often predicted one more token and then diverged.
+The Chapel predictor now checks one guess for matches of four through
+seven tokens. At eight tokens it can use the full tile. Arithmetic
+progressions retain their independent test. A mismatch still returns the
+target's correction. The vocabulary and reasoning settings stay fixed.
+
+On the M1 Max we alternated the original and shorter guesses for four
+rounds per case using the [checked prompts](../../tools/bench-gpt-chat.py).
+Each case started with its own warmup. We reused prompt KV, cleared
+completion replay, used low reasoning effort and checked every generated
+ID against the warmup. The 16 generations per policy took 32.790 s
+before and 31.036 s after. This excludes fresh prefill and HTTP delivery.
+
+| Median seconds | Full guesses | Short-match policy |
+|---|---:|---:|
+| Code | 3.834 | 3.396 |
+| Extract | 2.360 | 2.402 |
+| Lookup | 0.963 | 0.929 |
+| Edited lookup | 0.980 | 1.003 |
+
+The aggregate improvement came mainly from the code task. Verify width
+and acceptance on longer conversations before generalizing the threshold.
+
+## Pair gate and up work by expert ID
+
+Two rows in a tile can select the same expert in different rank slots.
+A mask records which rows selected it. Pair the first occurrence with
+the second and the third with the fourth. The earlier row unpacks each
+MXFP4 weight once for both inputs and writes both original rank slots.
+Unpaired rows keep a single accumulator per output. The down projection
+still mixes in rank order. Single-token decode skips the matching work.
+
+In six warm rotating trials on a 309-token lookup, the prototype that
+paired across all live tokens beat independent projection five times.
+Median fresh prefill was 4.603 s versus 4.928 s. Pairing adjacent tokens
+only took 4.638 s. All logits matched. Use the [comparison
+command](../parallelism.md#how-to-measure) to retest the production
+kernel with the local compiler and GPU.
+
+The separate experiment with four times as much attention scratch won
+five of ten warm pairs at 4,096 positions using repeated KV. Median tile
+time was 82.08 ms versus 82.30 ms. Keep the existing allocation and split
+rows when scratch is tight.

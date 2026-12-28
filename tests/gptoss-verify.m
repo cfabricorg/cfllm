@@ -1,6 +1,35 @@
 // Exercise the decoder's actual KV buffers without a second copy of the GGUF.
 #import "../src/models/gptoss-metal.m"
 
+// Consecutive rows deliberately permute the ranks. Expert 0 appears
+// four times, 1 three times, 2 twice with a gap, and 3 only once.
+static int check_gate_batch(void) {
+    const unsigned routes[][4]={{0,1,2,3},{4,0,5,1},{1,6,0,7},{8,2,9,0}};
+    memcpy(ids.contents,routes,sizeof(routes));
+    for (int i=0;i<TILE*2880;i++) ((float *)norm.contents)[i]=sinf(i*.031f);
+    Buffer ref=alloc_buffer(hidden.length);
+    for (int n=2;n<=TILE;n++) {
+        memset(hidden.contents,0xff,hidden.length);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        enc=[cmd computeCommandEncoder];
+        bind_args(&layers[0].gate,7);
+        [enc setBuffer:ref offset:0 atIndex:6];
+        grid(gate,GPT_EXPERT_TILES*32,128,n);
+        [enc setBuffer:hidden offset:0 atIndex:6];
+        grid(gateBatch,GPT_EXPERT_TILES*32,128,n);
+        [enc endEncoding];
+        enc=nil;
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        size_t bytes=n*11520*sizeof(float);
+        if (cmd.error || memcmp(ref.contents,hidden.contents,bytes)) return 1;
+        for (size_t j=bytes;j<hidden.length;j++)
+            if (((unsigned char *)hidden.contents)[j]!=0xff) return 1;
+    }
+    puts("Paired expert activations match separate projections at all batch widths");
+    return 0;
+}
+
 // Exercise the real page map, reduction strides and conversion back to
 // tokenizer IDs. Re-evaluating the same positions overwrites all live KV.
 static int check_shortlist(void) {
@@ -142,7 +171,7 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         context=2048;
         vocabRows=32768;
-        if (argc!=2 || setup(argv[1]) || vocabulary() || check_shortlist()) return 1;
+        if (argc!=2 || setup(argv[1]) || vocabulary() || check_gate_batch() || check_shortlist()) return 1;
         int pattern[]={20,50,21,50,22,50,23,50}, predicted[3];
         if (gpt_draft(pattern,8,predicted,3)!=3 || predicted[0]!=24 ||
             predicted[1]!=50 || predicted[2]!=25) return 1;

@@ -29,7 +29,7 @@ static int tileWidth=TILE;
 static int context;
 static GptWeights g;
 static Pipeline qkvBatch[TILE+1], outBatch[TILE+1], vocabBatch[TILE+1];
-static Pipeline qkvBias, outBias;
+static Pipeline qkvBias, outBias, gateBatch;
 static Pipeline qkv, linear, vocab, winners, rope, merge, windowAttention;
 static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
@@ -205,7 +205,7 @@ static void block(int l,unsigned pos,int batch) {
     bind_args(&b->route,7);
     single_group(route,batch);
     bind_args(&b->gate,7);
-    grid(gate,GPT_EXPERT_TILES*32,128,batch);
+    grid(batch>1 ? gateBatch : gate,GPT_EXPERT_TILES*32,128,batch);
     bind_args(&b->down,7);
     grid(down,GPT_EXPERT_TILES*32,128,batch);
 }
@@ -392,6 +392,7 @@ static int setup(const char *path) {
     id<MTLLibrary> lib=gpt_library(&error);
     if (!lib) { NSLog(@"%@",error); return 1; }
     gate=pipeline(lib,@"gate_up");
+    gateBatch=pipeline(lib,@"gate_batch");
     down=pipeline(lib,@"down_mix");
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");

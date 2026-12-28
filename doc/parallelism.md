@@ -26,7 +26,7 @@ A saturated GPU and an idle CPU are compatible. Distinguish compute,
 memory, scheduling and lack of useful work with device counters before
 calling an individual dispatch bandwidth-bound.
 
-## Measured Metal passes
+## Baseline Metal passes before expert pairing
 
 M1 Max, 32 GiB, GPT-OSS 20B GGUF, full vocabulary, 1,024 context,
 CFabric `394e7df59`. Three processes, five samples per mode per process.
@@ -66,6 +66,7 @@ On Apple silicon with the GPT-OSS GGUF installed, from the repository root run
 
 ```sh
 make build/profile-waits
+./build/profile-waits build/models/gpt-oss-20b.gguf --compare-experts
 for i in 1 2 3; do
     ./build/profile-waits build/models/gpt-oss-20b.gguf > "build/lookup-waits-$i.csv" || exit 1
 done
@@ -75,6 +76,11 @@ python3 tests/check-parallelism.py
 
 [Profiler](../tests/profile-waits.m) · [Measured summary](metal-waits.csv) ·
 [Aggregate script](../tools/summarize-waits.py)
+
+The optional `--compare-experts` run alternates independent and paired
+gate/up projections over the same fresh 309-token lookup. Discard trial
+zero for both paths. Each pass must reproduce every vocabulary logit.
+The timestamp profile uses `gate` for whichever gate pipeline runs.
 
 Each ordinary forward uses one command buffer. The host clock covers
 embedding and encoding, commit, synchronous wait, then candidate readback.
@@ -127,13 +133,13 @@ interior tiles skip the head, and verification predicts every live row.
 | `attention_heads` as `attention`, `attention2`, `attention8`, `window_attention` | One, two or eight query heads per group share KV. Local queries use two banks and a 128-position window. Global KV traffic grows with context. Softmax peaks, weights and value reductions have group barriers. | Retune at 128/129 and 512/513, and separately at 2K, 16K and 128K. A wider group cuts loads but may leave too few runnable groups. |
 | `merge_attention` | Global chunks write partial values and masses. Each output merges chunks in order. Partial buffer capacity caps concurrent rows. | Compare extra scratch versus a tree merge at long context. Validate sink contribution and numerical drift. |
 | `route` | A row group normalizes locally, scores 32 experts, synchronizes, then one SIMD group selects four ranks sequentially. | Count duplicate expert IDs per tile and preserve tie order and normalized scores. Route latency is distinct from projection cost. |
-| `gate_up` | For each token, four selected experts each project 2,880 rows twice. SIMD groups unpack 90 MXFP4 blocks per row, reduce, clamp and activate. Different routes limit cross-token reuse. | Benchmark reuse of decoded weights for identical experts across real rows. Include grouping, gather and scatter costs and cold weight misses. |
+| `gate_up`, `gate_batch` | For each token, four selected experts each project 2,880 rows twice. SIMD groups unpack 90 MXFP4 blocks per row, reduce, clamp and activate. The batched path pairs successive occurrences of each expert across rows. The partner may have a different rank. Distinct routes limit reuse. | Compare paired and independent rows with the same IDs. Include rank lookup and stores. Check distinct, repeated and permuted routes. |
 | `down_mix` | Four SIMD groups per output tile reduce expert contributions through shared storage and a barrier. One thread combines ranks with the residual. | Compare fewer barriers against extra intermediate writes. Preserve rank order. The down input depends on gate/up. |
 | `vocab`, `gpt_vocab`, `vocab_batch` | Full 201,088 × 2,880 BF16 head streams 1,158,266,880 logical weight bytes per projection if every weight is read once. Verification amortizes across rows. | Test exact projection plus local argmax, including readback. Logical size does not measure DRAM traffic. |
 | `vocab_pages`, `cf_vocab_pages` | Optional host page selection and indirect BF16 head. Skipping rows may change reasoning, continuation and winning IDs. | Keep opt-in. Measure misses on identical histories across languages and code with `make profile-decode`. Excluded from the full-vocabulary trace. |
 | `winners` | Per-128-logit GPU candidates followed by CPU selection after command completion. | Check readback time before adding a device-wide second reduction. A faster argmax cannot avoid computing the scores. |
 | `head4`, `gpt_head` | Reference path for testing the batched head. | Retain as an independent comparison. No steady-state credit for speeding up a test. |
-| `gpt_draft`, `cf_verified_rows` | Bounded CPU period/suffix search, then target verification. Rejecting a row invalidates subsequent guesses. KV banks allow speculative writes without a CPU restore per rejected row. | Collect useful rows including correction per width. Gate on accepted work per millisecond and include drafting overhead. |
+| `gpt_draft`, `cf_verified_rows` | Bounded CPU period/suffix search, then target verification. A suffix of four through seven tokens proposes one guess. Rejecting a row invalidates subsequent guesses. KV banks allow speculative writes without a CPU restore per rejected row. | Collect useful rows including correction per width. Gate on accepted work per millisecond and include drafting overhead. |
 
 ## Qwen4 and CUDA
 
