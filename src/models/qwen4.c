@@ -564,12 +564,15 @@ static void expert_rows(void *data, int lane, int count) {
     }
 }
 
-// One dispatcher owns these borrowed views. Resolve only selected experts
-// and publish a slot after all three matrices pass checkpoint validation.
+// Shared immutable views live as long as their mapped checkpoint. A cold
+// lookup can proceed independently while another worker publishes a view.
+enum { VIEW_EMPTY, VIEW_WRITING, VIEW_READY };
 typedef struct {
     const unsigned char *weights[3], *scales[3];
     float factors[3];
+    int status;
 } ExpertView;
+static ExpertView experts_by_layer[40][256];
 
 // Layer 1 is the only PLE user. Keep the sparse embedding shards
 // borrowed and decode just the bytes selected by each token.
@@ -585,7 +588,6 @@ static PleWeights ple_weights;
 // Only decoder threads need this storage. Keep it out of the TLS block
 // allocated for every CPU helper and every driver thread.
 typedef struct {
-    ExpertView experts[40][256];
     AttentionWork attention;
     float saved[Q_TILE-1][8192];
 } DecoderWork;
@@ -605,19 +607,24 @@ static double frequency[32];
 static _Thread_local int rotary_position[Q_GROUP+Q_TILE];
 
 static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,ExpertReads *reads) {
-    ExpertView *view=f->file ? NULL : &decoder->experts[f->number][id];
+    ExpertView *view=f->file ? NULL : &experts_by_layer[f->number][id];
     PackedBatch *batch[3]={first,first,down};
     int index[3]={2*slot,2*slot+1,slot};
-    if (!view || !view->weights[0]) {
+    if (!view || __atomic_load_n(&view->status,__ATOMIC_ACQUIRE)!=VIEW_READY) {
         if (packed_weights(f,id,"gate",512,2048,first,index[0],reads) ||
             packed_weights(f,id,"up",512,2048,first,index[1],reads) ||
             packed_weights(f,id,"down",2048,512,down,index[2],reads)) return 1;
-        if (!view) return 0;
+        // The batch already has valid pointers. Losing the publication
+        // race costs no wait and never exposes a partially filled view.
+        int empty=VIEW_EMPTY;
+        if (!view || !__atomic_compare_exchange_n(&view->status,&empty,VIEW_WRITING,0,
+                                                  __ATOMIC_RELAXED,__ATOMIC_RELAXED)) return 0;
         for (int j=0; j<3; j++) {
             view->weights[j]=batch[j]->weights[index[j]];
             view->scales[j]=batch[j]->scales[index[j]];
             view->factors[j]=batch[j]->factors[index[j]];
         }
+        __atomic_store_n(&view->status,VIEW_READY,__ATOMIC_RELEASE);
     } else {
         for (int j=0; j<3; j++) {
             batch[j]->weights[index[j]]=view->weights[j];
@@ -827,7 +834,7 @@ static int target_check(const char *dir, long vocab, long token) {
         tensor_close(&shard);
     }
     if (token<0 && !bad && bytes==total && tensors==idx.tensors) {
-        if (decoder) memset(decoder->experts,0,sizeof(decoder->experts));
+        memset(experts_by_layer,0,sizeof(experts_by_layer));
         memset(&ple_weights,0,sizeof(ple_weights));
         cuda_free_tiles(tile_storage);
         tile_storage=NULL;

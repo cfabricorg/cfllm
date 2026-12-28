@@ -51,6 +51,23 @@ for mode in target draft; do
         if request "$base/models" 2>/dev/null | grep -q qwen4; then break; fi
         sleep 0.1
     done
+    if [ "$device" = --cuda ]; then
+        # Race cold expert lookups before any worker has a warm route.
+        # Compare all four continuations against one serial decoder.
+        jobs=
+        i=0
+        for prompt in 'def gcd(a, b):' 'The largest planet is' 'Once upon a time' 'int main() {'; do
+            i=$((i+1))
+            request "$base/completions" -H 'Content-Type: application/json' \
+                -d "{\"model\":\"qwen4\",\"prompt\":\"$prompt\",\"temperature\":0,\"max_tokens\":16}" >"$dir/$mode.job$i" &
+            jobs="$jobs $!"
+        done
+        for job in $jobs; do wait "$job"; done
+        for i in 1 2 3 4; do
+            jq -e '.choices[0].text | select(length>0)' "$dir/$mode.job$i" >"$dir/$mode.text$i"
+            if [ "$mode" = draft ]; then cmp "$dir/target.text$i" "$dir/draft.text$i"; fi
+        done
+    fi
     for limit in $limits; do
         prompt='def fibonacci(n):'
         if [ "$limit" = 48 ]; then prompt='int main(int argc, char **argv) {'; fi
@@ -70,22 +87,6 @@ for mode in target draft; do
         fi
         if [ "$mode" = draft ]; then cmp "$dir/target.$limit" "$dir/draft.$limit"; fi
     done
-    if [ "$device" = --cuda ]; then
-        # Compare four concurrent continuations against one serial decoder.
-        jobs=
-        i=0
-        for prompt in 'def gcd(a, b):' 'The largest planet is' 'Once upon a time' 'int main() {'; do
-            i=$((i+1))
-            request "$base/completions" -H 'Content-Type: application/json' \
-                -d "{\"model\":\"qwen4\",\"prompt\":\"$prompt\",\"temperature\":0,\"max_tokens\":16}" >"$dir/$mode.job$i" &
-            jobs="$jobs $!"
-        done
-        for job in $jobs; do wait "$job"; done
-        for i in 1 2 3 4; do
-            jq -e '.choices[0].text | select(length>0)' "$dir/$mode.job$i" >"$dir/$mode.text$i"
-            if [ "$mode" = draft ]; then cmp "$dir/target.text$i" "$dir/draft.text$i"; fi
-        done
-    fi
     stop_server
 done
 if [ "$device" = --cuda ]; then blocks=$((blocks+4)); fi

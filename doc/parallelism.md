@@ -261,7 +261,9 @@ clocks, residency, prompt, routing and speculation before assigning cause.
 In the [newer traces](thor-reuse.md#where-the-stream-waits), a prepared
 ARM64 CUDA target can cross both sublayer boundaries on one stream.
 Snapshot workers share the primary CUDA context, loaded kernels, packed
-weights and validated checkpoint views. Each worker owns a stream,
+weights and validated checkpoint views. Workers can publish an expert
+view after validating all three matrices. Concurrent cold lookups use
+their own batch without waiting for publication. Each worker owns a stream,
 scratch buffers, prefix cache, CPU lanes and pending attention buffer.
 Only the startup barrier waits for the entire pool. The forward call
 owns expert inputs and launch slots for the following attention layer.

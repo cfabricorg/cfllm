@@ -1,5 +1,26 @@
 # XP — lessons from inference experiments
 
+## Publish a validated expert once per checkpoint
+
+The expert views on Thor borrow immutable weights, scales and factors
+from the mapped snapshot. Sharing them removes 640 KiB of storage per
+additional CUDA decoder and avoids repeating the same page preparation
+as successive requests reach different workers. Keep input activations
+and output slots private. Clear the views when replacing the snapshot.
+
+On a cold lookup validate all three projections before claiming the
+slot. A worker that loses the claim already has its own complete batch
+and can launch immediately. Read a shared slot only after an acquire
+load sees the release that published it. The CFabric ARM64 binary uses
+`ldar` for the hit path, `ldxr` and `stxr` to claim a slot and `stlr`
+after filling it.
+
+Against `5995c59`, median HTTP output for the 48-token Exuo Fibonacci
+request rose from 75.44 to 86.75 tokens/s with four workers, nine wins
+and matching text in ten pairs. Each launch discarded one initial pair
+and measured five alternating pairs. Server order reversed halfway.
+This tests the cost of reaching new workers before every worker is warm.
+
 ## Pair adjacent down channels to reuse FP32 inputs
 
 The NVFP4 gate and up projections already shared each four-value input.
@@ -33,7 +54,7 @@ single-client latency separately.
 Four processes with independent CUDA contexts delivered 33.38 tokens/s
 on the warm pass and packed the same 1,760 MiB of weights four times.
 Share one primary context. Give each submitting thread its own stream,
-launch storage, replay and score buffers, expert views and CPU queue.
+launch storage, replay and score buffers and CPU queue.
 Keep rotary positions and the target and draft prefix caches local to
 the owning decoder. Compare concurrent requests of different lengths
 and contents against one serial target. Test a stalled HTTP reader too.
