@@ -12,6 +12,31 @@ static float w[Count],grad[Count],prefix[N*Q3_D];
 static int ids[N+1];
 static Q3Lora a={w,Rank,Q3_LAYERS-Layers,1.5f};
 
+// Exercise the inference API, including its KV reuse, with different
+// tile boundaries and a scalar double-precision cross-entropy reference.
+static int inference(const Q3Model *m,double expected) {
+    Q3State *s=q3_state(m,N);
+    float *scores=malloc(2*Q3_VOCAB*sizeof(float));
+    int bad=1;
+    if (!scores || !s || q3_attach(s,&a) || !q3_forward(s,ids,N-3)) goto done;
+    const float *out=q3_forward(s,ids+N-3,3);
+    if (!out || q3_head(m,out+Q3_D,scores,2)) goto done;
+    double loss=0;
+    for (int i=0;i<2;i++) {
+        float *row=scores+i*Q3_VOCAB;
+        double mass=0,peak=row[0];
+        for (int j=1;j<Q3_VOCAB;j++) if (row[j]>peak) peak=row[j];
+        for (int j=0;j<Q3_VOCAB;j++) mass+=exp(row[j]-peak);
+        loss+=peak-row[ids[N-1+i]]+log(mass);
+    }
+    printf("Inference loss %.8f\n",loss);
+    bad=!(fabs(expected-loss)<0.002);
+done:
+    free(scores);
+    q3_free(s);
+    return bad;
+}
+
 static int compare(const Q3Model *m,int lo,int n) {
     double sum=0;
     for (int i=lo;i<lo+n;i++) sum+=(double)grad[i]*grad[i];
@@ -51,7 +76,7 @@ int main(int argc,char **argv) {
     printf("Two-block loss %.8f\n",loss);
     fflush(stdout);
     int q=Rank*Q3_D;
-    int failed=0;
+    int failed=inference(&m,loss);
     for (int i=0;i<Layers;i++) {
         int base=i*PerLayer;
         failed|=compare(&m,base+i*q,q);
