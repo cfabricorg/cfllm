@@ -1,6 +1,7 @@
 // FP32 rank-eight LoRA on the untied Qwen3 output projection.
 // Frozen hidden rows are sufficient statistics for this specific objective.
 #include "q3tune.h"
+#include "q3lora.h"
 #include "qwen3.h"
 #include "lora.h"
 #include "../models/qwen4.h"
@@ -9,7 +10,7 @@
 #include <unistd.h>
 
 enum { Rank=8, Params=(Q3_D+Q3_VOCAB)*Rank, MaxEpochs=10000, CachedBatches=64 };
-typedef unsigned long long Id;
+typedef Q3Id Id;
 struct Q3Adapter {
     char format[8];
     Id base,data,epochs,steps;
@@ -19,7 +20,7 @@ struct Q3Adapter {
 };
 
 static const Id seed=14695981039346656037ULL;
-static Id hash(Id h,const void *ptr,size_t bytes) {
+Id q3_hash(Id h,const void *ptr,size_t bytes) {
     const unsigned char *p=ptr;
     for (size_t i=0;i<bytes;i++) h=(h^p[i])*1099511628211ULL;
     return h;
@@ -33,14 +34,14 @@ static void digest(void *ctx,int lane,int lanes) {
     for (int i=lane;i<32;i+=lanes) {
         const TensorFile *f=d->m->shards+i/16;
         long lo=f->size*(i%16)/16,hi=f->size*(i%16+1)/16;
-        d->sums[i]=hash(seed,f->data+lo,hi-lo);
+        d->sums[i]=q3_hash(seed,f->data+lo,hi-lo);
     }
 }
 
-static Id identity(const Q3Model *m,const char *dir) {
+Id q3_identity(const Q3Model *m,const char *dir) {
     Identity d={m};
     q_parallel(digest,&d);
-    Id h=hash(seed,d.sums,sizeof(d.sums));
+    Id h=q3_hash(seed,d.sums,sizeof(d.sums));
     const char *names[]={"vocab.json","merges.txt","tokenizer_config.json"};
     for (int i=0;i<3;i++) {
         char path[1200],buf[65536];
@@ -48,7 +49,7 @@ static Id identity(const Q3Model *m,const char *dir) {
         FILE *f=fopen(path,"rb");
         if (!f) return 0;
         size_t n;
-        while ((n=fread(buf,1,sizeof(buf),f))) h=hash(h,buf,n);
+        while ((n=fread(buf,1,sizeof(buf),f))) h=q3_hash(h,buf,n);
         int bad=ferror(f);
         fclose(f);
         if (bad) return 0;
@@ -65,7 +66,7 @@ static int valid(const Q3Adapter *a) {
 }
 
 static Id checksum(const Q3Adapter *a) {
-    return hash(seed,a,sizeof(*a)-sizeof(Id));
+    return q3_hash(seed,a,sizeof(*a)-sizeof(Id));
 }
 
 Q3Adapter *q3_adapter(const char *path,const Q3Model *m,const char *dir) {
@@ -73,7 +74,7 @@ Q3Adapter *q3_adapter(const char *path,const Q3Model *m,const char *dir) {
     if (!f) { perror(path); return NULL; }
     Q3Adapter *a=malloc(sizeof(*a));
     int bad=!a || fread(a,sizeof(*a),1,f)!=1 || fgetc(f)!=EOF || ferror(f) ||
-        !valid(a) || checksum(a)!=a->checksum || a->base!=identity(m,dir);
+        !valid(a) || checksum(a)!=a->checksum || a->base!=q3_identity(m,dir);
     fclose(f);
     if (bad) {
         fprintf(stderr,"Invalid or incompatible Qwen3 output adapter: %s\n",path);
@@ -132,9 +133,9 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
     if (start<1 || start>=t->count) return 1;
     if (turn==1) d->rows++;
     d->turns++;
-    d->data=hash(d->data,&start,sizeof(start));
-    d->data=hash(d->data,&t->count,sizeof(t->count));
-    d->data=hash(d->data,t->ids,t->count*sizeof(int));
+    d->data=q3_hash(d->data,&start,sizeof(start));
+    d->data=q3_hash(d->data,&t->count,sizeof(t->count));
+    d->data=q3_hash(d->data,t->ids,t->count*sizeof(int));
     int call=0,pos=0;
     for (int i=start;i<t->count;i++) if (t->ids[i]==q_control(Q_CALL)) call=1;
     d->calls+=call;
@@ -259,7 +260,8 @@ static int fit(Q3Adapter *a,const Q3Model *m,Samples *d,Samples *eval,int epochs
 }
 
 int q3_tune(int argc,char **argv) {
-    const char *resume=NULL,*eval=NULL;
+    const char *resume=NULL,*eval=NULL,*module=NULL;
+    Q3Options options={0};
     int threads=0,epochs=0;
     if (argc<6) goto usage;
     for (int i=6;i<argc;i+=2) {
@@ -267,19 +269,37 @@ int q3_tune(int argc,char **argv) {
         const char *v=argv[i+1];
         if (!strcmp(argv[i],"--resume") && !resume) resume=v;
         else if (!strcmp(argv[i],"--eval") && !eval) eval=v;
+        else if (!strcmp(argv[i],"--lora") && !module && (!strcmp(v,"qv") || !strcmp(v,"head"))) module=v;
+        else if (!strcmp(argv[i],"--lr") || !strcmp(argv[i],"--alpha")) {
+            float *out=!strcmp(argv[i],"--lr") ? &options.lr : &options.alpha;
+            char *end=NULL;
+            if (*out || !*v || strspn(v,"0123456789.eE+-")!=strlen(v)) goto usage;
+            *out=strtod(v,&end);
+            if (*end || !isfinite(*out) || *out<=0) goto usage;
+        }
         else {
             if (strlen(v)>5 || strspn(v,"0123456789")!=strlen(v) || atoi(v)<1) goto usage;
             if (!strcmp(argv[i],"--epochs") && !epochs) epochs=atoi(v);
             else if (!strcmp(argv[i],"--threads") && !threads) threads=atoi(v);
+            else if (!strcmp(argv[i],"--rank") && !options.rank) options.rank=atoi(v);
+            else if (!strcmp(argv[i],"--layers") && !options.layers) options.layers=atoi(v);
+            else if (!strcmp(argv[i],"--accum") && !options.accum) options.accum=atoi(v);
             else goto usage;
         }
     }
     if (threads>16 || epochs>MaxEpochs || (eval && !strcmp(eval,"-") && !strcmp(argv[4],"-"))) goto usage;
+    int qv=module ? !strcmp(module,"qv") : q3_is_qv(resume);
+    if (!qv && (options.rank || options.layers || options.lr || options.alpha || options.accum)) goto usage;
     if (!access(argv[5],F_OK)) { fprintf(stderr,"Use a new Qwen3 adapter path\n"); return 1; }
     if (!epochs) epochs=1;
     q_threads(threads ? threads : 8);
     Q3Model m;
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
+    if (qv) {
+        int rc=q3_fit_qv(&m,argv[3],argv[4],argv[5],eval,resume,epochs,&options);
+        q3_close(&m);
+        return rc;
+    }
     Q3Adapter *a=resume ? q3_adapter(resume,&m,argv[3]) : calloc(1,sizeof(Q3Adapter));
     Samples *train=calloc(1,sizeof(Samples)),*held=calloc(1,sizeof(Samples));
     int bad=1;
@@ -289,7 +309,7 @@ int q3_tune(int argc,char **argv) {
         a->rows=Q3_VOCAB;
         a->cols=Q3_D;
         a->rank=Rank;
-        a->base=identity(&m,argv[3]);
+        a->base=q3_identity(&m,argv[3]);
         if (!a->base) goto done;
         unsigned rng=42;
         for (int i=0;i<Q3_D*Rank;i++) {
@@ -315,12 +335,13 @@ done:
     if (bad) fprintf(stderr,"Qwen3 tuning failed\n");
     return bad;
 usage:
-    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n");
+    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
+                   "  [--lora head|qv]  Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
     return 1;
 }
 
-// Compare an optional adapter to the untouched head using the same frozen
-// features. No optimizer steps, checkpoint writes or model-generated history.
+// Q/V evaluation reruns the affected layers. Only head adapters share all
+// frozen features. Neither path performs optimizer steps or writes files.
 int q3_eval(int argc,char **argv) {
     int threads=0;
     const char *path=NULL;
@@ -336,6 +357,11 @@ int q3_eval(int argc,char **argv) {
     q_threads(threads ? threads : 8);
     Q3Model m;
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
+    if (q3_is_qv(path)) {
+        int rc=q3_eval_qv(&m,argv[3],argv[4],path);
+        q3_close(&m);
+        return rc;
+    }
     Q3Adapter *base=calloc(1,sizeof(Q3Adapter));
     Q3Adapter *a=path ? q3_adapter(path,&m,argv[3]) : NULL;
     Samples *d=calloc(1,sizeof(Samples));

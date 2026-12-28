@@ -409,6 +409,7 @@ static void show_usage(void) {
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
          "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N]\n"
          "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
+         "  [--lora head|qv]  Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or gemma4:31b.\n"

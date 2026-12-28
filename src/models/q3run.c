@@ -3,6 +3,7 @@
 #include "qwen4.h"
 #include "../train/qwen3.h"
 #include "../train/q3tune.h"
+#include "../train/q3lora.h"
 #include "../train/reader.h"
 #include <stdlib.h>
 #include <string.h>
@@ -153,8 +154,14 @@ int q3_run(int argc,char **argv) {
     Session session={0};
     q_threads(threads);
     int bad=q_tokens(&t,Q3_CONTEXT) || q3_open(&m,argv[3]);
-    Q3Adapter *adapter=path && !bad ? q3_adapter(path,&m,argv[3]) : NULL;
-    if (path && !adapter) bad=1;
+    Q3Adapter *adapter=NULL;
+    Q3Lora view={0};
+    float *qv=NULL;
+    if (!bad && path) {
+        if (q3_is_qv(path)) qv=q3_load_qv(path,&m,argv[3],&view);
+        else adapter=q3_adapter(path,&m,argv[3]);
+        if (!adapter && !qv) bad=1;
+    }
     while (!bad) {
         TrainChat chat={0};
         if (json) {
@@ -166,14 +173,18 @@ int q3_run(int argc,char **argv) {
             fprintf(stderr,"Invalid Qwen3 prompt or context limit exceeded at request line %ld\n",number);
             bad=1;
         } else {
-            if (!session.state) session.state=q3_state(&m,json==2 ? Q3_CONTEXT : t.count+limit-1);
-            bad=!session.state || decode(&session,&m,&t,limit,json ? &chat : NULL,adapter);
+            if (!session.state) {
+                session.state=q3_state(&m,json==2 ? Q3_CONTEXT : t.count+limit-1);
+                bad=!session.state || (qv && q3_attach(session.state,&view));
+            }
+            if (!bad) bad=decode(&session,&m,&t,limit,json ? &chat : NULL,adapter);
         }
         train_chat_free(&chat);
         if (json!=2) break;
     }
     if (in && in!=stdin) fclose(in);
     q3_free(session.state);
+    free(qv);
     free(adapter);
     q3_close(&m);
     q_tokens_free(&t);
