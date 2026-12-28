@@ -122,3 +122,7 @@ check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
 
 $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
 	$(CF) -I$(LSP) --link -o $@ $^
+
+.PHONY: check-qwen4-inference
+check-qwen4-inference: cfllm
+	./tests/qwen4-http.sh
