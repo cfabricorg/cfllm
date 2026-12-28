@@ -1,0 +1,147 @@
+// Exercise the embedded kernels without allocating a 31B checkpoint.
+// Use the driver helpers directly so every intermediate stays observable.
+#include "../src/kernels/cuda.c"
+#include "../src/kernels/dense.h"
+#include "../src/kernels/ggml.h"
+#include "../src/models/gemma4.h"
+
+typedef struct {
+    unsigned long args[8];
+    unsigned char weights[7*G4_FF/256*210];
+    float x[G4_TILE*G4_FF], y[G4_TILE*G4_FF+1], w[G4_D], scale;
+    float q[3*32*512], k[G4_CONTEXT*4096], v[G4_CONTEXT*4096];
+    float angle[3*512], qn[512], kn[512];
+} Data;
+static Data *cpu,*gpu;
+#define ADDR(field) ((unsigned long)(gpu->field))
+#define RUN(fn,blocks,threads,...) do { \
+    unsigned long args[8]={__VA_ARGS__}; \
+    memcpy(cpu->args,args,sizeof(args)); \
+    if (enqueue(fn,gpu->args,blocks,threads,WORKER_STREAM) || \
+        check(sync_stream(WORKER_STREAM),"Gemma test")) return 1; \
+} while (0)
+
+static int compare(float actual,float ref,int i) {
+    if (fabs(actual-ref)<=5e-5*(1+fabs(ref))) return 0;
+    fprintf(stderr,"Mismatch at %d: GPU %.9g, CPU %.9g\n",i,actual,ref);
+    return 1;
+}
+
+static int projection(void *fn,int type,int cols) {
+    int rows=7, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
+    for (int i=0;i<rows*stride;i++) cpu->weights[i]=i*79+i/11;
+    for (int i=0;i<rows*stride;i+=bytes) {
+        unsigned char *p=cpu->weights+i;
+        if (type==GG_Q4_K) { p[1]=0x08; p[3]=0x10; }
+        else p[209]=0x84;
+    }
+    for (int i=0;i<G4_TILE*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
+    float decoded[G4_FF],ref[7*G4_TILE];
+    for (int r=0;r<rows;r++) {
+        if (gg_unpack(cpu->weights+r*stride,type,decoded,cols)) return 1;
+        for (int t=0;t<G4_TILE;t++) {
+            double sum=0;
+            for (int j=0;j<cols;j++) sum+=(double)decoded[j]*cpu->x[t*cols+j];
+            ref[t*rows+r]=sum;
+        }
+    }
+    for (int n=1;n<=G4_TILE;n++) {
+        cpu->y[n*rows]=73;
+        RUN(fn,(rows*((n+3)/4)+3)/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,cols,n);
+        for (int i=0;i<n*rows;i++) if (compare(cpu->y[i],ref[i],i)) return 1;
+        if (cpu->y[n*rows]!=73) return 1;
+    }
+    return 0;
+}
+
+static int dense_rows(void *norm,void *act) {
+    float row[G4_D];
+    for (int i=0;i<G4_D;i++) cpu->w[i]=(i%17-8)/9.0f;
+    for (int i=0;i<2*G4_D;i++) cpu->x[i]=(i%23-11)*0.25f;
+    cpu->scale=0.75f;
+    RUN(norm,2,256,ADDR(x),ADDR(w),ADDR(y),G4_D,0,0);
+    for (int r=0;r<2;r++) {
+        cf_rms_row(cpu->x+r*G4_D,cpu->w,row,G4_D,1e-6f);
+        for (int i=0;i<G4_D;i++) if (compare(cpu->y[r*G4_D+i],row[i],i)) return 1;
+    }
+    RUN(norm,2,256,ADDR(x),ADDR(w),ADDR(y),G4_D,1,(unsigned long)&gpu->scale);
+    for (int r=0;r<2;r++) {
+        cf_rms_row(cpu->x+r*G4_D,cpu->w,row,G4_D,1e-6f);
+        for (int i=0;i<G4_D;i++) if (compare(cpu->y[r*G4_D+i],1.5f*row[i],i)) return 1;
+    }
+    memcpy(row,cpu->x,sizeof(row));
+    cf_geglu(row,cpu->y,G4_D);
+    RUN(act,G4_D/256,256,ADDR(x),ADDR(y),G4_D);
+    for (int i=0;i<G4_D;i++) if (compare(cpu->x[i],row[i],i)) return 1;
+    return 0;
+}
+
+static int heads(void *rope,void *attend,int width,int pos) {
+    int n=3,kv=width==256 ? 4096 : 2048;
+    float ones[512],ref[512],scores[G4_CONTEXT];
+    for (int i=0;i<width;i++) {
+        cpu->qn[i]=(i%19-9)/32.0f;
+        cpu->kn[i]=(i%13-6)/16.0f;
+        ones[i]=1;
+    }
+    for (int i=0;i<n*width;i++) cpu->angle[i]=sin(i*0.2);
+    for (int i=0;i<n*32*width;i++) cpu->q[i]=(i%67-33)*0.0625f;
+    for (int i=0;i<(pos+n)*kv;i++) {
+        cpu->k[i]=(i%41-20)/32.0f;
+        cpu->v[i]=width==512 && i>=pos*kv ? NAN : (i%53-26)/32.0f;
+    }
+    for (int i=0;i<kv && pos+n<G4_CONTEXT;i++)
+        cpu->k[(pos+n)*kv+i]=cpu->v[(pos+n)*kv+i]=NAN;
+    RUN(rope,n*(32+kv/width),width/2,ADDR(q),ADDR(k+pos*kv),ADDR(v+pos*kv),
+        ADDR(qn),ADDR(kn),ADDR(angle),width,kv);
+    for (int r=0;r<n;r++) {
+        for (int off=0;off<kv;off+=width) {
+            int p=(pos+r)*kv+off;
+            for (int j=0;j<width;j++) ref[j]=width==512 ? ((p+j)%41-20)/32.0f : ((p+j)%53-26)/32.0f;
+            cf_rms_row(ref,ones,ref,width,1e-6f);
+            for (int j=0;j<width;j++) if (compare(cpu->v[p+j],ref[j],p+j)) return 1;
+            for (int j=0;j<width;j++) ref[j]=((p+j)%41-20)/32.0f;
+            cf_rms_row(ref,cpu->kn,ref,width,1e-6f);
+            cf_rotate_halves(ref,cpu->angle+r*width,width/2);
+            for (int j=0;j<width;j++) if (compare(cpu->k[p+j],ref[j],p+j)) return 1;
+        }
+        for (int h=0;h<32;h++) {
+            int p=(r*32+h)*width;
+            for (int j=0;j<width;j++) ref[j]=((p+j)%67-33)*0.0625f;
+            cf_rms_row(ref,cpu->qn,ref,width,1e-6f);
+            cf_rotate_halves(ref,cpu->angle+r*width,width/2);
+            for (int j=0;j<width;j++) if (compare(cpu->q[p+j],ref[j],p+j)) return 1;
+        }
+    }
+    RUN(attend,n*32,256,ADDR(q),ADDR(k),ADDR(v),ADDR(y),pos,width,kv);
+    for (int i=0;i<n*32;i++) {
+        int offset=(i%32)/(32/(kv/width))*width;
+        cf_attend_row(cpu->q+i*width,cpu->k+offset,cpu->v+offset,scores,ref,pos+i/32+1,width,kv);
+        for (int j=0;j<width;j++) if (compare(cpu->y[i*width+j],ref[j],i*width+j)) return 1;
+    }
+    return 0;
+}
+
+int main(void) {
+    void *q4,*q6,*norm,*act,*rope,*attend,*host;
+    unsigned long address;
+    if (open_device(0) || LOAD_KERNEL(q4,ggq4) || LOAD_KERNEL(q6,ggq6) ||
+        LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
+        LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) ||
+        check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
+    cpu=host;
+    int bad=check(map_host(&address,host,0),"map test data");
+    if (!bad) {
+        gpu=(Data *)address;
+        int widths[]={256,G4_D,8192,16384,G4_FF};
+        for (int i=0;i<5 && !bad;i++)
+            bad=projection(q4,GG_Q4_K,widths[i]) || projection(q6,GG_Q6_K,widths[i]);
+        if (bad) puts("Packed CUDA projection failed");
+        else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
+        else for (int w=256;w<=512 && !bad;w*=2)
+            bad=heads(rope,attend,w,0) || heads(rope,attend,w,G4_CONTEXT-3);
+    }
+    if (check(free_host(host),"free test storage") || bad) return 1;
+    puts("Gemma 4 CUDA projections, normalization, GeGLU, rotary and causal attention passed");
+    return 0;
+}

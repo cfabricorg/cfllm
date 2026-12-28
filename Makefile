@@ -591,6 +591,13 @@ check-qwen3: cfllm $(BUILD)/q3decode-test
 check-qwen3-tune: cfllm
 	./tests/q3tune.sh "$(QWEN3_DIR)"
 
+$(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda.h $(GEMMA4_HEADERS) src/kernels/dense.h src/kernels/ggml.c $(DENSE)
+	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c $(DENSE)
+
+.PHONY: check-gemma4-cuda
+check-gemma4-cuda: $(BUILD)/g4cuda-test
+	./$<
+
 $(BUILD)/gemma4-test: tests/gemma4.c $(GEMMA4_SRC) $(GEMMA4_HEADERS) src/models/gguf.c src/models/formats.c | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
