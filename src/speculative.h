@@ -6,13 +6,13 @@
 int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int alternate);
 
 // Count all committed target IDs, including corrections and bonuses.
-// Packed DFlash2 costs about 1.6 serial steps per tile on Thor. Give it
-// eight tiles so a difficult opening can recover before disabling drafts.
+// On Thor, keep packed DFlash2 at 1.5 committed tokens per tile.
+// Marginal starts can recover before the next eight-tile check.
 static inline int q_verify_fallback(int mtp,int packed,int tiles,int used,int *committed) {
     int window=4, limit=mtp ? 5 : 10;
     if (!mtp && packed) {
         window=8;
-        limit=13;
+        limit=11;
     }
     *committed+=used;
     if (tiles%window) return 0;
