@@ -1,7 +1,7 @@
 # Qwen4 attention and compressed key scoring on Thor
 
 One request occupies a worker. Each full attention layer has 16 query
-heads and two KV heads of width 256. Up to four query rows can share
+heads and two KV heads of width 256. Up to eight query rows can share
 one launch. The CPU normalizes the keys and queries, rotates them and
 selects the visible positions. A long prompt has one index key per four
 positions. The 512 highest scoring groups and the causal tail give each
@@ -9,7 +9,7 @@ query at most 2,051 visible positions.
 
 ## Reproduce the inspection
 
-Use CFabric `e039f0cc` or later. These inspection commands target the
+Use CFabric `a6312fc5e` or later. These inspection commands target the
 Linux ARM64 host and the Thor GPU with compute capability 11.0. The optional
 CUDA 13 tools here are for offline analysis. CFLLM embeds CFabric's PTX
 and resolves the driver at runtime. The driver JIT can schedule different
@@ -19,7 +19,7 @@ instructions from the offline assembler.
 make cfllm check-qwen4-cuda
 objdump -dr build/qwen4.o >build/qwen4.asm
 objdump -dr build/stories.o >build/stories.asm
-for k in qscore attention attnmerge bf16 prefill experts delta stories
+for k in qscore qscore16 qscoretile attention attnmerge bf16 prefill experts delta stories
 do
     ptxas -arch=sm_110 -v build/$k.ptx -o build/$k.cubin
     cuobjdump -sass build/$k.cubin >build/$k.sass
@@ -42,7 +42,7 @@ make bench-attention
   static SASS instructions in this build. The merge reads only populated
   splits and applies the gate before the BF16 projection. All three
   operations use one stream wait. Scratch is bounded by
-  `4 × 16 × 129 × 264 × 4` bytes per target worker.
+  `8 × 16 × 129 × 264 × 4` bytes per target worker.
 - With CFLLM `a1de283` the assembler reported 48 registers per thread
   for attention, 26 for merge, 39 for BF16 decode, 64 for four-row BF16,
   40 each for experts and DeltaNet, and 60 for Stories. All had zero
@@ -88,9 +88,11 @@ query sees one more. Times exclude normalization, index selection and output
 projection. The test compares queued and separate projections bit for bit.
 Scoring positions count the input history. The tests compare all scores
 and selected positions exactly on binary fractions. General FP32 reduction
-trees can round differently near tied scores. CUDA takes over scoring at
-16,384 groups (65,536 positions), where the measured improvement exceeded
-launch overhead. The top-512 heap remains on the host.
+trees can round differently near tied scores. The earlier CUDA path took
+over at 16,384 groups (65,536 positions). Current ARM64 builds also use
+CUDA for 513–16,383 groups with the same reduction tree as the ARM64
+Chapel scorer. The top-512 heap remains on the host. See the
+[causal tile measurements](thor-reuse.md#compressed-key-reuse).
 
 [Seven alternating trials](chapel-score-thor.csv) isolate the compiler
 change using the same scorer before and after fusion. Each trial alternates

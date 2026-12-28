@@ -201,6 +201,14 @@ recoverable delay. A different trace had 5.40 s between host launches
 after waits and subsequent kernel starts. Compare the same revision,
 clocks, residency, prompt, routing and speculation before assigning cause.
 
+In the [newer traces](thor-reuse.md#where-the-stream-waits), a prepared
+ARM64 CUDA target can cross both sublayer boundaries on one stream.
+The snapshot worker owns a pending attention buffer. The forward call
+owns expert inputs and launch slots for the following attention layer.
+The CPU consumes router scores, DeltaNet coefficients, attention rows
+and final logits after the corresponding projection completes. Keep PLE,
+the first tile and KV growth outside deferred expert work.
+
 The upload has a context-wide fence. In steady state `finish` drains
 the worker stream, including work enqueued before `run` or `pair`.
 Stack arguments and output arrays can be read by device work until that
@@ -210,7 +218,7 @@ ordering alone suffices between dependent kernels on the same stream.
 
 | Kernel or algorithm | Parallel limit and consumer | Experiment |
 |---|---|---|
-| PLE, embedding, n-gram and table IDs | Token history and circular state advance in order. Gate key and value projections share a tile between the two causal passes. | Time lookups separately from the grouped projections. Preserve wrap, rollback and zero-length cases. |
+| PLE, embedding, n-gram and table IDs | Token history and circular state advance in order. Key and value projections share a tile between the two causal passes. | Time lookups separately from the grouped projections. Preserve wrap, rollback and zero-length cases. |
 | `bf16`, `prefill2`, `prefill3`, `prefill`, `prefill8` | One warp per output. Prompt tiles use up to eight rows. Five to seven rows use two grids. Shared inputs can group multiple projection descriptors. | Inspect register count, spills and reuse by width. Separate small projection launch time from large weight bandwidth. |
 | `hcdown`, `hcmix`, `cf_hc_add`, `cf_gemma_bf16` | Four warps join down and injection terms. Up projection feeds four-way mixing. CUDA already queues downstream projections on resident mixed rows. On ARM64 CUDA, `hcres` updates four residual streams per row and normalizes them for the next projection. PLE and final output still take host rows. | Compare the eight-lane square reduction and host injection sigmoid with the original CPU operations. Check tap bytes, CPU fallbacks and residual order before removing a fence. |
 | `deltaconv`, `delta`, `gate` | Channels, value rows and heads are independent. The three-sample history and matrix updates recur through time. CUDA chains convolution, DeltaNet, gating and output projection. | Retain per-row state across all live tokens. Compare short tails and output projection with and without a host boundary. Avoid parallel writes to consecutive states. |

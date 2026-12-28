@@ -327,3 +327,20 @@ limit, including split attention, routing masks and rollback.
 When replacing a table lookup with register unpacking, inspect which
 product the compiler contracts into an FMA. Check a cancellation case
 whose sign depends on the rounded product and compare full outputs.
+
+For asynchronous layers, keep every borrowed argument, pointer table and
+activation alive through the first host consumer. Drain the stream on a
+validation or allocation failure before that consumer. Test both initial
+mapping and warm reuse, including KV growth. Separately time CPU page
+preparation before launch and during device reads of the mapping.
+
+Measure the union of running kernels and the gaps between them. Never add
+overlapping host wait time to device time. Report cold and warm requests,
+whole-request waits and the measured interval for each gap total.
+Require an end-to-end check even when every gap becomes smaller.
+
+Cache immutable decoded weights and constants within the checkpoint
+lifetime. Preserve the precision of the original expression. Skip unused
+query rows only if all keys required by later queries are still built.
+Test exact scores and rankings near ties on both sides of each dispatcher
+boundary. See the [Thor reuse experiments](../thor-reuse.md).

@@ -1,5 +1,8 @@
 # Qwen4 layer costs on Jetson Thor
 
+See [the next round of measurements](thor-reuse.md) for the eight-row
+verifier experiment, CPU work during CUDA launches and warm GPU gaps.
+
 ## Paired HTTP results
 
 From CFLLM `73ea4dd` with CFabric `dbed521f` to `712bae5` with `dcbb7043`,

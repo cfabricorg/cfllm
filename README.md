@@ -485,9 +485,11 @@ and checks the draft projection shape. It leaves the running server alone.
 The [decoder](src/models/qwen4.c) maps validated target shards and uses
 the [local tokenizer](src/models/qtoken.c). CUDA handles BF16 projections,
 the selected NVFP4 experts, attention, mixing and recurrent state updates.
-The CPU handles tokenization, expert selection and sampling. The same
-Chapel kernel scores compressed keys on the CPU and GPU. CUDA runs this
-scan from 65,536 positions onward. The CPU selects the top 512 groups.
+The CPU handles tokenization, expert selection and sampling. On Thor,
+CUDA scores compressed keys from position 2,052, preserving the ARM64
+reduction order through 65,535 positions. Longer scans use the original
+warp reduction. Each launch shares keys across up to eight queries.
+The CPU selects the top 512 groups. See the [Thor timings](doc/thor-reuse.md).
 The target path uses FP32 activations and can choose different tokens from
 vLLM.
 
