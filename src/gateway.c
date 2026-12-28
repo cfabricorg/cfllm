@@ -402,8 +402,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Device selection requires a local model\n");
         return 1;
     }
-    if (cfg.device==DEVICE_METAL && !cfg.snapshot) {
-        fprintf(stderr,"--metal requires a Qwen4 profile\n");
+    if (cfg.device==DEVICE_METAL && !cfg.snapshot && !cfg.gptoss) {
+        fprintf(stderr,"--metal requires a native GPT-OSS or Qwen4 profile\n");
         return 1;
     }
     if (cfg.device==DEVICE_HYBRID && (run || cfg.snapshot || cfg.workers<2)) {
@@ -457,8 +457,8 @@ int main(int argc, char **argv) {
     if (cfg.gptoss) {
         if (inspect) return inspect_gptoss(cfg.weights);
         if (run || !cfg.count) {
-            if (device>=0 || (!run && cfg.workers!=1)) {
-                fprintf(stderr,"GPT-OSS Metal requires one worker and no device override\n");
+            if ((device>=0 && device!=DEVICE_METAL) || (!run && cfg.workers!=1)) {
+                fprintf(stderr,"Native GPT-OSS requires Metal and one worker\n");
                 return 1;
             }
             if (metal_open()) return 1;
@@ -477,7 +477,7 @@ int main(int argc, char **argv) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
     }
-    int story_gpu=!cfg.snapshot && cfg.device!=DEVICE_CPU;
+    int story_gpu=!cfg.snapshot && !cfg.gptoss && cfg.device!=DEVICE_CPU;
     if (story_gpu) {
         if (stories_enable_cuda()) return 1;
         if (!quiet) fprintf(stderr,"TinyStories FP32 on CUDA device 0 (driver JIT)%s\n",

@@ -45,6 +45,10 @@ make fetch-gpt-oss
 ./cfllm etc/gptoss.toml
 ```
 
+The native GPT-OSS profile selects Metal automatically. To specify the
+backend and port explicitly, run `./cfllm --metal -p 9999 etc/gptoss.toml`.
+The startup message confirms `Native GPT-OSS 20B on Metal`.
+
 CFabric compiles the BF16 attention projections and vocabulary head from
 Chapel to Metal. For one token, `src/kernels/gptoss.chpl` and
 `src/kernels/gpt_vocab.chpl` share one activation vector across four
