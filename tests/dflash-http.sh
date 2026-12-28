@@ -17,8 +17,12 @@ trap 'stop_server; rm -rf "$dir"' EXIT
 request() { curl --noproxy '*' -fsS --max-time 180 "$@"; }
 port=$((31000+$$%8000))
 for mode in target draft; do
-    set --
-    if [ "$mode" = draft ]; then set -- --dflash; fi
+    set -- --no-dflash
+    if [ "$mode" = draft ]; then
+        set -- --dflash
+        # The shipped Exuo profile should enable the draft on its own.
+        if [ "$profile" = etc/qwen4-exuo.toml ]; then set --; fi
+    fi
     port=$((port+1))
     base=http://127.0.0.1:$port/v1
     ./cfllm "$device" "$@" -p "$port" "$profile" 2>"$dir/$mode.log" &
@@ -47,5 +51,6 @@ for mode in target draft; do
     done
     stop_server
 done
+if grep -q 'DFlash2 blocks=' "$dir/target.log"; then exit 1; fi
 test "$(grep -c 'DFlash2 blocks=' "$dir/draft.log")" = 2
 echo 'DFlash2 HTTP, SSE, seeded sampling bypass and single-token limit passed'

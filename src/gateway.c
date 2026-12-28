@@ -255,10 +255,13 @@ int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port = 0, limit=0, device=-1, context=0;
-    int args=1, dflash=0;
+    int args=1, dflash=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"--dflash")) dflash=1;
+        else if (!strcmp(argv[i],"--dflash") || !strcmp(argv[i],"--no-dflash")) {
+            if (dflash>=0) { fprintf(stderr,"Specify only one DFlash2 override\n"); return 1; }
+            dflash=!strcmp(argv[i],"--dflash");
+        }
         else if (!strcmp(argv[i],"--expert-mass")) {
             const char *s=argv[++i];
             if (q_expert_mass || !s || strlen(s)!=2 || strspn(s,"0123456789")!=2 ||
@@ -301,7 +304,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash|--no-dflash] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash|--no-dflash] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }
@@ -339,8 +342,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Hybrid mode requires a Stories server with at least two workers\n");
         return 1;
     }
-    if (dflash && (!cfg.snapshot || inspect)) {
-        fprintf(stderr,"--dflash requires a Qwen4 generation profile\n");
+    if (dflash>=0 && (!cfg.snapshot || inspect)) {
+        fprintf(stderr,"DFlash2 overrides require a Qwen4 generation profile\n");
         return 1;
     }
     if (cfg.snapshot) {
@@ -355,7 +358,7 @@ int main(int argc, char **argv) {
             if (q_cuda()) return 1;
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else q_threads(cfg.threads);
-        if (dflash && dflash_load(cfg.draft)) {
+        if ((dflash<0 ? cfg.dflash : dflash) && dflash_load(cfg.draft)) {
             fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
             return 1;
         }

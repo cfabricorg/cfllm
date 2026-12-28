@@ -81,7 +81,11 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (!cfg->threads || cfg->workers!=1) return 1;
         CfPkgTomlValue *context=cfpkg_toml_table_get(snapshot,"context");
         cfg->context=context ? number(context,Q_MAX_CONTEXT) : Q_CONTEXT;
-        if (!cfg->context || snapshot->as.table.count!=4+(threads!=NULL)+(context!=NULL)+device) return 1;
+        CfPkgTomlValue *dflash=cfpkg_toml_table_get(snapshot,"dflash");
+        if (dflash && dflash->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->dflash=dflash && dflash->as.boolean;
+        int keys=4+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+device;
+        if (!cfg->context || snapshot->as.table.count!=keys) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
         if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
             token->as.integer>=248320) return 1;

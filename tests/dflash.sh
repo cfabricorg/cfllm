@@ -12,7 +12,7 @@ trap 'rm -rf "$dir"' EXIT
 compare() {
     limit=$1 prompt=$2
     shift 2
-    ./cfllm "$device" "$@" -n "$limit" run "$profile" "$prompt" >"$dir/base"
+    ./cfllm "$device" "$@" --no-dflash -n "$limit" run "$profile" "$prompt" >"$dir/base"
     ./cfllm "$device" "$@" --dflash -n "$limit" run "$profile" "$prompt" >"$dir/spec" 2>"$dir/times" || {
         cat "$dir/times" >&2
         exit 1

@@ -19,6 +19,15 @@ reject() {
 }
 write_profile ''
 expect 131072
+write_profile 'dflash = true'
+expect 131072 --no-dflash
+write_profile 'dflash = false'
+expect 131072 --dflash
+reject --dflash --no-dflash
+write_profile 'dflash = "true"'
+reject
+write_profile 'dflash = 1'
+reject
 write_profile 'context = 4096'
 expect 4096
 expect 4096 --expert-mass 50

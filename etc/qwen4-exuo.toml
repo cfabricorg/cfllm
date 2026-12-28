@@ -1,5 +1,6 @@
 # The compact Latin profile uses its own tokenizer and token IDs.
 [snapshot]
+dflash = true
 target = "~/.cache/vllmqwen/qwen4-exuo/target"
 draft = "~/.cache/vllmqwen/qwen4-exuo/draft"
 tokenizer = "~/.cache/vllmqwen/qwen4-exuo/target"

@@ -188,9 +188,12 @@ The CPU handles tokenization, expert selection and sampling.
 The target path uses FP32 activations and can choose different tokens from
 vLLM.
 
-Add `--dflash` to a Qwen4 CLI or server command to use the matching
-five-layer DFlash2 checkpoint for greedy requests. For example, run
-`./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'`.
+The Exuo profile enables DFlash2 with `dflash = true` under `[snapshot]`.
+It loads the matching five-layer checkpoint from `draft` for greedy decoding.
+Other Qwen4 profiles default to target-only generation when the key is absent.
+Use `--no-dflash` or `--dflash` to override the profile for a CLI or server run.
+For example, run
+`./cfllm --cuda -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'`.
 The CUDA path verifies up to four positions together. CPU verification is
 serial. Sampled requests with more than one candidate stay on the ordinary
 target path. Draft overhead and rejected proposals can make short or

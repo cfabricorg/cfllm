@@ -4,7 +4,8 @@ The [native decoder](../src/models/qwen4.c) executes all 40 target layers.
 Its current fast path is one sequence using the Exuo snapshot, coherent
 host mappings, CFabric-generated CUDA kernels and CPU control flow.
 The live vLLM reference uses its own serving stack and DFlash2. CFLLM
-uses the target alone by default. The optional greedy DFlash2 path can
+enables DFlash2 in the Exuo profile. Pass `--no-dflash` for target-only
+measurements. The greedy DFlash2 path can
 commit up to four positions per CUDA verification pass.
 
 ## Where the 100 tokens/s budget goes
@@ -207,9 +208,9 @@ same flag. Positive temperatures with more than one candidate bypass the
 greedy verifier.
 
 ```sh
-./cfllm --cuda -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+./cfllm --cuda --no-dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
 ./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
-./cfllm --cuda -n 24 run etc/qwen4-exuo.toml 'The capital of France is'
+./cfllm --cuda --no-dflash -n 24 run etc/qwen4-exuo.toml 'The capital of France is'
 ./cfllm --cuda --dflash -n 24 run etc/qwen4-exuo.toml 'The capital of France is'
 ```
 
@@ -295,7 +296,7 @@ delivered 18.01 and 25.90 output tok/s including transport.
 
 ```sh
 ../cfabric/cfpkg build
-./cfllm --cuda -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+./cfllm --cuda --no-dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
 ./cfllm --cuda --dflash -n 32 run etc/qwen4-exuo.toml 'def fibonacci(n):'
 ```
 
