@@ -1,5 +1,6 @@
 // Local greedy Qwen3 inference. The caller handles all function execution.
 #include "qwen3.h"
+#include "../timing.h"
 #include "qwen4.h"
 #include "../train/qwen3.h"
 #include "../train/q3tune.h"
@@ -127,7 +128,8 @@ int q3_run(int argc,char **argv) {
     const char *path=NULL;
     if (argc<5) goto usage;
     for (int i=4;i<argc-1;i++) {
-        if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
+        if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
         else if (!strcmp(argv[i],"--chat") && !raw && !json) json=1;
         else if (!strcmp(argv[i],"--chat-stream") && !raw && !json) json=2;
         else if (i+2<argc && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
@@ -190,6 +192,6 @@ int q3_run(int argc,char **argv) {
     q_tokens_free(&t);
     return bad;
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
+    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
     return 1;
 }

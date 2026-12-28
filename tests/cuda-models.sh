@@ -26,6 +26,13 @@ for model in etc/stories.toml build/models/stories260K.gguf build/models/stories
 done
 prompt='The capital of France is'
 generate 'Qwen3 CUDA' Paris -n 2 run qwen3 "$qwen3" --raw "$prompt"
+# The separate Qwen3 parser must accept the same leading options.
+PATH="" ./cfllm --cuda -q -n 2 run qwen3 "$qwen3" --raw "$prompt" >"$tmp/quiet" 2>"$tmp/log" || {
+    cat "$tmp/log" >&2
+    exit 1
+}
+cmp "$tmp/out" "$tmp/quiet"
+test ! -s "$tmp/log"
 for profile in etc/qwen4.toml etc/qwen4-exuo.toml; do
     generate 'Qwen4 CUDA' Paris -n 3 run "$profile" "$prompt"
 done

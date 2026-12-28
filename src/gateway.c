@@ -403,7 +403,7 @@ static void show_usage(void) {
          "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
          "cfllm inspect MODEL\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
-         "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
+         "cfllm run qwen3 MODEL_DIR [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl [--profile PROFILE]\n"
