@@ -2,6 +2,7 @@
 #define CFLLM_CONFIG_H
 #include "sampling.h"
 enum { DEVICE_CPU, DEVICE_CUDA, DEVICE_HYBRID, DEVICE_METAL };
+enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
 typedef struct {
     Sampling sampling;
     int port, workers, max_body, idle, count;

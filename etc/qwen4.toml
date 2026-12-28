@@ -17,7 +17,7 @@ context = 131072
 
 [server]
 port = 9999
-workers = 1
+workers = 4
 idle_seconds = 300
 max_body_bytes = 16777216
 

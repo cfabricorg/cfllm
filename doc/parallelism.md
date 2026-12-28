@@ -260,7 +260,10 @@ clocks, residency, prompt, routing and speculation before assigning cause.
 
 In the [newer traces](thor-reuse.md#where-the-stream-waits), a prepared
 ARM64 CUDA target can cross both sublayer boundaries on one stream.
-The snapshot worker owns a pending attention buffer. The forward call
+Snapshot workers share the primary CUDA context, loaded kernels, packed
+weights and validated checkpoint views. Each worker owns a stream,
+scratch buffers, prefix cache, CPU lanes and pending attention buffer.
+Only the startup barrier waits for the entire pool. The forward call
 owns expert inputs and launch slots for the following attention layer.
 The CPU consumes router scores, DeltaNet coefficients, attention rows
 and final logits after the corresponding projection completes. Keep PLE,
@@ -298,7 +301,7 @@ ordering alone suffices between dependent kernels on the same stream.
 
 | Path | Limit | Test |
 |---|---|---|
-| Qwen4 CPU projections | One submitting thread and up to 16 total lanes. Broadcast and join per parallel job. Below 500,000 matrix elements the dense path uses one lane. CPU tiles call projections per row. | Sweep lanes and shapes around the threshold. Record submit-to-last-worker time, load balance and bandwidth. Reuse weights across rows before adding threads. |
+| Qwen4 CPU projections | One submitting thread and up to 16 lanes per request worker. Broadcast and join per parallel job. Below 500,000 matrix elements the dense path uses one lane. CPU tiles call projections per row. | Sweep lanes and shapes around the threshold. Record submit-to-last-worker time, load balance and bandwidth. Reuse weights across rows before adding threads. |
 | `cf_dot`, `cf_energy`, `cf_gemma_group`, `qwen4_norm`, `qwen4_linear` | Vector accumulation reduces into a scalar. RMS needs the scale before a second pass. Row loops expose independent work. | Inspect SIMD reduction chains, alignment and odd tails. Measure memory throughput with matrices larger than cache. |
 | `cf_bf16_dot`, `qwen4_nvfp4`, `gpt_route`, `gpt_moe` | Conversion, scale decoding, FP32 reductions and ordered experts. Scalar model references are correctness or inspection paths. | Check packed loads against independent reference data. Do not attribute reference-only runtime to production Metal. |
 | `cf_hc_silu_row`, `qwen4_silu`, `cf_swiglu`, `cf_hc_gate_mix`, `cf_hc_add` | Independent channels with exponential activation, ordered four-way mixing and repeated residual traffic. | Inspect vector math lowering and test fusing conversion or residual stores. Preserve numerical policy for exp, extremes and tails. |

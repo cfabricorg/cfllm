@@ -29,54 +29,70 @@ static void widen(float *out, const char *src, int count) {
     }
 }
 
-// One decoding thread submits independent row ranges. Workers sleep between
-// projections and publish completion before the caller reuses its scratch.
+// Each request worker dispatches projections to its own CPU lanes.
+// The helper threads borrow their owner's queue for the server lifetime.
 typedef void (*ParallelFn)(void *,int,int);
-static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t ready=PTHREAD_COND_INITIALIZER, done=PTHREAD_COND_INITIALIZER;
-static unsigned generation;
-static int lanes=1, pending;
-static ParallelFn task;
-static void *task_data;
-static int lane_ids[16];
+typedef struct Pool Pool;
+typedef struct { Pool *pool; int id; } Lane;
+struct Pool {
+    pthread_mutex_t lock;
+    pthread_cond_t ready, done;
+    unsigned generation;
+    int lanes, pending;
+    ParallelFn task;
+    void *data;
+    Lane lane[16];
+};
+static _Thread_local Pool pool;
 
 static void *compute(void *arg) {
-    int lane=*(int *)arg;
+    Lane *lane=arg;
+    Pool *p=lane->pool;
     unsigned seen=0;
-    pthread_mutex_lock(&lock);
+    pthread_mutex_lock(&p->lock);
     for (;;) {
-        while (generation==seen) pthread_cond_wait(&ready,&lock);
-        seen=generation;
-        pthread_mutex_unlock(&lock);
-        task(task_data,lane,lanes);
-        pthread_mutex_lock(&lock);
-        if (!--pending) pthread_cond_signal(&done);
+        while (p->generation==seen) pthread_cond_wait(&p->ready,&p->lock);
+        seen=p->generation;
+        pthread_mutex_unlock(&p->lock);
+        p->task(p->data,lane->id,p->lanes);
+        pthread_mutex_lock(&p->lock);
+        if (!--p->pending) pthread_cond_signal(&p->done);
     }
     return NULL;
 }
 
 void q_threads(int count) {
-    while (lanes<count && lanes<16) {
+    Pool *p=&pool;
+    if (!p->lanes) {
+        pthread_mutex_init(&p->lock,NULL);
+        pthread_cond_init(&p->ready,NULL);
+        pthread_cond_init(&p->done,NULL);
+        p->lanes=1;
+    }
+    while (p->lanes<count && p->lanes<16) {
         pthread_t id;
-        lane_ids[lanes]=lanes;
-        if (pthread_create(&id,NULL,compute,lane_ids+lanes)) break;
-        lanes++;
+        Lane *lane=p->lane+p->lanes;
+        lane->pool=p;
+        lane->id=p->lanes;
+        if (pthread_create(&id,NULL,compute,lane)) break;
+        p->lanes++;
     }
 }
 
 static void parallel(ParallelFn fn, void *data) {
-    if (lanes==1) { fn(data,0,1); return; }
-    pthread_mutex_lock(&lock);
-    task=fn;
-    task_data=data;
-    pending=lanes-1;
-    generation++;
-    pthread_cond_broadcast(&ready);
-    pthread_mutex_unlock(&lock);
-    fn(data,0,lanes);
-    pthread_mutex_lock(&lock);
-    while (pending) pthread_cond_wait(&done,&lock);
-    pthread_mutex_unlock(&lock);
+    Pool *p=&pool;
+    if (p->lanes<2) { fn(data,0,1); return; }
+    pthread_mutex_lock(&p->lock);
+    p->task=fn;
+    p->data=data;
+    p->pending=p->lanes-1;
+    p->generation++;
+    pthread_cond_broadcast(&p->ready);
+    pthread_mutex_unlock(&p->lock);
+    fn(data,0,p->lanes);
+    pthread_mutex_lock(&p->lock);
+    while (p->pending) pthread_cond_wait(&p->done,&p->lock);
+    pthread_mutex_unlock(&p->lock);
 }
 
 static void rows(void *data, int lane, int count) {
@@ -99,7 +115,7 @@ const char *q_backend(void) { return gpu ? "CUDA" : metal ? "CPU+Metal" : "CPU";
 int q_cuda(void) {
     if (metal || cuda_start()) return 1;
     gpu=1;
-    return 0;
+    return q_worker_start();
 }
 
 static int project(const float *x, Tensor *w, float *y) {
@@ -238,7 +254,7 @@ static int vocab_size, eos_id, mtp_layers;
 #define MTP_LAYER (-1)
 static struct {
     int enabled;
-    unsigned char warmed[256];
+    int warmed[256];
     Tensor embedding, head, fc_embed, fc_hidden, gate_up, down;
     float embed_norm[2048], hidden_norm[8192];
 } mtp;
@@ -254,11 +270,11 @@ static int resolve(Layer *layer, const char *name, Tensor *t, int warm) {
     if (layer->file) return tensor_get(layer->file,name,t);
     Entry *e=find(&model,name);
     if (!e->seen) { fprintf(stderr,"Missing tensor %s\n",name); return 1; }
-    // Only the single CUDA dispatcher prepares dense tensors on first use.
-    if (warm && gpu && !e->prepared && e->tensor.bytes>=4096 &&
+    // Concurrent first touches may warm the same read-only pages twice.
+    if (warm && gpu && e->tensor.bytes>=4096 && !__atomic_load_n(&e->prepared,__ATOMIC_RELAXED) &&
         (strncmp(e->tensor.dtype,"F8_",3) || e->tensor.bytes<=65536)) {
         tensor_warm(&e->tensor);
-        e->prepared=1;
+        __atomic_store_n(&e->prepared,1,__ATOMIC_RELAXED);
     }
     *t=e->tensor;
     return 0;
@@ -293,7 +309,7 @@ static int embedding(Layer *f, long vocab, long token, float *x) {
     return 0;
 }
 
-// The single snapshot worker can reuse validated views for the lifetime
+// Snapshot workers reuse validated views for the lifetime
 // of the mapped checkpoint. Inspection shards have independent lifetimes.
 typedef struct {
     Tensor w[4];
@@ -566,22 +582,37 @@ typedef struct {
 } PleWeights;
 static PleWeights ple_weights;
 
-static ExpertView experts_by_layer[40][256];
+// Only decoder threads need this storage. Keep it out of the TLS block
+// allocated for every CPU helper and every driver thread.
+typedef struct {
+    ExpertView experts[40][256];
+    AttentionWork attention;
+    float saved[Q_TILE-1][8192];
+} DecoderWork;
+static _Thread_local DecoderWork *decoder;
+
+int q_worker_start(void) {
+    if (!gpu || decoder) return 0;
+    if (cuda_worker_start()) return 1;
+    decoder=calloc(1,sizeof(DecoderWork));
+    return !decoder;
+}
+
 // Every layer in a tile shares the same rotary angles, including the
 // compressed key at the start of the preceding (possibly partial) group.
-static float cosine[Q_GROUP+Q_TILE][32], sine[Q_GROUP+Q_TILE][32];
+static _Thread_local float cosine[Q_GROUP+Q_TILE][32], sine[Q_GROUP+Q_TILE][32];
 static double frequency[32];
-static int rotary_position[Q_GROUP+Q_TILE];
+static _Thread_local int rotary_position[Q_GROUP+Q_TILE];
 
 static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,ExpertReads *reads) {
-    ExpertView *view=&experts_by_layer[f->number][id];
+    ExpertView *view=f->file ? NULL : &decoder->experts[f->number][id];
     PackedBatch *batch[3]={first,first,down};
     int index[3]={2*slot,2*slot+1,slot};
-    if (f->file || !view->weights[0]) {
+    if (!view || !view->weights[0]) {
         if (packed_weights(f,id,"gate",512,2048,first,index[0],reads) ||
             packed_weights(f,id,"up",512,2048,first,index[1],reads) ||
             packed_weights(f,id,"down",2048,512,down,index[2],reads)) return 1;
-        if (f->file) return 0;
+        if (!view) return 0;
         for (int j=0; j<3; j++) {
             view->weights[j]=batch[j]->weights[index[j]];
             view->scales[j]=batch[j]->scales[index[j]];
@@ -663,13 +694,13 @@ static void mtp_prepare(const int *top) {
     int count=0;
     for (int i=0; i<8; i++) {
         int id=top[i];
-        if (mtp.warmed[id]) continue;
+        if (__atomic_load_n(&mtp.warmed[id],__ATOMIC_RELAXED)) continue;
         mtp_slice(&mtp.gate_up,id,&pending[count++]);
         mtp_slice(&mtp.down,id,&pending[count++]);
     }
     for (int i=0; i<count; i++) tensor_prefetch(&pending[i]);
     for (int i=0; i<count; i++) tensor_warm(&pending[i]);
-    for (int i=0; i<8; i++) mtp.warmed[top[i]]=1;
+    for (int i=0; i<8; i++) __atomic_store_n(&mtp.warmed[top[i]],1,__ATOMIC_RELAXED);
 }
 
 static int mtp_project(const Tensor *bank,float *x,float *out,const int *top,int down) {
@@ -796,7 +827,7 @@ static int target_check(const char *dir, long vocab, long token) {
         tensor_close(&shard);
     }
     if (token<0 && !bad && bytes==total && tensors==idx.tensors) {
-        memset(experts_by_layer,0,sizeof(experts_by_layer));
+        if (decoder) memset(decoder->experts,0,sizeof(decoder->experts));
         memset(&ple_weights,0,sizeof(ple_weights));
         cuda_free_tiles(tile_storage);
         tile_storage=NULL;
@@ -1040,19 +1071,18 @@ int q_load(const char *dir) {
         if (n!=vocab) return 1;
     }
     for (int i=0; i<32; i++) frequency[i]=pow(10000000.0,-i/32.0);
-    for (int i=0; i<Q_GROUP+Q_TILE; i++) rotary_position[i]=-1;
     return target_check(dir,vocab,-1);
 }
 
 static void rope_norm(float *dst, float *src, float *weight, int pos,int width) {
     int slot=pos%(Q_GROUP+Q_TILE);
-    if (rotary_position[slot]!=pos) {
+    if (rotary_position[slot]!=pos+1) {
         for (int i=0; i<32; i++) {
             double angle=pos*frequency[i];
             cosine[slot][i]=cos(angle);
             sine[slot][i]=sin(angle);
         }
-        rotary_position[slot]=pos;
+        rotary_position[slot]=pos+1;
     }
     cf_gemma_group(src,weight,dst,width,1e-6f);
     for (int i=0; i<32; i++) {
@@ -1084,8 +1114,8 @@ static void pool_key(KV *kv,const float *key,float *knorm,int pos) {
 
 // Only one attention layer at a time consumes scores. Reuse up to 8 MiB
 // of host scratch across all layers and requests on the snapshot worker.
-static float *index_scores;
-static int score_capacity;
+static _Thread_local float *index_scores;
+static _Thread_local int score_capacity;
 
 static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *selected) {
     float q[Q_TILE*512];
@@ -1367,6 +1397,21 @@ int q_mtp_load(void) {
     return 0;
 }
 
+// Resolve lazy shared views once before launching parallel decoders.
+// Packed mixer and recurrent views already point into the shared tiles.
+int q_prepare_workers(void) {
+    for (int i=mtp.enabled ? MTP_LAYER : 0;i<40;i++) {
+        Layer l={NULL,i};
+        MixerWeights *m=mixers[i+1];
+        if ((!m[0].ready && prepare_mixer(&l,"attn",m)) ||
+            (!m[1].ready && prepare_mixer(&l,"mlp",m+1))) return 1;
+        if ((i==MTP_LAYER || i==39) && prepare_mixer(&l,NULL,m+2)) return 1;
+        if (i>=0 && i%4!=3 && !recurrent[i].ready && prepare_delta(&l,recurrent+i)) return 1;
+        if (i==1 && prepare_ple(&l,&ple_weights)) return 1;
+    }
+    return 0;
+}
+
 int q_mtp_enabled(void) { return mtp.enabled; }
 
 int q_mtp_start(QState *s) {
@@ -1493,8 +1538,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
     ExpertWork next;
 #ifdef __aarch64__
-    static AttentionWork pending;
-    if (gpu && s->pos) layer.attention=&pending;
+    if (gpu && s->pos) layer.attention=&decoder->attention;
 #endif
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
@@ -1556,9 +1600,9 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
     if (rows<2 || rows>Q_TILE) return -1;
     if (!gpu || !s || !ids || !logits || (!taps && !s->mtp) || !result || s->pos>q_context-rows) return -1;
     for (int i=0; i<rows; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
-    // Only the PLE ring needs a host snapshot. The single CUDA worker
+    // Only the PLE ring needs a host snapshot. Each CUDA worker
     // produces and consumes the speculative recurrent updates on device.
-    static float saved[Q_TILE-1][8192];
+    float (*saved)[8192]=decoder->saved;
     float *trial=cuda_replay_buffer(rows-1,30);
     if (!trial) return -1;
     int start=s->pos, previous=s->previous[0];

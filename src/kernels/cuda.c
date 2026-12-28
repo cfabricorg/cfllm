@@ -40,7 +40,7 @@ static void *tiles[9], *hcres, *hcdown, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *swiglu;
-// Qwen4 has one worker. Each chain drains its stream before the next
+// Each Qwen4 worker drains its own stream before the next chain
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
 #define MAX_SPLITS ((ATTENTION_STRIDE-2+ATTENTION_SPLIT)/ATTENTION_SPLIT)
@@ -54,7 +54,7 @@ typedef struct {
     float hidden[8*4096];
     float mixed[8*2048];
 } CudaScratch;
-static CudaScratch *scratch;
+static _Thread_local CudaScratch *scratch;
 
 static int check(int rc,const char *op) {
     if (!rc) return 0;
@@ -150,13 +150,18 @@ void cuda_story_close(StoryCuda *gpu) {
     check(free_host(gpu),"free arguments");
 }
 
-int cuda_start(void) {
-    if (open_device(1)) return 1;
+int cuda_worker_start(void) {
     if (!scratch) {
+        if (check(current(ctx),"activate worker")) return 1;
         unsigned long addr;
         if (check(alloc_device(&addr,sizeof(CudaScratch)),"Qwen4 workspace")) return 1;
         scratch=(CudaScratch *)addr;
     }
+    return 0;
+}
+
+int cuda_start(void) {
+    if (open_device(1) || cuda_worker_start()) return 1;
     for (int i=0; i<127; i++) {
         int e=i/8;
         fp8[i]=ldexp((i%8)+(e ? 8 : 0),e ? e-10 : -9);
@@ -652,8 +657,8 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
 // Reserve before launching the first layer. No record survives replay or
 // rejection, so subsequent requests can reuse the same device allocation.
 float *cuda_replay_buffer(int count,int depth) {
-    static unsigned long buffer;
-    static size_t capacity;
+    static _Thread_local unsigned long buffer;
+    static _Thread_local size_t capacity;
     if (!scratch || count<1 || count>7 || depth<1 || depth>30) return NULL;
     size_t bytes=count*depth*STEP_FLOATS*sizeof(float);
     if (bytes>capacity) {
@@ -672,8 +677,7 @@ int cuda_replay(float *layers,const float *steps,int count,int stride,int depth)
 }
 
 
-// The snapshot has a single CUDA worker. Its allocations live with the
-// context and launches reuse the same stream and bounded split storage.
+// Each worker reuses its own stream and bounded split storage.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection,
                    AttentionLaunch *launch) {

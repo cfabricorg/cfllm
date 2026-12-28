@@ -85,6 +85,7 @@ $(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/mo
 check: cfllm kernels $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
 	./$(BUILD)/guide-test
 	./tests/qcontext.sh
+	./tests/workers.sh
 	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
 	./$(BUILD)/effort-test

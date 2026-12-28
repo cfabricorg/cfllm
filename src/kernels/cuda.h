@@ -5,6 +5,7 @@
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
 int cuda_start(void);
+int cuda_worker_start(void);
 // Pack immutable BF16 matrices once at checkpoint startup. Inputs are
 // four-byte aligned. Output views borrow the returned allocation.
 enum { CUDA_PACK_LIMIT=140 };

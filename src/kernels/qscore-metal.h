@@ -1,7 +1,7 @@
 #ifndef CFLLM_QSCORE_METAL_H
 #define CFLLM_QSCORE_METAL_H
 
-// One synchronous Qwen4 decoder owns the queue and scratch buffers.
+// Each Qwen4 worker owns its query and score buffers on the shared queue.
 // Resize preserves pooled keys. Passing zero releases the shared storage.
 typedef struct {
     float *(*resize)(void **storage,int groups);

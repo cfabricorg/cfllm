@@ -34,7 +34,7 @@ if [ "$device" = --cuda ] && [ "$method" = DFlash2 ]; then
     fi
 fi
 for mode in target draft; do
-    set -- --no-dflash --no-mtp
+    set -- -j 1 --no-dflash --no-mtp
     if [ "$mode" = draft ]; then
         set -- "$enabled"
         # Both shipped profiles should enable DFlash2 on their own.
@@ -70,8 +70,25 @@ for mode in target draft; do
         fi
         if [ "$mode" = draft ]; then cmp "$dir/target.$limit" "$dir/draft.$limit"; fi
     done
+    if [ "$device" = --cuda ]; then
+        # Compare four concurrent continuations against one serial decoder.
+        jobs=
+        i=0
+        for prompt in 'def gcd(a, b):' 'The largest planet is' 'Once upon a time' 'int main() {'; do
+            i=$((i+1))
+            request "$base/completions" -H 'Content-Type: application/json' \
+                -d "{\"model\":\"qwen4\",\"prompt\":\"$prompt\",\"temperature\":0,\"max_tokens\":16}" >"$dir/$mode.job$i" &
+            jobs="$jobs $!"
+        done
+        for job in $jobs; do wait "$job"; done
+        for i in 1 2 3 4; do
+            jq -e '.choices[0].text | select(length>0)' "$dir/$mode.job$i" >"$dir/$mode.text$i"
+            if [ "$mode" = draft ]; then cmp "$dir/target.text$i" "$dir/draft.text$i"; fi
+        done
+    fi
     stop_server
 done
+if [ "$device" = --cuda ]; then blocks=$((blocks+4)); fi
 if grep -Eq '^(MTP|DFlash2) blocks=' "$dir/target.log"; then exit 1; fi
 test "$(grep -c "^$method blocks=" "$dir/draft.log")" = "$blocks"
 echo "$method HTTP, SSE, seeded sampling bypass and single-token limit passed"

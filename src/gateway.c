@@ -111,7 +111,7 @@ static int local_socket(int port, int server) {
     if (server) {
         int on = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-        if (!bind(fd, (struct sockaddr *)&addr, sizeof(addr)) && !listen(fd, cfg.workers * 2)) return fd;
+        if (!bind(fd, (struct sockaddr *)&addr, sizeof(addr))) return fd;
     } else if (!connect(fd, (struct sockaddr *)&addr, sizeof(addr))) return fd;
     close(fd);
     return -1;
@@ -318,13 +318,35 @@ static void serve(int client, Story *state) {
     close(upstream);
 }
 
+// The socket stays bound but unavailable until all private workspaces
+// are ready. No startup synchronization is needed on the request path.
+static void worker_ready(void) {
+    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    static pthread_cond_t ready=PTHREAD_COND_INITIALIZER;
+    static int count;
+    pthread_mutex_lock(&lock);
+    if (++count==cfg.workers) {
+        if (listen(listener,2*cfg.workers)) { perror("listen"); exit(1); }
+        if (!quiet) printf("CFLLM listening on http://127.0.0.1:%d/v1 (%d workers)\n",cfg.port,cfg.workers);
+        fflush(stdout);
+        pthread_cond_broadcast(&ready);
+    }
+    while (count<cfg.workers) pthread_cond_wait(&ready,&lock);
+    pthread_mutex_unlock(&lock);
+}
+
 static void *worker(void *gpu) {
+    if (cfg.snapshot) {
+        if (q_worker_start()) exit(1);
+        q_threads(cfg.threads);
+    }
     Story *state = cfg.count || cfg.snapshot || metal_chat ? NULL : calloc(1,sizeof(Story));
     if (!cfg.count && !cfg.snapshot && !metal_chat && !state) exit(1);
     if (state && gpu) {
         state->cuda=cuda_story_open();
         if (!state->cuda) exit(1);
     }
+    worker_ready();
     for (;;) {
         // A residency request expires quickly on an idle Metal queue.
         // Sleep on the listener and stop refreshing after the idle timeout.
@@ -347,7 +369,7 @@ static void *worker(void *gpu) {
 }
 
 static void show_usage(void) {
-    puts("cfllm [options] [-p PORT] [config.toml]\n"
+    puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml]\n"
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
          "cfllm inspect MODEL\n"
          "\n"
@@ -358,6 +380,7 @@ static void show_usage(void) {
          "  --warmup                 Run inference before the server starts listening\n"
          "  --vocab N                Score at most N output rows (approximate below full size)\n"
          "  -p PORT                  Set the server port\n"
+         "  -j COUNT                 Set server workers (1 to 64, default 4)\n"
          "  -n COUNT                 Limit generated tokens for run\n"
          "  -q                       Silence timing reports\n"
          "  -h, --help               Show this help\n"
@@ -383,7 +406,7 @@ static void show_usage(void) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
+    int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
     int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=0;
@@ -458,6 +481,13 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"-n requires an output limit from 1 to %d\n",Q_MAX_CONTEXT);
                 return 1;
             }
+        } else if (!strcmp(argv[i],"-j")) {
+            const char *s=argv[++i];
+            if (workers || !s || !*s || strlen(s)>2 || strspn(s,"0123456789")!=strlen(s) ||
+                (workers=atoi(s))<1 || workers>MAX_WORKERS) {
+                fprintf(stderr,"Specify -j once with 1 to %d workers\n",MAX_WORKERS);
+                return 1;
+            }
         } else if (!strcmp(argv[i],"-p")) {
             const char *s = argv[++i];
             if (port || !s || !*s || strlen(s)>5 || strspn(s,"0123456789")!=strlen(s) ||
@@ -474,7 +504,7 @@ int main(int argc, char **argv) {
     argc=args;
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
-    if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
+    if ((limit && !run) || ((port || workers) && (run || inspect)) || (!run && !inspect && argc > 2)) {
         show_usage();
         return 1;
     }
@@ -497,6 +527,7 @@ int main(int argc, char **argv) {
         if (!run || strlen(path)>=sizeof(cfg.weights)) return 1;
         strcpy(cfg.weights,path);
     } else if (read_config(path,&cfg)) return 1;
+    if (workers) cfg.workers=workers;
     if (warmup && cfg.count) {
         fprintf(stderr,"--warmup requires a local model\n");
         return 1;
@@ -685,6 +716,7 @@ done:
         free(state);
         return rc;
     }
+    if (cfg.snapshot && cfg.workers>1 && q_prepare_workers()) return 1;
     if (warmup) {
         double start=seconds();
         if (!quiet) fprintf(stderr,"Warming up local model...\n");
@@ -694,16 +726,19 @@ done:
         }
         if (!quiet) fprintf(stderr,"Model warmup completed in %.3fs\n",seconds()-start);
     }
-    listener = local_socket(cfg.port, 1);
-    if (listener < 0) { perror("listen"); return 1; }
+    listener=local_socket(cfg.port,1);
+    if (listener<0) { perror("bind"); return 1; }
     // In hybrid mode the main thread owns the GPU and its peers run on CPU.
     void *gpu=story_gpu ? &cfg : NULL;
+    // Qwen4 has large per-layer activation arrays on the decoder stack.
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr)) return 1;
+    if (cfg.snapshot && pthread_attr_setstacksize(&attr,8*1024*1024)) return 1;
     for (int i = 1; i < cfg.workers; i++) {
         pthread_t id;
-        if (pthread_create(&id, NULL, worker, cfg.device==DEVICE_CUDA ? gpu : NULL)) return 1;
+        if (pthread_create(&id, &attr, worker, cfg.device==DEVICE_CUDA ? gpu : NULL)) return 1;
     }
-    if (!quiet) printf("CFLLM listening on http://127.0.0.1:%d/v1 (%d workers)\n", cfg.port, cfg.workers);
-    fflush(stdout);
+    pthread_attr_destroy(&attr);
     worker(gpu);
     return 0;
 }

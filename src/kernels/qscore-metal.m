@@ -4,7 +4,6 @@
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> pipeline;
-static id<MTLBuffer> queries, scores;
 
 static float *resize_keys(void **storage,int groups) {
     @autoreleasepool {
@@ -26,10 +25,22 @@ static int score(const float *q,void *storage,float *out,int groups) {
     @autoreleasepool {
         id<MTLBuffer> keys=(__bridge id<MTLBuffer>)storage;
         if (groups<=0 || groups>keys.length/(128*sizeof(float))) return 1;
+        // The queue and pipeline are shared. Concurrent requests must
+        // retain their own inputs and outputs through command completion.
+        NSMutableDictionary *buffers=[NSThread currentThread].threadDictionary;
+        id<MTLBuffer> queries=buffers[@"cfllm.qscore.queries"];
+        id<MTLBuffer> scores=buffers[@"cfllm.qscore.scores"];
+        if (!queries) {
+            queries=[device newBufferWithLength:512*sizeof(float) options:MTLResourceStorageModeShared];
+            if (!queries) return 1;
+            buffers[@"cfllm.qscore.queries"]=queries;
+        }
         NSUInteger bytes=groups*sizeof(float);
-        if (scores.length<bytes)
+        if (scores.length<bytes) {
             scores=[device newBufferWithLength:keys.length/128 options:MTLResourceStorageModeShared];
-        if (!scores) return 1;
+            if (!scores) return 1;
+            buffers[@"cfllm.qscore.scores"]=scores;
+        }
         memcpy(queries.contents,q,512*sizeof(float));
         // CFabric's native Metal entry takes a table of device addresses
         // and scalar arguments in Chapel declaration order.
@@ -62,8 +73,7 @@ const QMetal *qscore_metal_init(void) {
     @autoreleasepool {
         device=MTLCreateSystemDefaultDevice();
         queue=[device newCommandQueue];
-        queries=[device newBufferWithLength:512*sizeof(float) options:MTLResourceStorageModeShared];
-        if (!queue || !queries) return NULL;
+        if (!queue) return NULL;
         NSError *error=nil;
         NSString *source=[NSString stringWithContentsOfFile:@"build/qscore.metal"
             encoding:NSUTF8StringEncoding error:&error];

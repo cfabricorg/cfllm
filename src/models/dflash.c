@@ -27,9 +27,9 @@ typedef struct {
 static struct {
     TensorFile file;
     Tensor embed, head, fc, hidden, predecessor, successor;
-    float context[H], norm[H], cosine[N][64], sine[N][64];
+    float context[H], norm[H];
     Block layer[5];
-    int mask, ready, position[N];
+    int mask, ready;
     float inverse[64];
 } model;
 
@@ -44,6 +44,9 @@ struct DFlash {
     float x[B*H], tmp[B*H], coeff[B*512];
     float q[B*H], y[B*H], gate[B*6144], up[B*6144];
     int pos;
+    // Positions are stored plus one so a fresh allocation starts empty.
+    int position[N];
+    float cosine[N][64], sine[N][64];
 };
 
 static void unpack(float *dst,const char *src,int n) {
@@ -172,7 +175,6 @@ int dflash_load(const char *dir) {
         tensor_warm(&b->down);
     }
     for (int i=0; i<64; i++) model.inverse[i]=pow(10000000.0,-i/64.0);
-    for (int i=0; i<N; i++) model.position[i]=-1;
     model.ready=1;
     return 0;
 }
@@ -204,20 +206,20 @@ static void norm(float *x,const float *scale,int n) {
     for (int i=0; i<n; i++) x[i]=x[i]*a*scale[i];
 }
 
-static void rope(float *x,const float *scale,int pos) {
+static void rope(DFlash *d,float *x,const float *scale,int pos) {
     norm(x,scale,128);
     int slot=pos%N;
-    if (model.position[slot]!=pos) {
+    if (d->position[slot]!=pos+1) {
         for (int i=0; i<64; i++) {
             double angle=model.inverse[i]*(double)pos;
-            model.cosine[slot][i]=cos(angle);
-            model.sine[slot][i]=sin(angle);
+            d->cosine[slot][i]=cos(angle);
+            d->sine[slot][i]=sin(angle);
         }
-        model.position[slot]=pos;
+        d->position[slot]=pos+1;
     }
     for (int i=0; i<64; i++) {
         float a=x[i], b=x[i+64];
-        float c=model.cosine[slot][i], s=model.sine[slot][i];
+        float c=d->cosine[slot][i], s=d->sine[slot][i];
         x[i]=a*c-b*s;
         x[i+64]=b*c+a*s;
     }
@@ -231,12 +233,12 @@ static int project_rows(const float *x,Tensor *w,float *out,int n) {
 // Committed context supplies all five layers from the same input. A draft
 // block supplies one layer and also needs its queries. Split at ring wrap
 // so both spans are contiguous and already committed rows stay untouched.
-static int store(Block *b,Cache *cache,int pos,const float *x,int count,float *queries) {
+static int store(DFlash *d,Block *b,Cache *cache,int pos,const float *x,int count,float *queries) {
     int slot=pos%N;
     if (slot+count>N) {
         int first=N-slot;
-        return store(b,cache,pos,x,first,queries) ||
-               store(b,cache,pos+first,x+first*H,count-first,queries ? queries+first*H : NULL);
+        return store(d,b,cache,pos,x,first,queries) ||
+               store(d,b,cache,pos+first,x+first*H,count-first,queries ? queries+first*H : NULL);
     }
     int depth=queries ? 1 : 5;
     Projection ops[10];
@@ -249,8 +251,8 @@ static int store(Block *b,Cache *cache,int pos,const float *x,int count,float *q
     for (int i=0; i<depth; i++) {
         float *key=cache[i].keys+slot*K;
         for (int r=0; r<count; r++) {
-            rope(key+r*K,b[i].knorm,pos+r);
-            rope(key+r*K+128,b[i].knorm,pos+r);
+            rope(d,key+r*K,b[i].knorm,pos+r);
+            rope(d,key+r*K+128,b[i].knorm,pos+r);
         }
     }
     return 0;
@@ -272,7 +274,7 @@ int dflash_append(DFlash *d,int rows) {
     if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows ||
         project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
     for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
-    if (store(model.layer,d->kv,d->pos,d->tmp,rows,NULL)) return 1;
+    if (store(d,model.layer,d->kv,d->pos,d->tmp,rows,NULL)) return 1;
     d->pos+=rows;
     return 0;
 }
@@ -304,9 +306,9 @@ static int run_block(DFlash *d,int layer,int rows) {
         convolve(d,c,rows,0);
         if (!step) {
             Cache *kv=d->kv+layer;
-            if (store(b,kv,d->pos,d->tmp,rows,d->q)) return 1;
+            if (store(d,b,kv,d->pos,d->tmp,rows,d->q)) return 1;
             for (int r=0; r<rows; r++)
-                for (int h=0; h<16; h++) rope(d->q+r*H+128*h,b->qnorm,d->pos+r);
+                for (int h=0; h<16; h++) rope(d,d->q+r*H+128*h,b->qnorm,d->pos+r);
             if (q_on_cuda()) {
                 CudaOutput op={b->o.data,d->tmp,H,H};
                 if (cuda_draft_attention(rows,d->pos,d->q,kv->keys,kv->values,NULL,&op)) return 1;

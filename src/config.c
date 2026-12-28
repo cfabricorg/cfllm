@@ -41,9 +41,9 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
+    cfg->workers=DEFAULT_WORKERS;
     if (snapshot && !server) {
         cfg->port=8183;
-        cfg->workers=1;
         cfg->idle=300;
         cfg->max_body=16777216;
     } else if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
@@ -64,9 +64,10 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     }
     if (root->as.table.count != 1+(server!=NULL)+(sampling!=NULL)) return 1;
     if (server) {
-        if (server->as.table.count != 4) return 1;
+        CfPkgTomlValue *workers=cfpkg_toml_table_get(server,"workers");
+        if (server->as.table.count != 3+(workers!=NULL)) return 1;
         cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
-        cfg->workers = number(cfpkg_toml_table_get(server, "workers"), 64);
+        if (workers) cfg->workers=number(workers,MAX_WORKERS);
         cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
         cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
@@ -86,7 +87,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     if (snapshot) {
         CfPkgTomlValue *threads=cfpkg_toml_table_get(snapshot,"threads");
         cfg->threads=threads ? number(threads,16) : 8;
-        if (!cfg->threads || cfg->workers!=1) return 1;
+        if (!cfg->threads) return 1;
         CfPkgTomlValue *context=cfpkg_toml_table_get(snapshot,"context");
         cfg->context=context ? number(context,Q_MAX_CONTEXT) : Q_CONTEXT;
         CfPkgTomlValue *dflash=cfpkg_toml_table_get(snapshot,"dflash");

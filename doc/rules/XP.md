@@ -1,5 +1,22 @@
 # XP — lessons from inference experiments
 
+## Share the CUDA context across concurrent requests
+
+On Thor four HTTP clients sent twelve distinct greedy Exuo prompts,
+each with 48 output tokens. After a first pass, the same workload
+delivered 49.56 aggregate tokens/s with one request worker and 59.79
+with four. Each completion matched the reference. These are aggregate
+rates from one warm pass, including prefill and queueing. Measure
+single-client latency separately.
+
+Four processes with independent CUDA contexts delivered 33.38 tokens/s
+on the warm pass and packed the same 1,760 MiB of weights four times.
+Share one primary context. Give each submitting thread its own stream,
+launch storage, replay and score buffers, expert views and CPU queue.
+Keep rotary positions and the target and draft prefix caches local to
+the owning decoder. Compare concurrent requests of different lengths
+and contents against one serial target. Test a stalled HTTP reader too.
+
 ## Share accepted DeltaNet coefficients across a warp
 
 The verification kernel already recorded one update per value row and

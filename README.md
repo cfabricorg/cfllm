@@ -33,6 +33,22 @@ and has a 512-token context. Local profiles never forward
 a prompt. Running `./cfllm` alone loads [the gateway](etc/cfllm.toml) on
 port 8181 and forwards requests to a separately running server on port 8000.
 
+### Server workers
+
+The server defaults to four workers. Set `workers` in `[server]` or use
+`-j COUNT` to override the profile for one launch. Both accept 1 through
+64. Each worker handles one request at a time. The flag applies only
+to the server. Native GPT-OSS on Metal requires its single-worker profile.
+TinyStories hybrid mode needs at least two workers.
+
+```sh
+./cfllm etc/qwen4-exuo.toml
+./cfllm -j 1 -p 9999 etc/qwen4-exuo.toml
+```
+
+Use the first command for concurrent requests or the second to keep
+one worker's prefix cache hot and limit memory for simultaneous sequences.
+
 ### Warm up a local server
 
 Pass `--warmup` to run a short inference before the server starts
@@ -535,8 +551,11 @@ to FP32 inputs. CPU and Metal ignore the TOML setting.
 ./cfllm --cpu --no-dflash --no-expert-mass -p 8184 etc/qwen4.toml
 ```
 
-A single request worker owns the decoder and CUDA context. CPU inference
-uses `threads` for parallel projections and expert evaluation. With CUDA,
+Qwen4 workers share mapped weights, the CUDA context and packed tiles.
+Each has its own CUDA stream, temporary buffers and template cache.
+KV and recurrent state grow with the number of active sequences.
+The `threads` setting under `[snapshot]` controls CPU lanes **per worker**
+for parallel projections and expert evaluation. With CUDA,
 `threads` controls CPU page preparation on first use of newly routed
 experts. Warm routes skip the CPU worker pool. Set it to 1 to disable
 parallel page preparation.

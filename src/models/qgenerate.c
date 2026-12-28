@@ -34,11 +34,11 @@ void q_end(QGeneration *g) {
     free(g->scores);
 }
 
-// The single snapshot worker keeps one immutable tool-template prefix.
+// Each snapshot worker keeps one immutable tool-template prefix.
 // Snapshot both models before any user message. Match every token on reuse.
-static QState *cache;
-static DFlash *draft_cache;
-static int cache_ids[8192], cached;
+static _Thread_local QState *cache;
+static _Thread_local DFlash *draft_cache;
+static _Thread_local int cache_ids[8192], cached;
 
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client) {
     if (n<1 || n>q_context) return -1;
