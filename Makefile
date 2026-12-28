@@ -1,0 +1,19 @@
+CFABRIC ?= ../cfabric/cfabric
+CF := $(abspath $(CFABRIC))
+BUILD := build
+
+.PHONY: all check kernels
+all: kernels
+check: kernels
+
+$(BUILD):
+	mkdir -p $@
+
+$(BUILD)/qwen4.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(BUILD)/qwen4.o
+	$(CF) --link -o $@ tests/kernels.c src/kernels/qwen4.c $(BUILD)/qwen4.o
+
+kernels: $(BUILD)/kernel-test
+	./$<
