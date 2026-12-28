@@ -41,7 +41,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *packer, *tiled, *split8, *qrope;
-static void *tiles[9], *hcres, *hcdown, *hcmix;
+static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *draftconv, *draftnorm, *draftrope, *swiglu;
@@ -226,6 +226,7 @@ int cuda_start(void) {
            LOAD_KERNEL(split8,split8) ||
            LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
+           LOAD_KERNEL(hcdown8,hcdown8) ||
            LOAD_KERNEL(experts,experts) ||
            LOAD_KERNEL(expertdown,expertdown) ||
            grouped_kernels() ||
@@ -680,12 +681,17 @@ int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
     return finish(0);
 }
 
+static int enqueue_hcdown(int n,unsigned long *args) {
+    if (n>4 && !(args[2]&7)) return enqueue(hcdown8,args,260,128,WORKER_STREAM);
+    return enqueue(hcdown,args,n>4 ? 520 : 260,128,WORKER_STREAM);
+}
+
 // The caller has validated every destination before enqueuing any work.
 static int project_group(int n,const float *x,const CudaOutput *ops,int count) {
     if (count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
         unsigned long a[]={(unsigned long)ops[0].weights,(unsigned long)ops[1].weights,
                            (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n,0};
-        return run(hcdown,a,n>4 ? 520 : 260,128);
+        return finish(enqueue_hcdown(n,a));
     }
     if (count>1) {
         ProjectionBatch batch;
@@ -752,7 +758,7 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
     unsigned long up[6];
     unsigned long reduce[]={(unsigned long)normalized,(unsigned long)scratch->work.hc.gates,
                             (unsigned long)rows};
-    if (enqueue(hcdown,down,n>4 ? 520 : 260,128,WORKER_STREAM) ||
+    if (enqueue_hcdown(n,down) ||
         (mix->tiled_up ? enqueue_tiled(n,low,mix->tiled_up,projection.out,8192,256,up) :
                          enqueue_projection(n,low,&projection,up)) ||
         enqueue(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);

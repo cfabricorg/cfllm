@@ -1,4 +1,4 @@
-#include "scratch.h"
+#include "hcdown.h"
 
 // One block per output of the 256x8192 down and 4x8192 injection matrices.
 // Each warp takes one pair from the original eight BF16 accumulators.
@@ -66,14 +66,5 @@ void hcdown(const unsigned *down,const unsigned *inject,const float *x,
     cf_cuda_barrier();
     unsigned token=tid/32;
     if (token>=n) return;
-    unsigned i=token*128+lane;
-    float sum=cf_cuda_warp_sum((s[i]+s[i+32])+(s[i+64]+s[i+96]));
-    if (!lane) {
-        // Only the low projection feeds SiLU. Injection is always linear.
-        if (activate && width==256) {
-            float z=sum*0.25f;
-            sum=z/(1.0f+cf_cuda_exp2(-1.44269504f*z));
-        }
-        out[row+token*width]=sum;
-    }
+    STORE_CHANNEL(0);
 }

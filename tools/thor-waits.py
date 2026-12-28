@@ -85,7 +85,7 @@ def report(rows, limit, waits=None, launches=None):
             # Asynchronous DeltaNet submits the two small projections
             # after mixing and before the packed weights.
             tag = grid
-            if grid == 128 and last == "cf_hcdown":
+            if grid == 128 and last in ("cf_hcdown", "cf_hcdown8"):
                 tag = "mixer-up"
             elif last in ("cf_hcmix", "cf_bf16[16]", "cf_split8[32]") or (
                     last and last.startswith("cf_prefill") and last.endswith("[16]")):

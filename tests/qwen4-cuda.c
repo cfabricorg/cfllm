@@ -316,6 +316,17 @@ static int hc_down(void) {
         scales[0]=42;
         if (!cuda_hc_project(n,&mixer,group,2) || scales[0]!=42) return 1;
     }
+    // Compare the entire activated mixer with the same inputs shifted
+    // by one float to force the single-channel fallback.
+    float mixed[8*2048], shifted[8*2048], scales[8*4];
+    for (int n=5; n<=8; n++) {
+        for (int i=0; i<n*8192; i++) x[i]=(i*73%421-210)/159.0f;
+        if (cuda_hc_block(n,w,w+256*8192,w,x,mixed,inject)) return 1;
+        for (int i=n*8192; i>0; i--) x[i]=x[i-1];
+        if (cuda_hc_block(n,w,w+256*8192,w,x+1,shifted,scales) ||
+            memcmp(mixed,shifted,n*2048*sizeof(float)) ||
+            memcmp(inject,scales,n*4*sizeof(float))) return 1;
+    }
     return 0;
 }
 
