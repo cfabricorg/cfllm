@@ -64,8 +64,9 @@ $(BUILD)/story-test: tests/stories.c src/models/stories.c src/models/stories.h $
 	$(CF) --link -o $@ tests/stories.c src/models/stories.c $(BUILD)/stories.o
 
 .PHONY: check-local
-check-local: $(BUILD)/story-test
+check-local: $(BUILD)/story-test cfllm
 	./$<
+	./tests/local-http.sh
 
 .PHONY: fetch-stories
 fetch-stories:
