@@ -164,6 +164,50 @@ in commit. The gap between batches can include user idle time. Use
 `CFLLM_GPT_NO_DRAFT=1` to test serial decoding with the same prompt
 batching and history reuse. Leave tracing off for throughput measurements.
 
+## Native tools and structured chat
+
+Use `POST /v1/chat/completions` with OpenAI function definitions. The
+agent executes calls and sends back the assistant message followed by a
+`tool` message with the matching `tool_call_id` and text result. Keep
+the tools in subsequent requests. Use the full vocabulary for code and
+exact file contents. An abbreviated vocabulary can change identifiers.
+
+```sh
+curl -sS http://127.0.0.1:9999/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model":"gpt-oss:20b",
+  "messages":[{"role":"user","content":"Check the build status."}],
+  "tools":[{"type":"function","function":{"name":"build_status","strict":true,
+    "parameters":{"type":"object","properties":{},"additionalProperties":false}}}],
+  "tool_choice":"required"
+}'
+```
+
+- `tool_choice` accepts `auto` (default), `none`, `required`, or a named
+  function such as `{"type":"function","function":{"name":"build_status"}}`.
+  The guided decoder emits one call per turn. Qwen4 retains its native
+  multiple-call template for ordinary non-strict automatic requests.
+- For JSON output set `response_format` to `{"type":"json_object"}` or
+  `{"type":"json_schema","json_schema":{"name":"status","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}}`.
+- GPT-OSS, Qwen4 and Stories share a token filter for guided requests.
+  It enforces object roots, declared properties, required keys, nested
+  arrays with `items`, primitive types, type lists, scalar `enum` and
+  `const`. Objects with declared fields use only those fields. Limits
+  are 64 fields or choices per rule (63 automatic tools plus the answer
+  option), 32 JSON levels and two consecutive whitespace bytes outside
+  strings. Strict tools and response schemas reject unsupported constraints
+  such as references, patterns and numeric bounds. Non-strict tools may
+  include extra hints that the decoder does not enforce.
+- Guided requests go directly to the answer without a reasoning phase.
+  SSE sends a complete validated call or answer before the finish event.
+  A token limit reached mid-object yields `length` without a partial call.
+  Allow room for the tool definitions, history and reply. Stories has
+  only 512 tokens and is useful for testing the protocol. Model skill
+  still determines which tool and argument values it chooses.
+- Proxied requests depend on the upstream provider's capabilities.
+
+With a running native server, run `python3 tests/guided.py 9999 gpt-oss:20b`
+to check the protocol without executing a tool.
+
 ## GPT-OSS on Metal
 
 From the repository root on Apple silicon, build the server and its Metal
@@ -184,7 +228,7 @@ The startup message confirms `Native GPT-OSS 20B on Metal`.
 
 For a local pmai conversation, keep a single model server resident and
 connect to the port selected above. For example, use
-`pmai --no-tools --base-url http://127.0.0.1:9999/v1 --model gpt-oss:20b --effort low`.
+`pmai --provider cfllm --base-url http://127.0.0.1:9999/v1 --model gpt-oss:20b --effort low`.
 Use `--effort off` to skip reasoning when appropriate. Running two large
 models at once can put substantial pressure on unified memory even if
 one server is idle.
@@ -223,7 +267,7 @@ curl -sS http://127.0.0.1:8184/v1/chat/completions \
 ```
 
 For a single prompt, use `./cfllm -n 256 run etc/gptoss.toml 'What is 2+2?'`.
-Both paths use greedy text generation with a 131072-token context.
+Both paths default to greedy text generation with a 131072-token context.
 Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
 of KV storage, with 128 rolling positions on sliding-window layers.
 Prefill processes up to 16 known tokens per pass, including the tail.
@@ -252,7 +296,10 @@ to 512. Both defaults fit within the remaining context. Set
 `max_completion_tokens` or `max_tokens` to control latency. A small budget
 can run out before the model produces any visible text.
 The server uses one worker and supports chat completions with optional
-SSE streaming. Tool calls and nonzero temperature are unsupported.
+SSE streaming. Set `temperature` from 0 to 2, `top_p` in (0, 1], `top_k`
+from 0 to 512 (0 keeps all rows), and an optional nonnegative 31-bit
+`seed` in chat requests. Sampling bypasses speculative decoding and
+completion replay. Prompt KV reuse remains enabled.
 
 Choose how much reasoning to request with `--effort low|medium|high`.
 The model decides when to answer. For a hard ceiling, add

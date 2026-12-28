@@ -25,6 +25,10 @@ int main(int argc, char **argv) {
     if (!source || fread(source, 1, size, f) != size) return 1;
     fclose(f);
     Parser p = {.cursor = source, .line_start = source, .line = 1};
+#ifdef CFLLM_CHAPEL_OPTIONS
+    ChapelOptions options = {0};
+    p.options = &options;
+#endif
     parse(&p);
     lower(&p);
     return puts(p.code) < 0 || fflush(stdout) != 0;

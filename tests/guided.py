@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Exercise a running native chat server without executing any tools."""
+import json
+import sys
+import urllib.error
+import urllib.request
+
+port, model = sys.argv[1:]
+url = f"http://127.0.0.1:{int(port)}/v1/chat/completions"
+messages = [{"role": "user", "content": "Call ping with target local to get the status. Then report it."}]
+schema = {"type": "object", "properties": {"target": {"type": "string", "enum": ["local"]}},
+          "required": ["target"], "additionalProperties": False}
+tools = [{"type": "function", "function": {"name": "ping", "parameters": schema, "strict": True}}]
+
+
+def request(**options):
+    body = dict(model=model, messages=messages, max_tokens=128)
+    body.update(options)
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as response:
+            if options.get("stream"):
+                events = [line[6:].strip() for line in response if line.startswith(b"data: ")]
+                assert events[-1] == b"[DONE]"
+                return [json.loads(e) for e in events[:-1]]
+            return json.load(response)["choices"][0]
+    except urllib.error.HTTPError as error:
+        if error.code == 400:
+            return error.read()
+        raise
+
+
+def check_call(call):
+    assert call["type"] == "function" and call["id"]
+    assert call["function"]["name"] == "ping"
+    assert json.loads(call["function"]["arguments"]) == {"target": "local"}
+
+
+named = {"type": "function", "function": {"name": "ping"}}
+choice = request(tools=tools, tool_choice=named, temperature=0.3, top_k=10, top_p=0.95, seed=7)
+assert choice["finish_reason"] == "tool_calls", choice
+call = choice["message"]["tool_calls"][0]
+check_call(call)
+events = request(tools=tools, tool_choice="required", stream=True, stream_options={"include_usage": True})
+assert events[-1]["usage"]["completion_tokens"] > 0
+assert events[-2]["choices"][0]["finish_reason"] == "tool_calls", events
+calls = [c for e in events for d in e["choices"] for c in d["delta"].get("tool_calls", [])]
+assert len(calls) == 1 and calls[0]["index"] == 0
+check_call(calls[0])
+short = request(tools=tools, tool_choice="required", max_tokens=1)
+assert short["finish_reason"] == "length" and "tool_calls" not in short["message"]
+fmt = {"type": "json_schema", "json_schema": {"name": "target", "schema": schema, "strict": True}}
+reply = request(response_format=fmt)
+assert json.loads(reply["message"]["content"]) == {"target": "local"}, reply
+assert isinstance(request(tools=[], tool_choice="required"), bytes)
+assert isinstance(request(tools=tools, tool_choice={"type": "function", "function": {"name": "other"}}), bytes)
+if model == "gpt-oss:20b":
+    auto = request(tools=tools)
+    assert auto["finish_reason"] == "tool_calls", auto
+    check_call(auto["message"]["tool_calls"][0])
+    history = messages + [choice["message"], {"role": "tool", "tool_call_id": call["id"], "content": "OK123"}]
+    reply = request(tools=tools, messages=history)
+    assert "OK123" in reply["message"]["content"], reply
+    print("Tool result:", reply["message"]["content"])
+    plain = dict(messages=[{"role": "user", "content": "Name one color."}], tools=[],
+                 reasoning_effort="none", temperature=0.8, top_k=20, seed=42)
+    a = request(**plain)
+    assert a["message"]["content"] and a == request(**plain)
+    assert isinstance(request(temperature=3), bytes)
+print(model, "guided tool calls, SSE, truncation and JSON schema passed")

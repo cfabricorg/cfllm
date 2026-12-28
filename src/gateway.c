@@ -4,6 +4,7 @@
 #include "vocab.h"
 #include "models/gptoss.h"
 #include "local.h"
+#include "guide.h"
 #include "kernels/cuda.h"
 #include "models/formats.h"
 #include "models/qgenerate.h"
@@ -26,7 +27,7 @@
 extern int qwen4_chat(char *, int);
 extern int cf_route(int sequence, int count);
 static Config cfg;
-static int (*metal_chat)(int,const char *,int);
+static int (*metal_chat)(int,const char *,int,Guide *);
 static int (*metal_warmup)(void);
 static int (*prepare_next)(void);
 static int (*keep_warm)(int);
@@ -35,7 +36,7 @@ static int metal_open(int warmup,int rows) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend: %s\n",dlerror()); return 1; }
     int (*init)(const char *,int (*)(int,const char *,int),int,int,int)=dlsym(lib,"gpt_metal_init");
-    metal_chat=dlsym(lib,"gpt_metal_chat");
+    metal_chat=dlsym(lib,"gpt_metal_request");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
     if (warmup) {
         prepare_next=dlsym(lib,"gpt_metal_prepare");
@@ -261,12 +262,16 @@ static void serve(int client, Story *state) {
         }
         chat[length] = 0;
         if (local) {
-            if (memchr(chat,0,length)) fail(client,400,"Invalid JSON body");
+            Sampling sampling=cfg.sampling;
+            const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
+            if (!error && is_chat) error=guide_prepare(&sampling.guide,&chat,state!=NULL,cfg.snapshot);
+            if (error) fail(client,400,error);
             else if (metal_chat) {
-                int rc=metal_chat(client,chat,0);
-                if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS request or context. Use greedy text chat within the configured context" : "Metal decode failed");
+                int rc=metal_chat(client,chat,0,sampling.guide);
+                if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS messages, sampling options or context length" : "Metal decode failed");
             }
-            else local_reply(client,state,chat,is_chat,&cfg.sampling);
+            else local_reply(client,state,chat,is_chat,&sampling);
+            guide_free(sampling.guide);
             free(chat);
             return;
         }
@@ -613,7 +618,7 @@ int main(int argc, char **argv) {
                 return 1;
             }
             if (metal_open(warmup,vocab)) return 1;
-            if (run) return metal_chat(-1,argv[3],limit ? limit : 512)!=0;
+            if (run) return metal_chat(-1,argv[3],limit ? limit : 512,NULL)!=0;
             if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, %d tokens\n",cfg.context);
         } else if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);
     }

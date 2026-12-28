@@ -4,6 +4,7 @@
 #include "../timing.h"
 #include "../speculative.h"
 #include "../vocab.h"
+#include "../guide.h"
 
 #ifndef GPT_TILE
 #define GPT_TILE 4
@@ -476,13 +477,13 @@ int gpt_metal_prepare(void) {
     return active->prepared<end;
 }
 
-static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
+static int prefill_mode(NSArray<NSNumber *> *tokens,int split,int *cached,BOOL rescore) {
     int pos=0, next=active->next;
     while (pos<tokens.count && pos<active->prompt.count &&
            tokens[pos].intValue==active->prompt[pos].intValue) pos++;
     // Only the exact prompt has a saved prediction. Shorter requests
     // must evaluate their final token even if every input ID matched.
-    if (pos==tokens.count && pos<active->prompt.count) pos--;
+    if (pos==tokens.count && (rescore || pos<active->prompt.count)) pos--;
     // A new conversation can share its system instructions and first
     // question even after both recent rings have wrapped.
     Checkpoint *snapshot=active->promptKV;
@@ -547,6 +548,11 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     active->next=next;
     return next;
 }
+
+static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
+    return prefill_mode(tokens,split,cached,NO);
+}
+
 
 static int setup(const char *path) {
     if (metal_session() || gpt_open(path,&g)) return 1;
@@ -763,8 +769,25 @@ int gpt_metal_reasoning(const char *level,int cap) {
     return 0;
 }
 
+static const char *metal_piece(void *unused,int row,size_t *len) {
+    int token=vocabRows==VOCAB ? row : vocab_token(vocabPages.contents,row);
+    if (token>=199998) return NULL;
+    NSData *p=pieces[token];
+    *len=p.length;
+    return p.bytes;
+}
+
+static int sample_metal(Sampling *sampling,unsigned *rng) {
+    int row=sample_row(sampling,rng,logits.contents,vocabRows,metal_piece,NULL);
+    return row<0 || vocabRows==VOCAB ? row : vocab_token(vocabPages.contents,row);
+}
+
 static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort,
-        int reasoningLimit) {
+        int reasoningLimit,Sampling *sampling) {
+    Guide *guide=sampling ? sampling->guide : NULL;
+    BOOL custom=guide || (sampling && sampling->temperature>0 && sampling->top_k!=1);
+    unsigned rng=custom && sampling->seed<0 ? arc4random() : sampling ? sampling->seed : 0;
+    if (guide) reasoningLimit=0;
     double start=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *tokens=[NSMutableArray array];
     BOOL direct=!reasoningLimit || [effort isEqual:@"none"] || [effort isEqual:@"off"];
@@ -829,6 +852,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     // request resumes, its last emitted token becomes the next input.
     // A changed reasoning cap can change the continuation even when the
     // prompt is identical. Restore prompt KV and drop the stale response.
+    // Recompute the final prompt logit row for sampling. A cached argmax
+    // cannot reconstruct a distribution or a constrained prediction.
+    if (custom) active->output=nil;
     BOOL same=active->output && [active->prompt isEqualToArray:tokens];
     if (same && active->reasoningLimit!=reasoningLimit) {
         active->output=nil;
@@ -840,6 +866,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (replay) {
         cached=pos;
         if (!active->stop && replay<limit) active->output=nil;
+    } else if (custom) {
+        next=prefill_mode(tokens,split,&cached,YES);
+        if (next>=0) next=sample_metal(sampling,&rng);
     } else next=prefill(tokens,split,&cached);
     if (next<0) return 500;
     double decode=NSProcessInfo.processInfo.systemUptime;
@@ -863,7 +892,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     BOOL decoding=!replay || (!active->stop && replay<limit);
     // The suffix matcher needs at most 4096 previous positions plus 32 matches.
     int prefix=MIN(pos,4128);
-    __attribute__((objc_precise_lifetime)) NSMutableData *storage=decoding && tileWidth>1 ?
+    __attribute__((objc_precise_lifetime)) NSMutableData *storage=!custom && decoding && tileWidth>1 ?
         [NSMutableData dataWithLength:(prefix+limit)*sizeof(int)] : nil;
     int *history=storage.mutableBytes;
     if (history) for (int i=0;i<prefix;i++) history[i]=symbols[[tokens[pos-prefix+i] intValue]];
@@ -879,10 +908,13 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             output[generated]=next;
         }
         generated++;
+        if (guide && guide_done(guide)) { stopped=YES; break; }
         if (next==200002 || next==199999 || (phase==FINAL_TEXT && next==200007)) { stopped=YES; break; }
         // Only publish Harmony's final channel, never analysis or control tokens.
         NSData *p=pieces[next];
-        if (next==200005) phase=CHANNEL;
+        if (guide) {
+            if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
+        } else if (next==200005) phase=CHANNEL;
         else if (phase==CHANNEL) {
             if ([p isEqual:[@"final" dataUsingEncoding:NSUTF8StringEncoding]]) phase=FINAL_HEADER;
             else if ([p isEqual:[@"analysis" dataUsingEncoding:NSUTF8StringEncoding]]) phase=ANALYSIS_HEADER;
@@ -927,6 +959,12 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
                 forced+=count;
                 cursor=1;
                 next=ready[0];
+                continue;
+            }
+            if (custom) {
+                if (forward(input,pos++,1,1,ready)) return stream ? 0 : 500;
+                next=sample_metal(sampling,&rng);
+                if (next<0) return stream ? 0 : 500;
                 continue;
             }
             // Never stage a speculative prediction past the cap.
@@ -986,6 +1024,31 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         return 0;
     }
     NSString *finish=stopped ? @"stop" : @"length";
+    NSDictionary *message=@{@"role":@"assistant",@"content":answer};
+    if (guide && stopped) {
+        int call=0;
+        char *value=guide_result(guide,stream,&call);
+        if (!value) return stream ? 0 : 500;
+        NSDictionary *delta;
+        if (call) {
+            NSData *data=[NSData dataWithBytes:value length:strlen(value)];
+            id item=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (!item) { free(value); return stream ? 0 : 500; }
+            finish=@"tool_calls";
+            delta=@{@"tool_calls":@[item]};
+            message=@{@"role":@"assistant",@"content":NSNull.null,@"tool_calls":@[item]};
+        } else {
+            answer=[NSString stringWithUTF8String:value];
+            if (!answer) { free(value); return stream ? 0 : 500; }
+            delta=@{@"content":answer};
+            message=@{@"role":@"assistant",@"content":answer};
+        }
+        free(value);
+        if (stream) {
+            event[@"choices"]=@[@{@"index":@0,@"delta":delta,@"finish_reason":NSNull.null}];
+            if (emit(fd,event,YES)) return 0;
+        }
+    }
     NSDictionary *counts=@{@"prompt_tokens":@(tokens.count),@"completion_tokens":@(generated),
         @"completion_tokens_details":@{@"cached_tokens":@(replay),@"reasoning_tokens":@(reasoning),
             @"reasoning_budget_reached":(transitionAt ? @YES : @NO),@"forced_tokens":@(forced),
@@ -998,7 +1061,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (!stream) {
         const char *header="HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n";
         if (send_bytes(fd,header,(int)strlen(header))) return 0;
-        event[@"choices"]=@[@{@"index":@0,@"message":@{@"role":@"assistant",@"content":answer},@"finish_reason":finish}];
+        event[@"choices"]=@[@{@"index":@0,@"message":message,@"finish_reason":finish}];
         event[@"usage"]=counts;
         event[@"timings"]=times;
         emit(fd,event,NO);
@@ -1016,18 +1079,27 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     return 0;
 }
 
-int gpt_metal_chat(int fd,const char *body,int limit) {
+int gpt_metal_request(int fd,const char *body,int limit,Guide *guide) {
     @autoreleasepool {
         if (fd<0) {
             NSString *text=[NSString stringWithUTF8String:body];
             return text ? generate(fd,@[@{@"role":@"user",@"content":text}],limit,NO,NO,
-                defaultEffort,defaultReasoningLimit) : 400;
+                defaultEffort,defaultReasoningLimit,NULL) : 400;
         }
         NSData *data=[NSData dataWithBytesNoCopy:(void *)body length:strlen(body) freeWhenDone:NO];
         id req=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![req isKindOfClass:NSDictionary.class] || ![req[@"model"] isEqual:@"gpt-oss:20b"] ||
             ![req[@"messages"] isKindOfClass:NSArray.class] || ![req[@"messages"] count] ||
-            req[@"tools"] || (req[@"temperature"] && ![req[@"temperature"] isEqual:@0])) return 400;
+            req[@"tools"]) return 400;
+        Sampling sampling={.top_p=1,.seed=-1,.guide=guide};
+        int field=0;
+        for (NSString *key in @[@"temperature",@"top_p",@"top_k",@"seed"]) {
+            id v=req[key];
+            if (v && (![v isKindOfClass:NSNumber.class] ||
+                CFGetTypeID((__bridge CFTypeRef)v)==CFBooleanGetTypeID() ||
+                set_sampling(&sampling,field,[v doubleValue]))) return 400;
+            field++;
+        }
         id n=req[@"max_completion_tokens"] ?: req[@"max_tokens"];
         id stream=req[@"stream"] ?: @NO;
         id options=req[@"stream_options"] ?: @{};
@@ -1041,6 +1113,6 @@ int gpt_metal_chat(int fd,const char *body,int limit) {
             CFGetTypeID((__bridge CFTypeRef)cap)==CFBooleanGetTypeID() ||
             [cap doubleValue]!=[cap intValue] || [cap intValue]<0 || [cap intValue]>context)) return 400;
         return generate(fd,req[@"messages"],[n intValue],[stream boolValue],
-            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit);
+            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit,&sampling);
     }
 }

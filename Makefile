@@ -40,8 +40,8 @@ LINK_FLAGS := --grow-buffers -I$(BUILD)
 cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
 cfllm: $(CFPKG)/toml.h | $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 
-$(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CF) $(LIBCF) | $(BUILD)
-	$(CF) -I$(CHAPEL) --link -o $@ $<
+$(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CHAPEL)/chapel.h $(CF) $(LIBCF) | $(BUILD)
+	$(CF) -I$(CHAPEL) $(shell grep -q ChapelOptions $(CHAPEL)/internal.h && echo -DCFLLM_CHAPEL_OPTIONS) --link -o $@ $<
 
 $(QWEN4) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
@@ -69,9 +69,9 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
-SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+SERVER := src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO)
-cfllm: src/speculative.h src/vocab.h src/kernels/exuo.h
+cfllm: src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
@@ -79,7 +79,11 @@ cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflas
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE)
 	$(CF) $(LINK_FLAGS) --link -o $@ $^
 
-check: cfllm kernels $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+$(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/models/qtopk.h $(JSON) | $(BUILD)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+check: cfllm kernels $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+	./$(BUILD)/guide-test
 	./tests/qcontext.sh
 	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
@@ -110,7 +114,7 @@ $(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-STORY_INPUTS := $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA)
+STORY_INPUTS := src/guide.c $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA)
 $(BUILD)/story-test: tests/stories.c $(STORY_INPUTS) src/models/formats.h src/models/stories.h
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $< $(filter-out %.h,$(STORY_INPUTS))
 
@@ -151,7 +155,7 @@ $(BUILD)/gpt-%.metal: src/kernels/gpt_%.chpl $(CF) | $(BUILD)
 
 GPT_METAL := $(addprefix $(BUILD)/gpt-,linear.metal head.metal vocab.metal batch.metal bias.metal residual.metal)
 $(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles: | $(GPT_METAL)
-$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles: src/timing.h src/vocab.h $(BUILD)/shortlist.o src/speculative.h $(BUILD)/verify.o
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles: src/guide.c src/guide.h src/sampling.h src/models/qtopk.h $(LSP)/json.c src/timing.h src/vocab.h $(BUILD)/shortlist.o src/speculative.h $(BUILD)/verify.o
 
 $(BUILD)/shortlist.o: src/kernels/shortlist.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
@@ -164,7 +168,7 @@ check-gpt-oss-metal: $(BUILD)/gptoss-metal
 	./$< build/models/gpt-oss-20b.gguf
 
 $(BUILD)/gptoss.dylib: src/models/gptoss-metal.m $(BUILD)/gpt-draft.o src/kernels/gptoss-metal.h src/models/gptoss.h src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
-	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
+	xcrun clang -I$(LSP) -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
 ifeq ($(shell uname -s),Darwin)
 cfllm: | $(BUILD)/gptoss.dylib
@@ -184,7 +188,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/vocab-test
+	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
@@ -364,7 +368,7 @@ $(BUILD)/gpt-draft.o: src/kernels/gpt_draft.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles: $(BUILD)/%: tests/%.m src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h $(BUILD)/gpt-draft.o src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
-	xcrun clang -O3 -DCFLLM_METAL_TEST -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
+	xcrun clang -I$(LSP) -O3 -DCFLLM_METAL_TEST -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
 .PHONY: profile-decode profile-waits profile-tiles
 profile-decode profile-waits profile-tiles: %: $(BUILD)/%

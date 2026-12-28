@@ -1,10 +1,9 @@
 #include "qgenerate.h"
+#include "../guide.h"
 #include "qtoken.h"
-#include "qtopk.h"
 #include "../timing.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <math.h>
 #include <time.h>
 #include <string.h>
 #include <poll.h>
@@ -13,27 +12,19 @@
 // rejection can skip the second half of a seven-token draft.
 #define VERIFY_ROWS 4
 
+static const char *guided_piece(void *state,int row,size_t *len) {
+    int id=q_output_token(q_target_vocab(state),row);
+    if (id==q_eos() || id==q_eos()+2) return NULL;
+    for (int i=0;i<Q_CONTROLS;i++) if (id==q_control(i)) return NULL;
+    const char *piece=q_piece(id);
+    *len=strlen(piece);
+    return piece;
+}
+
 static int choose(QGeneration *g,int best) {
-    if (best<0 || !g->sampling.temperature || g->sampling.top_k==1) return best;
-    int vocab=q_output_rows(q_target_vocab(g->state)), count=g->sampling.top_k;
-    if (!count || count>vocab) count=vocab;
-    Choice local[512];
-    Choice *c=count<=512 ? local : malloc(count*sizeof(Choice));
-    if (!c) return -1;
-    top_choices(c,g->scores,vocab,count);
-    double mass=0;
-    for (int i=0; i<count; i++) {
-        mass+=exp((c[i].score-c[0].score)/g->sampling.temperature);
-        c[i].mass=mass;
-    }
-    while (count>1 && c[count-2].mass>=mass*g->sampling.top_p) count--;
-    g->rng=g->rng*1664525u+1013904223u;
-    double draw=(double)g->rng/4294967296.0*c[count-1].mass;
-    int i=0;
-    while (i+1<count && c[i].mass<=draw) i++;
-    int token=q_output_token(q_target_vocab(g->state),c[i].id);
-    if (c!=local) free(c);
-    return token;
+    if (best<0 || (!g->sampling.guide && (!g->sampling.temperature || g->sampling.top_k==1))) return best;
+    int row=sample_row(&g->sampling,&g->rng,g->scores,q_output_rows(q_target_vocab(g->state)),guided_piece,g->state);
+    return row<0 ? -1 : q_output_token(q_target_vocab(g->state),row);
 }
 
 void q_end(QGeneration *g) {
@@ -60,7 +51,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     // Prefill supplies token one. Reserve a full verification tile
     // including the possible target bonus before paying for the draft.
     int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? VERIFY_ROWS : 1);
-    int speculate=(dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
+    int speculate=!sampling->guide && (dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
                   q_context-n>=minimum && (!sampling->temperature || sampling->top_k==1);
     g->mtp=speculate && q_mtp_enabled();
     prefix-=prefix%Q_TILE;

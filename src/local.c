@@ -1,4 +1,5 @@
 #include "local.h"
+#include "guide.h"
 #include "timing.h"
 #include "models/qgenerate.h"
 #include "models/qchat.h"
@@ -96,6 +97,17 @@ static int emit(Output *o,const char *raw) {
     return event(o,field,escaped,"null");
 }
 
+static int send_call(Output *o,const char *call) {
+    int bad=0;
+    if (o->stream) {
+        bad=send_text(o->fd,"data: ") || send_text(o->fd,o->header) ||
+            send_text(o->fd,"\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[") ||
+            send_text(o->fd,call) || send_text(o->fd,"]},\"finish_reason\":null}]}\n\n");
+    } else bad=(o->count && append(&o->calls,",")) || append(&o->calls,call);
+    o->count++;
+    return bad;
+}
+
 // Incomplete, malformed or unadvertised calls remain inert text.
 static int end_call(Output *o,QChat *chat,long id,int complete) {
     o->calling=0;
@@ -104,13 +116,8 @@ static int end_call(Output *o,QChat *chat,long id,int complete) {
     free(copy);
     int bad=0;
     if (call) {
-        if (o->stream) {
-            bad=send_text(o->fd,"data: ") || send_text(o->fd,o->header) ||
-                send_text(o->fd,"\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[") ||
-                send_text(o->fd,call) || send_text(o->fd,"]},\"finish_reason\":null}]}\n\n");
-        } else bad=(o->count && append(&o->calls,",")) || append(&o->calls,call);
+        bad=send_call(o,call);
         free(call);
-        o->count++;
     } else {
         bad=emit(o,"<tool_call>");
         for (size_t i=0; !bad && i<o->function.used;) {
@@ -182,6 +189,32 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
         const char *piece=story_piece;
         int token=s ? stories_next(s,story_piece) : q_next(g,&piece);
         if (token<0) return;
+        if (req->sampling.guide) {
+            if (!token) break;
+            generated++;
+            if (s) last=seconds();
+            if (!guide_done(req->sampling.guide)) continue;
+            int call;
+            char *value=guide_result(req->sampling.guide,o->stream,&call);
+            if (!value) break;
+            int bad=0;
+            if (call) bad=send_call(o,value);
+            else {
+                for (size_t i=0;value[i] && !bad;) {
+                    char chunk[129];
+                    size_t n=strnlen(value+i,128);
+                    while (n && (value[i+n]&192)==128) n--;
+                    if (!n) { bad=1; break; }
+                    memcpy(chunk,value+i,n); chunk[n]=0;
+                    bad=emit(o,chunk);
+                    i+=n;
+                }
+            }
+            free(value);
+            if (bad) return;
+            finish="\"stop\"";
+            break;
+        }
         int marker=-1;
         if (!token) finish="\"stop\"";
         else {

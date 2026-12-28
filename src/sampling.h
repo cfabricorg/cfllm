@@ -3,6 +3,7 @@
 typedef struct {
     double temperature, top_p;
     int top_k, seed;
+    struct Guide *guide;
 } Sampling;
 
 static inline int set_sampling(Sampling *s, int field, double value) {

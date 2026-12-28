@@ -1,4 +1,5 @@
 #include "stories.h"
+#include "../guide.h"
 #include "formats.h"
 #include "../kernels/cuda.h"
 #include <stdlib.h>
@@ -153,7 +154,22 @@ static int descending(const void *left, const void *right) {
     return a->score>b->score ? -1 : 1;
 }
 
+static const char *guided_piece(void *ctx,int id,size_t *length) {
+    if (id<4 || (id<259 && id>=131)) return NULL;
+    if (id<259) {
+        *length=1;
+        return (const char *)ctx+id-3;
+    }
+    *length=strlen(vocab[id]);
+    return vocab[id];
+}
+
 static int sample_token(Story *s, const float *logits) {
+    if (s->sampling.guide) {
+        char bytes[128];
+        for (int i=0;i<128;i++) bytes[i]=i;
+        return sample_row(&s->sampling,&s->rng,logits,story_vocab,guided_piece,bytes);
+    }
     int n=s->sampling.top_k;
     if (!n || n>story_vocab) n=story_vocab;
     Candidate choices[512];
@@ -210,7 +226,7 @@ static int submit(Story *s, int start, int prompt, int sample) {
 }
 
 static int predict(Story *s, int start, int prompt) {
-    int sample=s->sampling.temperature>0 && s->sampling.top_k!=1;
+    int sample=s->sampling.guide || (s->sampling.temperature>0 && s->sampling.top_k!=1);
     if (!s->cuda) {
         for (int i=start; i<prompt-1; i++)
             cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[i],i,0,story_vocab);
