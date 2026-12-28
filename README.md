@@ -1,7 +1,7 @@
 # CFLLM
 
 CFLLM uses C for the service and storage, Chapel for model math and CFabric for compilation.
-Run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor).
+Use [GPT-OSS via Ollama](#gpt-oss-via-ollama), run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor).
 
 ## Run locally
 
@@ -27,6 +27,36 @@ Use `"stream":true` for SSE. TinyStories accepts a single user message
 and has a 512-token context. Local profiles never forward
 a prompt. Running `./cfllm` alone loads [the gateway](etc/cfllm.toml) on
 port 8181 and forwards requests to a separately running server on port 8000.
+
+## GPT-OSS via Ollama
+
+Start Ollama on this machine and build CFLLM as above. From the project root run
+
+```sh
+make fetch-gpt-oss
+./cfllm inspect etc/gptoss.toml
+./cfllm etc/gptoss.toml
+```
+
+The fetch target uses `jq` to find the model in `$OLLAMA_MODELS` (default
+`~/.ollama/models`). It calls `ollama pull gpt-oss:20b` if missing and
+symlinks the GGUF for inspection without copying the weights. Rerun it
+after updating the tag. Ollama runs inference from its own store, so the
+link is optional for serving. Native `cfllm run` does not decode GPT-OSS.
+
+In another terminal try
+
+```sh
+curl -sS http://127.0.0.1:8184/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-oss:20b","messages":[{"role":"user","content":"What is 2+2?"}],"reasoning_effort":"low"}'
+```
+
+The [GPT-OSS profile](etc/gptoss.toml) checks the GGUF directory for
+24 layers of gate, up and down MXFP4 tensors with 32 experts each during
+inspection. In server mode it forwards requests unchanged to Ollama on
+loopback port 11434. Use this as a reference for future native kernels.
+Run `make check-gpt-oss` for inspection, chat and streaming tests.
 
 ## Choosing a device for TinyStories
 

@@ -22,7 +22,7 @@ static int skip(FILE *f, unsigned type, long count) {
     return 0;
 }
 
-static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment) {
+static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment, int gptoss) {
     char key[512], arch[128]="";
     int tokens=0, scores=0;
     for (long i=0; i<count; i++) {
@@ -60,18 +60,60 @@ static int metadata(FILE *f, StoryPack *p, long count, unsigned *alignment) {
             if (type!=4 || fread(&heads,4,1,f)!=1 || heads!=(strstr(key,"_kv")?4:8)) return 1;
         } else if (skip(f,type,1)) return 1;
     }
+    if (gptoss) return strcmp(arch,"gptoss")!=0;
     if (!p) printf("architecture=%s ",arch);
     else if (!tokens || !scores || strcmp(arch,"llama")) return 1;
     return 0;
 }
 
-static int load(FILE *f, StoryPack *p) {
+// The Ollama 20B GGUF packs 32 MXFP4 values into 16 bytes plus a shared exponent.
+static int expert_directory(FILE *f, long tensors, unsigned align) {
+    unsigned seen[24]={0};
+    long last=0;
+    const long bytes=2880L/32*17*2880*32;
+    for (long i=0; i<tensors; i++) {
+        char name[256];
+        unsigned rank, type;
+        long dims[4], offset;
+        if (read_string(f,name,sizeof(name)) || fread(&rank,4,1,f)!=1 || !rank || rank>4 ||
+            fread(dims,8,rank,f)!=rank || fread(&type,4,1,f)!=1 || fread(&offset,8,1,f)!=1 ||
+            offset<0 || offset%align) return 1;
+        if (type!=39) continue;
+        if (rank!=3 || dims[0]!=2880 || dims[1]!=2880 || dims[2]!=32) return 1;
+        const char *parts[]={"gate","up","down"};
+        int matched=0;
+        for (int layer=0; layer<24; layer++) {
+            for (int j=0; j<3; j++) {
+                char key[64];
+                snprintf(key,sizeof(key),"blk.%d.ffn_%s_exps.weight",layer,parts[j]);
+                if (!strcmp(name,key)) {
+                    if (seen[layer] & (1u<<j)) return 1;
+                    seen[layer] |= 1u<<j;
+                    matched=1;
+                }
+            }
+        }
+        if (!matched) return 1;
+        if (offset>last) last=offset;
+    }
+    for (int i=0; i<24; i++) if (seen[i]!=7) return 1;
+    long pos=ftell(f);
+    if (pos<0 || fseek(f,0,SEEK_END)) return 1;
+    long base=(pos+align-1)/align*align;
+    long end=ftell(f);
+    if (end<base || last>end-base-bytes) return 1;
+    printf("GPT-OSS 20B layers=24 experts=32 MXFP4 tensors=72 expert_bytes=%ld\n",72*bytes);
+    return 0;
+}
+
+static int load(FILE *f, StoryPack *p, int gptoss) {
     unsigned magic, version, align=32;
     long tensors, keys;
     if (fread(&magic,4,1,f)!=1 || magic!=0x46554747 || fread(&version,4,1,f)!=1 ||
         version<2 || version>3 || fread(&tensors,8,1,f)!=1 || fread(&keys,8,1,f)!=1 ||
         keys<0 || keys>100000 || tensors<0 || tensors>1000000 ||
-        metadata(f,p,keys,&align)) return 1;
+        metadata(f,p,keys,&align,gptoss)) return 1;
+    if (gptoss) return expert_directory(f,tensors,align);
     if (!p) {
         printf("GGUF v%u tensors=%ld metadata=%ld\n",version,tensors,keys);
         return 0;
@@ -105,10 +147,18 @@ static int load(FILE *f, StoryPack *p) {
     return bad;
 }
 
-int gguf(const char *path, StoryPack *pack) {
+static int read_gguf(const char *path, StoryPack *pack, int gptoss) {
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
-    int rc=load(f,pack);
+    int rc=load(f,pack,gptoss);
     fclose(f);
     return rc;
+}
+
+int gguf(const char *path, StoryPack *pack) {
+    return read_gguf(path,pack,0);
+}
+
+int inspect_gptoss(const char *path) {
+    return read_gguf(path,NULL,1);
 }

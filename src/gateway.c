@@ -181,7 +181,7 @@ static void serve(int client, Story *state) {
     char *chat = NULL;
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
-    if (local || is_chat) {
+    if (local || (is_chat && !cfg.gptoss)) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -208,7 +208,11 @@ static void serve(int client, Story *state) {
     int port = choose_port();
     double start=seconds();
     int upstream = local_socket(port, 0);
-    if (upstream < 0) { free(chat); fail(client, 502, "Qwen4 upstream unavailable"); return; }
+    if (upstream < 0) {
+        free(chat);
+        fail(client, 502, cfg.gptoss ? "Ollama upstream unavailable" : "Qwen4 upstream unavailable");
+        return;
+    }
     timeout(upstream);
     char header[512];
     int h = snprintf(header, sizeof(header), "%s\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", buf, port, length);
@@ -378,6 +382,11 @@ int main(int argc, char **argv) {
             return 1;
         }
         if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
+    }
+    if (cfg.gptoss) {
+        if (inspect) return inspect_gptoss(cfg.weights);
+        if (run) { fprintf(stderr,"GPT-OSS supports inspection and the Ollama reference server only\n"); return 1; }
+        if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);
     }
     if (inspect) return 1;
     if (port) {

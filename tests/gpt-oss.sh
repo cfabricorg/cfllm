@@ -1,0 +1,24 @@
+#!/bin/sh
+# Live test with a running Ollama and a previously pulled gpt-oss:20b.
+set -eu
+cd "$(dirname "$0")/.."
+./cfllm inspect etc/gptoss.toml | grep -q "MXFP4 tensors=72"
+port=$((20000 + $$ % 20000))
+base=http://127.0.0.1:$port/v1
+./cfllm -q -p "$port" etc/gptoss.toml &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+request() {
+    curl --noproxy '*' -fsS --max-time 150 "$@"
+}
+for i in 1 2 3 4 5; do
+    kill -0 "$pid"
+    if request "http://127.0.0.1:$port/health" 2>/dev/null; then break; fi
+    sleep 1
+done
+request "$base/models" | jq -e 'any(.data[]; .id == "gpt-oss:20b")' >/dev/null
+body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_tokens":256}'
+request "$base/chat/completions" -d "$body" | jq -e '.choices[0].message.content | length > 0' >/dev/null
+events=$(request "$base/chat/completions" -d "$(echo "$body" | jq -c '.stream=true')")
+printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
+echo 'GPT-OSS model discovery, chat and streaming passed'

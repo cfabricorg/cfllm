@@ -111,6 +111,17 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (local->as.table.count != 2+device) return 1;
         return file_path(local,"weights",cfg->weights,config) || file_path(local,"tokenizer",cfg->tokenizer,config);
     }
+    CfPkgTomlValue *gptoss = cfpkg_toml_table_get(root, "gptoss");
+    if (gptoss) {
+        if (gptoss->kind != CFPKG_TOML_TABLE || gptoss->as.table.count != 2 ||
+            file_path(gptoss,"weights",cfg->weights,config)) return 1;
+        int port = number(cfpkg_toml_table_get(gptoss,"ollama_port"),65535);
+        if (!port || port == cfg->port) return 1;
+        cfg->upstream[0] = port;
+        cfg->count = 1;
+        cfg->gptoss = 1;
+        return 0;
+    }
     if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;
     CfPkgTomlValue *ports = cfpkg_toml_table_get(model, "upstream_ports");
     if (!ports || ports->kind != CFPKG_TOML_ARRAY || !ports->as.array.count || ports->as.array.count > 16) return 1;
@@ -138,7 +149,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [snapshot] or [server] with [local] or [qwen4]\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [snapshot] or [server] with [local], [gptoss] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }

@@ -97,6 +97,10 @@ check-local: $(BUILD)/story-test cfllm
 fetch-gpt-oss:
 	./tools/fetch-gpt-oss.sh
 
+.PHONY: check-gpt-oss
+check-gpt-oss: cfllm
+	./tests/gpt-oss.sh
+
 .PHONY: fetch-stories
 fetch-stories:
 	./tools/fetch-stories.sh

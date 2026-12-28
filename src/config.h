@@ -5,7 +5,7 @@ enum { DEVICE_CPU, DEVICE_CUDA, DEVICE_HYBRID };
 typedef struct {
     Sampling sampling;
     int port, workers, max_body, idle, count;
-    int upstream[16];
+    int upstream[16], gptoss;
     int snapshot, token, threads, device, context, dflash, mtp, cuda_blocking;
     char draft[1024];
     char weights[1024], tokenizer[1024];
