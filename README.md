@@ -313,7 +313,10 @@ to the JSON request before tokenization and defaults to 16 MiB in these profiles
 The ten attention layers grow their FP32 key, value and index caches on demand.
 They use about 5.2 GiB at 128K positions and 41.3 GiB at 1M, in addition to
 weights and other state. Allow time for prefill even with sparse attention.
-The draft uses its own 2,048-token sliding window.
+DFlash2 uses its own 2,048-token sliding window. MTP keeps one extra
+attention layer, adding about 0.52 GiB of live KV and index storage at
+128K or 4.13 GiB at 1M. The tokenizer and index tests cover both limits.
+Full-length generation at those limits has yet to be verified.
 
 ```sh
 ./cfllm inspect etc/qwen4-exuo.toml
