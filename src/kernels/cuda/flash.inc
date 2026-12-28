@@ -36,6 +36,8 @@ int fg_open(FlashState *s,long bytes) {
         LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
         LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
         LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
+    if (s->model->shape->family==FLASH_HYBRID &&
+        (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
     void *host;
     FAddr a;
     if (check(alloc_host(&host,sizeof(FlashControl),CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;

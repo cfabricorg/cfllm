@@ -15,10 +15,6 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     int bad=1,token,n;
     FlashTokens *t=NULL;
     int *ids=NULL;
-    if (p->family==FLASH_HYBRID) {
-        fprintf(stderr,"Requested Flash backend is unavailable\n");
-        goto done;
-    }
     if (!context) context=8192;
     if (context>m.context || context<1 || limit<1 || limit>=context) {
         fprintf(stderr,"Invalid Flash context or completion limit (maximum context %d)\n",m.context);

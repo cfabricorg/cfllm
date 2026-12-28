@@ -476,3 +476,5 @@ and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
 `froute` uses one lane for deterministic selection across 64 or 128
 experts. `fvec` assigns one lane to each residual, activation or mixture
 channel. Vocabulary slices use `peaks` and a host reduction.
+For Qwen3.5, `fconv` owns the history of one channel per lane and
+`fdelta` updates one row of recurrent state per warp in sequence order.

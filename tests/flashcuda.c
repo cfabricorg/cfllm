@@ -8,6 +8,7 @@ typedef struct {
     float x[512*4],y[4096],bias[128],prob[8];
     int ids[8];
     unsigned short cache[576*3];
+    float packed[10240],state[48*128*128],output[6144],a[48],dt[48];
 } Data;
 static Data *cpu,*gpu;
 #define ADDR(member) ((FAddr)(gpu->member))
@@ -71,6 +72,38 @@ static int routing(void *fn) {
     return close_value(cpu->prob[0],1.8*p/(1.5+p)) || close_value(cpu->prob[2],0.9/(1.5+p));
 }
 
+static int recurrence(void) {
+    void *conv,*update;
+    if (LOAD_KERNEL(conv,fconv) || LOAD_KERNEL(update,fdelta)) return 1;
+    for (int i=0;i<16;i++) cpu->x[i]=i%4==3 ? 2 : 1;
+    for (int j=0;j<4;j++) cpu->packed[j]=1;
+    GRID(conv,1,32,ADDR(packed),ADDR(x),ADDR(state),0,4);
+    if (close_value(cpu->packed[0],2/(1+exp(-2)))) return 1;
+    for (int j=0;j<4;j++) cpu->packed[j]=0;
+    GRID(conv,1,32,ADDR(packed),ADDR(x),ADDR(state),1,4);
+    if (close_value(cpu->packed[3],1/(1+exp(-1)))) return 1;
+    for (int n=32;n<=48;n+=16) {
+        memset(cpu->packed,0,sizeof(cpu->packed));
+        for (int i=0;i<16;i++) {
+            cpu->packed[i*128+i]=1;
+            cpu->packed[2048+i*128+i]=1;
+        }
+        for (int i=0;i<n;i++) {
+            cpu->dt[i]=0; cpu->a[i]=-1; cpu->x[i]=0; cpu->x[n+i]=0;
+            cpu->packed[4096+i*128]=i+1;
+        }
+        for (int step=0;step<3;step++) {
+            GRID(update,n*32,128,ADDR(packed),ADDR(x),ADDR(dt),ADDR(a),ADDR(state),ADDR(output),n,step==1);
+            for (int i=0;i<n;i++) {
+                float want=(i+1)*(step==1 ? 0.625 : 0.5);
+                if (close_value(cpu->state[i*128*128+i%16],want) ||
+                    close_value(cpu->output[i*128],want/sqrt(128))) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     void *host,*proj,*att,*router;
     FAddr ptr;
@@ -81,7 +114,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (latent(att) || routing(router) || free_host(host)) return 1;
-    puts("Flash CUDA packed slices, compact attention and biased routing passed");
+    if (latent(att) || routing(router) || recurrence() || free_host(host)) return 1;
+    puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }

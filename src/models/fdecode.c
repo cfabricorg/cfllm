@@ -281,6 +281,52 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
     }
 }
 
+// Qwen3.5 GGUF concatenates Q/K/V followed by the optional gate, and
+// beta followed by alpha. Both representations feed the same recurrence.
+static void recurrent(FlashState *s,const FlashLayer *b,float *history) {
+    FlashWork *w=s->w;
+    int n=b->decay.cols,channels=b->conv.rows;
+    float *state=history+3*channels,*x=w->q,*ba=w->scores,*gate=x+channels;
+    project(s,&b->q,w->h,x,1,0,0);
+    if (b->z.data) project(s,&b->z,w->h,gate,1,0,0);
+    project(s,&b->beta,w->h,ba,1,0,0);
+    if (b->alpha.data) project(s,&b->alpha,w->h,ba+n,1,0,0);
+    if (s->gpu) {
+        FAddr conv[]={(FAddr)x,fg_weight(s,b->conv.data),(FAddr)history,s->pos,channels};
+        fg_launch(s,FCONV,(channels+255)/256,256,conv,sizeof(conv));
+        FAddr delta[]={(FAddr)x,(FAddr)ba,fg_weight(s,b->dt.data),fg_weight(s,b->decay.data),
+                       (FAddr)state,(FAddr)w->a,n,s->pos};
+        fg_launch(s,FDELTA,n*32,128,delta,sizeof(delta));
+    } else {
+        const float *filter=(const float *)b->conv.data;
+        for (int i=0;i<channels;i++) {
+            float *p=history+3*i;
+            if (!s->pos) p[0]=p[1]=p[2]=0;
+            float v=cf_dot(p,filter+4*i,3)+x[i]*filter[4*i+3];
+            p[0]=p[1]; p[1]=p[2]; p[2]=x[i];
+            x[i]=v/(1+expf(-v));
+        }
+        for (int h=0;h<n;h++) {
+            float *q=x+h%16*128,*k=q+2048;
+            float qs=1/sqrtf(128*(cf_dot(q,q,128)+1e-6f)),ks=1/sqrtf(cf_dot(k,k,128)+1e-6f);
+            float beta=1/(1+expf(-ba[h]));
+            float alpha=ba[n+h]+((const float *)b->dt.data)[h];
+            float soft=alpha>20 ? alpha : log1pf(expf(alpha));
+            float decay=expf(soft*((const float *)b->decay.data)[h]);
+            for (int j=h*128;j<(h+1)*128;j++) {
+                float *p=state+j*128;
+                if (!s->pos) memset(p,0,128*sizeof(float));
+                float error=(x[4096+j]-cf_dot(p,k,128)*ks*decay)*beta*ks;
+                for (int i=0;i<128;i++) p[i]=p[i]*decay+error*k[i];
+                w->a[j]=cf_dot(p,q,128)*qs;
+            }
+        }
+    }
+    norm(s,w->a,&b->qn,w->a,n,128);
+    activate(s,gate,w->a,n*128);
+    project(s,&b->o,gate,w->out,1,0,0);
+}
+
 static int choose(FlashState *s,int *best) {
     float *scores=s->w->logits;
     *best=0;
@@ -295,7 +341,7 @@ int flash_step(FlashState *s,int token,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     FlashWork *w=s->w;
-    if (token<0 || token>=p->vocab || s->pos>=s->cap || p->family==FLASH_HYBRID) return 1;
+    if (token<0 || token>=p->vocab || s->pos>=s->cap) return 1;
     const unsigned char *embed=m->embed.data+(long)token*m->embed.stride;
     float input[6144];
     float *x=s->gpu ? input : w->x;
@@ -310,8 +356,13 @@ int flash_step(FlashState *s,int token,int *best) {
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
         norm(s,w->x,&b->norm,w->h,1,0);
-        attention(s,b,cache);
-        cache+=(long)s->cap*(p->family==FLASH_GLM ? 576 : 2*p->kv*p->head);
+        if (b->conv.data) {
+            recurrent(s,b,(float *)cache);
+            cache+=2*(3*b->conv.rows+b->decay.cols*128*128);
+        } else {
+            attention(s,b,cache);
+            cache+=(long)s->cap*(p->family==FLASH_GLM ? 576 : 2*p->kv*p->head);
+        }
         if (b->post.data) norm(s,w->out,&b->post,w->out,1,0);
         add(s,w->x,w->out,p->width);
         norm(s,w->x,&b->ffn,w->h,1,0);
