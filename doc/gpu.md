@@ -1,0 +1,175 @@
+# CUDA and Radeon HIP inference
+
+From the CFLLM root, [build with CFabric](getting-started.md#build-cfllm).
+Each [GPU profile](../etc/gpu) selects CUDA by default. Change
+`device = "cuda"` to `device = "hip"` or pass a flag for one invocation.
+Both backends use the first visible GPU. CFLLM embeds PTX for the NVIDIA
+driver. The native AMD plugin needs ROCm and hipcc. Use the architecture
+reported by `rocminfo` for your card.
+
+```sh
+make
+make fetch-gguf
+./cfllm --cuda -n 8 run etc/gpu/stories.toml 'Once upon a time'
+
+# Radeon RX 6800
+make hip HIP_ARCH=gfx1030
+./cfllm --hip -n 8 run etc/gpu/stories.toml 'Once upon a time'
+```
+
+## Choose a profile
+
+| Profile | Model ID | Port | Checkpoint and GPU work |
+|---|---|---:|---|
+| [stories.toml](../etc/gpu/stories.toml) | `stories260K` | 8182 | TinyStories 260K FP32 GGUF. Decoder, KV, optional output adapter and greedy selection |
+| [qwen3.toml](../etc/gpu/qwen3.toml) | `qwen3-8b` | 8183 | Qwen3-8B ModelOpt NVFP4 directory. NVFP4 and BF16 projections |
+| [qwen4.toml](../etc/gpu/qwen4.toml) | `qwen4` | 9999 | Qwen4-35B-A3B NVFP4 directory. BF16 matrices and routed NVFP4 experts. Coherent CUDA devices also run recurrent and attention kernels |
+| [gemma4.toml](../etc/gpu/gemma4.toml) | `gemma4:31b` | 8186 | Gemma 4 31B Q4_K_M GGUF. Q4_K and Q6_K projections. Full CUDA runs all 60 decoder layers |
+| [gptoss.toml](../etc/gpu/gptoss.toml) | `gpt-oss:20b` | 8184 | GPT-OSS 20B MXFP4 GGUF. BF16 attention matrices, head and selected MXFP4 experts |
+| [inkling.toml](../etc/gpu/inkling.toml) | `inkling-2-mini-sq-15-abliterated` | 8181 | Inkling 2 Mini SQ15 pack. Local Strata CUDA or HIP engine |
+
+Replace `weights` or the Qwen4 snapshot paths with your files. Relative
+paths start at the TOML file's directory. A leading `~/` uses your home.
+The Gemma shortcut [downloads a pinned GGUF](getting-started.md#gemma-4-31b)
+on first use. You can substitute a local GGUF. The Qwen3 profile uses
+the user chat template by default. Set `raw = true` for completion.
+The full Qwen4 GPU profile runs the target alone with all eight experts.
+The existing [Exuo profile](../etc/qwen4-exuo.toml) uses compact token IDs
+and has its own draft and routing settings. Both need PCRE2, as does GPT-OSS.
+
+```sh
+device=--cuda  # or --hip
+./cfllm "$device" -n 12 run etc/gpu/qwen4.toml 'The capital of France is'
+./cfllm "$device" -n 12 run etc/gpu/qwen3.toml 'What is 2+2?'
+./cfllm "$device" -n 12 run etc/gpu/gemma4.toml 'What is 2+2?'
+./cfllm "$device" -n 12 run etc/gpu/gptoss.toml 'What is 2+2?'
+./cfllm "$device" -p 8184 etc/gpu/gptoss.toml
+```
+
+The GPT-OSS profile uses one worker and the direct Harmony final channel.
+[Link the weights](gpt-oss.md#build-and-link-the-model) with `make fetch-gpt-oss`
+or supply the GGUF. Omit reasoning options or use `reasoning_effort: "none"`.
+The [Metal profile](gpt-oss.md) also supports reasoning channels.
+
+## Tool calls
+
+All six profiles accept OpenAI function definitions at
+`POST /v1/chat/completions`. Start a profile on a common port, then try
+the example below from another terminal. Change the profile file or
+device flag to switch models. `GET /v1/models` supplies the model ID.
+
+```sh
+./cfllm --cuda -p 9000 etc/gpu/qwen3.toml
+```
+
+```python
+import json
+from urllib.request import Request, urlopen
+
+base = "http://127.0.0.1:9000/v1"
+with urlopen(base + "/models") as response:
+    model = json.load(response)["data"][0]["id"]
+messages = [{"role": "user", "content": "Use weather to get the current temperature in Paris."}]
+tool = {"type": "function", "function": {
+    "name": "weather", "description": "Get current weather for a city.",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                   "required": ["city"]}}}
+
+def chat(choice):
+    body = dict(model=model, messages=messages, tools=[tool], tool_choice=choice,
+                max_tokens=96, temperature=0)
+    if model in ("qwen4", "inkling-2-mini-sq-15-abliterated"):
+        body["reasoning_effort"] = "none"
+    req = Request(base + "/chat/completions", json.dumps(body).encode(),
+                  {"Content-Type": "application/json"})
+    with urlopen(req) as response:
+        return json.load(response)["choices"][0]["message"]
+
+reply = chat({"type": "function", "function": {"name": "weather"}})
+call, = reply["tool_calls"]
+fn = call["function"]
+if fn["name"] != "weather" or json.loads(fn["arguments"]) != {"city": "Paris"}:
+    raise ValueError("Unexpected call")
+# The client supplies a fixed example result here.
+messages.extend([reply, {"role": "tool", "tool_call_id": call["id"],
+                         "content": "17 degrees Celsius."}])
+print(chat("none")["content"])
+```
+
+Validate each name and its arguments before your application runs an
+allowed function. Keep the assistant message and reuse its call ID.
+Use `auto` to let the model decide when to call another tool. See
+[streaming and schema limits](api.md#schema-and-streaming-limits).
+
+* Qwen3 and GPU GPT-OSS use guided JSON with their own chat templates.
+  Qwen3 also supports [native CLI tool calls](tune.md#local-qwen3-8b-inference)
+  with `./cfllm run etc/gpu/qwen3.toml --chat request.json`.
+* Qwen4 uses its native template for ordinary automatic calls and
+  guided JSON for named or required calls. [Gemma](api.md#gemma-4-tool-calls)
+  validates its native calls and uses greedy generation. Allow space for
+  the tool descriptions and transcript in its 1,024-token context.
+* Inkling passes the request and response through the local Strata server.
+* TinyStories can demonstrate protocol handling with a short, forced
+  zero-argument call. Its 512-token context and story training make it
+  unreliable for selecting functions or supplying meaningful arguments.
+  Use `make check-tools-cuda MODELS=stories` for that example.
+
+## Memory and execution
+
+On HIP, Qwen3, Qwen4, Gemma and GPT-OSS retain the KV cache and compute
+attention and sampling on the host. The same applies to Qwen3 and GPT-OSS
+on CUDA. This is inference offload. Training stays on CPU.
+Qwen4 uses staged projections on NVIDIA GPUs without coherent host page
+tables. Gemma switches to staged projections when its full CUDA workspace
+or packed weights cannot be allocated. Force this mode for either model
+with `CFLLM_CUDA_STAGED=1`. The startup log identifies the active path.
+
+The shared projection cache holds immutable packed matrices up to half
+the free memory measured at startup. Qwen4 HIP reserves separate budgets
+for its grouped BF16 projections and the shared kernels. Uncached rows
+transfer in slabs of up to 32 MiB. A smaller GPU can require substantial
+host RAM and repeated transfers. The decoder stops on device errors.
+No throughput guarantee follows from fitting the model.
+
+## Inkling SQ15
+
+Install [Strata](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#inkling-2-mini)
+with its Python environment and the Inkling engine for the selected GPU.
+CFLLM looks in `../Strata`, then `build/Strata`. Set `STRATA_DIR` to
+override this. It uses `.venv/bin/python` when available and looks for
+`build-cuda/strata-inkling` or `build-hip/strata-inkling` under that
+checkout before requesting the installed component. You can point
+`STRATA_PYTHON` and `STRATA_INKLING` at specific executables. An explicit
+engine binary must match the backend. The native CFLLM HIP plugin is
+unnecessary for Inkling.
+
+```sh
+python3 tools/inkling.py --backend cuda --fetch --check
+./cfllm inspect etc/gpu/inkling.toml
+./cfllm --cuda -n 16 run etc/gpu/inkling.toml 'What is 2+2?'
+./cfllm --hip -p 8181 etc/gpu/inkling.toml
+```
+
+The download verifies the SC117 checkpoint and tokenizer. For an existing
+pack, point `weights` at it and keep `strata-tokenizer/` next to it.
+A prompt uses an isolated loopback port and stops the engine on exit.
+Serving starts Strata on 8102 and CFLLM on the profile port. For an
+already running engine see [the forwarding profile](radeon.md).
+
+## Checks
+
+`make check-linear-cuda` and `make check-linear-hip` compare all five
+matrix formats to independent host results without a checkpoint.
+`make check-profiles-cuda` and `make check-profiles-hip` exercise all six
+local profiles in sequence. Prepare the weights and Strata engine first.
+`make check-gpt-oss-cuda` and `make check-gpt-oss-hip` test streaming and
+non-streaming chat, context rejection and the model listing.
+
+`make check-tools-cuda` or `make check-tools-hip` runs the call and
+streamed follow-up against all six profiles, one server at a time.
+Select a subset with `MODELS="qwen3 gptoss"`. These checks require the
+local weights, and Inkling needs port 8102 available.
+
+The HIP plugin has been cross-compiled and linked for x86-64 Linux and
+gfx1030. Run the HIP checks on a ROCm host to verify the driver, hardware
+results and performance.

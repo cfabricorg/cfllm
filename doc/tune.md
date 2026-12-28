@@ -24,9 +24,9 @@ The newline is part of the prompt. With the reference checkpoint the
 continuation is `p8 4`. This is a memorization test. Use a separate set of
 questions to measure transfer. Serve the result with
 `./cfllm --adapter build/demo.adapter etc/stories.toml`.
-Add `--cuda` to either generation command to apply the trained adapter
+Add `--cuda` or `--hip` to either generation command to apply the trained adapter
 on the GPU. Training stays on the CPU. Run `make check-stories-cuda`
-to compare CUDA completions with the expected training targets.
+or `make check-stories-hip` to compare completions with the expected training targets.
 
 ## Data and checkpoints
 
@@ -172,11 +172,14 @@ assistant answers and calls still awaiting an observation.
 make check-qwen3 QWEN3_DIR="$QWEN3"
 ```
 
-This is a greedy CPU reference with FP32 activations and KV storage. It
+The CLI defaults to greedy CPU inference with FP32 activations and KV storage. It
 decodes packed weights on demand. The optional activation and KV
 quantizers are bypassed. Use 1 to 16 lanes (default 8), up to 40,960
 positions and an explicit token budget when possible. Each cached
-position uses 288 KiB. This mode does not start an HTTP service.
+position uses 288 KiB. Pass `--cuda` or `--hip` for GPU projections with
+either output or query/value adapters. To serve OpenAI chat requests
+and [tool calls](gpu.md#tool-calls), start `./cfllm etc/gpu/qwen3.toml`.
+The HTTP server uses a single worker and reuses matching KV prefixes.
 
 By default the last argument is a user message. Use `--raw TEXT` for a
 plain continuation. Use `--chat FILE` for one compact JSON request with

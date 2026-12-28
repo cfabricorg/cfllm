@@ -8,7 +8,8 @@ model ID and context length.
 | Local model ID | `POST /v1/chat/completions` | `POST /v1/completions` |
 |---|---|---|
 | [`gemma4:31b`](getting-started.md#gemma-4-31b) | Text chat with history, [tools](#gemma-4-tool-calls) and streaming | No |
-| [`stories260K`](getting-started.md) | One user message | Yes |
+| [`stories260K`](getting-started.md) | One user message or short guided tool history | Yes |
+| [`qwen3-8b`](gpu.md) | Text chat with history, tools and streaming | No |
 | [`gpt-oss:20b`](gpt-oss.md) | Yes | No |
 | [`qwen4`](qwen4.md) | Yes | Yes |
 
@@ -44,6 +45,10 @@ client executes calls and sends back the assistant message followed by a
 `tool` message with the matching `tool_call_id` and text result. Keep
 the tools in subsequent requests. Use the full vocabulary for code and
 exact file contents. An abbreviated vocabulary can change identifiers.
+
+See the [GPU tool loop](gpu.md#tool-calls) for a complete client that
+discovers the loaded model and returns the result of a function call.
+The local Inkling gateway forwards these requests to Strata.
 
 This example uses [GPT-OSS on its default port](gpt-oss.md#start-the-server).
 
@@ -137,13 +142,14 @@ a function on the caller's behalf.
 
 ### Reasoning with automatic tools
 
-With automatic tools, native GPT-OSS can reason before choosing a
+With automatic tools, GPT-OSS on Metal can reason before choosing a
 function or answering. It defaults to low effort. Low, medium and high
 allow 128, 256 and 512 reasoning tokens respectively. An explicit
 `max_reasoning_tokens` overrides that allowance. Reasoning uses at most
 one third of the total output budget. Requests with an explicit limit
 below 64 tokens, zero reasoning budget or effort off skip this phase.
 Required calls and standalone JSON output start directly in the schema.
+The CUDA and HIP GPT-OSS decoder uses the final channel directly.
 
 ## Structured JSON
 
@@ -168,7 +174,7 @@ To require a boolean `ok` field, include this object in the chat request.
 
 ### Schema and streaming limits
 
-GPT-OSS, Qwen4 and TinyStories share a token filter for guided requests.
+GPT-OSS, Qwen3, Qwen4 and TinyStories share a token filter for guided requests.
 It enforces object roots, declared properties, required keys, nested
 arrays with `items`, primitive types, type lists, scalar `enum` and
 `const`. Objects with declared fields use only those fields. Limits

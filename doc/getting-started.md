@@ -102,7 +102,7 @@ make fetch-stories
 ./cfllm --hybrid -p 9000 etc/stories.toml
 ```
 
-CPU is the default. The flags override `device = "cpu"`, `"cuda"` or
+CPU is the default. The flags override `device = "cpu"`, `"cuda"`, `"hip"` or
 `"hybrid"` in `[local]`. CUDA uses device 0 with one stream per worker.
 The hybrid server assigns one worker to CUDA and the rest to CPU, so it
 needs at least two workers. Each worker handles a whole request.
@@ -177,7 +177,9 @@ choices. A CUDA error stops generation.
 On Jetson AGX Thor the GPU reads the mapped Q4_K and Q6_K weights
 directly. On GPUs without coherent host page tables the packed file must
 fit in device memory for a one-time upload. Also allow up to 1.72 GiB for
-the KV cache plus workspace and driver memory.
+the KV cache plus workspace and driver memory. If either allocation is too
+large, [staged CUDA](gpu.md#memory-and-execution) uses GPU projections
+and host attention. Radeon uses this split with `make hip` and `--hip`.
 
 Generation is greedy with thinking disabled. The prompt,
 chat markers and previous output tokens must fit in 1,024 positions.
@@ -204,12 +206,15 @@ The output limit defaults to 64 tokens. Use either `max_tokens` or
 
 ## Model files
 
+See the [CUDA and HIP profiles](gpu.md) for Qwen3, Qwen4, Gemma 4,
+GPT-OSS, TinyStories and the local Strata launcher for Inkling.
+
 | Input | Native support |
 |---|---|
-| GGUF | Inspect v2/v3 metadata. Run [Gemma 4 31B on CPU or CUDA](#gemma-4-31b), [GPT-OSS 20B on Metal](gpt-oss.md) through its profile, or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas). |
+| GGUF | Inspect v2/v3 metadata. Run [Gemma 4 31B on CPU, CUDA or HIP](#gemma-4-31b), GPT-OSS 20B on [Metal](gpt-oss.md) or [CUDA and HIP](gpu.md), or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas). |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Run `etc/stories.toml` or pass `build/models/stories260K.bin` directly with `tok512.bin` in the same directory. |
-| Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
+| Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor, or offload projections to CUDA or HIP. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
 
 Use `./cfllm inspect build/models/stories260K.gguf` to read the model
 metadata. Paths inside profiles resolve relative to the TOML file.

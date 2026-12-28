@@ -11,6 +11,13 @@ compiled by [CFabric](https://github.com/lasarux/cfabric). Tested configurations
 include [GPT-OSS 20B on Apple M1 Max](doc/gpt-oss.md) and
 [Qwen4 on NVIDIA Jetson AGX Thor](doc/qwen4.md).
 
+[CUDA and Radeon HIP profiles](doc/gpu.md) cover TinyStories, Qwen3,
+Qwen4, Gemma 4, GPT-OSS and Inkling SQ15. Try
+`./cfllm --cuda -n 8 run etc/gpu/qwen4.toml 'The capital of France is'`
+or build with `make hip` and use `--hip` for AMD.
+All six profiles support [OpenAI tool calls](doc/gpu.md#tool-calls).
+See [Radeon RX 6800 experiments](doc/radeon.md) for hardware checks.
+
 Run SC117 Inkling 2 Mini SQ15 directly with `./cfllm inkling --cuda MODEL PROMPT`
 on NVIDIA or `./cfllm inkling --hip MODEL PROMPT` on Radeon RX 6800.
 See [Inkling setup and verification](doc/radeon.md) for the tokenizer,
@@ -41,8 +48,8 @@ Pass a local file, a direct URL or a GitHub file link to `inspect` or
 use `./cfllm pull OWNER/REPO FILE.gguf`. It prints the cached path.
 
 The [Gemma 4 31B shortcut](doc/getting-started.md#gemma-4-31b)
-downloads an 18.32 GB Q4_K_M file once. Use `--cuda` on an NVIDIA GPU
-or omit it to run on CPU.
+downloads an 18.32 GB Q4_K_M file once. Use `--cuda` for NVIDIA, `--hip`
+for AMD or omit the flag to run on CPU.
 
 ```sh
 ./cfllm --cuda -n 4 run gemma4:31b 'What is the capital of France? Reply with one word.'
