@@ -203,11 +203,20 @@ static int open_in(TensorFile *f, const char *dir, const char *name, int index) 
 }
 
 
+// The forward call owns these buffers across the layer boundary. The
+// next attention projections drain the same stream before any slot reuse.
+typedef struct {
+    ExpertLaunch launch;
+    PackedBatch first, down;
+    float weights[Q_TILE*8], hidden[Q_TILE*512], gate[Q_TILE];
+} ExpertWork;
+
 typedef struct {
     TensorFile *file; // Standalone shard for inspection, otherwise use the model index.
     int number;
     CudaMixer *mixer;
     float *normalized;
+    ExpertWork *queued;
 } Layer;
 
 static Index model;
@@ -555,11 +564,14 @@ int q_expert_mass;
 
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
                   const void *shared,float *hidden,const float *up,const float *gate) {
-    PackedBatch first, down;
+    PackedBatch local_first,local_down;
+    PackedBatch *first=f->queued ? &f->queued->first : &local_first;
+    PackedBatch *down=f->queued ? &f->queued->down : &local_down;
     ExpertReads reads;
     reads.count=0;
     int widths[Q_TILE];
-    float weights[Q_TILE*8], output[Q_TILE*8*2048];
+    float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
+    float *weights=f->queued ? f->queued->weights : local_weights;
     if (n>EXPERT_ROWS || n>Q_TILE) return 1;
     for (int t=0; t<n; t++) {
         int top[8];
@@ -569,7 +581,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
         if (gpu) {
             for (int k=0; k<keep; k++)
-                if (bind_expert(f,top[k],t*8+k,&first,&down,&reads)) return 1;
+                if (bind_expert(f,top[k],t*8+k,first,down,&reads)) return 1;
         } else {
             Experts experts;
             experts.count=keep;
@@ -585,7 +597,8 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         if (reads.count>=24) parallel(warm_experts,&reads);
         else if (reads.count) warm_experts(&reads,0,1);
         ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
-        return cuda_expert_mix(n,&first,&down,x,NULL,&mix);
+        if (f->queued) mix.launch=&f->queued->launch;
+        return cuda_expert_mix(n,first,down,x,NULL,&mix);
     }
     memset(out,0,n*2048*sizeof(float));
     for (int t=0; t<n; t++) {
@@ -655,8 +668,9 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
-    float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512];
-    float logit[Q_TILE];
+    float scores[Q_TILE*256], local[Q_TILE*512], b[Q_TILE*512], gates[Q_TILE];
+    float *a=f->queued ? f->queued->hidden : local;
+    float *logit=f->queued ? f->queued->gate : gates;
     Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
     if (projections(n,ops,4,f->mixer)) return 1;
     if (!gpu || f->number==MTP_LAYER) cf_swiglu(a,b,n*512);
@@ -1417,6 +1431,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     float normalized[Q_TILE*8192];
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
+    ExpertWork next;
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
         if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
@@ -1427,12 +1442,12 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         if (i==1 && ple(&layer,s,ids,n,x)) return -1;
         int tap=taps && i>=20 && i<=36 && i%4==0;
         float *input=gpu && !tap ? cuda_mixed_rows() : mix;
-        if (mix_streams(n,&layer,"attn",x,input,injection)) return -1;
+        if (mix_streams(n,&layer,"attn",x,input,injection)) goto fail;
         if (i%4==3) {
-            if (attention(n,&layer,s->kv+i/4,start,input,out)) return -1;
+            if (attention(n,&layer,s->kv+i/4,start,input,out)) goto fail;
         } else {
             if (linear_attention(n,&layer,s->delta+linear,input,out,
-                                 trial ? trial->replay+linear : NULL)) return -1;
+                                 trial ? trial->replay+linear : NULL)) goto fail;
             linear++;
         }
         // Only the five draft taps need host-visible attention inputs.
@@ -1440,6 +1455,14 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
             memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,input+r*2048,2048*sizeof(float));
         residual(n,layer.mixer,x,out,injection);
         input=gpu ? cuda_mixed_rows() : mix;
+        // CPU prepares the next layer while the GPU finishes this one.
+        // PLE and the final head need the result on the host immediately.
+#ifdef __aarch64__
+        // Avoid overlapping the initial checkpoint faults or a new KV
+        // allocation with an outstanding launch on pageable host memory.
+        int reuse=start>0 && (i%4!=2 || s->kv[(i+1)/4].capacity>=start+n);
+        layer.queued=gpu && reuse && i>0 && i<39 ? &next : NULL;
+#endif
         if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) return -1;
         mixer.block=NULL;
         residual(n,i==0 || i==39 ? NULL : layer.mixer,x,out,injection);
@@ -1453,6 +1476,10 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
         q_project_head(s,rows,&head,mix,logits,best,NULL)) return -1;
     return best[rows-1];
+fail:
+    // Validation or KV growth can fail before the first consumer launches.
+    if (layer.queued) cuda_expert_wait();
+    return -1;
 }
 
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {

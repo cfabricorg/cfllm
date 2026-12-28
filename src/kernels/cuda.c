@@ -495,6 +495,10 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
     return cuda_expert_mix(rows,first,down,x,out,NULL);
 }
 
+int cuda_expert_wait(void) {
+    return finish(0);
+}
+
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *out,const ExpertMix *mix) {
     if (rows<1 || rows>EXPERT_ROWS || (!out && !mix)) return 1;
@@ -520,14 +524,21 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     if ((mix->activate && !mix->up) || !mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
     CudaOutput projection={mix->shared_weights,mix->out,2048,512};
-    unsigned long args[2][5];
-    unsigned long c[]={(unsigned long)out,(unsigned long)mix->weights,
-                       (unsigned long)mix->gate,(unsigned long)mix->out,widths};
-    if (enqueue(experts,a,rows*1024,128,WORKER_STREAM) ||
-        enqueue(expertdown,b,rows*4096,128,WORKER_STREAM)) return finish(1);
+    ExpertLaunch local;
+    ExpertLaunch *slots=mix->launch ? mix->launch : &local;
+    memcpy(slots->first,a,sizeof(a));
+    memcpy(slots->down,b,sizeof(b));
+    slots->mix[0]=(unsigned long)out;
+    slots->mix[1]=(unsigned long)mix->weights;
+    slots->mix[2]=(unsigned long)mix->gate;
+    slots->mix[3]=(unsigned long)mix->out;
+    slots->mix[4]=widths;
+    if (enqueue(experts,slots->first,rows*1024,128,WORKER_STREAM) ||
+        enqueue(expertdown,slots->down,rows*4096,128,WORKER_STREAM)) return finish(1);
     if (mix->activate) mix->activate(mix->hidden,mix->up,rows*512);
-    if (enqueue_projection(rows,mix->hidden,&projection,args)) return finish(1);
-    return run(expertmix,c,rows*16,128);
+    if (enqueue_projection(rows,mix->hidden,&projection,slots->shared) ||
+        enqueue(expertmix,slots->mix,rows*16,128,WORKER_STREAM)) return finish(1);
+    return mix->launch ? 0 : finish(0);
 }
 
 static int valid_projection(const CudaOutput *op) {

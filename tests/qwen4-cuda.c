@@ -301,6 +301,12 @@ static int experts(void) {
     if (cuda_expert_mix(8,&first,&down,inputs,NULL,&mix) ||
         memcmp(device_mix,out_mix,sizeof(device_mix)) ||
         !cuda_expert_mix(8,&first,&down,inputs,NULL,NULL)) return 1;
+    ExpertLaunch pending;
+    mix.launch=&pending;
+    mix.out=device_mix;
+    if (cuda_expert_mix(8,&first,&down,inputs,NULL,&mix) || cuda_expert_wait() ||
+        memcmp(device_mix,out_mix,8*2048*sizeof(float))) return 1;
+    mix.launch=NULL;
     // Prepare the shared activation separately and during the CUDA work.
     float activated[8*512], before[8*512];
     memcpy(before,inputs,sizeof(before));
