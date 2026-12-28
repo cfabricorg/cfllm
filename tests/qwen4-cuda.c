@@ -14,7 +14,10 @@ static int different(float x,float ref) {
 }
 
 static int dense(void) {
-    float x[8*8192], actual[9], batch[8*9];
+    static float inputs[8*8192+1], shifted[8*8192+1];
+    float *x=inputs+(((unsigned long)inputs&7)!=0);
+    float *odd=shifted+(((unsigned long)shifted&7)==0);
+    float actual[9], batch[8*9];
     unsigned short w[9*8192];
     for (int cols=256; cols<=8192; cols*=2) {
         for (int j=0; j<8*cols; j++) x[j]=(j%27-13)*0.03125f;
@@ -48,6 +51,13 @@ static int dense(void) {
                 }
                 if (count<10 && outputs[count][0]!=0) return 1;
             }
+        }
+        // Force four-byte alignment only. Compare every tile width
+        // and the second tile with the aligned and serial projections.
+        memcpy(odd,x,8*cols*sizeof(float));
+        for (int n=2; n<=8; n++) {
+            if (cuda_project_group(n,odd,group,1) ||
+                memcmp(outputs[0],batch,n*9*sizeof(float))) return 1;
         }
         if (!cuda_project_group(9,x,group,10) || !cuda_project_group(8,x,group,11)) return 1;
         // Validate every group before the first launch, even for an

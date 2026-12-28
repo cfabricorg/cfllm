@@ -168,7 +168,7 @@ $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 	$< $(PTX) > $@.new && mv $@.new $@
 
 $(BUILD)/cuda.o: src/kernels/cuda.c src/kernels/cuda.h $(BUILD)/device.h $(CF)
-	$(CF) -I$(BUILD) -c -o $@ $<
+	$(CF) --grow-buffers -I$(BUILD) -c -o $@ $<
 
 .PHONY: check-qwen4-cuda
 check-qwen4-cuda: $(BUILD)/qwen4-cuda-test $(BUILD)/attention-test
