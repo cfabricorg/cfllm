@@ -69,6 +69,7 @@ typedef struct {
     HipProject hip;
     size_t available;
     unsigned cold;
+    int gpu_error;
     float gu[8][D],activated[8][F];
     Cache cache[48];
     const BF *weights[24][6], *head;
@@ -254,7 +255,7 @@ static float activate(float gate,float up,const Byte *scales,int i) {
     return scales ? a/ink_half(scales[2*i]+256*scales[2*i+1]) : a;
 }
 
-static int gpu_experts(Model *m) {
+static int cache_experts(Model *m) {
     m->cold=0;
     for (int k=0;k<8;k++) {
         InkExpert *w=selected(m,k);
@@ -265,6 +266,16 @@ static int gpu_experts(Model *m) {
         m->cold|=1<<k;
     }
     if (m->cold) parallel(upload_experts,m);
+    int count=0;
+    for (int k=0;k<8;k++) {
+        InkExpert *w=selected(m,k);
+        if (w->device) count++;
+        else if (m->cold&(1<<k)) m->available+=packed_bytes(w->gate,D)+packed_bytes(w->down,F);
+    }
+    return count;
+}
+
+static int gpu_experts(Model *m) {
     CudaOutput gu[8],down[8];
     Byte common[8]={0},indices[8];
     const Byte *scales[8];
@@ -272,10 +283,7 @@ static int gpu_experts(Model *m) {
     int count=0;
     for (int k=0;k<8;k++) {
         InkExpert *w=selected(m,k);
-        if (!w->device) {
-            if (m->cold&(1<<k)) m->available+=packed_bytes(w->gate,D)+packed_bytes(w->down,F);
-            continue;
-        }
+        if (!w->device) continue;
         if (w->gate!=15) compact|=1u<<count;
         scales[count]=w->gate==15 ? NULL : w->body;
         gu[count]=(CudaOutput){w->device,m->gu[count],D,D};
@@ -283,7 +291,6 @@ static int gpu_experts(Model *m) {
         indices[count]=count;
         count++;
     }
-    if (!count) return 0;
     if (hip_indexed(m->in[0],1,gu,count,common,compact)) return -1;
     for (int k=0;k<count;k++) {
         const float *pair=m->gu[k];
@@ -291,7 +298,7 @@ static int gpu_experts(Model *m) {
             m->activated[k][i]=activate(pair[2*i],pair[2*i+1],scales[k],i);
     }
     if (hip_indexed(m->activated[0],count,down,count,indices,compact)) return -1;
-    return count;
+    return 0;
 }
 
 static void experts(void *arg,int id,int workers) {
@@ -320,6 +327,28 @@ static void experts(void *arg,int id,int workers) {
             m->partial[k][r+1]=cf_dot(row+F,act,F);
         }
     }
+}
+
+// The calling thread owns the HIP stream. Helpers write only the output
+// slots for nonresident experts. The reduction waits for both paths.
+static void mixed_experts(void *arg,int id,int workers) {
+    Model *m=arg;
+    if (id) experts(arg,id-1,workers-1);
+    else {
+        m->gpu_error=gpu_experts(m);
+        if (workers==1) experts(arg,0,1);
+    }
+}
+
+static int run_experts(Model *m) {
+    int resident=m->hip ? cache_experts(m) : 0;
+    if (resident==8) return gpu_experts(m);
+    if (!resident) {
+        parallel(experts,m);
+        return 0;
+    }
+    parallel(mixed_experts,m);
+    return m->gpu_error;
 }
 
 static void q8(float *x,const Byte *base,int rows,int cols,int i) {
@@ -413,9 +442,7 @@ static int visit(Model *m) {
     }
     norm(m->in[0],m->in[0],fp(m,w->mlp_norm),D);
     route(m);
-    int resident=m->hip ? gpu_experts(m) : 0;
-    if (resident<0) return 1;
-    if (resident<8) parallel(experts,m);
+    if (run_experts(m)) return 1;
     memset(m->scratch,0,D*sizeof(float));
     for (int k=0;k<8;k++) {
         float a=m->prob[m->top[k]];

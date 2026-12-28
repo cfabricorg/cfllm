@@ -202,7 +202,7 @@ HipProject cfllm_hip_init(void) {
     dispatch=simulate;
 #ifdef INK_WAVE
     hip_budget=3ULL<<30;
-    expert_capacity=4ULL<<30;
+    expert_capacity=getenv("CFLLM_TEST_MIXED") ? 8ULL<<20 : 4ULL<<30;
 #else
     hip_budget=1ULL<<30;
 #endif

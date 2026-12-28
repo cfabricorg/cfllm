@@ -512,7 +512,8 @@ check-inkling: cfllm $(BUILD)/ink-token $(BUILD)/ink-pack
 
 # Slow end-to-end execution of the embedded GPU instructions without HIP.
 $(BUILD)/ink-wave: $(SERVER) tests/hip-wave.c $(HIP_HEADERS) $(OBJECTS) src/models/inkling.h src/models/ink-layout.h
-	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -Du_int32_t=uint32_t -DINK_WAVE $(LINK_FLAGS) --link -o $@ $(filter-out src/kernels/hip.c,$(SERVER)) tests/hip-wave.c $(filter-out %.h,$(OBJECTS))
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -Du_int32_t=uint32_t -DINK_WAVE $(LINK_FLAGS) --link -o $@.new $(filter-out src/kernels/hip.c,$(SERVER)) tests/hip-wave.c $(filter-out %.h,$(OBJECTS))
+	mv $@.new $@
 
 .PHONY: check-ink-wave
 check-ink-wave: cfllm $(BUILD)/ink-wave
