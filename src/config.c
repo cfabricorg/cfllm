@@ -8,15 +8,19 @@ static int number(CfPkgTomlValue *v, int max) {
     return (int)v->as.integer;
 }
 
-static int file_path(CfPkgTomlValue *local, const char *name, char *path) {
+static int file_path(CfPkgTomlValue *local, const char *name, char *path, const char *config) {
     size_t n = 0;
     const char *s = cfpkg_toml_table_get_string(local, name, &n);
     if (!s || !n || n >= 1024 || strlen(s) != n) return 1;
-    strcpy(path,s);
+    const char *slash = strrchr(config,'/');
+    size_t dir = slash && s[0] != '/' ? (size_t)(slash-config+1) : 0;
+    if (dir >= 1024-n) return 1;
+    memcpy(path,config,dir);
+    strcpy(path+dir,s);
     return 0;
 }
 
-static int settings(CfPkgTomlValue *root, Config *cfg) {
+static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
@@ -29,7 +33,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg) {
     if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     if (local) {
         if (local->kind != CFPKG_TOML_TABLE || local->as.table.count != 2) return 1;
-        return file_path(local,"weights",cfg->weights) || file_path(local,"tokenizer",cfg->tokenizer);
+        return file_path(local,"weights",cfg->weights,config) || file_path(local,"tokenizer",cfg->tokenizer,config);
     }
     if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;
     CfPkgTomlValue *ports = cfpkg_toml_table_get(model, "upstream_ports");
@@ -57,7 +61,7 @@ int read_config(const char *file, Config *cfg) {
         printf("%s line %d: %s\n", file, error.line, error.message);
         return 1;
     }
-    int rc = settings(root, cfg);
+    int rc = settings(root, cfg, file);
     if (rc) printf("Invalid settings in %s. Expected [server] and either [local] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
