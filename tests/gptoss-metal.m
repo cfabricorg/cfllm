@@ -332,7 +332,7 @@ static int check_attention(id<MTLLibrary> lib) {
 
 int main(int argc,char **argv) {
     GptWeights g;
-    if (argc!=2 || gpt_open(argv[1],&g)) return 1;
+    if (argc!=2 || metal_session() || gpt_open(argv[1],&g)) return 1;
     int bad=0;
     @autoreleasepool {
         gpu=MTLCreateSystemDefaultDevice();

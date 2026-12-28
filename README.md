@@ -118,6 +118,20 @@ servers. The client's `pmai_tok_s` can include prompt time when reasoning
 is hidden. The `decode_tok_s` column is blank unless both pmai and the server support
 decode timings. See the [three-turn measurements](doc/rules/XP.md#measure-resumed-chat-in-the-client).
 
+Use `--suite coding` for twelve related C and Chapel questions. It records
+the size and checksum of each reply and fails on an empty answer. For
+a controlled comparison, reserve the GPU for the benchmark server with
+`CFLLM_METAL_BENCH=1 ./cfllm --metal --warmup -p 9999 etc/gptoss.toml`.
+Metal tests and profiles use the same per-user advisory lock. Regular
+servers can share the GPU. Other programs such as Ollama do not check
+this lock, so unload their weights before timing.
+
+Set `CFLLM_METAL_TRACE=1` on the server to log per-command times and
+system-wide memory counters. The queue interval includes the time spent
+in commit. The gap between batches can include user idle time. Use
+`CFLLM_GPT_NO_DRAFT=1` to test serial decoding with the same prompt
+batching and history reuse. Leave tracing off for throughput measurements.
+
 ## GPT-OSS on Metal
 
 From the repository root on Apple silicon, build the server and its Metal

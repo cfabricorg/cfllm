@@ -2,12 +2,36 @@
 #import <Metal/Metal.h>
 #include "../models/gptoss.h"
 #include <unistd.h>
+#include <sys/file.h>
 
 typedef id<MTLBuffer> Buffer;
 typedef id<MTLComputePipelineState> Pipeline;
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
 static Pipeline gate, down, rms, route;
+
+// Two copies of the weights can wire over 24 GiB. Coordinate cooperating
+// test processes even when they run in different build directories.
+// Normal servers share the lock. Only benchmarks require exclusive access.
+static int metal_session(void) {
+    static int held=-1;
+    if (held>=0) return 0;
+#ifdef CFLLM_METAL_TEST
+    BOOL exclusive=YES;
+#else
+    BOOL exclusive=getenv("CFLLM_METAL_BENCH")!=NULL;
+#endif
+    NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"cfllm-metal.lock"];
+    int fd=open(path.fileSystemRepresentation,O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+    if (fd<0 || flock(fd,(exclusive ? LOCK_EX : LOCK_SH)|LOCK_NB)) {
+        perror("Cannot reserve Metal for CFLLM");
+        if (fd>=0) close(fd);
+        if (exclusive) fprintf(stderr,"Run Metal benchmarks with no other CFLLM Metal sessions\n");
+        return exclusive;
+    }
+    held=fd; // The OS releases the reservation on process exit.
+    return 0;
+}
 
 // Each SIMD group projects four rows of one selected expert. The down
 // pass groups four SIMD groups together to mix the selected experts.

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 ./cfllm inspect etc/gptoss.toml | grep -q "MXFP4 tensors=72"
 port=$((20000 + $$ % 20000))
 base=http://127.0.0.1:$port/v1
-./cfllm --metal --warmup -q -p "$port" etc/gptoss.toml &
+CFLLM_METAL_BENCH=1 ./cfllm --metal --warmup -q -p "$port" etc/gptoss.toml &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 request() {

@@ -469,7 +469,7 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
 }
 
 static int setup(const char *path) {
-    if (gpt_open(path,&g)) return 1;
+    if (metal_session() || gpt_open(path,&g)) return 1;
     gpu=MTLCreateSystemDefaultDevice();
     if (!gpu) { fprintf(stderr,"Metal unavailable\n"); return 1; }
     queue=[gpu newCommandQueue];

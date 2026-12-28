@@ -162,7 +162,7 @@ $(BUILD)/shortlist.o: src/kernels/shortlist.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD)
-	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
+	xcrun clang -O3 -DCFLLM_METAL_TEST -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
 
 .PHONY: check-gpt-oss-metal
 check-gpt-oss-metal: $(BUILD)/gptoss-metal
@@ -365,7 +365,7 @@ $(BUILD)/gpt-draft.o: src/kernels/gpt_draft.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles: $(BUILD)/%: tests/%.m src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h $(BUILD)/gpt-draft.o src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
-	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
+	xcrun clang -O3 -DCFLLM_METAL_TEST -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
 .PHONY: profile-decode profile-waits profile-tiles
 profile-decode profile-waits profile-tiles: %: $(BUILD)/%
