@@ -151,8 +151,8 @@ $(BUILD)/gpt-vocab.metal: src/kernels/gpt_vocab.chpl $(CF) | $(BUILD)
 $(BUILD)/gpt-batch.metal: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
-$(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify $(BUILD)/profile-decode: | $(BUILD)/gpt-batch.metal $(BUILD)/gpt-linear.metal $(BUILD)/gpt-head.metal $(BUILD)/gpt-vocab.metal
-$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode: src/timing.h $(BUILD)/shortlist.o
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: | $(BUILD)/gpt-batch.metal $(BUILD)/gpt-linear.metal $(BUILD)/gpt-head.metal $(BUILD)/gpt-vocab.metal
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: src/timing.h $(BUILD)/shortlist.o
 
 $(BUILD)/shortlist.o: src/kernels/shortlist.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
@@ -185,7 +185,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-decode
+	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-decode $(BUILD)/profile-waits
 	rm -f $(BUILD)/gpt-batch.metal $(BUILD)/gpt-vocab.metal $(BUILD)/gpt-head.metal $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/gpt-linear.metal $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
@@ -354,11 +354,11 @@ check-qscore-metal: $(BUILD)/qscore-metal-test $(BUILD)/qscore.dylib $(BUILD)/qs
 $(BUILD)/gpt-draft.o: src/kernels/gpt_draft.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/gptoss-verify $(BUILD)/profile-decode: $(BUILD)/%: tests/%.m src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h $(BUILD)/gpt-draft.o src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
+$(BUILD)/gptoss-verify $(BUILD)/profile-decode $(BUILD)/profile-waits: $(BUILD)/%: tests/%.m src/models/gptoss-metal.m src/kernels/gptoss-metal.h src/models/gptoss.h $(BUILD)/gpt-draft.o src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
 	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
-.PHONY: profile-decode
-profile-decode: $(BUILD)/profile-decode
+.PHONY: profile-decode profile-waits
+profile-decode profile-waits: %: $(BUILD)/%
 	./$< build/models/gpt-oss-20b.gguf
 
 .PHONY: check-gpt-oss-verify
