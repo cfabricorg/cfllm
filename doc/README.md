@@ -35,6 +35,8 @@ The plan also covers [model acquisition](PLAN.md#from-a-model-id-to-a-token),
 
 ## Experiments you can run
 
+The [Thor routing and verification results](thor-routing.md) include
+paired HTTP samples, warm CUDA traces and offline assembly comparisons.
 The [Qwen4 speculation measurements](speculation-thor.md) compare DFlash2
 and MTP with their respective targets. The [attention measurements](attention-cuda-thor.md)
 cover Chapel scoring, emitted instructions and GPU attention.

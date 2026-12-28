@@ -276,6 +276,10 @@ Handling a single unit weight directly brought that case to 2.37 µs against
 - Separate the committed anchor from tentative rows. Reuse scratch across
   layers when their lifetimes permit it. Compare the cost of recording and
   replaying compact updates with copying the entire recurrent state.
+  When only the GPU consumes an update, check whether its producer can
+  write every field on device. [Test scratch growth](../thor-routing.md#waits-and-replay)
+  from a narrow tile to the maximum, then reuse it with a smaller stride.
+  Starting with the widest case can hide missing driver symbols on resize.
   [The CUDA verifier test](../../tests/qwen4-verify.c) forces every commit
   length and checks the next round after the PLE ring wraps. Run it with
   `make check-qwen4-verify` and check generated output with

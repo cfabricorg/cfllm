@@ -1,5 +1,8 @@
 # Qwen4 reuse and CUDA waits on Jetson AGX Thor
 
+The [follow-up measurements](thor-routing.md) cover grouped NVFP4 routes,
+adaptive verification widths and GPU replay with the same code prompt.
+
 ## Paired HTTP results
 
 From CFLLM `1764f19` to `fe31ffd`, the candidate won all five warm
