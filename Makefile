@@ -34,3 +34,17 @@ $(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o
 
 check: $(BUILD)/effort-test
 	./$(BUILD)/effort-test
+
+$(BUILD)/qwen4-scalar.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
+	$(CF) --no-simd -c -o $@ $<
+
+$(BUILD)/bench: tests/bench.c $(BUILD)/qwen4.o
+	$(CF) --link -o $@ $^
+
+$(BUILD)/bench-scalar: tests/bench.c $(BUILD)/qwen4-scalar.o
+	$(CF) --link -o $@ $^
+
+.PHONY: bench
+bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
+	./$(BUILD)/bench-scalar
+	./$(BUILD)/bench
