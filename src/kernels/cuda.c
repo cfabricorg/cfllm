@@ -192,7 +192,7 @@ static int valid_dense(const void *w,int rows,int cols) {
 }
 
 static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,int cols) {
-    if (!valid_dense(w,rows,cols)) return 1;
+    if (!x || !y || !valid_dense(w,rows,cols)) return 1;
     unsigned long args[]={(unsigned long)w,(unsigned long)x,(unsigned long)y,rows,cols};
     return run(kernel_fn,args,(rows+3)/4,128);
 }
@@ -224,6 +224,24 @@ int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
         unsigned long a[]={(unsigned long)ops[0].weights,(unsigned long)ops[1].weights,
                            (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n,0};
         return run(hcdown,a,260,128);
+    }
+    // One dispatch for QKV, recurrent inputs or router and shared experts.
+    // These projections read the same rows and have disjoint destinations.
+    if (count>1 && count<=4 && (n==1 || n==4)) {
+        unsigned long group[12]={0};
+        unsigned long total=0;
+        for (int i=0; i<4; i++) {
+            if (i<count) {
+                total+=ops[i].rows;
+                group[4+i]=(unsigned long)ops[i].weights;
+                group[8+i]=(unsigned long)ops[i].out;
+            }
+            group[i]=total;
+        }
+        if (total<=0x7fffffffUL) {
+            unsigned long a[]={(unsigned long)group,(unsigned long)x,0,total,ops[0].cols};
+            return run(n==1 ? dense : prefill,a,(total+3)/4,128);
+        }
     }
     unsigned long args[CUDA_PROJECTIONS][4][5];
     for (int i=0; i<count; i++)

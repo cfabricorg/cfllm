@@ -32,13 +32,19 @@ static int dense(void) {
             group[i].out=outputs[i];
         }
         for (int n=1; n<=8; n++) {
-            memset(outputs,0,sizeof(outputs));
-            if (cuda_project_group(n,x,group,10)) return 1;
-            for (int i=0; i<10; i++) {
-                int rows=9-i%9;
-                for (int t=0; t<n; t++)
-                    if (memcmp(outputs[i]+t*rows,batch+t*9+i%9,rows*sizeof(float))) return 1;
-                if (outputs[i][n*rows]!=0) return 1;
+            // Exercise every fused group width and the queued draft path.
+            int counts[]={2,3,4,10};
+            for (int c=0; c<4; c++) {
+                int count=counts[c];
+                memset(outputs,0,sizeof(outputs));
+                if (cuda_project_group(n,x,group,count)) return 1;
+                for (int i=0; i<count; i++) {
+                    int rows=9-i%9;
+                    for (int t=0; t<n; t++)
+                        if (memcmp(outputs[i]+t*rows,batch+t*9+i%9,rows*sizeof(float))) return 1;
+                    if (outputs[i][n*rows]!=0) return 1;
+                }
+                if (count<10 && outputs[count][0]!=0) return 1;
             }
         }
         if (!cuda_project_group(9,x,group,10) || !cuda_project_group(8,x,group,11)) return 1;

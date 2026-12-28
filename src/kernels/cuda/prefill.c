@@ -1,4 +1,5 @@
 #include "cf_cuda.h"
+#include "projection.h"
 
 // One warp per output column. Each lane loads eight weights once for
 // four contiguous activation rows. Preserve the scalar decode reduction tree.
@@ -11,6 +12,7 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
     unsigned lane=cf_cuda_lane();
     unsigned row=__cf_tid()/32;
     if (row>=rows) return;
+    SELECT_PROJECTION();
     float a0=0,b0=0,c0=0,d0=0,e0=0,f0=0,g0=0,h0=0;
     float a1=0,b1=0,c1=0,d1=0,e1=0,f1=0,g1=0,h1=0;
     float a2=0,b2=0,c2=0,d2=0,e2=0,f2=0,g2=0,h2=0;

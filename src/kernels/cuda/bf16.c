@@ -1,4 +1,5 @@
 #include "cf_cuda.h"
+#include "projection.h"
 
 // One warp per row. Read 4 aligned BF16 pairs per lane for each 256 columns.
 // Independent FP32 accumulators let memory reads overlap arithmetic.
@@ -6,6 +7,7 @@ void bf16(const unsigned *w, const float *x, float *y, unsigned rows, unsigned c
     unsigned lane=cf_cuda_lane();
     unsigned row=__cf_tid()/32;
     if (row>=rows) return;
+    SELECT_PROJECTION();
     float a=0, b=0, c=0, d=0, e=0, f=0, g=0, h=0;
     w+=row*(cols/2);
     for (unsigned j=lane; j<cols/2; j+=128) {
