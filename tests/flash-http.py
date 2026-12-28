@@ -47,7 +47,21 @@ try:
     assert chunks[-1]["timings"]["prompt_n"] <= result["timings"]["prompt_n"]
     sampled = json.loads(request("POST", chat, dict(body, temperature=.1, top_k=2, seed=7)))
     assert sampled["choices"][0]["message"]["content"]
-    print("Flash chat, streaming, usage, sampling and request validation passed")
+    schema = dict(type="object", required=["city"], additionalProperties=False,
+                  properties={"city": {"type": "string", "enum": ["Paris"]}})
+    task = dict(body, max_tokens=48, messages=[dict(role="user", content="Get weather for Paris.")])
+    fmt = dict(type="json_schema", json_schema={"name": "city", "schema": schema})
+    structured = json.loads(request("POST", chat, dict(task, response_format=fmt)))
+    assert json.loads(structured["choices"][0]["message"]["content"]) == {"city": "Paris"}
+    tool = dict(type="function", function=dict(name="weather", parameters=schema))
+    choice = dict(type="function", function=dict(name="weather"))
+    task.update(tools=[tool], tool_choice=choice)
+    reply = json.loads(request("POST", chat, task))["choices"][0]
+    assert reply["finish_reason"] == "tool_calls", reply
+    call, = reply["message"]["tool_calls"]
+    assert call["function"]["name"] == "weather"
+    assert json.loads(call["function"]["arguments"]) == {"city": "Paris"}
+    print("Flash chat, streaming, usage, sampling, schemas and tool calls passed")
 finally:
     proc.terminate()
     proc.wait(timeout=30)
