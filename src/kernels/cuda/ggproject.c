@@ -3,6 +3,15 @@
 #define GG_GRID
 #endif
 
+// Every K-block code fits in the low bits of a binary32 significand.
+// Biasing by 2^23 then subtracting it is exact and avoids 64-bit integer
+// conversions in the generated PTX.
+#ifdef CFLLM_HIP_KERNELS
+#define GG_CODE(x) ((float)(x))
+#else
+#define GG_CODE(x) (cf_cuda_uint_as_float(0x4b000000u|(x))-8388608.0f)
+#endif
+
 // One warp per weight row and group of up to four input rows. A lane
 // expands eight of the 256 values in each block directly into registers.
 // Inputs and outputs are contiguous FP32. Every row has whole K blocks.
@@ -57,7 +66,7 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
         const signed char *s=(const signed char *)(block+192+8*half+i/16);
         float scale=cf_cuda_from_f16(*(const unsigned short *)(block+208));
         float r0=scale*s[0],r1=scale*s[2],r2=scale*s[4],r3=scale*s[6];
-#define Q6(L,S,H) ((int)((((L)>>(S))&15) | ((((hi)>>(H))&3)<<4))-32)
+#define Q6(L,S,H) (GG_CODE((((L)>>(S))&15) | ((((hi)>>(H))&3)<<4))-32)
         float w0=r0*Q6(l0,0,0), w1=r0*Q6(l0,8,8);
         float w2=r1*Q6(l1,0,2), w3=r1*Q6(l1,8,10);
         float w4=r2*Q6(l0,4,4), w5=r2*Q6(l0,12,12);
@@ -74,23 +83,23 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
         unsigned mins=g<4 ? sb&0x3f3f : ((both>>4)&0x0f0f) | ((sb&0xc0c0)>>2);
         float scale=cf_cuda_from_f16(*(const unsigned short *)block);
         float min=cf_cuda_from_f16(*(const unsigned short *)(block+2));
-        float r0=scale*(scales&255), r1=scale*(scales>>8);
-        float m0=min*(mins&255), m1=min*(mins>>8);
+        float r0=scale*GG_CODE(scales&255), r1=scale*GG_CODE(scales>>8);
+        float m0=min*GG_CODE(mins&255), m1=min*GG_CODE(mins>>8);
 #ifdef GG_Q5
         unsigned q=((const unsigned *)(block+48))[lane];
         unsigned hi=((const unsigned *)(block+16))[lane%8]>>g;
         unsigned l=(q&0x0f0f0f0f)|((hi&0x01010101)<<4);
         unsigned h=((q>>4)&0x0f0f0f0f)|((hi&0x02020202)<<3);
-        float w0=r0*(l&31)-m0, w1=r0*((l>>8)&31)-m0;
-        float w2=r0*((l>>16)&31)-m0, w3=r0*(l>>24)-m0;
-        float w4=r1*(h&31)-m1, w5=r1*((h>>8)&31)-m1;
-        float w6=r1*((h>>16)&31)-m1, w7=r1*(h>>24)-m1;
+        float w0=r0*GG_CODE(l&31)-m0, w1=r0*GG_CODE((l>>8)&31)-m0;
+        float w2=r0*GG_CODE((l>>16)&31)-m0, w3=r0*GG_CODE(l>>24)-m0;
+        float w4=r1*GG_CODE(h&31)-m1, w5=r1*GG_CODE((h>>8)&31)-m1;
+        float w6=r1*GG_CODE((h>>16)&31)-m1, w7=r1*GG_CODE(h>>24)-m1;
 #else
         unsigned q=((const unsigned *)(block+16))[lane];
-        float w0=r0*(q&15)-m0, w1=r0*((q>>8)&15)-m0;
-        float w2=r0*((q>>16)&15)-m0, w3=r0*((q>>24)&15)-m0;
-        float w4=r1*((q>>4)&15)-m1, w5=r1*((q>>12)&15)-m1;
-        float w6=r1*((q>>20)&15)-m1, w7=r1*(q>>28)-m1;
+        float w0=r0*GG_CODE(q&15)-m0, w1=r0*GG_CODE((q>>8)&15)-m0;
+        float w2=r0*GG_CODE((q>>16)&15)-m0, w3=r0*GG_CODE((q>>24)&15)-m0;
+        float w4=r1*GG_CODE((q>>4)&15)-m1, w5=r1*GG_CODE((q>>12)&15)-m1;
+        float w6=r1*GG_CODE((q>>20)&15)-m1, w7=r1*GG_CODE(q>>28)-m1;
 #endif
         const float *p=x+j+32*g+4*(lane%8);
 #endif
@@ -111,3 +120,4 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
         if (count>3) y[3*rows]=d;
     }
 }
+#undef GG_CODE
