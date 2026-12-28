@@ -18,6 +18,8 @@ int qwen4_nvfp4(const unsigned char *src, const unsigned char *scales, float fac
                 const float *x, float *out, int rows, int cols);
 // Overwrite the consumed gate with SiLU(gate) * up. Both spans hold n floats.
 void cf_swiglu(float *gate, const float *up, int n);
+// Normalize n FP32 values with n raw BF16 affine weights.
+void cf_gemma_bf16(const float *x,const unsigned short *w,float *out,int n,float eps);
 float cf_bf16_dot(const float *x, const unsigned short *w, int n);
 float cf_energy(const float *x, int n);
 // Four 128-element queries and groups contiguous 128-element pooled keys.

@@ -172,6 +172,28 @@ static int test_delta(void) {
     return 0;
 }
 
+extern void cf_gemma_group(const float *,const float *,float *,int,float);
+static int packed_norm(void) {
+    unsigned short w[2050];
+    float unpacked[2050],ref[2050];
+    for (int i=0; i<2050; i++) {
+        w[i]=(i&1 ? 0x3e00 : 0xbe00)+(i%397);
+        union { unsigned u; float f; } bits;
+        bits.u=(unsigned)w[i]<<16;
+        unpacked[i]=bits.f;
+    }
+    int lengths[]={1,3,7,8,9,15,16,17,127,128,255,256,2047,2048};
+    for (int j=0; j<sizeof(lengths)/sizeof(lengths[0]); j++) {
+        int n=lengths[j];
+        output[0]=output[n+1]=12345;
+        cf_gemma_group(input+1,unpacked+1,ref,n,1e-6f);
+        cf_gemma_bf16(input+1,w+1,output+1,n,1e-6f);
+        for (int i=0; i<n; i++) if (output[i+1]!=ref[i]) return 1;
+        if (output[0]!=12345 || output[n+1]!=12345) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     int sizes[] = {1, 3, 7, 8, 15, 16, 17, 31, 33, 257, 512, 2048};
     for (int i = 0; i < 25000; i++) {
@@ -185,6 +207,7 @@ int main(void) {
         }
     }
     if (test_swiglu()) { puts("Draft SwiGLU mismatch"); return 14; }
+    if (packed_norm()) { puts("Packed normalization mismatch"); return 14; }
     if (test_bf16()) { puts("BF16 mismatch"); return 13; }
     if (test_packed()) { puts("NVFP4 mismatch"); return 10; }
     if (test_delta()) { puts("Gated delta mismatch"); return 11; }

@@ -283,12 +283,12 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
         else snprintf(name,sizeof(name),LAYER "%s_hyper_connection.%s.weight",block,names[i]);
         if (bf16(f,name,w+i,rows[i],cols[i])) return 1;
     }
-    float row[8192], local[Q_TILE*8192], gates[Q_TILE*8192];
+    float local[Q_TILE*8192], gates[Q_TILE*8192];
     float *xn=block && f->mixer ? f->normalized : local;
     float low[Q_TILE*256], activated[Q_TILE*256];
-    widen(row,w[0].data,8192);
+    const unsigned short *row=(const unsigned short *)w[0].data;
     for (int i=0; i<n*8192; i+=2048)
-        cf_gemma_group(x+i,row+i%8192,xn+i,2048,0.000001f);
+        cf_gemma_bf16(x+i,row+i%8192,xn+i,2048,0.000001f);
     // The target resolves the consumer weights before launching the mixer.
     // Diagnostic, final-head and prediction-layer calls remain standalone.
     if (block && f->mixer) {
