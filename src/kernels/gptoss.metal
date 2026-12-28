@@ -22,8 +22,8 @@ inline float4 project_rows(device const uchar *w, device const float *x, uint la
             // Align each packed byte with the high byte of a half.
             // The upper nibble's sign is already in bit 15.
             uint2 m=uint2(v<<8,v);
-            uint2 lo=((m&0x07000700)<<1)|((m&0x08000800)<<4);
-            uint2 hi=((m&0x70007000)>>3)|(m&0x80008000);
+            uint2 lo=((m<<1)&0x0e000e00)|((m<<4)&0x80008000);
+            uint2 hi=((m>>3)&0x0e000e00)|(m&0x80008000);
             // Half values are E2M1 times 2^-14. Restore the exponent once
             // per block and preserve the original dot product order.
             float4 a=float4(as_type<half4>(lo)).xzyw, c=float4(as_type<half4>(hi)).xzyw;
