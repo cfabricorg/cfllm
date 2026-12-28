@@ -70,7 +70,9 @@ with 140 startup packing kernels and 8,086 kernels per request used
 `--skip 8226 --take 8086 --decode` for the second request. Check the
 sequence first. Acceptance and prompt length can change the counts.
 The tool labels packed mixer up, QKV and Z separately using the preceding
-kernel and grid size. An unrecognized launch retains the grid size.
+kernel and grid size. It also distinguishes `split8` projections after
+DeltaNet, attention, the draft MLP and verifier replay. An unrecognized
+launch retains the grid size.
 
 For the earlier measurements below the profiling build renamed each PTX
 entry from `cf_k_0` to a six-character name before loading. Count all rows in

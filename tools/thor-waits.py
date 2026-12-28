@@ -23,6 +23,13 @@ def report(rows, limit):
             tag = {("cf_hcdown", 128): "mixer-up", ("cf_hcmix", 128): "qkv",
                    ("cf_tiled[qkv]", 64): "z"}.get((last, grid), grid)
             name += f"[{tag}]"
+        elif name == "cf_split8":
+            # All split projections have the same grid. The last kernel
+            # distinguishes the consumers in a Qwen4 decode trace.
+            tag = {"cf_gate": "delta-out", "cf_attention": "attn-out",
+                   "cf_attnmerge": "attn-out", "cf_swiglu": "draft-down",
+                   "cf_replay": "draft-context"}.get(last, grid)
+            name += f"[{tag}]"
         busy[name] += b - a
         if last:
             key = f"{last} -> {name}"
