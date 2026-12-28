@@ -1,0 +1,67 @@
+"""Parse GPU profiles without a checkpoint, GPU, external engine or network."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+gpu = root/"etc/gpu"
+
+
+def invoke(*args, ok=False):
+    result = subprocess.run([root/"cfllm", *args], cwd=work, env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+    assert (result.returncode == 0) == ok, (args, result.stdout)
+    return result.stdout
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    env = dict(os.environ, HOME=tmp, PATH=tmp)
+    profile = work/"local.toml"
+    # Record the launcher's argv, without starting an engine.
+    stub = work/"python3"
+    stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    stub.chmod(0o755)
+    template = (gpu/"inkling.toml").read_text().replace("../../build/models/", "packs/")
+    profile.write_text(template)
+    args = invoke("--hip", "-c", "2048", "-n", "3", "run", profile, "--fetch", ok=True).splitlines()
+    assert args[1:-1] == ["--backend", "hip", "--context", "2048", "--tokens", "3",
+                          "--prompt=--fetch", "--"]
+    assert Path(args[-1]).parent == work/"packs"
+    args = invoke("-p", "9501", "--dflash", profile, ok=True).splitlines()
+    assert args[1:-1] == ["--backend", "cuda", "--context", "8192", "--gateway-port", "9501",
+                          "--draft", "dflash2", "--"]
+    for port in (8101, 8103, 8181, 65535):
+        profile.write_text(template.replace("8181", str(port)))
+        args = invoke(profile, ok=True).splitlines()
+        assert args[args.index("--gateway-port")+1] == str(port)
+    assert "--check" in invoke("inspect", gpu/"inkling.toml", ok=True)
+    for model, before, after in [
+        ("qwen3", "threads = 8", "threads = 0"),
+        ("qwen3", "raw = false", "raw = 0"),
+        ("gemma4", 'device = "cuda"', 'device = "metal"'),
+        ("inkling", "context = 8192", "context = -1"),
+        ("inkling", "port = 8181", "port = 8102"),
+        ("inkling", "dflash = false", 'dflash = "no"'),
+        ("gptoss", 'device = "cuda"', 'device = "cpu"'),
+    ]:
+        source = (gpu/(model+".toml")).read_text()
+        assert before in source
+        profile.write_text(source.replace(before, after).replace("gemma4:31b", "absent.gguf"))
+        assert "Invalid settings" in invoke("inspect", profile)
+
+    for name in ("qwen3", "gemma4"):
+        source = (gpu/(name+".toml")).read_text().replace("gemma4:31b", "missing.gguf")
+        profile.write_text(source.replace('"cuda"', '"hip"'))
+        log = invoke("inspect", profile)
+        assert "Invalid settings" not in log
+        if name == "qwen3":
+            assert str(work/"tensorrt-edgellm-workspace/qwen3-8b") in log
+    log = invoke("--hip", "-n", "1", "run", gpu/"qwen4.toml", "hi")
+    assert "Cannot load Qwen4 target" in log
+    for name in ("stories", "gptoss"):
+        source = (gpu/(name+".toml")).read_text().replace("../../build/models/", "missing/")
+        profile.write_text(source.replace('"cuda"', '"hip"'))
+        assert "missing/" in invoke("run", profile, "hi")
+print("GPU profiles, relative weights, device overrides and launcher arguments passed")

@@ -1,0 +1,12 @@
+# GPT-OSS 20B MXFP4 with direct Harmony final output.
+[gptoss]
+weights = "../../build/models/gpt-oss-20b.gguf"
+device = "cuda"
+context = 131072
+reasoning_effort = "none"
+
+[server]
+port = 8184
+workers = 1
+max_body_bytes = 8388608
+idle_seconds = 120

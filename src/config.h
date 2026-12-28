@@ -2,11 +2,11 @@
 #define CFLLM_CONFIG_H
 #include "sampling.h"
 enum { DEVICE_CPU, DEVICE_CUDA, DEVICE_HYBRID, DEVICE_METAL, DEVICE_HIP };
-enum { PROFILE_DEFAULT, PROFILE_GEMMA4 };
+enum { PROFILE_DEFAULT, PROFILE_QWEN3, PROFILE_GEMMA4, PROFILE_INKLING };
 enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
 typedef struct {
     Sampling sampling;
-    int profile;
+    int profile, raw;
     int port, workers, warmup, max_body, idle, count;
     int flash,thinking;
     long memory_bytes;

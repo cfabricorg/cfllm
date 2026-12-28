@@ -36,30 +36,64 @@ int set_gpt_effort(Config *cfg,const char *level) {
     return 0;
 }
 
+// These profiles describe one checkpoint. Qwen3 and Gemma use their
+// existing prompt decoders. Inkling starts Strata and optionally the relay.
+static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
+    if (model->kind!=CFPKG_TOML_TABLE) return 1;
+    int keys=1;
+    size_t n;
+    if (cfpkg_toml_table_get(model,"device")) {
+        const char *name=cfpkg_toml_table_get_string(model,"device",&n);
+        if (!name || strlen(name)!=n) return 1;
+        if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
+        else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
+        else if (cfg->profile==PROFILE_INKLING || strcmp(name,"cpu")) return 1;
+        keys++;
+    } else if (cfg->profile==PROFILE_INKLING) return 1;
+    if (cfg->profile==PROFILE_QWEN3) {
+        CfPkgTomlValue *threads=cfpkg_toml_table_get(model,"threads");
+        CfPkgTomlValue *raw=cfpkg_toml_table_get(model,"raw");
+        cfg->threads=threads ? number(threads,16) : 8;
+        if (!cfg->threads || (raw && raw->kind!=CFPKG_TOML_BOOL)) return 1;
+        cfg->raw=raw && raw->as.boolean;
+        keys+=(threads!=NULL)+(raw!=NULL);
+    } else if (cfg->profile==PROFILE_INKLING) {
+        CfPkgTomlValue *ctx=cfpkg_toml_table_get(model,"context");
+        CfPkgTomlValue *port=cfpkg_toml_table_get(model,"port");
+        CfPkgTomlValue *draft=cfpkg_toml_table_get(model,"dflash");
+        cfg->context=ctx ? number(ctx,1048576) : 8192;
+        cfg->port=port ? number(port,65535) : 8181;
+        if (!cfg->context || !cfg->port) return 1;
+        if (cfg->port==8102) return 1; // Reserved for the local Strata process.
+        if (draft && draft->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->dflash=draft && draft->as.boolean;
+        keys+=(ctx!=NULL)+(port!=NULL)+(draft!=NULL);
+    }
+    if (model->as.table.count!=keys) return 1;
+    const char *path=cfpkg_toml_table_get_string(model,"weights",&n);
+    if (!path || strlen(path)!=n) return 1;
+    if (cfg->profile==PROFILE_GEMMA4 && !strcmp(path,"gemma4:31b")) {
+        strcpy(cfg->weights,path);
+        return 0;
+    }
+    return file_path(model,"weights",cfg->weights,config);
+}
+
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
-    CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
+    const char *families[]={NULL,"qwen3","gemma4","inkling"};
+    for (int i=PROFILE_QWEN3;i<=PROFILE_INKLING;i++) {
+        CfPkgTomlValue *table=cfpkg_toml_table_get(root,families[i]);
+        if (table) {
+            cfg->profile=i;
+            if (checkpoint(table,cfg,config)) return 1;
+            if (i==PROFILE_GEMMA4 && server) break;
+            return root->as.table.count!=1;
+        }
+    }
+    CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
-    CfPkgTomlValue *gemma=cfpkg_toml_table_get(root,"gemma4");
-    if (gemma) {
-        cfg->profile=PROFILE_GEMMA4;
-        if (gemma->kind!=CFPKG_TOML_TABLE) return 1;
-        size_t n;
-        const char *path=cfpkg_toml_table_get_string(gemma,"weights",&n);
-        if (!path || strlen(path)!=n) return 1;
-        if (!strcmp(path,"gemma4:31b")) strcpy(cfg->weights,path);
-        else if (file_path(gemma,"weights",cfg->weights,config)) return 1;
-        int device=cfpkg_toml_table_get(gemma,"device")!=NULL;
-        if (device) {
-            const char *name=cfpkg_toml_table_get_string(gemma,"device",&n);
-            if (!name || strlen(name)!=n) return 1;
-            if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
-            else if (strcmp(name,"cpu")) return 1;
-        }
-        if (gemma->as.table.count!=1+device) return 1;
-        if (!server) return root->as.table.count!=1;
-    }
     cfg->workers=cfg->profile==PROFILE_GEMMA4 ? 1 : DEFAULT_WORKERS;
     CfPkgTomlValue *flash=cfpkg_toml_table_get(root,"flash");
     if (flash) cfg->workers=1;

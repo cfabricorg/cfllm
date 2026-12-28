@@ -473,6 +473,7 @@ static void show_usage(void) {
          "\n"
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or model shortcut.\n"
          "Use --cuda or --hip with inkling:sq15 or a local SQ15 .strata pack (Strata).\n"
+         "GPU profiles in etc/gpu/ default to CUDA. Use --hip for Radeon.\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
          "  --adapter FILE           Apply a trained output adapter\n"
@@ -698,6 +699,16 @@ int main(int argc, char **argv) {
             return 1;
         }
         if (cfg.profile && device<0) device=cfg.device;
+        if (cfg.profile==PROFILE_QWEN3) {
+            if ((!run && !inspect) || (device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
+                context || vocab || draft_vocab || effort || reasoning_cap>=0 || mtp>=0 ||
+                dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
+                fprintf(stderr,"Qwen3 profiles support run or inspect, --cpu, --cuda, --hip, --adapter, -q and -n\n");
+                return 1;
+            }
+            if (inspect) return q3_inspect(cfg.weights);
+            return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,cfg.threads,adapter,cfg.raw,0);
+        }
         if (cfg.profile==PROFILE_GEMMA4) {
             if (!run && !inspect) {
                 if (!cfg.port) { fprintf(stderr,"Use run or inspect, or add [server] to the Gemma 4 profile\n"); return 1; }
@@ -707,6 +718,13 @@ int main(int argc, char **argv) {
             }
             if (!(path=model_path(cfg.weights,cache))) return 1;
             gguf=1;
+        }
+        if (cfg.profile==PROFILE_INKLING) {
+            inkling=1;
+            path=cfg.weights;
+            if (!context) context=cfg.context;
+            if (!port && !run && !inspect) port=cfg.port;
+            if (dflash<0) dflash=cfg.dflash;
         }
     }
     if (g4chat && !gguf) return 1;

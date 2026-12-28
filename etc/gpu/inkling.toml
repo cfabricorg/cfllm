@@ -1,0 +1,7 @@
+# Local Strata engine. Use ../inkling-sq15.toml for an existing upstream.
+[inkling]
+weights = "../../build/models/Inkling-2-Mini-SQ-15-abliterated.strata"
+device = "cuda"
+context = 8192
+port = 8181
+dflash = false

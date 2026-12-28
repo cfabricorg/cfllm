@@ -1,0 +1,15 @@
+# FP32 stories260K GGUF from make fetch-gguf.
+[local]
+weights = "../../build/models/stories260K.gguf"
+device = "cuda"
+
+[server]
+port = 8182
+workers = 4
+max_body_bytes = 65536
+idle_seconds = 30
+
+[sampling]
+temperature = 0.0
+top_k = 40
+top_p = 0.95

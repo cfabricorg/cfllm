@@ -137,6 +137,7 @@ check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(
 	./tests/qcontext.sh
 	./tests/workers.sh
 	python3 tests/strata.py
+	python3 tests/profiles.py
 	python3 tests/pull.py
 	python3 tests/flash.py
 	./$(BUILD)/qindex-test
@@ -684,7 +685,13 @@ check-gpt-oss-cuda: cfllm
 check-gpt-oss-hip: hip
 	python3 tests/gpt-gpu.py --hip
 
-.PHONY: check-stories-hip
+.PHONY: check-stories-hip check-profiles-cuda check-profiles-hip
 check-stories-hip: hip
 	./tests/local-http.sh --hip
 	./tests/tune.sh --hip
+
+check-profiles-cuda: cfllm
+	./tests/gpu-profiles.sh --cuda
+
+check-profiles-hip: hip
+	./tests/gpu-profiles.sh --hip

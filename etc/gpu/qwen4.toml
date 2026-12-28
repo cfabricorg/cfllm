@@ -1,0 +1,22 @@
+# Full RadixArk Qwen4-35B-A3B NVFP4. Use --dflash to load the optional draft.
+[snapshot]
+device = "cuda"
+target = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/7d83fac3c8f038eebf69d6373e332853fb5001a7"
+draft = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-Dflash2/snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+tokenizer = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/7d83fac3c8f038eebf69d6373e332853fb5001a7/tokenizer-compat"
+token = 42
+threads = 8
+context = 131072
+dflash = false
+tensor_cores = false
+
+[server]
+port = 9999
+workers = 1
+idle_seconds = 300
+max_body_bytes = 16777216
+
+[sampling]
+temperature = 0.0
+top_k = 20
+top_p = 0.95

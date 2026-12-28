@@ -198,7 +198,7 @@ static int dataset(Dataset *d,const char *path) {
 
 static int story_profile(const char *path) {
     Config cfg={0};
-    if (read_config(path,&cfg) || cfg.count || cfg.gptoss || cfg.snapshot ||
+    if (read_config(path,&cfg) || cfg.profile || cfg.count || cfg.gptoss || cfg.snapshot ||
         cfg.device!=DEVICE_CPU || stories_load(cfg.weights,cfg.tokenizer)) {
         fprintf(stderr,"Expected a local CPU Stories profile\n");
         return 1;

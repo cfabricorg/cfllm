@@ -1,0 +1,10 @@
+# Gemma 4 31B Q4_K_M. Replace the shortcut with a local GGUF if available.
+[gemma4]
+weights = "gemma4:31b"
+device = "cuda"
+
+[server]
+port = 8186
+workers = 1
+idle_seconds = 120
+max_body_bytes = 65536
