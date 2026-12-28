@@ -1,3 +1,5 @@
 # SuperFast LLM
 
-See the [CFLLM implementation plan](PLAN.md), [Chapel pilot and remaining gaps](PLAN.md#chapel-pilot-and-remaining-gaps), [Fab model design](cfab/README.md) and [CPU benchmarks](cfab/bench/README.md).
+CFLLM is a planned OpenAI-compatible gateway and local inference engine built with CFabric.
+
+Start with the [documentation](doc/README.md) or go directly to the [implementation roadmap](doc/PLAN.md#delivery-order).

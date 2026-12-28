@@ -1,0 +1,48 @@
+# CFLLM documentation
+
+Start with the [implementation plan](PLAN.md) and its [delivery order](PLAN.md#delivery-order).
+The first release will stream requests to existing model servers. Local inference
+will replace individual routes as each model passes the same API and correctness tests.
+
+The roadmaps describe intended behavior. The [experiments](#experiments-you-can-run)
+below can run independently from the CFLLM repository root with CFabric in
+`../cfabric`.
+
+## Roadmaps
+
+| Where to start | What to build first |
+|---|---|
+| [V server and scheduling](v.md) | Route a request to one of two providers, stream tokens and handle cancellation. |
+| [Chapel models and kernels](chapel.md) | Express one decoder block and verify both a portable and a tiled projection. |
+| [Target-dependent parallelism](chapel.md#target-dependent-parallelism) | Compare CPU and GPU schedules for prompt processing and single-token generation. |
+| [C99 runtime](runtime.md) | Connect the network loop, read-only model mappings and device workers through a small C ABI. |
+| [Memory and numerical safety](safety.md) | Reject invalid byte ranges, protect in-flight buffers and define arithmetic per operation. |
+| [CFabric compiler](cfabric.md) | Make mixed builds reproducible, check ownership and lower the same operations to CPU and GPU targets. |
+
+The plan also covers [model acquisition](PLAN.md#from-a-model-id-to-a-token),
+[hardware and the Thor migration](PLAN.md#hardware-and-kernel-roadmap),
+[fine-tuning](PLAN.md#fine-tuning) and [performance criteria](PLAN.md#how-to-earn-a-performance-claim).
+
+## Experiments you can run
+
+```sh
+# Compile and check a Chapel ReLU in the sibling CFabric checkout.
+../cfabric/cfabric --parallel=4 --explain-parallel ../cfabric/examples/chapel/relu.chpl
+
+# Compare C and Fab projections on Linux ARM64.
+./cfab/bench/run.sh
+
+# Check attention and packed arithmetic independently of the product build.
+python3 cfab/tests/reference.py -v
+```
+
+See the [CPU measurements](cfab/bench/README.md) for the benchmark setup.
+The Python checks are a mathematical reference. They do not execute the model examples.
+
+## Earlier designs
+
+The [Fab inference proposal](cfab/README.md) and [implementation notes](cfab/IMPLEMENTATION.md)
+describe experiments with indexed expressions and scheduling. The original
+[language comparison](cfab/cfllm.md) and [Fab syntax proposal](cfab/fablang.md)
+record the alternatives considered. The [current language choices](PLAN.md#language-choices)
+take precedence for CFLLM.

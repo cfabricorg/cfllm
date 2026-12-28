@@ -1,0 +1,141 @@
+# Chapel models and kernels
+
+Use standard Chapel for model architecture, numerical expressions, training
+and specialized kernels. Keep the tensor library in CFLLM. Teach CFabric the
+Chapel operations and optimizations that other programs can reuse. Check
+portable fixtures with upstream Chapel outside the [product build](PLAN.md#what-only-cfabric-means).
+
+## Model notation
+
+The following decoder block sketches the intended library API. It depends on
+procedures, records and array operations that still need implementation in
+CFLLM and CFabric. The caller reserves the cache slots for this layer first.
+
+```chapel
+proc forward(const ref x, const ref w, ref cache, const ref pos) {
+    const h = rmsNorm(x, w.inputNorm);
+    const q = rope(linear(h, w.wq), pos);
+    const k = rope(linear(h, w.wk), pos);
+    const v = linear(h, w.wv);
+    cache.append(k, v);
+
+    const a = attention(q, cache, pos);
+    const y = x + linear(a, w.wo);
+    const z = rmsNorm(y, w.postNorm);
+    const gate = silu(linear(z, w.gate));
+    return y + linear(gate * linear(z, w.up), w.down);
+}
+```
+
+Q, K and V read the same normalized input. A schedule may fuse their
+projections or run them independently once the compiler establishes their
+effects. Attention must see the new keys and values. Publish the new cache
+length only after all layers succeed. Preserve the previous state on failure.
+
+For a smaller example, this rank-one update ran through CFabric on Linux ARM64.
+The arrays share one domain and the destination has independent storage.
+
+```chapel
+proc addRankOne(const ref x: [?D] real(32), const ref a: [D] real(32),
+                const ref b: [D] real(32), ref y: [D] real(32)) {
+    const s = + reduce (a * x);
+    y += b * s;
+}
+```
+
+A disposable test matched an independent reference at lengths 0, 1, 7, 31,
+257 and 4,097 using exactly representable inputs. This covers the update only.
+[Training](PLAN.md#fine-tuning) also needs gradients, optimizer state and restart tests.
+
+## Target-dependent parallelism
+
+A model calls `linear(x, w)`. The operation defines which elements depend on
+one another. The kernel and its schedule define which units of hardware
+cooperate, where data lives and when it is safe to reuse. The right schedule
+can change **on the same GPU** between processing a long prompt and generating
+one token.
+
+Consider a dense projection X[M,K] times W[K,N] into a disjoint Y[M,N].
+Each output has one writer. Each writer combines K products. This is the
+portable Chapel definition we want CFabric to support for zero-based arrays.
+The current frontend still needs support for this reduction expression.
+
+```chapel
+const outputs = {0..<M, 0..<N};
+forall (m, n) in outputs {
+    y[m, n] = + reduce [k in 0..<K] (x[m, k] * w[k, n]);
+}
+```
+
+These are candidate schedules to measure. A fixed tile size in the model
+would rule out useful choices.
+
+| Target and workload | How to divide the work | What to check |
+|---|---|---|
+| CPU, single-token decode (`M=1`) | Split N into contiguous column tiles. Broadcast one input value across SIMD lanes and update several output columns together. | Splitting M alone would leave only one row of work. Check packing, vector width and the last partial tile. |
+| CPU, prompt prefill | Assign rectangles of M and N to a persistent pool. Block K for cache reuse. | Check cache traffic, independent writes and the worker budget. |
+| GPU, single-token decode | Let a thread group cooperate on one or more outputs. A packed layout may favor distributing K across lanes and reducing partial sums. | Check contiguous reads in the chosen layout, subgroup width and permission to change reduction order. |
+| GPU, prompt prefill | Give each workgroup an output tile. Stage input tiles, accumulate in registers and use matrix instructions where legal. | Check shared storage, collective participation, accumulator type, synchronization and edge masks. |
+
+Even on one CPU core the loop order matters. In the [Thor projection
+experiment](cfab/bench/README.md), the Fab 1 × 1,024 × 1,024 case took
+1,833.52 µs with a strided walk through W and 120.20 µs updating adjacent
+columns. The C variants showed a similar change. These measurements
+motivate a Chapel schedule comparison. They measure neither Chapel nor GPU
+performance.
+
+Chapel's [`forall` semantics](https://chapel-lang.org/docs/language/spec/data-parallelism.html)
+allow serial execution and require completion before continuing. A
+[`coforall`](https://chapel-lang.org/docs/language/spec/task-parallelism-and-synchronization.html)
+creates a task per iteration. Its tasks can depend on one another. Preserve
+that distinction when lowering either loop. An explicit device placement or
+barrier in a specialized implementation also has semantics the compiler must
+honor. A host task join cannot retire an outstanding device operation.
+
+## Specialized kernels
+
+1. **Start with one portable implementation.** Preserve domains, strides,
+   input and output access, reduction type and permitted evaluation orders
+   until scheduling. Use an ordered loop or a specified tree when the
+   reference requires a fixed sum order. Keep the [numerical contract](safety.md#numerical-contracts)
+   identical across implementations.
+2. **Generate variants for ordinary schedule changes.** Specialize tile
+   dimensions with Chapel `param` values. Compare scalar, vectorized and
+   pooled loops. Keep vendor instruction selection in CFabric. If the
+   compiler misses a legal optimization, retain the portable implementation.
+3. **Write a separate Chapel kernel when cooperation changes.** Packed
+   dequantization fused into a projection, workgroup barriers and asynchronous
+   staging can require explicit code. Isolate intrinsics in libraries. Test
+   [upstream GPU features](https://chapel-lang.org/docs/technotes/gpu.html)
+   independently in CFabric. Qualify NVIDIA, AMD and Apple GPU paths separately.
+4. **Select among legal variants.** At load time filter by device capabilities,
+   layout, precision, memory budget and build mode. At batch time check shape,
+   alignment and tails. A variant requiring K divisible by 32 cannot handle
+   K=33. Choose an eligible tail kernel or report an unsupported configuration.
+   Never change placement or relax precision without authorization.
+5. **Explain and measure each choice.** Extend `--explain-parallel` to report
+   selected tiles, worker or block counts, vector width, reduction strategy,
+   guards, copies and rejected candidates. Measure allocations, transfers,
+   latency and throughput for decode and prefill separately. Tune offline.
+
+## Implementation order
+
+| Step | Evidence required |
+|---|---|
+| Checked array interop | Borrow read-only and mutable views from the C runtime. Handle nonzero origins, rank, strides, empty extents, bounds and recoverable errors. |
+| Scalar and vector operators | Run ReLU, dot, RMSNorm and projection against C. Compare identical schedules first, then the best legal schedule for each. Use the [Fab experiments](cfab/bench/README.md) as additional baselines. |
+| Decoder | Verify each layer, causal masks, grouped heads, cached single-token decode, chunked prefill and rollback. |
+| Packed and device kernels | Exercise an odd final quantization group without expanding dense weights. Verify real device dispatch, copies, completion and [platform coverage](PLAN.md#hardware-and-kernel-roadmap). |
+| Training | Compare adapter gradients against finite differences and reproduce the resumed optimizer state. |
+
+## Current evidence
+
+The [ReLU command](README.md#experiments-you-can-run) reported four active
+workers and zero mismatches across 1,048,579 elements on Linux ARM64. A
+temporary four-column FP32 projection matched seven shapes, including K=0
+and odd tails. It generated scalar ARM64 `fmadd` instructions and ran serially.
+Neither experiment demonstrates GPU execution or end-to-end inference speed.
+
+See `docs/chapel.md` and `src/frontend/chapel/PLAN.md` in the sibling CFabric
+checkout for the implemented subset. Array exports, general slicing, parameter
+specialization and GPU placement were open in the tested build.

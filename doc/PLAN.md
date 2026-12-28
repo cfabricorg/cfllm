@@ -1,10 +1,19 @@
 # CFLLM implementation plan
 
-**Pilot Chapel in CFabric for numerical kernels and task coordination before expanding Fab concurrency.** Keep Fab for model notation and generators, V for the bounded service pilot, Typed Forth for ownership tests and C99 for the execution runtime and reference kernels. Compile every project source with CFabric. Keep one small C ABI for applications and a `cfllm` executable for serving, pulling, running, training and benchmarking. No Python, PyTorch, Triton, Cargo, CUDA C++ or separate shader toolchain in the product build.
+Build one `cfllm` executable for serving, pulling, running, training and benchmarking.
+Use **V for the application, Chapel for models and kernels, and C99 for the
+runtime and reference implementations**. Compile project sources with CFabric.
+Expose one small C ABI for applications. Keep Python, PyTorch, Triton, Cargo,
+CUDA C++ and separate shader toolchains out of the product build.
 
 The first useful release puts a stable OpenAI-compatible address in front of existing servers. Replace one model and device at a time behind that address. The first performance target is a real coding session on Jetson AGX Thor, including the first token after editing a long prompt.
 
-**First implementation task.** Build a single command, `make check`, that runs the Fab effort generator, compiles a C consumer, checks all 15 policy cases and compares scalar and optimized dot products. Add the bounded V worker test and Typed Forth rejection cases. Trace the compiler processes. Add `make check-cuda` separately so CPU builds work without a driver. The [delivery order](#delivery-order) gives the next milestones.
+**First implementation task.** Add `make check` for the CPU build. Compile a V
+routing callback with a C transport and compare a Chapel projection with a
+scalar C reference. Exercise all 15 effort cases, the capacity-one V queue and
+the CPU [safety checks](safety.md#acceptance-tests). Trace the compiler processes.
+Keep GPU tests in a separate `make check-cuda` target so CPU checks work without
+a driver. See the [delivery order](#delivery-order) for subsequent milestones.
 
 This is a design and a set of acceptance tests. The measurements below are feasibility probes. There is no CFLLM inference throughput result yet.
 
@@ -21,53 +30,30 @@ Strict GPU support requires CFabric to produce directly loadable device binaries
 
 ## Language choices
 
-**Give the application two ways to express parallelism.** A request has a lifetime, a deadline and a stream of results. An operator has shapes, data dependencies and independent tiles. A request can be cancelled while its GPU work is still in flight. The language must make both lifetimes visible. Using the fastest dot-product frontend for every task would miss this distinction.
+V schedules requests and owns their deadlines. Chapel describes the model and
+how to compute each operation. C99 owns the storage, worker pools and device
+queues. A request can end while a submitted kernel still has live inputs.
 
-| Responsibility | First implementation | Long-term choice and reason |
+| Responsibility | Target | First proof |
 |---|---|---|
-| Model architecture, forward and backward passes | Fab generators and named C operators | Compare Chapel arrays and reductions with Fab indexed expressions using the same shape and effect checks. Keep a decoder block readable as equations. |
-| Model profiles, effort rules, kernel eligibility | Fab | Generate deterministic data with `cfabric tools/profiles.fab`. Keep user configuration as data. |
-| Endpoint health, download queues, routing, training job supervision | V pilot | Typed channels and joined workers already work in CFabric. Start with one bounded download pool. Promote V to serving only after lifetime, shutdown and mixed-link tests. |
-| HTTP, SSE, TLS integration, file mapping, CLI and public API | C99 | Use an incremental I/O loop, installed [libcurl multi](https://curl.se/libcurl/c/libcurl-multi.html) for outbound HTTPS and a stable C ABI. Send complete request descriptors to the router. |
-| Tokenizer, chat rendering and weight loading | C99 byte spans and Fab-generated rules | Keep large inputs in place. Validate lengths and offsets before creating typed views. |
-| Batch formation, KV storage, memory planning, device queues | C99 runtime | Each device worker owns its state. Expose checked leases to Chapel and Fab. Keep atomics and driver calls inside this runtime. |
-| CPU and GPU math, sampling, optimization steps | C99 reference and CFabric device C | Lower both Chapel and Fab operations to the same kernel interfaces. Use architecture-specific implementations for proven bottlenecks. |
-| Ownership tests and small binary validators | Typed Forth pilot | Named words with short stack effects make resource transfers checkable. Keep it as a test tool unless it simplifies a real validator. |
+| CLI, HTTP API, SSE, routing, deadlines, downloads and job supervision | [V](v.md) | Run two remote pools through the C transport and cancel a stream under load. |
+| Tokenization, chat rendering and model file parsing | [V with checked arithmetic](safety.md) | Validate shard metadata against read-only mappings before creating views. Keep checked C helpers until V passes the same tests. |
+| Model definitions, forward and backward passes, sampling and optimization | [Standard Chapel](chapel.md) | Compare a complete decoder block with a C reference, including its cache updates. |
+| Portable and specialized CPU and GPU kernels | [Chapel](chapel.md#specialized-kernels) | Check tiled and scalar projections on identical layouts, then inspect generated instructions and memory traffic. |
+| Networking primitives, file mapping, C ABI, batches, KV pages, device submission and completion | [C99](runtime.md) | Stream through a V callback and retain a cancelled request’s buffers until the final reader completes. |
+| Compiler and target support | [CFabric](cfabric.md) | Trace mixed links and verify the checks, code generation and execution of each supported path. |
+
+Fab remains useful for generator experiments and [comparison kernels](cfab/bench/README.md).
+Keep Rust and Typed Forth as optional comparisons for validation and ownership.
+None is required to define a model or build the service.
 
 ### Chapel pilot and remaining gaps
 
-**Use standard Chapel.** Treat the subset as a delivery sequence. Keep
-CFLLM-specific tensor formats, device leases and provider policies in
-libraries. Test portable examples unchanged with upstream Chapel and
-CFabric outside the product build. Track assumptions about unstable GPU
-APIs separately. A missed optimization must not reject valid Chapel.
-
-Start the compiler work alongside the gateway. The sibling compiler roadmap
-is in `../cfabric/src/frontend/chapel/PLAN.md`. CFabric now has a dedicated
-Chapel frontend. Run `./cfabric --parallel=4 --explain-parallel examples/chapel/relu.chpl`
-from that checkout. On Linux ARM64 the borrowed FP32 array procedure ran
-with four active workers and zero mismatches across 1,048,579 elements.
-The compiler also supports local rectangular domains, basic promotion,
-indexed writes, scalar C exports and direct sum reductions. See its
-`docs/chapel.md` for current limits. This proves CPU execution only.
-No CFLLM release
-depends on full Chapel compatibility.
-
-**First comparison.** Compile the same ReLU, dot product, RMSNorm and
-linear projection through Chapel, Fab and C. Start with the [existing
-benchmarks](cfab/bench/README.md). Use one ABI for views and one executor
-with a shared worker budget. Preserve shape, stride, access, reduction and
-placement information until scheduling. Measure identical schedules first,
-then the best legal schedule for each frontend. Compare code clarity,
-rejected mistakes, scratch space, transfers, throughput and p99 latency.
-Verify both the one-token and prompt cases.
-
-**Adoption rule.** Use Chapel for operations that meet the same correctness,
-memory and performance requirements as the tuned baseline. Keep specialized
-kernels behind the ABI where needed. Before adopting Chapel for service work,
-repeat the bounded V pool tests and require cancellation and shutdown under
-load. Add Fab syntax when a concrete model is clearer or a safety check
-becomes enforceable. A new frontend should never force a model rewrite.
+The [Chapel roadmap](chapel.md) starts alongside the gateway. The current
+frontend runs a borrowed-array ReLU on Linux ARM64. The next steps are checked
+array interop, a portable projection and a decoder block. Keep one ABI for
+views, a shared worker budget and a C reference for each operation. A new
+frontend should never force a model rewrite.
 
 | CFLLM need | What still has to be built or verified | Owner and first proof |
 |---|---|---|
@@ -80,40 +66,15 @@ becomes enforceable. A new frontend should never force a model rewrite.
 | Model acquisition | Hugging Face revision pinning, resumable downloads, integrity checks, tokenizer and shard validation | [Loader](#from-a-model-id-to-a-token). Interrupt a pull, resume it and reject a corrupt shard before publication. |
 | Fine-tuning | Backward operators, optimizer state, activation checkpointing and adapter isolation | [Training library](#fine-tuning). Check LoRA gradients and resume a checkpoint reproducibly. General automatic differentiation can follow. |
 
-Chapel's [parallel constructs](https://chapel-lang.org/docs/language/spec/data-parallelism.html)
-can express much of the computation. CFabric must implement the selected
-semantics. The engine owns model formats, service policy and asynchronous
-resource lifetimes. Upstream [GPU support](https://chapel-lang.org/docs/technotes/gpu.html)
-covers NVIDIA and AMD. A Chapel-to-Metal path in CFabric needs its own
-execution tests. Apple Silicon CPU results establish only CPU coverage.
-
 ### What model authors should write
 
-The following is proposed Fab syntax. It is a compiler design target, not runnable code. The first example describes one grouped-query attention block. Linear layers own any biases. The cache argument gives this call exclusive access to the layer's reserved slots.
-
-```text
-block(x: Tensor[T, H], w: read Weights, cache: mut LayerSlots, pos: read Positions):
-    h = rms_norm(x, w.input_norm)
-    parallel:
-        q = rope(linear(h, w.q), pos)
-        k = rope(linear(h, w.k), pos)
-        v = linear(h, w.v)
-    cache.append(k, v)
-    y = x + linear(causal_attention(q, cache, pos), w.out)
-    z = rms_norm(y, w.post_norm)
-    return y + linear(silu(linear(z, w.gate)) * linear(z, w.up), w.down)
-```
-
-Here `parallel` declares independent branches with a join. It permits a single fused QKV projection, three scheduled operations or serial execution for tiny inputs. The compiler must reject a branch reading another branch's unfinished result. Keep tile sizes, vector widths, device queues and buffer placement in a separate schedule. Inspect the selected schedule with an extension of `--explain-parallel`.
-
-```text
-project(x: read Tensor[M, K], w: read Tensor[N, K], out: write Tensor[M, N]):
-    parallel for rows, cols in tiles(out):
-        out[rows, cols] = reduce_sum(k in 0..K, accumulator=f32):
-            outer(x[rows, k], w[cols, k])
-```
-
-Require matching dimensions, disjoint writes, bounded tail tiles and explicit reductions. Check static shapes at compilation and dynamic bounds when binding a batch. Reject unproven overlap or require a checked split. Provide a reproducible reduction order for reference tests. Floating-point reassociation needs an explicit numerical policy. CPU schedules distribute tiles to persistent workers and SIMD lanes. GPU schedules map them to blocks and cooperative lanes. Keep intermediate tiles in registers or local memory where possible.
+Use [Chapel procedures](chapel.md#model-notation) for the architecture. A model
+calls named operations such as `linear` and `attention`. A separate implementation
+can tile, fuse or specialize those operations under the [numerical contract](safety.md#numerical-contracts).
+See [target-dependent parallelism](chapel.md#target-dependent-parallelism) for
+different mappings of the same projection to CPU and GPU workers.
+The [earlier Fab sketches](cfab/README.md#earlier-model-and-projection-sketches)
+preserve the same scheduling problems for comparison.
 
 ### Concurrency and failure handling
 
@@ -129,20 +90,10 @@ Check these rules at the shared runtime boundary and statically in each frontend
 
 Start with ordinary bounded queues using mutexes and condition variables. Protect predicates with the same mutex, recheck after waking and wake blocked senders and receivers on close. Hold no locks over I/O, device waits or callbacks. Only replace a measured bottleneck with atomics. Document publication and reuse ordering and test on ARM64 and x64. Keep a single-threaded executor for deterministic replay.
 
-### What the current compiler can express
-
-Linux ARM64 probes against `../cfabric` 1.6.0 used disposable sources. The acceptance criteria below distinguish language semantics from successful compilation.
-
-| Mechanism | Layer and scratch fixture | Size | Observed result |
-|---|---|---|---|
-| V `spawn`, channels and `.wait()` | Host orchestration, `stress.v` | 30 lines, 32,768 messages | One producer and two workers, capacities 1, 4 and 64. All nine native runs returned count 32,768 and sum 536,887,296. Explicit receives worked. Iterating directly over a channel failed to compile. |
-| Typed Forth slices | Resource checks, `borrow.tforth` | Four one-line programs | Accepted a borrow ending before release. Rejected copying an owner, dropping a borrowed owner and copying a mutable view. |
-| Ada task body | Host concurrency, `job.adb` | 10 lines | The numeric example ran. The task-body probe failed compilation. CFabric's `src/micro/micro_ada.c` does not provide Ada tasking. Borrow the idea of protected state and guarded operations. Defer an Ada runtime. |
-| C `--parallel=4` | Loop extraction, `tests/core/parallel_alias.c` | Four reported loops | Serial and parallel checksums matched, but all four loops were reported serial on this build. Correct output alone does not demonstrate parallel execution. |
-
-V's direct executable command tried to invoke `cc`. Compiling with `cfabric -c -o stress.o stress.v` then `cfabric --link -o stress stress.o` worked with an empty PATH. This proves a standalone Linux ARM64 path. Before adoption, exercise C interop on every host and measure long-running memory use. CFabric's `src/frontend/v/ROADMAP.md` describes retained worker results. Avoid spawning a thread per request. Keep the C queue implementation available until V passes.
-
-CFabric's `src/ir/parallel_dispatch.inc` currently creates and joins pthreads per parallel invocation and runs competing work inline when its global lock is busy. Add an executor interface that accepts an existing pool and a bounded thread budget. Compare it with the current dispatcher on tiny decode, large prefill and concurrent requests. Keep Rust on the parser shortlist if its runtime costs improve. A new frontend must demonstrate a clearer implementation or catch a failure that the current options miss.
+See the [runtime ownership rules](runtime.md#ownership-and-completion) and
+[server shutdown sequence](v.md#cancellation-and-shutdown). The [compiler
+roadmap](cfabric.md#earlier-compiler-probes) records the earlier language and
+linker experiments.
 
 ### Acceptance tests for the language work
 
@@ -165,7 +116,7 @@ Linux ARM64, Jetson AGX Thor, CFabric 1.6.0, local tree based on `1469a7af` with
 | Fab truth table | Build tool | `effort.fab` | 16 | 15/15 combinations | Matched C and the cached encoder's table using CFabric's built-in runner with an empty tool search path. |
 | C warp reduction | NVIDIA | `greedy.c` | 16 | 4/4 batch sizes on Thor | Matched CPU indices. For 64 rows, 8.0 µs per queued launch including host submission, range 4.1–8.4 µs. |
 
-The CPU test used two FP32 arrays offset by one float. For indices `i = 1..n` inclusive, set `a[i] = i % 21 - 10` and `b[i] = i % 7 - 3`. The exact sum of products at length 131,073 is 524,261. Times are medians of seven runs of 1,024 calls on CPU 6 at that length using process CPU time. The CUDA test used seven groups of 1,024 launches with resident buffers and one stream synchronization per group. These warm microbenchmarks ran with variable clocks. They establish a vectorization opportunity and a working port, with no comparison against a production engine. Recreate these disposable probes as permanent tests in milestone 0.
+The CPU test used two FP32 arrays offset by one float. For indices `i = 1..n` inclusive, set `a[i] = i % 21 - 10` and `b[i] = i % 7 - 3`. The exact sum of products at length 131,073 is 524,261. Times are medians of seven runs of 1,024 calls on CPU 6 at that length using process CPU time. The CUDA test used seven groups of 1,024 launches with resident buffers and one stream synchronization per group. These warm microbenchmarks ran with variable clocks. They establish a vectorization opportunity and a working port, with no comparison against a production engine. Turn the CPU and policy cases into milestone 0 tests. Keep the CUDA check separate and the Fab and Rust comparisons optional.
 
 | Fixture | Layout | Count | Size or shape | Existing reference |
 |---|---|---:|---|---|
@@ -174,7 +125,7 @@ The CPU test used two FP32 arrays offset by one float. For indices `i = 1..n` in
 | Greedy finish | 61 partial maxima per row | 4 | 1, 3, 8, 64 rows | Thor `kernels/qwen4/tuning/bench_greedy.py` |
 | Captured PTX | Triton, CuTe, FlashInfer | 248 + 12 + 2 | Smallest files 5,058 / 5,206 / 6,810,390 bytes | Thor `kernels/qwen4/index.json` and PTX scan |
 
-**Build findings.** A single C translation unit emitted ELF and Mach-O executables for ARM64 and x86-64 without a child linker. Only Linux ARM64 ran here. Keep normal modular sources and generate one build-only C file with includes where multi-file linking fails. The ARM64 Linux internal linker accepted a C source and a precompiled Fab object. The same cross-link test failed for macOS and x64. Direct Fab executable output and some object links invoked `cc` as a linker driver. Prefer the Fab runner for generators. Test `dlopen` with typed bindings for optional libraries. The internal Linux link omitted the requested `libcfabric` dependency in one probe, while explicit runtime loading passed CFabric's CUDA device-buffer, FP16/BF16 matrix and batch tests.
+See the [build and linker findings](cfabric.md#earlier-compiler-probes) for host and cross-target coverage.
 
 ## Proposed source tree
 
@@ -188,12 +139,12 @@ src/backends/                 device discovery, queues, buffers, events
 kernels/ref/                  scalar oracle for every operation
 kernels/cpu/{arm64,x64}/      packed layouts and vectorized kernels
 kernels/{cuda,hip,metal}/     specialized prefill, decode and backward operators
-tools/                        Fab generators and C import and validation tools
+tools/                        profile generation, import and validation tools
 tests/{abi,models,api,ops}/   small fixtures, differential tests, failure cases
 bench/{traces,kernels,serve}/ replay clients and raw results
 ```
 
-Use ordinary C functions, typed structs and explicit lifetimes. One header owns each interface. Keep backend conditionals in device discovery and registration. Pass fixed-width IDs, sizes, strides and borrowed spans across boundaries. Use checked 64-bit byte arithmetic and explicit alignment. Document where in-place operations are legal. Apply `restrict` only when inputs and outputs cannot overlap.
+At the C ABI, use ordinary functions, typed structs and explicit lifetimes. One header owns each interface. Keep backend conditionals in device discovery and registration. Pass fixed-width IDs, sizes, strides and borrowed spans across boundaries. Use checked 64-bit byte arithmetic and explicit alignment. Document where in-place operations are legal. Apply `restrict` only when inputs and outputs cannot overlap.
 
 ## Serving and routing
 
@@ -203,7 +154,7 @@ Use ordinary C functions, typed structs and explicit lifetimes. One header owns 
 4. **Filter, then score.** Filter by requested model, tenant policy, adapter, tools, effort, context and live capacity. Estimate finish time from queue delay, network round trip, uncached prompt tokens divided by prefill rate and expected generated tokens divided by decode rate. Maintain rates per model, device and length bucket. Prefer a reusable prefix when that reduces predicted time. Bound queues, enforce fairness and deadlines, and return overload with retry guidance.
 5. **Protect the stream.** Pin the chosen worker for the request. Retry only when the upstream has demonstrably declined the request or the connection failed before submission. Never splice generations. Propagate disconnects, cap slow-client buffers and open a circuit breaker on repeated upstream failures. Test fragmented SSE, split UTF-8, remote 429s, stalled streams, partial tool calls and cancellation during prefill.
 
-Use nonblocking sockets with epoll on Linux and kqueue on macOS. CFabric's `src/runtime/http/http_core.c` currently returns a complete string per handler. Reuse its routing ideas where useful, with an incremental response writer for SSE. Bind to loopback by default, support API keys and a TLS termination point, verify [outbound certificates and hostnames](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html), and keep credentials and prompt bodies out of logs.
+Keep request policy in [V](v.md) and socket I/O in the [C transport](runtime.md#network-io). Use nonblocking sockets with epoll on Linux and kqueue on macOS. CFabric's `src/runtime/http/http_core.c` currently returns a complete string per handler. Reuse its routing ideas where useful, with an incremental response writer for SSE. Bind to loopback by default, support API keys and a TLS termination point, verify [outbound certificates and hostnames](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html), and keep credentials and prompt bodies out of logs.
 
 ## From a model ID to a token
 
@@ -229,14 +180,14 @@ Use nonblocking sockets with epoll on Linux and kqueue on macOS. CFabric's `src/
 | AMD on Linux x64 | HIP backend, resident buffers, batched submission and wave-specific reductions | Validate on an actual Radeon or Instinct device. Benchmark transfers, wave size and matrix operations independently. |
 | Apple GPU on macOS ARM64 | Metal backend, shared memory where appropriate, batched command buffers | Validate on Apple Silicon. Measure synchronization, memory pressure and SIMD-group tiling. |
 
-Select kernels by operator, architecture features, dtype, packing, shape bucket, stride and alignment. Keep the portable path for unsupported shapes. Separate bandwidth-limited decode from compute-heavy prefill. Profile bytes per token, achieved bandwidth, queue gaps and launch count before changing a kernel. Tune offline and persist winners by device, driver and compiler version.
+Use the [Chapel kernel roadmap](chapel.md#specialized-kernels) to implement these targets. Select kernels by operator, architecture features, dtype, packing, shape bucket, stride and alignment. Keep the portable path for unsupported shapes. Separate bandwidth-limited decode from compute-heavy prefill. Profile bytes per token, achieved bandwidth, queue gaps and launch count before changing a kernel. Tune offline and persist winners by device, driver and compiler version.
 
 ### Replacing the Thor stack
 
-The requested `../../vllmthor` was absent. The provisional reference is `../../vllmqwen` at `f289bb3`. Its scripts, checks and traces are migration inputs only. Confirm the intended deployment and record a profile manifest before cutover. The FP8/MTP kernel capture and the NVFP4/DFlash2 serving profile use different weights and execution paths.
+In the original inventory, `../../vllmthor` was absent relative to the CFLLM root. The provisional reference was `../../vllmqwen` at `f289bb3`. Its scripts, checks and traces are migration inputs only. Confirm the intended deployment and record a profile manifest before cutover. The FP8/MTP kernel capture and the NVFP4/DFlash2 serving profile use different weights and execution paths.
 
 1. Inventory each launcher, model ID, API alias, context limit, template, tokenizer, tool parser, quantization and draft. Keep unsupported profiles behind the gateway. Start with the full `run-qwen4-good.sh --original` text profile. Track the default Qwen3.8 launcher and other models separately. Require explicit coverage for vision and other modalities before retiring their routes.
-2. Use `kernels/qwen4/index.json` for provenance, source, warp counts and scratch requirements. All 262 captured PTX modules target `sm_110a`. None exports a `cf_k_N` entry. Of these modules, 184 reference Y or Z indexing registers and 103 of 248 Triton variants declare more than 16 KiB shared memory. CFabric's current launcher uses two device pointers and a one-dimensional grid. Port algorithms into CFabric C and retain the original outputs as references.
+2. Use `kernels/qwen4/index.json` for provenance, source, warp counts and scratch requirements. All 262 captured PTX modules target `sm_110a`. None exports a `cf_k_N` entry. Of these modules, 184 reference Y or Z indexing registers and 103 of 248 Triton variants declare more than 16 KiB shared memory. CFabric's current launcher uses two device pointers and a one-dimensional grid. Capture the original outputs, implement a scalar C reference and port each algorithm to Chapel as device support becomes available.
 3. Record licensing, revision, input layouts, reference outputs and timings before each port. First reproduce the one-warp `overrides/greedy` reduction including earliest ties, signed zero, infinities, subnormals and upstream NaN handling. Then rank hot operators using a live trace. Prioritize fused normalization and packing, small projections, routed experts, paged sparse attention and recurrent updates by time saved per request.
 4. Exercise the cached `RadixArk/Qwen4-35B-A3B-NVFP4` snapshot `7d83fac3c8f0` as a loader test. Its index contains 124,267 entries across 11 shards. Implement its native `tiktoken.model` encoding, chat and tool rules, hyperconnections, per-layer embeddings, 30 linear and 10 full-attention layers, and 8-of-256 expert routing. A generic dense decoder cannot run this checkpoint.
 5. Validate the target alone. Add the cached DFlash2 draft `cb9d9b218715` with its target hidden-state taps, then verify every proposal against the target. Restore KV and recurrent state on rejection. Measure accepted tokens per step and verification cost. Keep shortlist experiments on the draft. Changing the target vocabulary or expert count requires a separate quality report.
@@ -268,18 +219,15 @@ Historical context from `kernels/qwen4/exuo/TRIALS.md` illustrates the risk of o
 
 | Milestone | What ships | Exit test |
 |---|---|---|
-| 0. Reproducible build | Pinned compiler, trace audit, C ABI, Fab generator, V pool, ownership tests and replay format | Rebuild without host compilers, reproduce the tables above and mark each platform as emitted, run or benchmarked. |
+| 0. Reproducible build | Pinned compiler, trace audit, C ABI, V worker pool, Chapel and C projection, safety tests and replay format | Rebuild without host compilers, reproduce the CPU fixtures and mark each platform as emitted, run or benchmarked. |
 | 1. Gateway | `cfllm serve` with two remote pools and the current Thor server behind a model alias | Stream, cancel, handle overload and exercise every effort mapping without leaking a local-only request. |
 | 2. First local model | `pull`, `inspect`, `run` and CPU serving for the tiny fixture and Qwen2.5 | Pull once, restart offline and match token IDs, per-layer reference values and greedy output through the API. |
-| 3. Local performance | Chapel and Fab projection comparison, persistent pool, continuous batching, paged KV, CPU SIMD, CUDA execution and `cfllm bench` | Run the same model on CPU and GPU, report warm and cold results, and prove steady-state allocation and transfer budgets. |
+| 3. Local performance | Specialized Chapel kernels, persistent pool, continuous batching, paged KV, CPU SIMD, CUDA execution and `cfllm bench` | Run the same model on CPU and GPU, report warm and cold results, and prove steady-state allocation and transfer budgets. |
 | 4. Parallel workstreams | Thor model ports, HIP and Metal qualification, LoRA on the small model | Graduate each independently on real hardware. Validate long edits, device parity and adapter round trips. |
 | 5. Cutover | Profile-by-profile migration, dashboards and rollback | Replay approved traffic, canary each alias, drain old sessions and restore the old route on any failed gate. Retire a launcher only after its full compatibility checklist passes. |
 
 ### Changes worth making in `../cfabric`
 
-* **First, close build gaps.** Turn the mixed-object, dynamic import and x64 cross-link failures into small linker tests. Add a mode that fails on any external tool invocation. Keep the single-unit build available until native multi-file tests pass.
-* **Extend the Chapel numerical subset.** Add checked array interop, views, task intents and compatibility fixtures. Share scheduling with Fab. Preserve the existing MicroChapel examples.
-* **Track measured code generation.** Compare `src/frontend/fab/fab_synth.c` with the counted-loop recognition in `src/frontend/c/c_synth_par.inc`. Preserve reduction semantics, aliasing and tails. Require vectorized output and throughput near the C case before moving any numerical loop to Fab.
-* **Extend device support from traces.** Start with `include/cf_cuda.h`, `src/gpu/gpu_ptx.inc` and `src/gpu/gpu_runtime.c`. Test multidimensional grids, configurable shared memory, integer warp reductions, asynchronous events and missing FP8/NVFP4 operations against individual ports. Give HIP and Metal equivalent buffer lifetimes and completion semantics. Track strict device binary generation as a separate feasibility project.
-
-Every compiler change needs a reduced correctness fixture, emitted-code check and before/after workload result. Keep model-specific layouts, thresholds and scheduling in CFLLM.
+Follow the [compiler roadmap](cfabric.md) alongside these milestones. Start
+with mixed linking, checked views and V resource lifetimes. Keep the model
+formats, provider policies and tuning data in CFLLM.

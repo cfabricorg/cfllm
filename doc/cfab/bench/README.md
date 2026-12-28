@@ -1,9 +1,15 @@
 # CPU projection experiment
 
-Run `./run.sh` here with a CFabric containing the Fab indexed-sum frontend.
+Run [the projection harness](../../../cfab/bench/run.sh) from the repository root
+with a CFabric containing the Fab indexed-sum frontend.
+
+```sh
+./cfab/bench/run.sh
+```
+
 Set `CFABRIC` to an absolute path to override the sibling checkout. The
 script uses the internal Linux ARM64 object link path. Run
-`taskset -c 6 ./run.sh` to repeat the pinned Thor experiment.
+`taskset -c 6 ./cfab/bench/run.sh` to repeat the pinned Thor experiment.
 
 Each kernel computes row-major FP32 X[M,K] times W[K,N] into disjoint Y[M,N].
 The direct forms implement the indexed definition. The row forms exchange
@@ -36,15 +42,15 @@ about multicore speed, vendor BLAS or end-to-end inference follows from them.
 
 ## Parallel ReLU experiment
 
-Run from this directory on 64-bit Linux. Each command prints elapsed
+Run from the repository root on 64-bit Linux. Each command prints elapsed
 nanoseconds for 32 out-of-place FP32 calls after a warmup. Check the exit
 status, since the program verifies all 4,194,307 results after timing.
 Use a CPU set available on your machine. Add `--explain-parallel` on a
 separate run to inspect the alias guard and active worker count.
 
 ```sh
-taskset -c 4-7 ../../../cfabric/cfabric relu.fab
-taskset -c 4-7 ../../../cfabric/cfabric --parallel=4 relu.fab
+taskset -c 4-7 ../cfabric/cfabric cfab/bench/relu.fab
+taskset -c 4-7 ../cfabric/cfabric --parallel=4 cfab/bench/relu.fab
 ```
 
 On the same Thor, median of seven alternating runs with CFabric b9b1f98c

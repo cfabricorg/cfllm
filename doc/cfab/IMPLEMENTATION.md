@@ -1,8 +1,9 @@
 # From indexed sums to scheduled tensors
 
-The first target is [linear](examples/linear.fab). Its author should write
+This [Fab experiment](README.md) provides a comparison for the [Chapel roadmap](../chapel.md).
+The first target is [linear](../../cfab/examples/linear.fab). Its author should write
 the indexed definition once. CFabric should derive both schedules in the
-[executable experiment](bench/linear.fab) and explain its choice.
+[executable experiment](../../cfab/bench/linear.fab) and explain its choice.
 
 ## What runs today
 
@@ -23,7 +24,7 @@ inherits the compiler's arithmetic optimizations. It provides no strict
 floating-point profile. A negative signed bound currently executes zero
 iterations. Model shape validation must reject negative dimensions.
 
-The [ReLU example](bench/relu.fab) exercises conditional branches and
+The [ReLU example](../../cfab/bench/relu.fab) exercises conditional branches and
 automatic parallelization. With `--parallel=4`, eligible array loops over
 `0..<n` can retain i64 indices when n is i32. CFabric verifies memory
 accesses, checks possible overlap at runtime and partitions the range

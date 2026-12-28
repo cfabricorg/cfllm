@@ -1,6 +1,8 @@
 # fablang.md — Designing Fab's Syntax
 
-> Companion to `cfllm.md`. That document argues *what* CFabric should be.
+> This early proposal predates the [revised safety rules](README.md#1-minimal-semantic-core) and the [Chapel roadmap](../chapel.md).
+>
+> Companion to [the original language comparison](cfllm.md). That document argues *what* CFabric should be.
 > This one collects everything learned since, and turns it into decisions about
 > *how Fab should look and feel*. Nothing here is implemented. Every claim is
 > either reasoning from `cfllm.md` or from published hardware behaviour, and the

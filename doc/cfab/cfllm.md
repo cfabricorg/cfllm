@@ -1,3 +1,7 @@
+# Early language comparison
+
+> Historical design notes. See the [implementation plan](../PLAN.md#language-choices) for current language choices.
+
 I agree that the performance gap belongs in CFabric. If two languages express equivalent operations with equivalent memory and aliasing guarantees, they should ideally generate equivalent machine code.
 
 I'd design CFLLM assuming we can improve **any frontend and backend in CFabric**, giving us complete freedom to choose languages based on expressiveness, readability and correctness.

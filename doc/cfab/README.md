@@ -1,8 +1,8 @@
 # Fab for inference
 
-Start with the [decoder](examples/decoder.fab). Then read the [portable definition and two kernels for linear](examples/linear.fab) and [depthwise convolution](examples/depthwise.fab).
+Start with the [decoder](../../cfab/examples/decoder.fab). Then read the [portable definition and two kernels for linear](../../cfab/examples/linear.fab) and [depthwise convolution](../../cfab/examples/depthwise.fab).
 
-**Design proposal, version 0.1.** The original [CFLLM rationale](cfllm.md) and [Fab syntax notes](fablang.md) are preserved. This draft resolves conflicts for inference. The files in `examples/` illustrate proposed syntax. Run `python3 tests/reference.py -v` for executable mathematical checks. See [implementation status](IMPLEMENTATION.md) for the subset supported by the sibling CFabric compiler and [CPU benchmarks](bench/README.md) for measurements.
+**Experimental design, version 0.1.** This proposal refines the original [CFLLM rationale](cfllm.md) and [Fab syntax notes](fablang.md). The [current roadmap](../PLAN.md#language-choices) targets Chapel for models and kernels. The files in [cfab/examples](../../cfab/examples/) illustrate proposed Fab syntax. Run `python3 cfab/tests/reference.py -v` from the repository root for executable mathematical checks. See [implementation status](IMPLEMENTATION.md) for the subset supported by the sibling CFabric compiler and [CPU benchmarks](bench/README.md) for measurements.
 
 The [Chapel pilot](../PLAN.md#chapel-pilot-and-remaining-gaps) comes before general Fab task syntax. These examples describe the model and kernel contracts to test across both languages. CFabric should reuse one scheduler for equivalent operations.
 
@@ -66,7 +66,7 @@ Keep the compiler's primitive set smaller than the model library. Every library 
 | Linear resources and ordered effects | KV append, rollback, recurrent state, output streams | One successor per consumed handle, including on failure |
 | Plan-level transfers, events and collectives | tensor, expert and pipeline parallelism | Specify mesh, sharding, collective order, precision and completion |
 
-For example, [depthwise](examples/depthwise.fab) needs only indexing and a reduction. Lower to a direct stencil or a library convolution. Materializing an im2col buffer is a candidate with a workspace cost. For MoE, select experts, count assignments, prefix-sum offsets, gather by expert, apply grouped linear, then reduce weighted outputs by token. Preserve the routing order in deterministic mode. A bounded workspace must handle the case where every token picks the same expert.
+For example, [depthwise](../../cfab/examples/depthwise.fab) needs only indexing and a reduction. Lower to a direct stencil or a library convolution. Materializing an im2col buffer is a candidate with a workspace cost. For MoE, select experts, count assignments, prefix-sum offsets, gather by expert, apply grouped linear, then reduce weighted outputs by token. Preserve the routing order in deterministic mode. A bounded workspace must handle the case where every token picks the same expert.
 
 ### State is explicit even in model mode
 
@@ -90,7 +90,7 @@ For finite results test `abs(actual-ref) <= atol + rtol*abs(ref)` per output wit
 
 ### Quantization is part of the input contract
 
-Separate the logical arithmetic from the stored encoding. In [linear](examples/linear.fab), `read` is identity for f32. For the illustrative `s4g32` encoding, store each output column separately, two signed two's-complement nibbles per byte, even k low, unused high nibble zero. Each column has ceil(K/32) finite f32 scales. Decode as `f32(sign_extend(nibble))*scale[k//32]`. At K=33 a column uses 17 data bytes and two scales. This is a new example format, distinct from GGUF Q4_K.
+Separate the logical arithmetic from the stored encoding. In [linear](../../cfab/examples/linear.fab), `read` is identity for f32. For the illustrative `s4g32` encoding, store each output column separately, two signed two's-complement nibbles per byte, even k low, unused high nibble zero. Each column has ceil(K/32) finite f32 scales. Decode as `f32(sign_extend(nibble))*scale[k//32]`. At K=33 a column uses 17 data bytes and two scales. This is a new example format, distinct from GGUF Q4_K.
 
 A format descriptor also records version, grouping axis, scale dtype, zero point or codebook, byte order, packing order and tail policy. Repacking is legal if decoded values are preserved. Requantizing requires a new artifact and a separate quality evaluation. Compare a packed kernel against decoded weights first, then compare the quantized model against the original. Prefer decoding inside the consuming dot product when it wins. Charge all prepacking time and resident memory to the plan.
 
@@ -121,7 +121,7 @@ m     = next
 empty = false
 ```
 
-Return zero if empty, else u/l. Here p is a row vector. Rescaling converts both old sums to the new maximum. Two nonempty partial states merge by rescaling each to their common maximum and adding both numerators and masses. This permits parallel decode across KV pages. It changes floating-point order, so register it only for profiles that allow that change. Scratch per query can be proportional to R plus the block width instead of the full history. The [reference checks](tests/reference.py) compare this recurrence with dense evaluation.
+Return zero if empty, else u/l. Here p is a row vector. Rescaling converts both old sums to the new maximum. Two nonempty partial states merge by rescaling each to their common maximum and adding both numerators and masses. This permits parallel decode across KV pages. It changes floating-point order, so register it only for profiles that allow that change. Scratch per query can be proportional to R plus the block width instead of the full history. The [reference checks](../../cfab/tests/reference.py) compare this recurrence with dense evaluation.
 
 ### One shared IR, multiple exits
 
@@ -135,7 +135,7 @@ A fused QKV projection is legal when all three use the same normalized input and
 
 ### Kernel rules
 
-In [blocked](examples/linear.fab), each workgroup owns a disjoint output rectangle. Each `stage` cooperatively copies a padded block. The first barrier makes all writes visible, the second prevents early reuse while others read. `mma` here is a synchronous logical matrix update under the selected numerical profile. `store_valid` writes only in-range elements. K=0 stores zero. A zero output extent launches no work. All lanes participate in barriers even on edges. No branch on a varying predicate may bypass a required collective.
+In [blocked](../../cfab/examples/linear.fab), each workgroup owns a disjoint output rectangle. Each `stage` cooperatively copies a padded block. The first barrier makes all writes visible, the second prevents early reuse while others read. `mma` here is a synchronous logical matrix update under the selected numerical profile. `store_valid` writes only in-range elements. K=0 stores zero. A zero output extent launches no work. All lanes participate in barriers even on edges. No branch on a varying predicate may bypass a required collective.
 
 Keep the kernel library small. Provide load/store with masks, lane exchange, reductions, atomic operations with memory order and scope, stage, barrier, matrix update and explicit async issue/wait. A pinned atom or memory space is a hard constraint. A generic matrix update can use scalar or vector instructions with a reported lowering. An asynchronous operation returns a linear completion token. Destination reads and source reuse require completion and any necessary visibility synchronization. A barrier alone does not consume an unrelated completion token.
 
@@ -200,3 +200,31 @@ Compare against the best available tuned library and a hand-written implementati
 5. Publish per-device correctness, latency and throughput results with replayable plans. Promote only measured configurations. Keep a regression case for each failed optimization.
 
 The current Python tests use high-precision host arithmetic for selected attention and packed-dot semantics. They do not execute Fab, RoPE, the whole decoder or any target kernel. The first compiler milestone is to run those same checks on generated code.
+
+## Earlier model and projection sketches
+
+The following is proposed Fab syntax. It is a compiler design target, not runnable code. The first example describes one grouped-query attention block. Linear layers own any biases. The cache argument gives this call exclusive access to the layer's reserved slots.
+
+```text
+block(x: Tensor[T, H], w: read Weights, cache: mut LayerSlots, pos: read Positions):
+    h = rms_norm(x, w.input_norm)
+    parallel:
+        q = rope(linear(h, w.q), pos)
+        k = rope(linear(h, w.k), pos)
+        v = linear(h, w.v)
+    cache.append(k, v)
+    y = x + linear(causal_attention(q, cache, pos), w.out)
+    z = rms_norm(y, w.post_norm)
+    return y + linear(silu(linear(z, w.gate)) * linear(z, w.up), w.down)
+```
+
+Here `parallel` declares independent branches with a join. It permits a single fused QKV projection, three scheduled operations or serial execution for tiny inputs. The compiler must reject a branch reading another branch's unfinished result. Keep tile sizes, vector widths, device queues and buffer placement in a separate schedule. Inspect the selected schedule with an extension of `--explain-parallel`.
+
+```text
+project(x: read Tensor[M, K], w: read Tensor[N, K], out: write Tensor[M, N]):
+    parallel for rows, cols in tiles(out):
+        out[rows, cols] = reduce_sum(k in 0..K, accumulator=f32):
+            outer(x[rows, k], w[cols, k])
+```
+
+Require matching dimensions, disjoint writes, bounded tail tiles and explicit reductions. Check static shapes at compilation and dynamic bounds when binding a batch. Reject unproven overlap or require a checked split. Provide a reproducible reduction order for reference tests. Floating-point reassociation needs an explicit numerical policy. CPU schedules distribute tiles to persistent workers and SIMD lanes. GPU schedules map them to blocks and cooperative lanes. Keep intermediate tiles in registers or local memory where possible.
