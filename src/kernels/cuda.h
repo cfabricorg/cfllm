@@ -2,6 +2,8 @@
 #define CFLLM_CUDA_H
 #include "cuda/attention.h"
 int cuda_start(void);
+// Same buffers as the Chapel cf_qscore export. One warp per pooled key.
+int cuda_qscore(const float *q,const float *keys,float *scores,int groups);
 // Only this control block is mapped into both address spaces. The weights
 // and both KV spans stay in device allocations throughout generation.
 typedef struct StoryCuda {

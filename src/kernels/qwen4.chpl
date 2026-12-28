@@ -38,6 +38,21 @@ export proc cf_energy(x: c_ptrConst(real(32)), n: int(32)): real(32) {
     return + reduce [i in 0..<n] x[i] * x[i];
 }
 
+// Each compressed key serves four query heads. The common positive
+// 1/sqrt(128) factor leaves the ranking unchanged.
+export proc cf_qscore(q: c_ptrConst(real(32)), keys: c_ptrConst(real(32)),
+                      scores: c_ptr(real(32)), groups: int(32)) {
+    forall row in 0..<groups {
+        const base = row * 128;
+        const a = + reduce [i in 0..<128] (q[i] * keys[base + i]);
+        const b = + reduce [i in 0..<128] (q[128 + i] * keys[base + i]);
+        const c = + reduce [i in 0..<128] (q[256 + i] * keys[base + i]);
+        const d = + reduce [i in 0..<128] (q[384 + i] * keys[base + i]);
+        scores[row] = max(a, 0.0:real(32)) + max(b, 0.0:real(32)) +
+                      max(c, 0.0:real(32)) + max(d, 0.0:real(32));
+    }
+}
+
 // Each token holds two contiguous 256-element KV heads. Accumulate in
 // token order, reusing one softmax weight across the whole selected head.
 export proc cf_attention_values(scores: c_ptrConst(real(32)), values: c_ptrConst(real(32)),

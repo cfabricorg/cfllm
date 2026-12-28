@@ -34,7 +34,7 @@ static int (*error_name)(int,const char **);
 static void *prefill, *hcdown, *hcmix;
 static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *attention, *attnmerge;
+static void *qscore, *attention, *attnmerge;
 static unsigned long attn_scratch;
 
 static int check(int rc,const char *op) {
@@ -135,7 +135,8 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
-    return kernel(&attention,"attention",ptx_attention) ||
+    return kernel(&qscore,"qscore",ptx_qscore) ||
+           kernel(&attention,"attention",ptx_attention) ||
            kernel(&attnmerge,"attnmerge",ptx_attnmerge) ||
            kernel(&prefill,"prefill",ptx_prefill) ||
            kernel(&hcdown,"hcdown",ptx_hcdown) ||
@@ -172,6 +173,12 @@ static int finish(int failed) {
 
 static int run(void *fn,unsigned long *args,unsigned blocks,unsigned threads) {
     return finish(enqueue(fn,args,blocks,threads,WORKER_STREAM));
+}
+
+int cuda_qscore(const float *q,const float *keys,float *scores,int groups) {
+    if (!q || !keys || !scores || groups<1 || groups>262144) return 1;
+    unsigned long args[]={(unsigned long)q,(unsigned long)keys,(unsigned long)scores,groups};
+    return run(qscore,args,(groups+3)/4,128);
 }
 
 static int pair(void *first,unsigned long *a,int blocks,void *second,unsigned long *b,int next) {

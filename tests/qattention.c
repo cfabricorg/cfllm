@@ -1,5 +1,6 @@
 #include "../src/kernels/cuda.h"
 #include "../src/kernels/qwen4.h"
+#include "../src/models/qindex.h"
 #include "../src/timing.h"
 #include <math.h>
 #include <stdio.h>
@@ -94,6 +95,48 @@ static void fill(float *p,int n) {
     for (int i=0; i<n; i++) p[i]=((int)(rand()%2001)-1000)/512.0f;
 }
 
+static int scoring(int groups,int bench) {
+    float *k=malloc(groups*128*sizeof(float));
+    float *cpu=malloc(groups*sizeof(float)), *device=malloc((groups+2)*sizeof(float));
+    if (!k || !cpu || !device) return 1;
+    float q[512];
+    int rows[Q_VISIBLE], expected[Q_VISIBLE];
+    // Small binary fractions make the four dot products exact across
+    // reduction orders. Duplicate keys exercise ties in the top 512.
+    for (int i=0; i<512; i++) q[i]=(rand()%17-8)/8.0f;
+    for (int i=0; i<groups*128; i++) k[i]=(rand()%17-8)/8.0f;
+    memcpy(k+128,k,128*sizeof(float));
+    device[0]=device[groups+1]=-999;
+    cf_qscore(q,k,cpu,groups);
+    if (cuda_qscore(q,k,device+1,groups) || device[0]!=-999 || device[groups+1]!=-999) return 1;
+    for (int i=0; i<groups; i++) {
+        float score=0;
+        for (int h=0; h<4; h++) {
+            float dot=0;
+            for (int j=0; j<128; j++) dot+=q[h*128+j]*k[i*128+j];
+            if (dot>0) score+=dot;
+        }
+        if (cpu[i]!=score || device[1+i]!=score) return 1;
+    }
+    int count=q_select(groups*Q_GROUP,cpu,expected);
+    if (q_select(groups*Q_GROUP,device+1,rows)!=count ||
+        memcmp(expected,rows,count*sizeof(int))) return 1;
+    if (bench) {
+        int reps=3+65536/groups;
+        double start=seconds();
+        for (int i=0; i<reps; i++) cf_qscore(q,k,cpu,groups);
+        double middle=seconds();
+        for (int i=0; i<reps; i++) if (cuda_qscore(q,k,device+1,groups)) return 1;
+        double end=seconds();
+        printf("Chapel groups=%d CPU=%.1f us CUDA=%.1f us\n",groups,
+               1e6*(middle-start)/reps,1e6*(end-middle)/reps);
+    }
+    free(device);
+    free(cpu);
+    free(k);
+    return 0;
+}
+
 int main(int argc,char **argv) {
     int bench=argc==2 && !strcmp(argv[1],"--bench");
     if (cuda_start()) return 1;
@@ -111,6 +154,9 @@ int main(int argc,char **argv) {
     indices[0]=1;
     indices[1]=LEN-1;
     if (!gpu(2) || !gpu(0) || !gpu(5)) return 1;
-    puts("CUDA attention agrees with Chapel on dense and sparse rows, splits and causal limits");
+    if (scoring(513,bench) || scoring(4096,bench) || scoring(16384,bench) ||
+        scoring(32768,bench) || scoring(262144,bench) ||
+        !cuda_qscore(query,keys,ref,0) || !cuda_qscore(query,keys,ref,262145)) return 1;
+    puts("CUDA attention and Chapel index scores agree on dense and sparse rows, splits and causal limits");
     return 0;
 }

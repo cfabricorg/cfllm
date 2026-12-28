@@ -17,7 +17,8 @@ static int selection(int tokens) {
     // The highest 512 groups are at the end. Include every incomplete tail.
     for (int i=0; i<groups; i++) keys[i*128]=i;
     rows[Q_VISIBLE]=-1;
-    int count=q_select(q,keys,tokens,scores,rows);
+    cf_qscore(q,keys,scores,groups);
+    int count=q_select(tokens,scores,rows);
     if (count!=Q_BUDGET+tokens%Q_GROUP || rows[Q_VISIBLE]!=-1) return 1;
     for (int i=0; i<groups; i++) if (scores[i]!=i*6) return 1;
     for (int i=0; i<Q_BUDGET; i++)

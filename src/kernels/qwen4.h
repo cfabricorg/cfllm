@@ -20,6 +20,8 @@ int qwen4_nvfp4(const unsigned char *src, const unsigned char *scales, float fac
 void cf_swiglu(float *gate, const float *up, int n);
 float cf_bf16_dot(const float *x, const unsigned short *w, int n);
 float cf_energy(const float *x, int n);
+// Four 128-element queries and groups contiguous 128-element pooled keys.
+void cf_qscore(const float *q,const float *keys,float *scores,int groups);
 // Caller supplies tokens >= 1 logits and their maximum. Values starts at
 // the selected head of token zero, with 256 floats per head and stride 512.
 void cf_attention_values(const float *scores, const float *values, const float *gate,

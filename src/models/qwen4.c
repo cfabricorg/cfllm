@@ -774,7 +774,12 @@ static int index_row(KV *kv,float *row,float *knorm,float *qnorm,int pos,int *ro
     if (tokens<=Q_VISIBLE) return tokens;
     float queries[512];
     for (int h=0; h<512; h+=128) rope_norm(queries+h,row+h,qnorm,pos,128);
-    return q_select(queries,kv->index,tokens,kv->scores,rows);
+    // Keep short scans on the CPU to avoid a device round trip.
+    int groups=tokens/Q_GROUP;
+    if (gpu && groups>=16384) {
+        if (cuda_qscore(queries,kv->index,kv->scores,groups)) return -1;
+    } else cf_qscore(queries,kv->index,kv->scores,groups);
+    return q_select(tokens,kv->scores,rows);
 }
 
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
@@ -809,6 +814,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         int *list=selected+r*ATTENTION_STRIDE;
         int *rows=list+1;
         int count=kv->index ? index_row(kv,index+r*640,ik,iq,now,rows) : now+1;
+        if (count<1) return 1;
         int sparse=count<now+1;
         if (gpu) {
             list[0]=count;

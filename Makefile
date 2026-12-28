@@ -148,7 +148,9 @@ check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
-PTX := $(addprefix $(BUILD)/,attention.ptx attnmerge.ptx bf16.ptx prefill.ptx hcdown.ptx experts.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,qscore.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx hcdown.ptx experts.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+$(BUILD)/qscore.ptx: src/kernels/qwen4.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=cuda --gpu-auto-loop --gpu-kernel=cf_qscore $< -o $@
 $(BUILD)/deltaconv.ptx $(BUILD)/delta.ptx $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
