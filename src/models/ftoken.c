@@ -184,6 +184,10 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
             if (f==FLASH_V) TEXT("\n");
             if (assistant) { ID(b+21); ID(b+22); }
             TEXT(body);
+            if (f==FLASH_V && !think && !system && !assistant) {
+                size_t len=strlen(body);
+                if (len<8 || strcmp(body+len-8,"/nothink")) ID(b+31);
+            }
         } else if (f==FLASH_REKA) {
             size_t len=strlen(body);
             if (len>512L*cap) goto fail;
