@@ -72,9 +72,21 @@ sequence first. Acceptance and prompt length can change the counts.
 The tool labels packed mixer up, separate QKV and Z, and joined QKVZ
 using the preceding kernel and grid size. It recognizes the two small
 projections that can run between mixing and QKV. It also distinguishes
-`split8` projections after
-DeltaNet, attention, the draft MLP and verifier replay. An unrecognized
-launch retains the grid size.
+`split8` projections after DeltaNet, attention, the draft MLP and verifier
+replay. An unrecognized launch retains the grid size.
+
+Add `--waits` to match each `cuStreamSynchronize` to the last direct
+launch on the same host thread. This needs CUDA API events in the
+Nsight Systems runtime table. The tool uses correlation IDs because
+the host can enter a wait before the last grid starts. Filtering selects
+waits by that last grid and includes the entire host call. Graph
+submissions and waits without a matching launch are excluded.
+
+Host wait time overlaps GPU execution. The tail column counts only
+the part of the call after the last grid finished. A single wait
+can cover several kernels. Inspect the chain before attributing the
+cost to the last kernel. Run `python3 tests/thor-waits.py` to check
+the matching logic without a GPU.
 
 For the earlier measurements below the profiling build renamed each PTX
 entry from `cf_k_0` to a six-character name before loading. Count all rows in
