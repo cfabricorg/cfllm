@@ -31,7 +31,6 @@ static void widen(float *out, const char *src, int count) {
 
 // Each request worker dispatches projections to its own CPU lanes.
 // The helper threads borrow their owner's queue for the server lifetime.
-typedef void (*ParallelFn)(void *,int,int);
 typedef struct Pool Pool;
 typedef struct { Pool *pool; int id; } Lane;
 struct Pool {
@@ -82,7 +81,7 @@ static void start_lanes(Pool *p) {
     }
 }
 
-static void parallel(ParallelFn fn, void *data) {
+void q_parallel(ParallelFn fn, void *data) {
     Pool *p=&pool;
     if (!p->lanes && p->requested>1) start_lanes(p);
     if (p->lanes<2) { fn(data,0,1); return; }
@@ -132,7 +131,7 @@ static int project(const float *x, Tensor *w, float *y) {
     if (gpu) return cuda_bf16(w->data,x,y,w->shape[0],w->shape[1]);
     Projection p={x,w,y};
     if (w->shape[0]*w->shape[1]<500000) rows(&p,0,1);
-    else parallel(rows,&p);
+    else q_parallel(rows,&p);
     return 0;
 }
 
@@ -702,12 +701,12 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
             experts.top=top;
             experts.x=x+t*2048;
             experts.output=output+t*8*2048;
-            parallel(expert_rows,&experts);
+            q_parallel(expert_rows,&experts);
             for (int k=0; k<keep; k++) if (experts.bad[k]) return 1;
         }
     }
     if (gpu) {
-        if (reads.count>=24) parallel(warm_experts,&reads);
+        if (reads.count>=24) q_parallel(warm_experts,&reads);
         else if (reads.count) warm_experts(&reads,0,1);
         ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
         if (f->queued) mix.launch=&f->queued->launch;
@@ -1608,7 +1607,7 @@ int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int
     if (pages) {
         for (int r=0;r<n;r++) {
             SelectedHead h={s,(const unsigned short *)head->data,x+r*2048,logits+r*rows};
-            parallel(selected_rows,&h);
+            q_parallel(selected_rows,&h);
         }
     } else if (project_tile(n,x,head,logits)) return 1;
     if (!best) return 0;

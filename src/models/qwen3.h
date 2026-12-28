@@ -26,4 +26,14 @@ typedef struct {
 int q3_open(Q3Model *m,const char *dir);
 void q3_close(Q3Model *m);
 int q3_inspect(const char *dir);
+
+enum { Q3_TILE=32 };
+typedef struct Q3State Q3State;
+Q3State *q3_state(const Q3Model *m,int capacity);
+void q3_free(Q3State *s);
+void q3_reset(Q3State *s);
+// Return n contiguous final-normalized rows [n,Q3_D], borrowed until the
+// next call. n is in [1,Q3_TILE]. Only a successful tile advances the cache.
+const float *q3_forward(Q3State *s,const int *ids,int n);
+int q3_head(const Q3Model *m,const float *hidden,float *logits,int n);
 #endif

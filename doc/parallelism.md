@@ -388,3 +388,21 @@ The single decoder owns the staging buffers. It passes device addresses
 for dense BF16 weights and for packed SF4, S3 and S4 experts. Warp
 shuffles select the four codes per lane from a register-held table.
 The host performs attention, routing, activation and fallback expert work.
+
+## Qwen3 CPU reference
+
+The [decoder](../src/models/q3decode.c) uses the synchronous Qwen CPU pool.
+Each lane owns contiguous output rows and one unpacked FP32 weight row of
+at most 12,288 elements. Reuse that row across up to 32 adjacent positions.
+The checkpoint, input tile and E2M1 lookup table are read-only during
+dispatch. Complete all lanes before consuming the destination. Each
+`cf_dot` reduction follows the build's FP32 SIMD order. The BF16 output
+head widens in `cf_bf16_dot`. No GPU runtime is initialized.
+
+The [Chapel operations](../src/models/qwen3.chpl) apply direct affine
+`cf_q3_rms` over a 4,096-element residual or 128-element head, then
+`cf_q3_rope` rotates each Q/K pair once. In-place normalization is safe
+after the square reduction. `cf_q3_attend` has one writer per query head,
+an exclusive FP32 scores row per lane and four query heads per KV head.
+Only the prefix through that query's position is visible. Publish the
+extended KV length once all 36 blocks and the final norm succeed.

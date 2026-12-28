@@ -12,6 +12,9 @@ int q_cuda(void);
 // After loading the checkpoint and enabling CUDA, before the first request.
 int q_prepare_tiles(void);
 const char *q_backend(void);
+typedef void (*ParallelFn)(void *,int,int);
+// Synchronous CPU pool shared by the Qwen decoders, up to 16 lanes.
+void q_parallel(ParallelFn fn,void *data);
 void q_threads(int count);
 // Prepare immutable views once, then bind private scratch on each decoder.
 int q_prepare_workers(void);

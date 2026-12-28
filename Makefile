@@ -15,6 +15,7 @@ VERIFY := $(BUILD)/verify.o
 SHORTLIST := $(BUILD)/shortlist.o
 EXUO := $(BUILD)/exuo.o
 STORIES := $(BUILD)/stories.o
+QWEN3_OPS := $(BUILD)/qwen3.o
 LORA := $(BUILD)/lora.o
 JSON := $(BUILD)/json.o
 TOML := $(BUILD)/toml.o
@@ -31,6 +32,7 @@ VERIFY := $(BUILD)/verify.chpl.c
 SHORTLIST := $(BUILD)/shortlist.chpl.c
 EXUO := $(BUILD)/exuo.chpl.c
 STORIES := $(BUILD)/stories.chpl.c
+QWEN3_OPS := $(BUILD)/qwen3.chpl.c
 LORA := $(BUILD)/lora.chpl.c
 JSON := $(LSP)/json.c $(LSP)/json.h
 TOML := $(CFPKG)/toml.c
@@ -49,11 +51,14 @@ $(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CHAPEL)/chapel.h $(CF
 $(QWEN4) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 
-$(STORIES): src/models/stories.chpl $(BUILD)/chapel-c
+$(STORIES) $(QWEN3_OPS): $(BUILD)/%.chpl.c: src/models/%.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 $(LORA): src/train/lora.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 endif
+
+$(BUILD)/qwen3.o: src/models/qwen3.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
 
 $(BUILD)/qwen4.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
@@ -76,8 +81,8 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
 SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-SERVER += src/models/qwen3.c src/train/tune.c src/train/qwen3.c src/train/chat.c
-OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
+SERVER += src/models/qwen3.c src/models/q3decode.c src/train/tune.c src/train/qwen3.c src/train/chat.c
+OBJECTS := $(CUDA) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
 cfllm: src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/models/inkling.h src/models/ink-layout.h src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: $(HIP_HEADERS) src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
@@ -96,8 +101,9 @@ $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
 
-check: cfllm kernels check-hip-wave $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
 	./$(BUILD)/lora-test
+	./$(BUILD)/q3decode-test
 	./$(BUILD)/guide-test
 	./tests/merge.sh
 	./tests/qcontext.sh
@@ -544,3 +550,12 @@ check-ink-cuda-host: cfllm $(BUILD)/ink-cuda-host
 	./cfllm inkling --cpu --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-cpu.txt
 	./$(BUILD)/ink-cuda-host inkling --cuda --raw -n 1 "$(INK_MODEL)" Hello >$(BUILD)/ink-cuda.txt
 	cmp $(BUILD)/ink-cpu.txt $(BUILD)/ink-cuda.txt
+
+$(BUILD)/q3decode-test: tests/q3decode.c src/models/q3decode.c src/models/qwen3.c src/models/qwen3.h src/models/qwen4.c src/models/qwen4.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN3_OPS) $(QWEN4) $(SHORTLIST) $(VERIFY)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/q3decode.c,$^)
+
+.PHONY: check-qwen3
+check-qwen3: cfllm $(BUILD)/q3decode-test
+	./tests/qwen3-load.sh "$(QWEN3_DIR)"
+	./tests/prepare.sh "$(QWEN3_DIR)"
+	./$(BUILD)/q3decode-test "$(QWEN3_DIR)"
