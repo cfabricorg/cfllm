@@ -229,7 +229,7 @@ static int experts(void) {
     for (int i=0; i<2048*512; i++) shared[i]=0x3b00+(i%321);
     for (int t=0; t<8; t++)
         if (cuda_bf16(shared,inputs+t*512,shared_out+t*2048,2048,512)) return 1;
-    ExpertMix mix={weights,inputs,gates,out_mix,NULL,NULL};
+    ExpertMix mix={weights,inputs,gates,out_mix,NULL,NULL,NULL,NULL};
     if (!cuda_expert_mix(1,&first,&down,inputs,batch,&mix)) return 1;
     mix.shared_weights=shared;
     for (int n=1; n<=8; n++) {
@@ -271,6 +271,22 @@ static int experts(void) {
     if (cuda_expert_mix(8,&first,&down,inputs,NULL,&mix) ||
         memcmp(device_mix,out_mix,sizeof(device_mix)) ||
         !cuda_expert_mix(8,&first,&down,inputs,NULL,NULL)) return 1;
+    // Prepare the shared activation separately and during the CUDA work.
+    float activated[8*512], before[8*512];
+    memcpy(before,inputs,sizeof(before));
+    memcpy(activated,before,sizeof(activated));
+    cf_swiglu(activated,inputs+4096,8*512);
+    mix.hidden=activated;
+    mix.out=out_mix;
+    if (cuda_expert_mix(8,&first,&down,inputs,NULL,&mix)) return 1;
+    mix.hidden=before;
+    mix.out=device_mix;
+    mix.activate=cf_swiglu;
+    if (!cuda_expert_mix(8,&first,&down,inputs,NULL,&mix)) return 1;
+    mix.up=inputs+4096;
+    if (cuda_expert_mix(8,&first,&down,inputs,NULL,&mix) ||
+        memcmp(activated,before,sizeof(activated)) ||
+        memcmp(device_mix,out_mix,sizeof(device_mix))) return 1;
     free(s);
     free(w);
     return 0;

@@ -78,10 +78,17 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 // Its output becomes the mixture destination after the last routed read.
 // Routing weights have eight entries per row and gate has one.
 typedef struct {
-    const float *weights, *hidden, *gate;
+    const float *weights;
+    float *hidden;
+    const float *gate;
     float *out;
     const void *shared_weights;
     const int *widths; // One of 4, 6, 8 per row. NULL keeps all eight.
+    // With activate, hidden holds the shared gate projection on entry.
+    // The host updates it while CUDA reads x. Neither input may overlap
+    // routed scratch and hidden must be disjoint from all routed inputs.
+    const float *up;
+    void (*activate)(float *,const float *,int);
 } ExpertMix;
 // With a mix, NULL scratch keeps the routed outputs on device.
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,

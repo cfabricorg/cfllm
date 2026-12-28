@@ -491,7 +491,7 @@ static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *
 int q_expert_mass;
 
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
-                  const void *shared,const float *hidden,const float *gate) {
+                  const void *shared,float *hidden,const float *up,const float *gate) {
     PackedBatch first, down;
     ExpertReads reads;
     reads.count=0;
@@ -520,7 +520,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     }
     if (gpu) {
         for (int i=0; i<reads.count; i++) tensor_warm(&reads.views[i]);
-        ExpertMix mix={weights,hidden,gate,out,shared,widths};
+        ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
         return cuda_expert_mix(n,&first,&down,x,NULL,&mix);
     }
     memset(out,0,n*2048*sizeof(float));
@@ -595,12 +595,12 @@ static int moe(int n, Layer *f, float *x, float *out) {
     float logit[Q_TILE];
     Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
     if (projections(n,ops,4,f->mixer)) return 1;
-    cf_swiglu(a,b,n*512);
+    if (!gpu || f->number==MTP_LAYER) cf_swiglu(a,b,n*512);
     for (int t=0; t<n; t++) logit[t]=1.0/(1.0+exp(-logit[t]));
     if (f->number==MTP_LAYER) {
         if (n!=1 || router.shape[0]!=256 || mtp_routed(scores,x,out)) return 1;
     } else {
-        if (routed(n,f,router.shape[0],scores,x,out,down.data,a,logit)) return 1;
+        if (routed(n,f,router.shape[0],scores,x,out,down.data,a,b,logit)) return 1;
         if (gpu) return 0;
     }
     float y[Q_TILE*2048];

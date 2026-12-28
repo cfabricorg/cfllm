@@ -453,15 +453,17 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
         (unsigned long)down->factors,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,widths};
     if (!mix) return pair(experts,a,rows*1024,expertdown,b,rows*4096);
-    if (!mix->hidden || !mix->weights || !mix->gate || !mix->out ||
+    if ((mix->activate && !mix->up) || !mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
     CudaOutput projection={mix->shared_weights,mix->out,2048,512};
     unsigned long args[2][5];
     unsigned long c[]={(unsigned long)out,(unsigned long)mix->weights,
                        (unsigned long)mix->gate,(unsigned long)mix->out,widths};
-    if (enqueue_projection(rows,mix->hidden,&projection,args) ||
-        enqueue(experts,a,rows*1024,128,WORKER_STREAM)) return finish(1);
-    return pair(expertdown,b,rows*4096,expertmix,c,rows*16);
+    if (enqueue(experts,a,rows*1024,128,WORKER_STREAM) ||
+        enqueue(expertdown,b,rows*4096,128,WORKER_STREAM)) return finish(1);
+    if (mix->activate) mix->activate(mix->hidden,mix->up,rows*512);
+    if (enqueue_projection(rows,mix->hidden,&projection,args)) return finish(1);
+    return run(expertmix,c,rows*16,128);
 }
 
 static int valid_projection(const CudaOutput *op) {
