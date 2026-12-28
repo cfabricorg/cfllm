@@ -42,6 +42,12 @@ Q3State *q3_state(const Q3Model *m,int capacity) {
     return s;
 }
 
+int q3_rewind(Q3State *s,int length) {
+    if (length<0 || length>s->pos) return 1;
+    s->pos=length;
+    return 0;
+}
+
 void q3_reset(Q3State *s) { s->pos=0; }
 
 typedef struct {

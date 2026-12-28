@@ -172,3 +172,42 @@ requires a complete response including the stop token. It returns an
 assistant message with at most one structured call. The caller must
 validate every action, handle tool execution, then append both the
 assistant message and the matching result before the next request.
+
+## Tune a Qwen3 output adapter
+
+```sh
+./cfllm tune qwen3 "$QWEN3" train.jsonl build/q3.adapter --eval dev.jsonl --epochs 8 --threads 12
+./cfllm run qwen3 "$QWEN3" --adapter build/q3.adapter --threads 12 --chat prompt.json
+./cfllm tune qwen3 "$QWEN3" train.jsonl build/more.adapter --resume build/q3.adapter --epochs 2
+make check-qwen3-tune QWEN3_DIR="$QWEN3"
+```
+
+This CPU trainer freezes the entire decoder. It learns a rank-eight
+FP32 update B(Ax) on the separate output head. It leaves attention and
+MLP projections frozen. Use it for small supervised experiments. Start
+with one verified conversation, then compare against a separate set of
+development tasks. Token loss, exact greedy turns and actual completion of
+multi-step tasks answer different questions.
+
+- Each assistant turn reuses only the common token prefix of the last KV
+  cache. The normalized hidden row at position i predicts token i+1.
+  Only target rows are retained. The complete vocabulary contributes to
+  cross-entropy, including the end-of-turn and newline positions.
+- Features cost 16 KiB per target plus labels and allocation slack. The
+  first 64 batches per dataset also cache up to 2,048 frozen logit rows
+  (about 1.16 GiB). Further batches recompute the head for each pass.
+  KV storage reserves address space for the profile maximum. The CPU
+  touches the pages for the exercised prefix. Use a smaller input to
+  limit the cost of initial feature extraction.
+- B starts at zero. A uses a fixed seed of 42. Apply AdamW in dataset
+  order with 32 target tokens per step, including the final partial batch,
+  learning rate 0.001, betas 0.9 and 0.999, epsilon 1e-8, weight decay
+  0.01 and mean gradient clipping at norm one.
+- `--eval` supplies separate conversations. The user owns the split.
+  `--resume` adds epochs. Use a fresh output filename every time.
+  The private `CFQ3OUT1` file holds parameters, FP32 moments and counters.
+  Local fingerprints cover the model shards, tokenizer inputs, ordered
+  token IDs and loss boundaries. Inference checks the base and file
+  checksum. Resume also checks the training stream and step count. The
+  format is for the same build and host ABI. It has no authenticity
+  guarantee. Use trusted local files.

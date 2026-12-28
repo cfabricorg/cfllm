@@ -2,6 +2,7 @@
 #include "qwen3.h"
 #include "qwen4.h"
 #include "../train/qwen3.h"
+#include "../train/q3tune.h"
 #include "../train/reader.h"
 #include <stdlib.h>
 #include <string.h>
@@ -62,7 +63,7 @@ static int message(TrainChat *chat,char *text) {
     return bad;
 }
 
-static int decode(const Q3Model *m,const QTokens *t,int limit,TrainChat *chat) {
+static int decode(const Q3Model *m,const QTokens *t,int limit,TrainChat *chat,const Q3Adapter *adapter) {
     Q3State *s=q3_state(m,t->count+limit-1);
     float *scores=malloc(sizeof(float)*Q3_VOCAB);
     char *text=NULL;
@@ -79,7 +80,7 @@ static int decode(const Q3Model *m,const QTokens *t,int limit,TrainChat *chat) {
         i+=n;
     }
     for (int i=0;i<limit && !bad;i++) {
-        if (q3_head(m,h,scores,1)) { bad=1; break; }
+        if (q3_head(m,h,scores,1) || (adapter && q3_apply(adapter,h,scores))) { bad=1; break; }
         int best=0;
         for (int k=1;k<Q3_VOCAB;k++) if (scores[k]>scores[best]) best=k;
         if (best==151643 || best==151645) { stop=1; break; }
@@ -101,10 +102,12 @@ static int decode(const Q3Model *m,const QTokens *t,int limit,TrainChat *chat) {
 
 int q3_run(int argc,char **argv) {
     int limit=128,threads=8,raw=0,json=0;
+    const char *path=NULL;
     if (argc<5) goto usage;
     for (int i=4;i<argc-1;i++) {
         if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
         else if (!strcmp(argv[i],"--chat") && !raw && !json) json=1;
+        else if (i+2<argc && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
         else if (i+2<argc && (!strcmp(argv[i],"-n") || !strcmp(argv[i],"--threads"))) {
             int length=!strcmp(argv[i],"-n");
             const char *v=argv[++i];
@@ -127,13 +130,16 @@ int q3_run(int argc,char **argv) {
     } else {
         Q3Model m;
         q_threads(threads);
-        bad=q3_open(&m,argv[3]) || decode(&m,&t,limit,json ? &chat : NULL);
+        bad=q3_open(&m,argv[3]);
+        Q3Adapter *adapter=path && !bad ? q3_adapter(path,&m,argv[3]) : NULL;
+        if (!bad) bad=(path && !adapter) || decode(&m,&t,limit,json ? &chat : NULL,adapter);
+        free(adapter);
         q3_close(&m);
     }
     q_tokens_free(&t);
     train_chat_free(&chat);
     return bad;
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | USER]\n");
+    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | USER]\n");
     return 1;
 }

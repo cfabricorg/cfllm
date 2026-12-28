@@ -3,6 +3,7 @@
 #include "train/tune.h"
 #include "train/chat.h"
 #include "train/qwen3.h"
+#include "train/q3tune.h"
 #include "models/qwen3.h"
 #include "timing.h"
 #include "vocab.h"
@@ -396,15 +397,16 @@ static void show_usage(void) {
          "cfllm inkling [--cpu|--hip|--cuda] --port PORT MODEL\n"
          "cfllm inspect MODEL\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
-         "cfllm run qwen3 MODEL_DIR [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | USER]\n"
+         "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | USER]\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
+         "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
-         "  --adapter FILE           Apply a trained CPU Stories output adapter\n"
+         "  --adapter FILE           Apply a trained CPU output adapter\n"
          "  --hip                    Use HIP for Qwen4 BF16 projections\n"
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
@@ -439,6 +441,7 @@ int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
     if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
     if (argc>=3 && !strcmp(argv[1],"run") && !strcmp(argv[2],"qwen3")) return q3_run(argc,argv);
+    if (argc>=3 && !strcmp(argv[1],"tune") && !strcmp(argv[2],"qwen3")) return q3_tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);
     if (argc==4 && !strcmp(argv[1],"prepare") && !strcmp(argv[2],"stories")) return prepare_stories(argv[3]);

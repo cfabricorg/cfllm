@@ -200,11 +200,14 @@ At 524,288 tokens, dense FP8 KV for the ten full-attention layers alone would co
 
 ## Fine-tuning
 
-The [first CPU trainer](tune.md) supports output LoRA on TinyStories,
-assistant text targets, validation loss and deterministic epoch resume.
-Next, share Qwen3 tokenization and tool rendering between training and
-serving. Verify prompt and target IDs at every tool boundary before
-extending training to intermediate layers.
+The [native CPU trainers](tune.md) support output LoRA on TinyStories
+and the two-shard Qwen3-8B ModelOpt NVFP4 checkpoint. Both accept
+sequential tool exchanges and preserve optimizer state across epoch
+boundaries. Qwen3 uses the same tokenizer and non-thinking formatter in
+training and local inference. Exercise `check-qwen3` and
+`check-qwen3-tune` with `QWEN3_DIR` set to the model directory. The next
+training step is to propagate gradients through frozen blocks to Q/V
+adapters and compare those gradients to a tiny independent reference.
 
 Start with supervised LoRA on the small dense model. `cfllm tune` reads JSONL chat data using the serving tokenizer, masks non-target tokens, freezes base weights and trains selected projections. Implement backward operators for activation gradients through frozen layers, adapter gradients, cross-entropy, gradient accumulation, clipping and AdamW with FP32 state. Limit memory through activation checkpointing. Schedule training in a separate worker with explicit resource reservations.
 

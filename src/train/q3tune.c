@@ -1,0 +1,320 @@
+// FP32 rank-eight LoRA on the untied Qwen3 output projection.
+// Frozen hidden rows are sufficient statistics for this specific objective.
+#include "q3tune.h"
+#include "qwen3.h"
+#include "lora.h"
+#include "../models/qwen4.h"
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+enum { Rank=8, Params=(Q3_D+Q3_VOCAB)*Rank, MaxEpochs=10000, CachedBatches=64 };
+typedef unsigned long long Id;
+struct Q3Adapter {
+    char format[8];
+    Id base,data,epochs,steps;
+    int rows,cols,rank,reserved;
+    float w[Params],m[Params],v[Params];
+    Id checksum;
+};
+
+static const Id seed=14695981039346656037ULL;
+static Id hash(Id h,const void *ptr,size_t bytes) {
+    const unsigned char *p=ptr;
+    for (size_t i=0;i<bytes;i++) h=(h^p[i])*1099511628211ULL;
+    return h;
+}
+
+// Compatibility fingerprints, independent of lane count. Include the
+// complete mapped bytes and all three tokenizer inputs in fixed order.
+typedef struct { const Q3Model *m; Id sums[32]; } Identity;
+static void digest(void *ctx,int lane,int lanes) {
+    Identity *d=ctx;
+    for (int i=lane;i<32;i+=lanes) {
+        const TensorFile *f=d->m->shards+i/16;
+        long lo=f->size*(i%16)/16,hi=f->size*(i%16+1)/16;
+        d->sums[i]=hash(seed,f->data+lo,hi-lo);
+    }
+}
+
+static Id identity(const Q3Model *m,const char *dir) {
+    Identity d={m};
+    q_parallel(digest,&d);
+    Id h=hash(seed,d.sums,sizeof(d.sums));
+    const char *names[]={"vocab.json","merges.txt","tokenizer_config.json"};
+    for (int i=0;i<3;i++) {
+        char path[1200],buf[65536];
+        snprintf(path,sizeof(path),"%s/%s",dir,names[i]);
+        FILE *f=fopen(path,"rb");
+        if (!f) return 0;
+        size_t n;
+        while ((n=fread(buf,1,sizeof(buf),f))) h=hash(h,buf,n);
+        int bad=ferror(f);
+        fclose(f);
+        if (bad) return 0;
+    }
+    return h;
+}
+
+static int valid(const Q3Adapter *a) {
+    if (memcmp(a->format,"CFQ3OUT1",8) || a->rows!=Q3_VOCAB || a->cols!=Q3_D ||
+        a->rank!=Rank || !a->base || !a->epochs || a->epochs>MaxEpochs || a->steps<a->epochs) return 0;
+    for (int i=0;i<Params;i++)
+        if (!isfinite(a->w[i]) || !isfinite(a->m[i]) || !isfinite(a->v[i]) || a->v[i]<0) return 0;
+    return 1;
+}
+
+static Id checksum(const Q3Adapter *a) {
+    return hash(seed,a,sizeof(*a)-sizeof(Id));
+}
+
+Q3Adapter *q3_adapter(const char *path,const Q3Model *m,const char *dir) {
+    FILE *f=fopen(path,"rb");
+    if (!f) { perror(path); return NULL; }
+    Q3Adapter *a=malloc(sizeof(*a));
+    int bad=!a || fread(a,sizeof(*a),1,f)!=1 || fgetc(f)!=EOF || ferror(f) ||
+        !valid(a) || checksum(a)!=a->checksum || a->base!=identity(m,dir);
+    fclose(f);
+    if (bad) {
+        fprintf(stderr,"Invalid or incompatible Qwen3 output adapter: %s\n",path);
+        free(a);
+        return NULL;
+    }
+    return a;
+}
+
+static int save(const char *path,Q3Adapter *a) {
+    if (!valid(a)) return 1;
+    a->checksum=checksum(a);
+    FILE *f=fopen(path,"wbx");
+    if (!f) { perror(path); return 1; }
+    int bad=fwrite(a,sizeof(*a),1,f)!=1;
+    if (fclose(f) || bad) { remove(path); return 1; }
+    return 0;
+}
+
+int q3_apply(const Q3Adapter *a,const float *hidden,float *scores) {
+    float z[Rank];
+    cf_lora_add(hidden,a->w,z,scores,Q3_VOCAB,Q3_D,Rank);
+    for (int i=0;i<Q3_VOCAB;i++) if (!isfinite(scores[i])) return 1;
+    return 0;
+}
+
+typedef struct Batch Batch;
+struct Batch {
+    Batch *next;
+    float *scores;
+    int n,labels[Q3_TILE],end[Q3_TILE];
+    float hidden[Q3_TILE*Q3_D];
+};
+
+typedef struct {
+    Batch *first,*last;
+    long rows,turns,calls,results,targets,batches;
+    Id data;
+    Q3State *s;
+    int previous[Q3_CONTEXT],length,previous_call;
+} Samples;
+
+static void release(Samples *d) {
+    while (d->first) {
+        Batch *b=d->first;
+        d->first=b->next;
+        free(b->scores);
+        free(b);
+    }
+}
+
+// positions [start-1,count-2] predict the supervised tokens [start,count).
+// A history can be reformatted between turns. Reuse verified token IDs only.
+static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
+    Samples *d=ctx;
+    if (start<1 || start>=t->count) return 1;
+    if (turn==1) d->rows++;
+    d->turns++;
+    d->data=hash(d->data,&start,sizeof(start));
+    d->data=hash(d->data,&t->count,sizeof(t->count));
+    d->data=hash(d->data,t->ids,t->count*sizeof(int));
+    int call=0,pos=0;
+    for (int i=start;i<t->count;i++) if (t->ids[i]==q_control(Q_CALL)) call=1;
+    d->calls+=call;
+    if (turn>1 && d->previous_call) d->results++;
+    d->previous_call=call;
+    while (pos<start-1 && pos<d->length && d->previous[pos]==t->ids[pos]) pos++;
+    if (q3_rewind(d->s,pos)) return 1;
+    while (pos<t->count-1) {
+        int n=t->count-pos-1;
+        if (n>Q3_TILE) n=Q3_TILE;
+        const float *h=q3_forward(d->s,t->ids+pos,n);
+        if (!h) return 1;
+        for (int i=0;i<n;i++) {
+            int target=pos+i+1;
+            if (target<start) continue;
+            Batch *b=d->last;
+            if (!b || b->n==Q3_TILE) {
+                b=calloc(1,sizeof(Batch));
+                if (!b) return 1;
+                if (d->last) d->last->next=b;
+                else d->first=b;
+                d->last=b;
+                d->batches++;
+            }
+            memcpy(b->hidden+b->n*Q3_D,h+i*Q3_D,sizeof(float)*Q3_D);
+            b->labels[b->n]=t->ids[target];
+            b->end[b->n++]=target+1==t->count ? 1+call : 0;
+            d->targets++;
+        }
+        pos+=n;
+    }
+    d->length=pos;
+    memcpy(d->previous,t->ids,pos*sizeof(int));
+    return 0;
+}
+
+static int features(Samples *d,const Q3Model *m,const char *path) {
+    d->data=seed;
+    d->s=q3_state(m,Q3_CONTEXT);
+    int bad=!d->s || q3_dataset(path,collect,d);
+    q3_free(d->s);
+    d->s=NULL;
+    return bad || !d->targets;
+}
+
+typedef struct {
+    float grad[Params],scores[Q3_TILE*Q3_VOCAB],y[Q3_VOCAB];
+} Work;
+typedef struct { long exact,calls; } Metrics;
+
+static void update(Q3Adapter *a,float *grad,int n) {
+    double sum=0;
+    for (int i=0;i<Params;i++) sum+=(double)grad[i]*grad[i];
+    double norm=sqrt(sum);
+    a->steps++;
+    cf_adamw(a->w,a->m,a->v,grad,Params,1.0/(norm>n ? norm : n),0.001f,
+             1.0/(1-pow(0.9,a->steps)),1.0/(1-pow(0.999,a->steps)),0.01f);
+    memset(grad,0,sizeof(float)*Params);
+}
+
+// Cap the optional frozen-logit cache. Larger datasets recompute the
+// remaining head tiles each pass instead of retaining a vocabulary per label.
+static double pass(Q3Adapter *a,const Q3Model *m,Samples *d,Work *w,int train,Metrics *metrics) {
+    double loss=0;
+    int match=1;
+    long index=0;
+    for (Batch *b=d->first;b;b=b->next,index++) {
+        if (!b->scores) {
+            if (index<CachedBatches) b->scores=malloc(sizeof(float)*b->n*Q3_VOCAB);
+            if (q3_head(m,b->hidden,b->scores ? b->scores : w->scores,b->n)) return -1;
+        }
+        for (int i=0;i<b->n;i++) {
+            const float *x=b->hidden+i*Q3_D;
+            float z[Rank];
+            memcpy(w->y,(b->scores ? b->scores : w->scores)+i*Q3_VOCAB,sizeof(w->y));
+            cf_lora_add(x,a->w,z,w->y,Q3_VOCAB,Q3_D,Rank);
+            if (metrics && match) {
+                int best=0;
+                for (int k=1;k<Q3_VOCAB;k++) if (w->y[k]>w->y[best]) best=k;
+                match=best==b->labels[i];
+            }
+            if (metrics && b->end[i]) {
+                metrics->exact+=match;
+                if (b->end[i]==2) metrics->calls+=match;
+                match=1;
+            }
+            loss+=cross_entropy(w->y,Q3_VOCAB,b->labels[i]);
+            if (train) cf_lora_backward(x,a->w,z,w->y,w->grad,Q3_VOCAB,Q3_D,Rank);
+        }
+        if (!isfinite(loss)) return -1;
+        if (train) update(a,w->grad,b->n);
+    }
+    if (!d->targets) return 0.0;
+    return loss/d->targets;
+}
+
+static int fit(Q3Adapter *a,const Q3Model *m,Samples *d,Samples *eval,int epochs,const char *path) {
+    Work *w=calloc(1,sizeof(Work));
+    if (!w) return 1;
+    Metrics exact={0},held={0};
+    double initial=pass(a,m,d,w,0,NULL),baseline=pass(a,m,eval,w,0,NULL);
+    int bad=initial<0 || baseline<0;
+    for (int i=0;!bad && i<epochs;i++) {
+        bad=pass(a,m,d,w,1,NULL)<0;
+        a->epochs++;
+    }
+    if (bad) { free(w); return 1; }
+    double final=pass(a,m,d,w,0,&exact);
+    double test=pass(a,m,eval,w,0,&held);
+    free(w);
+    if (!isfinite(final) || !isfinite(test) || final<0 || test<0 || save(path,a)) return 1;
+    printf("{\"model\":\"qwen3-8b\",\"module\":\"lm_head\",\"rank\":%d,\"rows\":%ld,"
+           "\"turns\":%ld,\"calls\":%ld,\"results\":%ld,\"targets\":%ld,\"epochs\":%llu,\"steps\":%llu,"
+           "\"initial_loss\":%.8f,\"train_loss\":%.8f,\"exact_turns\":%ld,\"exact_call_turns\":%ld",
+           Rank,d->rows,d->turns,d->calls,d->results,d->targets,a->epochs,a->steps,initial,final,exact.exact,exact.calls);
+    if (eval->targets)
+        printf(",\"eval_targets\":%ld,\"initial_eval_loss\":%.8f,\"eval_loss\":%.8f,"
+               "\"eval_turns\":%ld,\"eval_calls\":%ld,\"eval_exact_turns\":%ld,\"eval_exact_call_turns\":%ld",
+               eval->targets,baseline,test,eval->turns,eval->calls,held.exact,held.calls);
+    puts("}");
+    return ferror(stdout);
+}
+
+int q3_tune(int argc,char **argv) {
+    const char *resume=NULL,*eval=NULL;
+    int threads=0,epochs=0;
+    if (argc<6) goto usage;
+    for (int i=6;i<argc;i+=2) {
+        if (i+1>=argc) goto usage;
+        const char *v=argv[i+1];
+        if (!strcmp(argv[i],"--resume") && !resume) resume=v;
+        else if (!strcmp(argv[i],"--eval") && !eval) eval=v;
+        else {
+            if (strlen(v)>5 || strspn(v,"0123456789")!=strlen(v) || atoi(v)<1) goto usage;
+            if (!strcmp(argv[i],"--epochs") && !epochs) epochs=atoi(v);
+            else if (!strcmp(argv[i],"--threads") && !threads) threads=atoi(v);
+            else goto usage;
+        }
+    }
+    if (threads>16 || epochs>MaxEpochs || (eval && !strcmp(eval,"-") && !strcmp(argv[4],"-"))) goto usage;
+    if (!access(argv[5],F_OK)) { fprintf(stderr,"Use a new Qwen3 adapter path\n"); return 1; }
+    if (!epochs) epochs=1;
+    q_threads(threads ? threads : 8);
+    Q3Model m;
+    if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
+    Q3Adapter *a=resume ? q3_adapter(resume,&m,argv[3]) : calloc(1,sizeof(Q3Adapter));
+    Samples *train=calloc(1,sizeof(Samples)),*held=calloc(1,sizeof(Samples));
+    int bad=1;
+    if (!a || !train || !held || a->epochs+epochs>MaxEpochs) goto done;
+    if (!resume) {
+        memcpy(a->format,"CFQ3OUT1",8);
+        a->rows=Q3_VOCAB;
+        a->cols=Q3_D;
+        a->rank=Rank;
+        a->base=identity(&m,argv[3]);
+        if (!a->base) goto done;
+        unsigned rng=42;
+        for (int i=0;i<Q3_D*Rank;i++) {
+            rng=rng*1664525u+1013904223u;
+            a->w[i]=((int)(rng>>16)-32768)/2097152.0f;
+        }
+    }
+    if (features(train,&m,argv[4])) goto done;
+    if (resume && (a->data!=train->data || a->steps!=a->epochs*train->batches)) {
+        fprintf(stderr,"Incompatible training tokens, masks or step count\n");
+        goto done;
+    }
+    a->data=train->data;
+    if (eval && features(held,&m,eval)) goto done;
+    bad=fit(a,&m,train,held,epochs,argv[5]);
+done:
+    if (train) release(train);
+    if (held) release(held);
+    free(train);
+    free(held);
+    free(a);
+    q3_close(&m);
+    if (bad) fprintf(stderr,"Qwen3 tuning failed\n");
+    return bad;
+usage:
+    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n");
+    return 1;
+}

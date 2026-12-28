@@ -32,6 +32,7 @@ enum { Q3_TILE=32 };
 typedef struct Q3State Q3State;
 Q3State *q3_state(const Q3Model *m,int capacity);
 void q3_free(Q3State *s);
+int q3_rewind(Q3State *s,int length);
 void q3_reset(Q3State *s);
 // Return n contiguous final-normalized rows [n,Q3_D], borrowed until the
 // next call. n is in [1,Q3_TILE]. Only a successful tile advances the cache.
