@@ -131,10 +131,15 @@ static int end_call(Output *o,QChat *chat,long id,int complete) {
     return bad;
 }
 
-static void finish_reply(Output *o,int prompt,int generated,const char *finish,int usage) {
-    char counts[160];
-    snprintf(counts,sizeof(counts),"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d}}",
-             prompt,generated,prompt+generated);
+static void finish_reply(Output *o,int prompt,int generated,int reasoning,const char *finish,
+        int usage,const GenerationTiming *t) {
+    char counts[512];
+    snprintf(counts,sizeof(counts),"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,"
+             "\"completion_tokens_details\":{\"reasoning_tokens\":%d}},"
+             "\"timings\":{\"prompt_n\":%d,\"prompt_ms\":%.3f,\"predicted_n\":%d,"
+             "\"predicted_ms\":%.3f,\"predicted_per_second\":%.3f}}",
+             prompt,generated,prompt+generated,reasoning,t->prompt_n,t->prompt_ms,
+             t->predicted_n,t->predicted_ms,t->predicted_per_second);
     int fd=o->fd;
     if (o->stream) {
         if (event(o,o->chat ? "\"content\":" : "\"text\":","\"\"",finish)) return;
@@ -156,6 +161,7 @@ static void finish_reply(Output *o,int prompt,int generated,const char *finish,i
 }
 
 static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,int prompt,double start) {
+    double first=seconds(), last=first;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME,&now);
     long id=now.tv_sec*1000000L+now.tv_nsec/1000;
@@ -167,7 +173,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
     if (send_text(o->fd,headers)) return;
     char raw[136];
-    int generated=0, pending=0;
+    int generated=0, pending=0, reasoning=0;
     const char *finish="\"length\"";
     int limit=(s ? 512 : q_context)+1-prompt;
     if (limit>req->limit) limit=req->limit;
@@ -180,6 +186,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
         if (!token) finish="\"stop\"";
         else {
             generated++;
+            if (s) last=seconds();
             if (!s && o->chat) {
                 if (o->thinking && g->token==q_control(Q_THINK_END)) marker=Q_THINK_END;
                 else if (chat->tools && !o->thinking && !o->calling && g->token==q_control(Q_CALL)) marker=Q_CALL;
@@ -187,6 +194,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
             }
             if (s && token<259 && (token==3 || (unsigned char)piece[0]>=128)) piece="\xef\xbf\xbd";
             if (marker<0) {
+                if (o->thinking) reasoning++;
                 strcpy(raw+pending,piece);
                 pending+=strlen(piece);
             }
@@ -211,7 +219,10 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,Request *req,
     if (s && s->cuda) label=o->chat ? "chat (CUDA)" : "completion (CUDA)";
     if (s) report_rate(label,start,generated);
     else q_report(g,label);
-    finish_reply(o,prompt,generated,finish,req->usage);
+    GenerationTiming timing;
+    generation_timing(&timing,prompt,s ? 0 : g->cached,generated,0,start,
+                      s ? first : g->first,s ? last : g->last);
+    finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
 }
 
 void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults) {

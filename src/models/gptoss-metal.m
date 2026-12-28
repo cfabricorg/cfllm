@@ -1,4 +1,5 @@
 #import "../kernels/gptoss-metal.h"
+#include "../timing.h"
 
 enum { VOCAB=201088, TILE=4, LOCAL_SLOTS=256 };
 extern int gpt_draft(const int *,int,int *,int);
@@ -576,7 +577,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (emit(fd,event,YES)) return 0;
     }
     double first=0;
-    int generated=0, visible=0, phase=direct ? 3 : 0, finalHeader=0;
+    enum { OTHER, CHANNEL, FINAL_HEADER, FINAL_TEXT, ANALYSIS_HEADER, ANALYSIS_TEXT };
+    int generated=0, visible=0, reasoning=0, finalHeader=0;
+    int phase=direct ? FINAL_TEXT : OTHER;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
     BOOL decoding=!replay || (!cachedStop && replay<limit);
@@ -597,16 +600,23 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             output[generated]=next;
         }
         generated++;
-        if (next==200002 || next==199999 || (phase==3 && next==200007)) { stopped=YES; break; }
+        if (next==200002 || next==199999 || (phase==FINAL_TEXT && next==200007)) { stopped=YES; break; }
         // Only publish Harmony's final channel, never analysis or control tokens.
         NSData *p=pieces[next];
-        if (next==200005) phase=1;
-        else if (phase==1) phase=[p isEqual:[@"final" dataUsingEncoding:NSUTF8StringEncoding]] ? 2 : 0;
-        else if (phase==2) {
-            phase=next==200008 ? 3 : 0;
-            if (phase==3) finalHeader=generated-3;
-        }
-        else if (phase==3 && next<199998) {
+        if (next==200005) phase=CHANNEL;
+        else if (phase==CHANNEL) {
+            if ([p isEqual:[@"final" dataUsingEncoding:NSUTF8StringEncoding]]) phase=FINAL_HEADER;
+            else if ([p isEqual:[@"analysis" dataUsingEncoding:NSUTF8StringEncoding]]) phase=ANALYSIS_HEADER;
+            else phase=OTHER;
+        } else if (phase==FINAL_HEADER) {
+            phase=next==200008 ? FINAL_TEXT : OTHER;
+            if (phase==FINAL_TEXT) finalHeader=generated-3;
+        } else if (phase==ANALYSIS_HEADER) {
+            phase=next==200008 ? ANALYSIS_TEXT : OTHER;
+        } else if (phase==ANALYSIS_TEXT) {
+            if (next<199998) reasoning++;
+            else phase=OTHER;
+        } else if (phase==FINAL_TEXT && next<199998) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
             [text appendData:p];
             if (stream) {
@@ -649,12 +659,14 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         replyStart=stopped && !direct && visible ? finalHeader : 0;
         prepared=0;
     }
+    GenerationTiming timing;
+    generation_timing(&timing,(int)tokens.count,cached,generated,replay,start,decode,end);
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
     if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);
     if (!silent && decoding) fprintf(stderr,"Metal: %lu prompt (%d cached) in %.3fs, %d generated, "
         "%.2f decode tok/s, %d visible, %.2f visible tok/s end-to-end, first visible %.3fs\n",
         (unsigned long)tokens.count,cached,decode-start,generated,
-        end>decode ? (generated-MAX(1,replay))/(end-decode) : 0,visible,visible/(end-start),first);
+        timing.predicted_per_second,visible,visible/(end-start),first);
     NSString *answer=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] ?: @"";
     if (fd<0) {
         if (!answer.length) { fprintf(stderr,"No final answer within token budget\n"); return 400; }
@@ -663,15 +675,19 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     NSString *finish=stopped ? @"stop" : @"length";
     NSDictionary *counts=@{@"prompt_tokens":@(tokens.count),@"completion_tokens":@(generated),
-        @"completion_tokens_details":@{@"cached_tokens":@(replay),
+        @"completion_tokens_details":@{@"cached_tokens":@(replay),@"reasoning_tokens":@(reasoning),
             @"accepted_prediction_tokens":@(accepted),@"rejected_prediction_tokens":@(proposed-accepted)},
         @"prompt_tokens_details":@{@"cached_tokens":@(cached)},
         @"total_tokens":@(tokens.count+generated)};
+    NSDictionary *times=@{@"prompt_n":@(timing.prompt_n),@"prompt_ms":@(timing.prompt_ms),
+        @"predicted_n":@(timing.predicted_n),@"predicted_ms":@(timing.predicted_ms),
+        @"predicted_per_second":@(timing.predicted_per_second)};
     if (!stream) {
         const char *header="HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n";
         if (send_bytes(fd,header,(int)strlen(header))) return 0;
         event[@"choices"]=@[@{@"index":@0,@"message":@{@"role":@"assistant",@"content":answer},@"finish_reason":finish}];
         event[@"usage"]=counts;
+        event[@"timings"]=times;
         emit(fd,event,NO);
     } else {
         event[@"choices"]=@[@{@"index":@0,@"delta":@{},@"finish_reason":finish}];
@@ -679,6 +695,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (usage) {
             event[@"choices"]=@[];
             event[@"usage"]=counts;
+            event[@"timings"]=times;
             if (emit(fd,event,YES)) return 0;
         }
         send_bytes(fd,"data: [DONE]\n\n",14);

@@ -20,17 +20,23 @@ request "$base/models" | jq -e '.data[0] | .id == "gpt-oss:20b" and .owned_by ==
 body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_tokens":256}'
 request "$base/chat/completions" -d "$body" | jq -e '
     .choices[0].message.content == "7" and .usage.completion_tokens > 0 and
+    .timings.prompt_n == .usage.prompt_tokens and
+    .timings.predicted_n == .usage.completion_tokens-1 and
+    .usage.completion_tokens_details.reasoning_tokens >= 0 and
+    .usage.completion_tokens_details.reasoning_tokens < .usage.completion_tokens and
     .usage.prompt_tokens_details.cached_tokens == 0 and
     .usage.completion_tokens_details.cached_tokens == 0' >/dev/null
 events=$(request "$base/chat/completions" -d "$(echo "$body" | jq -c '.stream=true | .stream_options={include_usage:true}')")
 printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
 printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
     ([.[].choices[].delta.content // empty] | join("")) == "7" and
+    (last.timings | .prompt_n == 0 and .predicted_n == 0 and .predicted_per_second == 0) and
     (last.usage | .prompt_tokens > 0 and .prompt_tokens_details.cached_tokens == .prompt_tokens and
         .completion_tokens_details.cached_tokens == .completion_tokens)' >/dev/null
 direct=$(echo "$body" | jq -c '.reasoning_effort="none" | .max_tokens=8')
 request "$base/chat/completions" -d "$direct" | jq -e '
     .choices[0].message.content == "7" and .choices[0].finish_reason == "stop" and
+    .usage.completion_tokens_details.reasoning_tokens == 0 and
     .usage.prompt_tokens_details.cached_tokens == 1' >/dev/null
 # Replaying a shorter budget must preserve a resumable longer prefix.
 resume=$(echo "$direct" | jq -c '.messages[0].content="List the first ten positive integers separated by commas."')
@@ -42,6 +48,7 @@ for count in 4 2 32; do
         2) echo "$value" | jq -e '.usage.completion_tokens_details.cached_tokens == 2' >/dev/null ;;
         32) echo "$value" | jq -e --arg p "$prefix" '
             .usage.completion_tokens_details.cached_tokens == 4 and
+            .timings.predicted_n == .usage.completion_tokens-4 and
             (.choices[0].message.content | startswith($p) and length>($p|length))' >/dev/null ;;
     esac
 done

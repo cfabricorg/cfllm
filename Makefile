@@ -152,6 +152,7 @@ $(BUILD)/gpt-batch.metal: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
 $(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal $(BUILD)/gptoss-verify: | $(BUILD)/gpt-batch.metal $(BUILD)/gpt-linear.metal $(BUILD)/gpt-head.metal $(BUILD)/gpt-vocab.metal
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-verify: src/timing.h
 
 $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD)
 	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)

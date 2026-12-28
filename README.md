@@ -50,6 +50,21 @@ change the next answer. The worker checks for incoming requests between
 tiles and verifies the returned token IDs before reusing any prepared
 state. This costs extra GPU work when the client never follows up.
 
+### Measure prompt and decode time separately
+
+Local generation responses include a top-level `timings` object alongside
+`usage`. For streaming, request `stream_options.include_usage` and read
+the final usage event. The server reports uncached input tokens in
+`prompt_n` and prompt processing time in `prompt_ms`. Decode uses
+`predicted_n`, `predicted_ms` and `predicted_per_second`. The first
+prediction comes from prefill. Replayed tokens also contribute no new
+decode work. The rate is zero when there is no timed decode interval.
+
+The client also waits for prompt processing, hidden reasoning and delivery.
+Measure time to the first visible token and total request time separately.
+`usage.completion_tokens_details.reasoning_tokens` counts reasoning text
+without exposing it. A zero value lets clients recognize direct answers.
+
 ## GPT-OSS on Metal
 
 From the repository root on Apple silicon, build the server and its Metal
@@ -67,6 +82,13 @@ The native GPT-OSS profile selects Metal automatically. To specify the
 backend and port and warm up first, run
 `./cfllm --metal --warmup -p 9999 etc/gptoss.toml`.
 The startup message confirms `Native GPT-OSS 20B on Metal`.
+
+For a local pmai conversation, keep a single model server resident and
+connect to the port selected above. For example, use
+`pmai --no-tools --base-url http://127.0.0.1:9999/v1 --model gpt-oss:20b --effort low`.
+Use `--effort off` to skip reasoning when appropriate. Running two large
+models at once can put substantial pressure on unified memory even if
+one server is idle.
 
 CFabric compiles the BF16 attention projections and vocabulary head from
 Chapel to Metal. For one token, `src/kernels/gptoss.chpl` and
