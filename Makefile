@@ -4,7 +4,6 @@ BUILD := build
 
 .PHONY: all check kernels
 all: cfllm
-check: cfllm kernels
 
 $(BUILD):
 	mkdir -p $@
@@ -32,8 +31,9 @@ cfllm: src/gateway.c src/config.c src/effort.c src/config.h $(BUILD)/route.o $(B
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o
 	$(CF) --link -o $@ $^
 
-check: $(BUILD)/effort-test
+check: cfllm kernels $(BUILD)/effort-test $(BUILD)/speculative-test
 	./$(BUILD)/effort-test
+	./$(BUILD)/speculative-test
 
 $(BUILD)/qwen4-scalar.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --no-simd -c -o $@ $<
@@ -48,3 +48,9 @@ $(BUILD)/bench-scalar: tests/bench.c $(BUILD)/qwen4-scalar.o
 bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 	./$(BUILD)/bench-scalar
 	./$(BUILD)/bench
+
+$(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h $(BUILD)/verify.o
+	$(CF) --link -o $@ tests/speculative.c src/speculative.c $(BUILD)/verify.o

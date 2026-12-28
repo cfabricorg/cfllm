@@ -1,0 +1,33 @@
+#include "../src/speculative.h"
+#include <stdio.h>
+int main(void) {
+    int target[9], draft[8], cases = 0;
+    GreedyStep s;
+    if (!greedy_step(draft,8,target,8,9,7,&s)) return 1;
+    if (!greedy_step(draft,1,target,2,0,7,&s)) return 2;
+    for (int n=0; n<=8; n++) {
+        for (int mismatch=0; mismatch<=n; mismatch++) {
+            for (int stop=0; stop<=n+1; stop++) {
+                for (int remaining=1; remaining<=n+2; remaining++) {
+                    for (int i=0; i<=n; i++) {
+                        target[i] = i == stop ? 99 : i+10;
+                        if (i<n) draft[i] = i == mismatch ? 77 : target[i];
+                    }
+                    if (greedy_step(draft,n,target,n+1,remaining,99,&s)) return 3;
+                    int emit = mismatch+1;
+                    if (emit > stop+1) emit = stop+1;
+                    if (emit > remaining) emit = remaining;
+                    int accepted = emit < mismatch ? emit : mismatch;
+                    if (s.accepted != accepted || s.discard != n-accepted ||
+                        s.emit != emit || s.finished != (emit == remaining || emit == stop+1)) {
+                        printf("verify failed n=%d mismatch=%d eos=%d budget=%d\n",n,mismatch,stop,remaining);
+                        return 4;
+                    }
+                    cases++;
+                }
+            }
+        }
+    }
+    printf("Greedy verification passed %d cases\n",cases);
+    return 0;
+}
