@@ -8,7 +8,7 @@ typedef struct {
     uint32_t controller[4][3];
 } InkLayer;
 typedef struct {
-    const unsigned char *body;
+    const unsigned char *body,*device;
     int gate,down,split;
 } InkExpert;
 typedef struct {

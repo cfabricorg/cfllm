@@ -67,6 +67,9 @@ typedef struct {
 typedef struct {
     InkPack pack;
     HipProject hip;
+    size_t available;
+    unsigned cold;
+    float gu[8][D],activated[8][F];
     Cache cache[48];
     const BF *weights[24][6], *head;
     float states[5][D], bank[2][D], msg[4][D], in[3][D];
@@ -217,11 +220,86 @@ static void route(Model *m) {
     for (int i=0;i<8;i++) m->prob[m->top[i]]*=8.f/(total+1e-20f);
 }
 
+static size_t packed_bytes(int fmt,int cols) {
+    return 128+(D*cols/128)*(fmt==15 ? 80 : 68);
+}
+
+static InkExpert *selected(Model *m,int k) {
+    return &m->pack.experts[m->layer][m->top[k]];
+}
+
+// Reserve the whole expert before either projection becomes visible.
+// Each routed ID appears once, so workers own disjoint cache entries.
+static void upload_experts(void *arg,int id,int workers) {
+    Model *m=arg;
+    for (int k=id;k<8;k+=workers) {
+        if (!(m->cold&(1<<k))) continue;
+        InkExpert *w=selected(m,k);
+        size_t split=packed_bytes(w->gate,D);
+        size_t size=split+packed_bytes(w->down,F);
+        Byte *buffer=malloc(size);
+        if (!buffer) continue;
+        const float *sc=(const float *)w->body;
+        int sf=w->gate==15;
+        ink_indexed(buffer,w->body+(sf ? 16 : D),w->gate,D*D,sf ? sc[0]/sc[1] : 1);
+        ink_indexed(buffer+split,w->body+w->split,w->down,D*F,sf ? sc[2]/sc[3] : 1);
+        void *ptr=NULL;
+        if (!hip_expert_upload(buffer,size,&ptr)) w->device=ptr;
+        free(buffer);
+    }
+}
+
+static float activate(float gate,float up,const Byte *scales,int i) {
+    float a=4*tanhf(gate/4)*sigmoid(gate)*25*tanhf(up/25);
+    return scales ? a/ink_half(scales[2*i]+256*scales[2*i+1]) : a;
+}
+
+static int gpu_experts(Model *m) {
+    m->cold=0;
+    for (int k=0;k<8;k++) {
+        InkExpert *w=selected(m,k);
+        if (w->device || w->gate==5 || w->down==5) continue;
+        size_t bytes=packed_bytes(w->gate,D)+packed_bytes(w->down,F);
+        if (bytes>m->available) continue;
+        m->available-=bytes;
+        m->cold|=1<<k;
+    }
+    if (m->cold) parallel(upload_experts,m);
+    CudaOutput gu[8],down[8];
+    Byte common[8]={0},indices[8];
+    const Byte *scales[8];
+    unsigned compact=0;
+    int count=0;
+    for (int k=0;k<8;k++) {
+        InkExpert *w=selected(m,k);
+        if (!w->device) {
+            if (m->cold&(1<<k)) m->available+=packed_bytes(w->gate,D)+packed_bytes(w->down,F);
+            continue;
+        }
+        if (w->gate!=15) compact|=1u<<count;
+        scales[count]=w->gate==15 ? NULL : w->body;
+        gu[count]=(CudaOutput){w->device,m->gu[count],D,D};
+        down[count]=(CudaOutput){w->device+packed_bytes(w->gate,D),m->partial[k],D,F};
+        indices[count]=count;
+        count++;
+    }
+    if (!count) return 0;
+    if (hip_indexed(m->in[0],1,gu,count,common,compact)) return -1;
+    for (int k=0;k<count;k++) {
+        const float *pair=m->gu[k];
+        for (int i=0;i<F;i++)
+            m->activated[k][i]=activate(pair[2*i],pair[2*i+1],scales[k],i);
+    }
+    if (hip_indexed(m->activated[0],count,down,count,indices,compact)) return -1;
+    return count;
+}
+
 static void experts(void *arg,int id,int workers) {
     Model *m=arg;
     float row[D],act[F];
     for (int k=id;k<8;k+=workers) {
-        const InkExpert *w=&m->pack.experts[m->layer][m->top[k]];
+        const InkExpert *w=selected(m,k);
+        if (w->device) continue;
         const Byte *body=w->body,*dn=body+w->split;
         const float *sc=(const float *)body;
         int sf=w->gate==15;
@@ -233,8 +311,7 @@ static void experts(void *arg,int id,int workers) {
                 else ink_unpack(row,body+D+r*9*(6+32*w->gate),w->gate,D);
                 pair[j]=cf_dot(row,m->in[0],D);
             }
-            act[i]=4*tanhf(pair[0]/4)*sigmoid(pair[0])*25*tanhf(pair[1]/25);
-            if (!sf) act[i]/=ink_half(body[2*i]+256*body[2*i+1]);
+            act[i]=activate(pair[0],pair[1],sf ? NULL : body,i);
         }
         for (int r=0;r<D;r+=2) {
             if (sf) ink_sf4(row,dn+r*F/2,dn+D*F/2+r*F/16,sc[2]/sc[3],D);
@@ -336,7 +413,9 @@ static int visit(Model *m) {
     }
     norm(m->in[0],m->in[0],fp(m,w->mlp_norm),D);
     route(m);
-    parallel(experts,m);
+    int resident=m->hip ? gpu_experts(m) : 0;
+    if (resident<0) return 1;
+    if (resident<8) parallel(experts,m);
     memset(m->scratch,0,D*sizeof(float));
     for (int k=0;k<8;k++) {
         float a=m->prob[m->top[k]];
@@ -386,6 +465,7 @@ static int step(Model *m,int token,int predict) {
 }
 
 static int prepare(Model *m,int context,int threads) {
+    if (m->hip) m->available=hip_expert_capacity();
     pool.workers=1;
     for (int i=1;i<threads;i++) {
         pthread_t thread;

@@ -167,7 +167,7 @@ static int stream_create(void **p,unsigned flags) { *p=&stage; return flags!=1; 
 static int stream_destroy(void *p) { return 0; }
 static int upload(void *p,const void *src,size_t bytes,int kind) {
     if (stage || kind!=TO_DEVICE) abort();
-    uploads++;
+    __atomic_fetch_add(&uploads,1,__ATOMIC_RELAXED);
     memcpy(p,src,bytes);
     return 0;
 }
@@ -200,7 +200,16 @@ HipProject cfllm_hip_init(void) {
     copy_sync=upload;
     copy_async=transfer;
     dispatch=simulate;
+#ifdef INK_WAVE
+    hip_budget=3ULL<<30;
+    expert_capacity=4ULL<<30;
+#else
     hip_budget=1ULL<<30;
+#endif
     if (pthread_key_create(&hip_key,hip_release)) return NULL;
+#ifdef INK_WAVE
+    return hip_project;
+#else
     return checked;
+#endif
 }
