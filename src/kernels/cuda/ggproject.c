@@ -1,0 +1,80 @@
+#include "cf_cuda.h"
+
+// One warp per weight row and group of up to four input rows. A lane
+// expands eight of the 256 values in each block directly into registers.
+// Inputs and outputs are contiguous FP32. Every row has whole K blocks.
+#ifdef GG_Q6
+#define BLOCK_BYTES 210
+#define DOT(p) (((p)[0]*w0+(p)[1]*w1)+((p)[32]*w2+(p)[33]*w3)+ \
+                ((p)[64]*w4+(p)[65]*w5)+((p)[96]*w6+(p)[97]*w7))
+#else
+#define BLOCK_BYTES 144
+#define DOT(p) (((p)[0]*w0+(p)[1]*w1)+((p)[2]*w2+(p)[3]*w3)+ \
+                ((p)[32]*w4+(p)[33]*w5)+((p)[34]*w6+(p)[35]*w7))
+#endif
+
+void ggproject(const unsigned char *weights,const float *x,float *y,
+               unsigned rows,unsigned cols,unsigned n) {
+    unsigned lane=cf_cuda_lane(), warp=__cf_tid()/32;
+    unsigned groups=(n+3)/4, row=warp/groups;
+    if (row>=rows) return;
+    unsigned first=(warp%groups)*4;
+    x+=first*cols;
+    y+=first*rows+row;
+    unsigned count=n-first;
+    const unsigned char *block=weights+row*(cols/256*BLOCK_BYTES);
+    float a=0,b=0,c=0,d=0;
+    for (unsigned j=0;j<cols;j+=256) {
+#ifdef GG_Q6
+        // Q6_K is only two-byte aligned. Four 32-column planes share
+        // the high bits. A pair of adjacent columns shares a signed scale.
+        unsigned half=lane/16, i=lane%16*2;
+        const unsigned char *lo=block+64*half+i;
+        unsigned l0=*(const unsigned short *)lo, l1=*(const unsigned short *)(lo+32);
+        unsigned hi=*(const unsigned short *)(block+128+32*half+i);
+        const signed char *s=(const signed char *)(block+192+8*half+i/16);
+        float scale=cf_cuda_from_f16(*(const unsigned short *)(block+208));
+        float r0=scale*s[0],r1=scale*s[2],r2=scale*s[4],r3=scale*s[6];
+#define Q6(L,S,H) ((int)((((L)>>(S))&15) | ((((hi)>>(H))&3)<<4))-32)
+        float w0=r0*Q6(l0,0,0), w1=r0*Q6(l0,8,8);
+        float w2=r1*Q6(l1,0,2), w3=r1*Q6(l1,8,10);
+        float w4=r2*Q6(l0,4,4), w5=r2*Q6(l0,12,12);
+        float w6=r3*Q6(l1,4,6), w7=r3*Q6(l1,12,14);
+        const float *p=x+j+128*half+i;
+#else
+        // Each eight-lane group consumes two sets of 32 nibbles.
+        unsigned g=lane/8*2;
+        const unsigned char *s=block+4;
+        unsigned sa=*(const unsigned short *)(s+(g%4));
+        unsigned sb=*(const unsigned short *)(s+(g%4)+4);
+        unsigned both=*(const unsigned short *)(s+(g%4)+8);
+        unsigned scales=g<4 ? sa&0x3f3f : (both&0x0f0f) | ((sa&0xc0c0)>>2);
+        unsigned mins=g<4 ? sb&0x3f3f : ((both>>4)&0x0f0f) | ((sb&0xc0c0)>>2);
+        float scale=cf_cuda_from_f16(*(const unsigned short *)block);
+        float min=cf_cuda_from_f16(*(const unsigned short *)(block+2));
+        float r0=scale*(scales&255), r1=scale*(scales>>8);
+        float m0=min*(mins&255), m1=min*(mins>>8);
+        unsigned q=((const unsigned *)(block+16))[lane];
+        float w0=r0*(q&15)-m0, w1=r0*((q>>8)&15)-m0;
+        float w2=r0*((q>>16)&15)-m0, w3=r0*((q>>24)&15)-m0;
+        float w4=r1*((q>>4)&15)-m1, w5=r1*((q>>12)&15)-m1;
+        float w6=r1*((q>>20)&15)-m1, w7=r1*(q>>28)-m1;
+        const float *p=x+j+32*g+4*(lane%8);
+#endif
+        a+=DOT(p);
+        if (count>1) b+=DOT(p+cols);
+        if (count>2) c+=DOT(p+2*cols);
+        if (count>3) d+=DOT(p+3*cols);
+        block+=BLOCK_BYTES;
+    }
+    a=cf_cuda_warp_sum(a);
+    if (count>1) b=cf_cuda_warp_sum(b);
+    if (count>2) c=cf_cuda_warp_sum(c);
+    if (count>3) d=cf_cuda_warp_sum(d);
+    if (!lane) {
+        y[0]=a;
+        if (count>1) y[rows]=b;
+        if (count>2) y[2*rows]=c;
+        if (count>3) y[3*rows]=d;
+    }
+}

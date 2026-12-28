@@ -424,6 +424,28 @@ and concurrent lanes need private score rows. The caller must finish
 appending keys and values before dispatch. Run `make kernels` for packed
 group order, rotation, normalization, gating and masked-tail checks.
 
+## Gemma 4 CUDA
+
+[`ggq4` and `ggq6`](../src/kernels/cuda/ggproject.c) assign a warp to
+one packed row and up to four input tokens. A lane decodes eight values
+per 256-column block. Q4_K loads aligned words, Q6_K loads halfwords
+because its blocks are 210 bytes. Each token has its own FP32 dot product
+and full-warp reduction. The last group reads only live inputs.
+
+`g4norm` reduces one 5,376-channel row per block before updating the
+residual. `g4rope` owns one query or KV head and reads the entire raw
+projection before rotating pairs in place. Global heads use raw K for V.
+`g4attend` uses one block per query head and 1,024 shared scores. Each
+warp visits every eighth position through the current token. The block
+finishes reading the maximum before replacing scores with weights.
+`geglu` uses the same Chapel `cf_geglu` loop as the CPU.
+
+The GPU uses FP32 accumulation with FMA, parallel reductions and device
+reciprocal square root and exponential approximations. Compare finite
+kernel results within `5e-5 * (1 + abs(reference))`, and check causal
+lengths, output bounds and greedy ties exactly. Near ties can decode
+differently across backends.
+
 ## Backpropagation for attention adapters
 
 In [lora.chpl](../src/train/lora.chpl), `cf_lora_project` adds a scaled
