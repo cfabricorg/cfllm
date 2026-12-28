@@ -21,6 +21,13 @@ static int prompt(const char *text,const char *expected) {
     return !expected || strcmp(req.prompt,expected) || req.limit!=1;
 }
 int main(void) {
+    char history[]="{\"model\":\"gpt-oss:20b\",\"messages\":[{\"role\":\"system\",\"content\":\"JSON\"},"
+                   "{\"role\":\"user\",\"content\":\"test\"}],\"reasoning_effort\":\"none\",\"max_completion_tokens\":42}";
+    Request gpt={.model=LOCAL_GPT};
+    if (parse_local(history,1,&gpt) || gpt.prompt!=history || gpt.limit!=42 ||
+        !parse_local(history,0,&gpt)) return 12;
+    memcpy(strstr(history,"none"),"high",4);
+    if (!parse_local(history,1,&gpt)) return 13;
     char tools[]="{\"model\":\"gemma4:31b\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],"
                  "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"ping\"}}],"
                  "\"tool_choice\":\"required\",\"stream\":true,\"max_completion_tokens\":20}";

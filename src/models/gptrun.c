@@ -149,14 +149,21 @@ void gpt_end(void) {
     seq.kv=seq.scores=NULL;
 }
 
-// Direct Harmony final channel, one user message. Only the renderer can
-// insert special IDs, even when the prompt contains a literal control name.
-int gpt_begin(const char *user,int limit,const Sampling *sampling) {
+// The gateway turns tool history into text before rendering. Keep Harmony
+// roles and channel markers separate from all client-supplied content.
+static int turn(QTokens *t,const char *role,const char *content) {
+    int assistant=!strcmp(role,"assistant");
+    return marker(t,200006) || q_text(t,role) ||
+        (assistant && (marker(t,200005) || q_text(t,"final"))) ||
+        marker(t,200008) || q_text(t,content) || marker(t,200007);
+}
+
+int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
     QTokens t={0};
     int result=-1;
     if (q_tokens(&t,capacity)) { result=-2; goto done; }
-    if (marker(&t,200006) || q_text(&t,"user") || marker(&t,200008) ||
-        q_text(&t,user) || marker(&t,200007) || marker(&t,200006) || q_text(&t,"assistant") ||
+    if ((chat ? q_history(&t,input,turn) : turn(&t,"user",input)) ||
+        marker(&t,200006) || q_text(&t,"assistant") ||
         marker(&t,200005) || q_text(&t,"final") || marker(&t,200008) ||
         limit<1 || limit>capacity-t.count+1) goto done;
     seq.sampling=*sampling;
@@ -187,7 +194,7 @@ int gpt_next(const char **piece) {
 
 int gpt_run(const char *prompt,int limit,const Sampling *sampling) {
     double start=seconds();
-    int n=gpt_begin(prompt,limit,sampling);
+    int n=gpt_begin(prompt,0,limit,sampling);
     if (n<0) {
         fprintf(stderr,"%s\n",n==-1 ? "Invalid GPT-OSS prompt or context limit exceeded" : "GPT-OSS evaluation failed");
         return 1;

@@ -14,6 +14,8 @@ const char *q_piece(int token);
 int q_control(int kind);
 int q_tokens(QTokens *t,int capacity);
 void q_tokens_free(QTokens *t);
+typedef int (*QTurn)(QTokens *,const char *role,const char *content);
+int q_history(QTokens *t,const char *body,QTurn turn);
 int q_text(QTokens *t,const char *s);
 int q_special(QTokens *t,int kind);
 #endif

@@ -75,7 +75,7 @@ static int metal_open(int warmup,int rows) {
 static int warm_model(int story_gpu) {
     if (metal_chat) return !metal_warmup || metal_warmup();
     if (cfg.gptoss) {
-        int n=gpt_begin("Hi",1,&cfg.sampling);
+        int n=gpt_begin("Hi",0,1,&cfg.sampling);
         gpt_end();
         return n<0;
     }

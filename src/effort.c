@@ -156,7 +156,7 @@ const char *local_name(int model) {
     return "stories260K";
 }
 
-// Qwen4 and Gemma 4 render their chat templates from the structured body.
+// Chat models render their templates from the structured body.
 int parse_local(char *json, int chat, Request *req) {
     Field f;
     char *end = value_end(space(json));
@@ -169,7 +169,7 @@ int parse_local(char *json, int chat, Request *req) {
     if (has && !req->stream && !match(f.start,f.end,"false")) return -1;
     req->limit = req->model==LOCAL_STORY || req->model==LOCAL_GEMMA4 ? 64 : chat ? 512 : 16;
     has = find_field(json,"\"max_tokens\"",&f);
-    if (req->model==LOCAL_GEMMA4) {
+    if (req->model==LOCAL_GPT || req->model==LOCAL_GEMMA4) {
         int newer=find_field(json,"\"max_completion_tokens\"",&f);
         if (newer<0 || (has && newer)) return -1;
         if (newer) has=1;
@@ -216,11 +216,9 @@ int parse_local(char *json, int chat, Request *req) {
     if (direct) {
         has=find_field(json,"\"max_reasoning_tokens\"",&f);
         if (has<0 || (has && !match(f.start,f.end,"0"))) return -1;
-    }
-    if (req->model==LOCAL_GEMMA4) {
-        if (!chat || req->sampling.temperature!=0 || req->sampling.guide ||
-            find_field(json,"\"response_format\"",&f) || find_field(json,"\"messages\"",&f)!=1 ||
-            *f.start!='[') return -1;
+        if (!chat || find_field(json,"\"messages\"",&f)!=1 || *f.start!='[') return -1;
+        if (req->model==LOCAL_GEMMA4 && (req->sampling.temperature!=0 || req->sampling.guide ||
+            find_field(json,"\"response_format\"",&f))) return -1;
         req->prompt=json;
         return 0;
     }

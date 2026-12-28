@@ -306,7 +306,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     G4Chat gc={0};
     int prompt;
     if (model==LOCAL_GEMMA4) prompt=g4_begin_chat(&gc,req.prompt,req.limit);
-    else if (model==LOCAL_GPT) prompt=gpt_begin(req.prompt,req.limit,&req.sampling);
+    else if (model==LOCAL_GPT) prompt=gpt_begin(req.prompt,chat,req.limit,&req.sampling);
     else if (s) {
         s->sampling=req.sampling;
         s->limit=req.limit;

@@ -1,5 +1,6 @@
 // Shared byte-level BPE. Each profile supplies vocabulary IDs and a splitter.
 #include "qtoken.h"
+#include "json.h"
 #include "qwen4.h"
 #include "safetensors.h"
 #include <dlfcn.h>
@@ -289,4 +290,26 @@ int q_text(QTokens *t,const char *s) {
         pos+=width;
     }
     return 0;
+}
+
+// The guide has converted tool calls and observations to role-tagged text.
+int q_history(QTokens *t,const char *body,QTurn turn) {
+    Json j;
+    if (!json_parse(&j,body)) return 1;
+    size_t messages=json_get(&j,1,"messages");
+    int bad=0,user=0;
+    for (size_t i=json_first(&j,messages);i && !bad;i=json_next(&j,messages,i)) {
+        char *role=json_string(&j,json_get(&j,i,"role"));
+        char *text=json_string(&j,json_get(&j,i,"content"));
+        if (!role || !text || (strcmp(role,"user") && strcmp(role,"assistant") &&
+            strcmp(role,"system") && strcmp(role,"developer"))) bad=1;
+        else {
+            user=!strcmp(role,"user");
+            bad=turn(t,role,text);
+        }
+        free(text);
+        free(role);
+    }
+    json_free(&j);
+    return bad || !user;
 }
