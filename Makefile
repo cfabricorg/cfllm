@@ -693,3 +693,9 @@ check-profiles-cuda: cfllm
 
 check-profiles-hip: hip
 	./tests/gpu-profiles.sh --hip
+
+.PHONY: check-tools-cuda check-tools-hip
+check-tools-cuda: cfllm
+	python3 tests/gpu-tools.py --cuda $(MODELS)
+check-tools-hip: hip
+	python3 tests/gpu-tools.py --hip $(MODELS)

@@ -37,7 +37,49 @@ static const char *candidate(void *ctx,int row,size_t *length) {
     return words[row];
 }
 
+// Qwen3 and GPT-OSS use role-tagged instructions. TinyStories folds the
+// same transcript into one short user turn. Qwen4 guides named calls too.
+#define TOOLS "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"weather\"," \
+    "\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}}]"
+#define NAMED ",\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"weather\"}}}"
+static int tool_loop(int stories,int qwen) {
+    char *body=strdup(CHAT TOOLS NAMED);
+    Guide *g=NULL;
+    CHECK(!guide_prepare(&g,&body,stories,qwen) && g);
+    CHECK(strstr(body,"weather") && strstr(body,"test"));
+    const char *args="{\"weather\":{\"city\":\"Paris\"}}";
+    CHECK(!guide_feed(g,"{\"wrong\":{}",11));
+    CHECK(!guide_feed(g,"{\"weather\":{}}",14));
+    CHECK(guide_feed(g,args,strlen(args)));
+    int call=0;
+    char *value=guide_result(g,1,&call);
+    CHECK(call && value && strstr(value,"\"index\":0") && strstr(value,"\"id\":\"call_"));
+    CHECK(strstr(value,"\"name\":\"weather\"") && strstr(value,"\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\""));
+    free(value);
+    guide_free(g);
+    free(body);
+    if (qwen) return 0; // Native template handles auto and none.
+    body=strdup("{\"messages\":[{\"role\":\"user\",\"content\":\"test\"},"
+                "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\","
+                "\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{}\"}}]},"
+                "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"17 degrees\"}]," TOOLS "}");
+    CHECK(!guide_prepare(&g,&body,stories,qwen) && guide_auto_tools(g));
+    CHECK(strstr(body,"17 degrees") && strstr(body,"c1"));
+    const char *final="{\"$answer\":\"17 C\"}";
+    CHECK(guide_feed(g,final,strlen(final)));
+    value=guide_result(g,0,&call);
+    CHECK(!call && value && !strcmp(value,"17 C"));
+    free(value);
+    free(body);
+    guide_free(g);
+    body=strdup(CHAT TOOLS ",\"tool_choice\":\"none\"}");
+    CHECK(!guide_prepare(&g,&body,stories,qwen) && !g && !strstr(body,"weather"));
+    free(body);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!tool_loop(0,0) && !tool_loop(1,0) && !tool_loop(0,1));
     Guide *args=guide_parameters("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}");
     CHECK(args && !guide_accepts(args,"{}") && !guide_accepts(args,"{\"n\":true}"));
     CHECK(guide_accepts(args,"{\"n\":2}") && !guide_accepts(args,"{\"n\":1,\"n\":2}"));
