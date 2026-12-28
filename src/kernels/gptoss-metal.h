@@ -1,0 +1,48 @@
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include "../models/gptoss.h"
+#include <unistd.h>
+
+typedef id<MTLBuffer> Buffer;
+typedef id<MTLComputePipelineState> Pipeline;
+static id<MTLDevice> gpu;
+static id<MTLCommandQueue> queue;
+static Pipeline gate, down, rms, route;
+
+static Pipeline pipeline(id<MTLLibrary> lib, NSString *name) {
+    NSError *error=nil;
+    Pipeline p=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
+    if (!p || p.threadExecutionWidth!=32) { NSLog(@"%@ %@",name,error); exit(1); }
+    return p;
+}
+
+static Buffer alloc_buffer(size_t size) {
+    Buffer b=[gpu newBufferWithLength:size options:MTLResourceStorageModeShared];
+    if (!b) exit(1);
+    return b;
+}
+
+// Bind a page-aligned window of the existing read-only GGUF mapping.
+static void weights(id<MTLComputeCommandEncoder> enc, const void *ptr, size_t bytes, int index) {
+    size_t mask=getpagesize()-1, offset=(uintptr_t)ptr&mask;
+    void *base=(void *)((uintptr_t)ptr-offset);
+    Buffer b=[gpu newBufferWithBytesNoCopy:base length:(offset+bytes+mask)&~mask
+        options:MTLResourceStorageModeShared deallocator:nil];
+    if (!b) exit(1);
+    [enc setBuffer:b offset:offset atIndex:index];
+}
+
+static void launch(id<MTLComputeCommandEncoder> enc, Pipeline p, int rows) {
+    [enc setComputePipelineState:p];
+    [enc dispatchThreads:MTLSizeMake(rows*32,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+}
+
+
+static void bind_buffers(id<MTLComputeCommandEncoder> enc, NSArray *args) {
+    for (NSUInteger i=0;i<args.count;i++) [enc setBuffer:args[i] offset:0 atIndex:i];
+}
+
+static void dispatch(id<MTLComputeCommandEncoder> enc, Pipeline p, int threads) {
+    [enc setComputePipelineState:p];
+    [enc dispatchThreads:MTLSizeMake(threads,1,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
+}

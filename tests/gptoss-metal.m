@@ -1,41 +1,4 @@
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#include "../src/models/gptoss.h"
-#include <unistd.h>
-
-typedef id<MTLBuffer> Buffer;
-typedef id<MTLComputePipelineState> Pipeline;
-static id<MTLDevice> gpu;
-static id<MTLCommandQueue> queue;
-static Pipeline gate, down;
-
-static Pipeline pipeline(id<MTLLibrary> lib, NSString *name) {
-    NSError *error=nil;
-    Pipeline p=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
-    if (!p || p.threadExecutionWidth!=32) { NSLog(@"%@ %@",name,error); exit(1); }
-    return p;
-}
-
-static Buffer alloc_buffer(size_t size) {
-    Buffer b=[gpu newBufferWithLength:size options:MTLResourceStorageModeShared];
-    if (!b) exit(1);
-    return b;
-}
-
-// Bind a page-aligned window of the existing read-only GGUF mapping.
-static void weights(id<MTLComputeCommandEncoder> enc, const void *ptr, size_t bytes, int index) {
-    size_t mask=getpagesize()-1, offset=(uintptr_t)ptr&mask;
-    void *base=(void *)((uintptr_t)ptr-offset);
-    Buffer b=[gpu newBufferWithBytesNoCopy:base length:(offset+bytes+mask)&~mask
-        options:MTLResourceStorageModeShared deallocator:nil];
-    if (!b) exit(1);
-    [enc setBuffer:b offset:offset atIndex:index];
-}
-
-static void launch(id<MTLComputeCommandEncoder> enc, Pipeline p, int rows) {
-    [enc setComputePipelineState:p];
-    [enc dispatchThreads:MTLSizeMake(rows*32,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
-}
+#import "../src/kernels/gptoss-metal.h"
 
 static int check(const GptMoe *m,int layer) {
     const size_t vec=GPT_WIDTH*sizeof(float), matrix=GPT_WIDTH*GPT_EXPERTS*GPT_ROW;
@@ -43,12 +6,23 @@ static int check(const GptMoe *m,int layer) {
     Buffer hidden=alloc_buffer(vec*4), out=alloc_buffer(vec);
     float *input=x.contents, ref[GPT_WIDTH];
     for (int i=0;i<GPT_WIDTH;i++) input[i]=sinf(i*.031f);
-    gpt_route(m,input,norm.contents,ids.contents,scores.contents);
+    int expected[4]; float prob[4], normalized[GPT_WIDTH];
+    gpt_route(m,input,normalized,expected,prob);
     gpt_moe(m,input,ref);
     for (int run=0;run<2;run++) @autoreleasepool {
         int repeats=run ? 100 : 1;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        [enc setBuffer:x offset:0 atIndex:0];
+        weights(enc,m->norm,vec,1);
+        [enc setBuffer:norm offset:0 atIndex:2];
+        dispatch(enc,rms,32);
+        [enc setBuffer:norm offset:0 atIndex:0];
+        weights(enc,m->router,vec*32,1);
+        weights(enc,m->router_bias,32*4,2);
+        [enc setBuffer:ids offset:0 atIndex:3];
+        [enc setBuffer:scores offset:0 atIndex:4];
+        dispatch(enc,route,256);
         weights(enc,m->gate,matrix,0);
         weights(enc,m->up,matrix,1);
         weights(enc,m->gate_bias,vec*32,2);
@@ -69,6 +43,10 @@ static int check(const GptMoe *m,int layer) {
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+        for (int i=0;i<4;i++) {
+            if (((int *)ids.contents)[i]!=expected[i] ||
+                !(fabsf(((float *)scores.contents)[i]-prob[i])<1e-4f)) return 1;
+        }
         float *result=out.contents;
         double err=0, energy=0;
         for (int i=0;i<GPT_WIDTH;i++) {
@@ -100,6 +78,8 @@ int main(int argc,char **argv) {
         if (!lib) { NSLog(@"%@",error); return 1; }
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
+        rms=pipeline(lib,@"rms");
+        route=pipeline(lib,@"route");
         for (int l=0;l<GPT_LAYERS;l+=GPT_LAYERS-1) {
             if (check(&g.layers[l],l)) { bad=1; break; }
         }

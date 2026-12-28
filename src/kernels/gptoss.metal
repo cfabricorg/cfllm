@@ -49,3 +49,95 @@ kernel void down_mix(device const uchar *down [[buffer(0)]], device const float 
     }
     if (!lane) out[i]=sum;
 }
+
+// One SIMD group per token for RMSNorm.
+kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buffer(1)]],
+    device float *y [[buffer(2)]],uint lane [[thread_position_in_grid]]) {
+    float s=0;
+    for (uint i=lane;i<2880;i+=32) s+=x[i]*x[i];
+    float scale=rsqrt(simd_sum(s)/2880+1e-5f);
+    for (uint i=lane;i<2880;i+=32) y[i]=x[i]*scale*w[i];
+}
+
+kernel void route(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
+    device const float *bias [[buffer(2)]],device uint *ids [[buffer(3)]],
+    device float *scores [[buffer(4)]],uint tid [[thread_position_in_threadgroup]]) {
+    threadgroup float logits[32];
+    uint lane=tid%32;
+    for (uint e=tid/32;e<32;e+=8) {
+        float s=0;
+        for (uint i=lane;i<2880;i+=32) s+=x[i]*w[e*2880+i];
+        s=simd_sum(s);
+        if (!lane) logits[e]=s+bias[e];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid<32) {
+        float s=logits[lane], best=0, sum=0;
+        float p[4];
+        for (uint k=0;k<4;k++) {
+            float top=simd_max(s);
+            uint id=simd_min(s==top ? lane : 32u);
+            if (!lane) ids[k]=id;
+            if (lane==id) s=-INFINITY;
+            if (!k) best=top;
+            p[k]=exp(top-best);
+            sum+=p[k];
+        }
+        if (!lane) for (uint k=0;k<4;k++) scores[k]=p[k]/sum;
+    }
+}
+
+inline float bf(ushort a) { return as_type<float>(uint(a)<<16); }
+
+kernel void linear(device const ushort4 *w [[buffer(0)]], device const float4 *x [[buffer(1)]],
+    device float *y [[buffer(2)]], device const float *bias [[buffer(3)]],
+    device const float *residual [[buffer(4)]], constant uint &cols [[buffer(5)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32, lane=tid%32;
+    float s=0;
+    for (uint i=lane;i<cols/4;i+=32) {
+        ushort4 a=w[row*(cols/4)+i];
+        s+=dot(as_type<float4>(uint4(a)<<16),x[i]);
+    }
+    s=simd_sum(s);
+    if (!lane) y[row]=s+bias[row]+residual[row];
+}
+
+// 64 query heads share eight KV heads. Cache rotated keys and plain values.
+kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1)]],
+    device const float *v [[buffer(2)]],device float *keys [[buffer(3)]],
+    device float *values [[buffer(4)]],constant uint &pos [[buffer(5)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint head=tid/32, j=tid%32;
+    uint a=(head%64)*64+j, b=a+32;
+    float x=head<64 ? q[a] : k[a], y=head<64 ? q[b] : k[b];
+    float ramp=clamp((float(j)-8)/10,0.f,1.f);
+    float theta=pos*pow(150000.f,-float(j)/32)*mix(1.f,1.f/32,ramp);
+    float c=cos(theta)*1.34657359f, s=sin(theta)*1.34657359f;
+    if (head<64) { q[a]=c*x-s*y; q[b]=s*x+c*y; }
+    else {
+        keys[pos*512+a]=c*x-s*y;
+        keys[pos*512+b]=s*x+c*y;
+        values[pos*512+a]=v[a];
+        values[pos*512+b]=v[b];
+    }
+}
+
+kernel void attention(device const float *q [[buffer(0)]], device const float *keys [[buffer(1)]],
+    device const float *values [[buffer(2)]],device const float *sinks [[buffer(3)]],
+    device float *out [[buffer(4)]],constant uint2 &range [[buffer(5)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint h=tid/32, lane=tid%32, i=h*64+lane;
+    float2 query=float2(q[i],q[i+32]), result=0;
+    float peak=sinks[h], sum=1;
+    for (uint p=range.x;p<=range.y;p++) {
+        uint off=p*512+(h/8)*64+lane;
+        float s=simd_sum(dot(query,float2(keys[off],keys[off+32])))*.125f;
+        float top=max(peak,s), old=exp(peak-top), next=exp(s-top);
+        sum=sum*old+next;
+        result=result*old+next*float2(values[off],values[off+32]);
+        peak=top;
+    }
+    out[i]=result.x/sum;
+    out[i+32]=result.y/sum;
+}
