@@ -368,3 +368,38 @@ The encoding timer ran from command buffer creation through the end of
 encoding, before commit. Encoding took less time in every pair. Full
 decode included GPU execution and synchronization and showed no clear
 throughput change. Measure setup separately when comparing cold starts.
+
+## Share four rows in the MXFP4 expert projection
+
+The [expert kernel](../../src/kernels/gptoss.metal) reads the GGUF's
+17-byte blocks in place. Each lane loads eight FP32 activations and
+applies them to four adjacent rows, up from two. This halves the logical
+activation loads in each projection. The number of weight bytes and the
+per-row arithmetic order stay the same. Keep packed loads for the bias
+vectors since their mapped addresses can lack 16-byte alignment.
+
+On the M1 Max we first tried reconstructing unaligned words from aligned
+loads, expanding bytes to individual shorts, and two lookup tables. None
+beat the packed bit masks consistently. Widening the row tile won all
+30 alternating pairs on layer zero. Median GPU time fell from 777 to
+648 microseconds for gate, up and down together, with 16 repeats per
+sample after one warmup pair. The mixed outputs matched byte for byte.
+
+We compared two and four expert rows on top of CFLLM `4573389`. Each
+sample ran 12 forward passes over all 24 layers, starting at position
+zero with the first one or all four IDs from `[42, 17, 81, 39]`. Each
+pass predicted every row and fed the results into the next pass. After
+one warmup pair, eight alternating pairs gave the following medians
+and ranges. Every final hidden state and prediction matched exactly.
+
+| Work per pass | Two expert rows | Four expert rows | Pairs faster |
+|---|---:|---:|---:|
+| One greedy token, tokens/s | 35.25 (28.19–38.23) | 40.02 (31.59–41.62) | 7/8 |
+| Four inputs, evaluated rows/s | 43.35 (22.43–50.76) | 48.76 (29.89–57.16) | 8/8 |
+
+The four-input run measures verification capacity. For actual generation
+we ran `tools/bench-gpt-oss.sh --only 18184` on the same base with the
+four-row change, including packed bias loads. Three checked requests
+reused 14 prompt tokens each and zero completion tokens. The 725
+completion tokens took 20.939 seconds over HTTP, or 34.62 tokens/s
+including reasoning. The 237 visible tokens arrived at 11.32 tokens/s.
