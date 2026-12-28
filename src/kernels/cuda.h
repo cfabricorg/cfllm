@@ -1,6 +1,8 @@
 #ifndef CFLLM_CUDA_H
 #define CFLLM_CUDA_H
 int cuda_start(void);
+// Four contiguous FP32 input and output rows with shared BF16 weights.
+int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 
 typedef struct {

@@ -12,12 +12,16 @@ static int different(float x,float ref) {
 }
 
 static int dense(void) {
-    float x[8192], actual[9];
+    float x[4*8192], actual[9], batch[4*9];
     unsigned short w[9*8192];
     for (int cols=256; cols<=8192; cols*=2) {
-        for (int j=0; j<cols; j++) x[j]=(j%27-13)*0.03125f;
+        for (int j=0; j<4*cols; j++) x[j]=(j%27-13)*0.03125f;
         for (int i=0; i<9*cols; i++) w[i]=0x3e00+(i%721);
-        if (cuda_bf16(w,x,actual,9,cols)) return 1;
+        if (cuda_bf16_four(w,x,batch,9,cols)) return 1;
+        for (int i=3; i>=0; i--) {
+            if (cuda_bf16(w,x+i*cols,actual,9,cols) ||
+                memcmp(actual,batch+i*9,sizeof(actual))) return 1;
+        }
         for (int r=0; r<9; r++) {
             double sum=0;
             for (int j=0; j<cols; j++) {

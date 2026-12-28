@@ -18,6 +18,7 @@ static int (*function)(void **,void *,const char *);
 static int (*launch)(void *,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,void *,void **,void **);
 static int (*sync_gpu)(void);
 static int (*error_name)(int,const char **);
+static void *prefill;
 static void *dense, *experts, *delta, *gate;
 
 static int check(int rc,const char *op) {
@@ -75,7 +76,8 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
-    return kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
+    return kernel(&prefill,"prefill",ptx_prefill) ||
+           kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
            kernel(&delta,"delta",ptx_delta) || kernel(&gate,"gate",ptx_gate);
 }
 
@@ -91,13 +93,21 @@ static int run(void *fn, unsigned long *args,unsigned blocks,unsigned threads) {
     return enqueue(fn,args,blocks,threads) || check(sync_gpu(),"synchronize");
 }
 
-int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
+static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,int cols) {
     if (rows<=0 || cols<=0 || cols%256 || ((unsigned long)w&3)) {
         fprintf(stderr,"CUDA BF16 requires 4-byte alignment and a multiple of 256 columns\n");
         return 1;
     }
     unsigned long args[]={(unsigned long)w,(unsigned long)x,(unsigned long)y,rows,cols};
-    return run(dense,args,(rows+3)/4,128);
+    return run(kernel_fn,args,(rows+3)/4,128);
+}
+
+int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
+    return gemv(dense,w,x,y,rows,cols);
+}
+
+int cuda_bf16_four(const void *w,const float *x,float *y,int rows,int cols) {
+    return gemv(prefill,w,x,y,rows,cols);
 }
 
 int cuda_experts(PackedBatch *first, PackedBatch *down, const float *x, float *out) {

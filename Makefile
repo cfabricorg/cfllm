@@ -127,7 +127,7 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/safetensors.
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
-PTX := $(addprefix $(BUILD)/,bf16.ptx experts.ptx delta.ptx gate.ptx)
+PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx experts.ptx delta.ptx gate.ptx)
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
 
