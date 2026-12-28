@@ -431,6 +431,14 @@ typedef struct {
     Tensor views[Q_TILE*8*6];
 } ExpertReads;
 
+// Each newly bound expert contributes gate, up and down pairs. The
+// CUDA dispatcher owns bindings. Workers only read the mapped pages.
+static void warm_experts(void *data,int lane,int count) {
+    ExpertReads *reads=data;
+    for (int i=lane*6; i<reads->count; i+=count*6)
+        for (int j=0; j<6; j++) tensor_warm(reads->views+i+j);
+}
+
 // NVFP4 uses low nibble first, one E4M3 scale per 16 weights and one
 // FP32 scale for the entire matrix. Keep activations in FP32 on the CPU.
 static int packed_weights(Layer *f, int id, const char *part, int rows,
@@ -569,7 +577,8 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         }
     }
     if (gpu) {
-        for (int i=0; i<reads.count; i++) tensor_warm(&reads.views[i]);
+        if (reads.count>=24) parallel(warm_experts,&reads);
+        else if (reads.count) warm_experts(&reads,0,1);
         ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
         return cuda_expert_mix(n,&first,&down,x,NULL,&mix);
     }

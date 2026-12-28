@@ -31,6 +31,7 @@ int main(int argc,char **argv) {
     if (argc<2 || q_load(argv[1])) return 1;
     if (argc>2) {
         if (strcmp(argv[2],"--cuda") || q_cuda()) return 1;
+        q_threads(4);
     } else q_threads(8);
     QState *serial=q_new(), *batch=q_new();
     float *a=malloc(q_vocab()*sizeof(float)), *b=malloc(q_vocab()*sizeof(float));

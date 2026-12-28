@@ -403,7 +403,10 @@ Jetson AGX Thor. Device initialization errors stop the request.
 Omit `--cuda` for the CPU defaults or set `device = "cuda"` under
 `[snapshot]` in either Qwen4 TOML file. The default profile port is 8183.
 A single request worker owns the decoder and CUDA context. The CPU profile
-uses `threads` for parallel projections and expert evaluation.
+uses `threads` for parallel projections and expert evaluation. With CUDA,
+`threads` controls CPU page preparation on first use of newly routed
+experts. Warm routes skip the CPU worker pool. Set it to 1 to disable
+parallel page preparation.
 
 ```sh
 curl -sS -N http://127.0.0.1:8184/v1/chat/completions \
