@@ -32,7 +32,7 @@ static void *ctx;
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *prefill;
-static void *dense, *experts, *delta, *gate, *story;
+static void *dense, *experts, *delta, *replay, *gate, *story;
 
 static int check(int rc,const char *op) {
     if (!rc) return 0;
@@ -134,7 +134,8 @@ int cuda_start(void) {
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
     return kernel(&prefill,"prefill",ptx_prefill) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
-           kernel(&delta,"delta",ptx_delta) || kernel(&gate,"gate",ptx_gate);
+           kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
+           kernel(&gate,"gate",ptx_gate);
 }
 
 static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned threads,void *stream) {
@@ -189,14 +190,19 @@ int cuda_experts(PackedBatch *first, PackedBatch *down, const float *x, float *o
 
 int cuda_delta(float *packed, float *state, float *decay, float *rate,
                float *z, float *norm, float *out) {
-    return cuda_delta_into(packed,state,state,decay,rate,z,norm,out);
+    return cuda_delta_into(packed,state,state,decay,rate,z,norm,out,NULL);
 }
 
 int cuda_delta_into(const float *packed, const float *previous, float *next,
                     const float *decay, const float *rate, const float *z,
-                    const float *norm, float *out) {
+                    const float *norm, float *out, float *updates) {
     unsigned long a[]={(unsigned long)packed,(unsigned long)next,(unsigned long)decay,
-                       (unsigned long)rate,(unsigned long)out,(unsigned long)previous};
+                       (unsigned long)rate,(unsigned long)out,(unsigned long)previous,(unsigned long)updates};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
     return run(delta,a,1024,128) || (z && run(gate,b,8,128));
+}
+
+int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {
+    unsigned long args[]={(unsigned long)layers,(unsigned long)steps,count,stride};
+    return run(replay,args,depth*4096,128);
 }

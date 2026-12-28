@@ -3,6 +3,7 @@
 #include "qwen4.h"
 #include "dflash.h"
 #include "../kernels/cuda.h"
+#include "../kernels/cuda/replay.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -261,15 +262,14 @@ int qwen4_first_mix(TensorFile *file, long vocab, long token, float *mix, float 
 }
 
 typedef struct {
-    float history[8192*3];
-    float memory[32*128*128];
+    float history[HISTORY_FLOATS];
+    float memory[MATRIX_FLOATS];
 } DeltaState;
 
 // Retain the small inputs needed to replay an accepted recurrent update.
 // One 2 MiB scratch matrix serves all 30 layers, regardless of draft width.
 typedef struct {
-    const char *filter;
-    float raw[Q_TILE-1][8192], decay[Q_TILE-1][32], rate[Q_TILE-1][32];
+    float step[Q_TILE-1][STEP_FLOATS];
 } DeltaReplay;
 
 typedef struct {
@@ -307,10 +307,9 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
         if (record && t) {
             dst=scratch;
             if (t==1) {
-                record->filter=conv.data;
                 memcpy(dst->history,state->history,sizeof(dst->history));
             }
-            memcpy(record->raw[t-1],packed,8192*sizeof(float));
+            memcpy(record->step[t-1]+RAW_OFFSET,packed,8192*sizeof(float));
         }
         cf_delta_conv(packed,filter,dst->history);
         for (int h=0; h<32; h++) {
@@ -325,10 +324,11 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
                           state->memory+h*16384,y+h*128,decay,rate);
         }
         if (record && t) {
-            memcpy(record->decay[t-1],alpha,32*sizeof(float));
-            memcpy(record->rate[t-1],beta,32*sizeof(float));
+            float *step=record->step[t-1];
+            memcpy(step+KEY_OFFSET,packed+2048,2048*sizeof(float));
+            memcpy(step+DECAY_OFFSET,alpha,32*sizeof(float));
             const float *src=t==1 ? state->memory : dst->memory;
-            if (cuda_delta_into(packed,src,dst->memory,alpha,beta,gate,w,y)) return 1;
+            if (cuda_delta_into(packed,src,dst->memory,alpha,beta,gate,w,y,step+UPDATE_OFFSET)) return 1;
         } else if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
     }
     return project_tile(n,outputs,&proj,out);
@@ -846,19 +846,8 @@ int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result
     s->pos=start+used;
     s->previous[0]=ids[used-1];
     s->previous[1]=used>1 ? ids[used-2] : previous;
-    if (used>1) {
-        float filter[32768], unused[4096];
-        for (int i=0; i<30; i++) {
-            DeltaState *state=s->delta+i;
-            DeltaReplay *r=v->replay+i;
-            widen(filter,r->filter,32768);
-            for (int j=0; j<used-1; j++) {
-                cf_delta_conv(r->raw[j],filter,state->history);
-                if (cuda_delta_into(r->raw[j],state->memory,state->memory,r->decay[j],
-                                    r->rate[j],NULL,NULL,unused)) return -1;
-            }
-        }
-    }
+    if (used>1 && cuda_replay(s->delta[0].history,v->replay[0].step[0],used-1,
+                              sizeof(DeltaReplay)/sizeof(float),30)) return -1;
     return used;
 }
 
