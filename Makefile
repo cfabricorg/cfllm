@@ -8,18 +8,56 @@ all: cfllm
 $(BUILD):
 	mkdir -p $@
 
+CFPKG := $(dir $(CF))tools/cfpkg
+LSP := $(dir $(CF))src/lsp
+QWEN4 := $(BUILD)/qwen4.o
+VERIFY := $(BUILD)/verify.o
+EXUO := $(BUILD)/exuo.o
+STORIES := $(BUILD)/stories.o
+JSON := $(BUILD)/json.o
+TOML := $(BUILD)/toml.o
+ROUTE := $(BUILD)/route.o
+CUDA := $(BUILD)/cuda.o
+SCALAR := $(BUILD)/qwen4-scalar.o
+
+# CFabric's arm64 Mach-O --link accepts source files only.
+ifeq ($(shell $(CF) --print-target),target=aarch64-macos)
+CHAPEL := $(dir $(CF))src/frontend/chapel
+LIBCF := $(dir $(CF))libcfabric.dylib
+QWEN4 := $(BUILD)/qwen4.chpl.c
+VERIFY := $(BUILD)/verify.chpl.c
+EXUO := $(BUILD)/exuo.chpl.c
+STORIES := $(BUILD)/stories.chpl.c
+JSON := $(LSP)/json.c $(LSP)/json.h
+TOML := $(CFPKG)/toml.c
+ROUTE := src/route.c
+CUDA := src/kernels/cuda.c src/kernels/cuda.h $(BUILD)/device.h
+SCALAR := $(QWEN4)
+$(BUILD)/bench-scalar: SCALAR_FLAGS := --no-simd
+LINK_FLAGS := --grow-buffers -I$(BUILD)
+cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
+cfllm: $(CFPKG)/toml.h
+
+$(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CF) $(LIBCF) | $(BUILD)
+	$(CF) -I$(CHAPEL) --link -o $@ $<
+
+$(QWEN4) $(VERIFY) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
+	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
+
+$(STORIES): src/models/stories.chpl $(BUILD)/chapel-c
+	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
+endif
+
 $(BUILD)/qwen4.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(BUILD)/qwen4.o
-	$(CF) --link -o $@ tests/kernels.c src/kernels/qwen4.c $(BUILD)/qwen4.o
+$(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/kernels.c src/kernels/qwen4.c $(QWEN4)
 
 kernels: $(BUILD)/kernel-test $(BUILD)/exuo-test
 	./$<
 	./$(BUILD)/exuo-test
 
-CFPKG := $(dir $(CF))tools/cfpkg
-LSP := $(dir $(CF))src/lsp
 $(BUILD)/json.o: $(LSP)/json.c $(LSP)/json.h $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 $(BUILD)/toml.o: $(CFPKG)/toml.c $(CFPKG)/toml.h $(CF) | $(BUILD)
@@ -30,13 +68,13 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(BUILD)/cuda.o $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
+OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES)
 cfllm: src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
-	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
+	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
 
-$(BUILD)/effort-test: tests/effort.c src/effort.c $(BUILD)/route.o
-	$(CF) --link -o $@ $^
+$(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE)
+	$(CF) $(LINK_FLAGS) --link -o $@ $^
 
 check: cfllm kernels $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test
 	./tests/qcontext.sh
@@ -48,11 +86,11 @@ check: cfllm kernels $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculat
 $(BUILD)/qwen4-scalar.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --no-simd -c -o $@ $<
 
-$(BUILD)/bench: tests/bench.c $(BUILD)/qwen4.o
-	$(CF) --link -o $@ $^
+$(BUILD)/bench: tests/bench.c $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $^
 
-$(BUILD)/bench-scalar: tests/bench.c $(BUILD)/qwen4-scalar.o
-	$(CF) --link -o $@ $^
+$(BUILD)/bench-scalar: tests/bench.c $(SCALAR)
+	$(CF) $(SCALAR_FLAGS) $(LINK_FLAGS) --link -o $@ $^
 
 .PHONY: bench
 bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
@@ -62,18 +100,18 @@ bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h $(BUILD)/verify.o
-	$(CF) --link -o $@ tests/speculative.c src/speculative.c $(BUILD)/verify.o
+$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h $(VERIFY)
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/speculative.c $(VERIFY)
 
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-STORIES := $(BUILD)/json.o $(FORMATS) src/models/stories.c $(BUILD)/stories.o $(BUILD)/cuda.o
-$(BUILD)/story-test: tests/stories.c $(STORIES) src/models/formats.h src/models/stories.h
-	$(CF) -I$(LSP) --link -o $@ $< $(STORIES)
+STORY_INPUTS := $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA)
+$(BUILD)/story-test: tests/stories.c $(STORY_INPUTS) src/models/formats.h src/models/stories.h
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $< $(filter-out %.h,$(STORY_INPUTS))
 
-$(BUILD)/bench-stories: tests/bench-stories.c $(STORIES) src/models/formats.h src/models/stories.h
-	$(CF) -I$(LSP) --link -o $@ $< $(STORIES)
+$(BUILD)/bench-stories: tests/bench-stories.c $(STORY_INPUTS) src/models/formats.h src/models/stories.h
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $< $(filter-out %.h,$(STORY_INPUTS))
 
 .PHONY: bench-stories bench-stories-cuda check-stories-cuda
 bench-stories: $(BUILD)/bench-stories
@@ -129,15 +167,15 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
 $(BUILD)/exuo.o: src/kernels/exuo.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/exuo-test: tests/exuo.c src/kernels/exuo.h $(BUILD)/exuo.o
-	$(CF) --link -o $@ tests/exuo.c $(BUILD)/exuo.o
+$(BUILD)/exuo-test: tests/exuo.c src/kernels/exuo.h $(EXUO)
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/exuo.c $(EXUO)
 
 .PHONY: fetch-gguf check-gguf
 fetch-gguf:
@@ -149,15 +187,15 @@ check-gguf: cfllm
 	./cfllm run build/models/stories260K.gguf 'Once upon a time' >build/gguf.txt
 	cmp build/expected.txt build/gguf.txt
 
-$(BUILD)/bench-pages: tests/bench-pages.c src/timing.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
-	$(CF) -I$(LSP) --link -o $@ $^
+$(BUILD)/bench-pages: tests/bench-pages.c src/timing.c src/models/safetensors.c src/models/formats.c $(JSON)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: bench-pages
 bench-pages: $(BUILD)/bench-pages
 	./$<
 
 $(BUILD)/safe-fixture: tests/safetensors.c $(CF) | $(BUILD)
-	$(CF) --link -o $@ $<
+	$(CF) $(LINK_FLAGS) --link -o $@ $<
 
 .PHONY: check-safe
 check-safe: cfllm $(BUILD)/safe-fixture
@@ -167,8 +205,8 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
 	cmp build/reference.txt build/safe.txt
 
-$(BUILD)/qwen4-test: $(BUILD)/cuda.o src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/json.o $(BUILD)/qwen4.o
-	$(CF) -I$(LSP) --link -o $@ $^
+$(BUILD)/qwen4-test: $(CUDA) src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4
 check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
@@ -177,8 +215,8 @@ check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
 	./cfllm inspect etc/qwen4.toml
 	./$(BUILD)/qwen4-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target/model-00006-of-00011.safetensors"
 
-$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(BUILD)/route.o src/models/safetensors.c src/models/formats.c $(BUILD)/json.o
-	$(CF) -I$(LSP) --link -o $@ $^
+$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(ROUTE) src/models/safetensors.c src/models/formats.c $(JSON)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4-inference
 check-qwen4-inference: cfllm
@@ -202,7 +240,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
 
 $(BUILD)/embed-ptx: tools/embed-ptx.c $(CF) | $(BUILD)
-	$(CF) --link -o $@ $<
+	$(CF) $(LINK_FLAGS) --link -o $@ $<
 
 $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 	$< $(PTX) > $@.new && mv $@.new $@
@@ -215,27 +253,27 @@ check-qwen4-cuda: $(BUILD)/qwen4-cuda-test $(BUILD)/attention-test
 	./$(BUILD)/attention-test
 	./$<
 
-$(BUILD)/qwen4-cuda-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda.o $(BUILD)/qwen4.o
-	$(CF) --link -o $@ $^
+$(BUILD)/qwen4-cuda-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(CUDA) $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
-$(BUILD)/qwen4-prefill-test: tests/qwen4-prefill.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
-	$(CF) -DCFLLM_TEST -I$(LSP) --link -o $@ $^
+$(BUILD)/qwen4-prefill-test: tests/qwen4-prefill.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
+	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4-prefill
 check-qwen4-prefill: $(BUILD)/qwen4-prefill-test
 	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target" --cuda
 
-$(BUILD)/qindex-test: tests/qindex.c src/models/qindex.h src/models/qtopk.h src/models/qwen4.h $(BUILD)/qwen4.o
-	$(CF) --link -o $@ $< $(BUILD)/qwen4.o
+$(BUILD)/qindex-test: tests/qindex.c src/models/qindex.h src/models/qtopk.h src/models/qwen4.h $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $< $(QWEN4)
 
 $(BUILD)/qtopk-test: tests/qtopk.c src/models/qroute.h src/models/qtopk.h $(CF) | $(BUILD)
-	$(CF) --link -o $@ $<
+	$(CF) $(LINK_FLAGS) --link -o $@ $<
 
-$(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
-	$(CF) -DCFLLM_TEST -I$(LSP) --link -o $@ $^
+$(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
+	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
-$(BUILD)/dflash-window-test: tests/dflash-window.c src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
-	$(CF) -I$(LSP) --link -o $@ $^
+$(BUILD)/dflash-window-test: tests/dflash-window.c src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-dflash-window
 check-dflash-window: $(BUILD)/dflash-window-test
@@ -249,26 +287,26 @@ check-qwen4-verify: $(BUILD)/qwen4-verify-test
 bench-qgpu: $(BUILD)/bench-qgpu
 	./$<
 
-$(BUILD)/bench-qgpu: tests/bench-qgpu.c $(BUILD)/cuda.o
-	$(CF) --link -o $@ $^
+$(BUILD)/bench-qgpu: tests/bench-qgpu.c $(CUDA)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: bench-hc
 bench-hc: $(BUILD)/bench-hc
 	./$<
 
-$(BUILD)/bench-hc: tests/bench-hc.c $(BUILD)/cuda.o $(BUILD)/qwen4.o
-	$(CF) --link -o $@ $^
+$(BUILD)/bench-hc: tests/bench-hc.c $(CUDA) $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: bench-hc-down
 bench-hc-down: $(BUILD)/bench-hc-down
 	./$<
 
-$(BUILD)/bench-hc-down: tests/bench-hc-down.c $(BUILD)/cuda.o
-	$(CF) --link -o $@ $^
+$(BUILD)/bench-hc-down: tests/bench-hc-down.c $(CUDA)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: bench-attention
-$(BUILD)/attention-test: tests/qattention.c src/timing.c $(BUILD)/json.o $(BUILD)/cuda.o $(BUILD)/qwen4.o
-	$(CF) -I$(LSP) --link -o $@ $^
+$(BUILD)/attention-test: tests/qattention.c src/timing.c $(JSON) $(CUDA) $(QWEN4)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 bench-attention: $(BUILD)/attention-test
 	./$< --bench

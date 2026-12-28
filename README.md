@@ -6,7 +6,11 @@ Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serv
 ## Run locally
 
 Use a sibling CFabric checkout at `e039f0cc` or later for the Chapel SIMD
-and CUDA reductions. Run these commands from the CFLLM root.
+and CUDA reductions. On Apple silicon, build `cfabric` and `libcfabric.dylib`
+from the same checkout. The build uses the library's Chapel frontend to
+generate C for CFabric's source-only Mach-O linker.
+
+Run these commands from the CFLLM root.
 
 ```sh
 ../cfabric/cfpkg build
