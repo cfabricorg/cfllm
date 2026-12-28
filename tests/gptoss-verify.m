@@ -5,8 +5,11 @@ static int check_tile(int start) {
     int expected[TILE+1], actual[TILE], input[TILE];
     expected[0]=42;
     local_snapshot(NO,start);
-    for (int i=0;i<TILE;i++)
+    float serial[TILE][GPT_WIDTH];
+    for (int i=0;i<TILE;i++) {
         if (forward(expected+i,start+i,1,1,expected+i+1)) return 1;
+        memcpy(serial[i],state.contents,sizeof(serial[i]));
+    }
     for (int n=2;n<=TILE;n++) {
         for (int used=1;used<=n;used++) {
             local_snapshot(YES,start);
@@ -14,6 +17,11 @@ static int check_tile(int start) {
             if (used<n) input[used]=(input[used]+1)%VOCAB;
             if (verify(input,start,n,actual)!=used ||
                 memcmp(actual,expected+1,used*sizeof(int))) return 1;
+            // A future KV row can alter the state without changing the winner.
+            if (memcmp(serial,state.contents,used*sizeof(serial[0]))) {
+                fprintf(stderr,"State mismatch at position %d, batch %d, accepted %d\n",start,n,used);
+                return 1;
+            }
             // Recompute the suffix after a rejection, including any wrapped slots.
             for (int j=used;j<TILE;j++) {
                 int next;

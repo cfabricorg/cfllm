@@ -197,12 +197,15 @@ kernel void winners(device const float *logits [[buffer(0)]],device uint *ids [[
 kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1)]],
     device const float *v [[buffer(2)]],device float *keys [[buffer(3)]],
     device float *values [[buffer(4)]],constant uint2 &position [[buffer(5)]],
-    uint tid [[thread_position_in_grid]]) {
+    uint3 gid [[thread_position_in_grid]]) {
+    uint tid=gid.x, t=gid.y;
+    q+=t*4096; k+=t*512; v+=t*512;
+    keys+=t*512; values+=t*512;
     uint head=tid/32, j=tid%32;
     uint a=(head%64)*64+j, b=a+32;
     float x=head<64 ? q[a] : k[a], y=head<64 ? q[b] : k[b];
     float ramp=clamp((float(j)-8)/10,0.f,1.f);
-    float theta=position.x*pow(150000.f,-float(j)/32)*mix(1.f,1.f/32,ramp);
+    float theta=(position.x+t)*pow(150000.f,-float(j)/32)*mix(1.f,1.f/32,ramp);
     float c=cos(theta)*1.34657359f, s=sin(theta)*1.34657359f;
     if (head<64) { q[a]=c*x-s*y; q[b]=s*x+c*y; }
     else {
@@ -215,8 +218,12 @@ kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1
 
 kernel void attention(device const float *q [[buffer(0)]], device const float *keys [[buffer(1)]],
     device const float *values [[buffer(2)]],device const float *sinks [[buffer(3)]],
-    device float *out [[buffer(4)]],constant uint &count [[buffer(5)]],
-    uint tid [[thread_position_in_threadgroup]], uint part [[threadgroup_position_in_grid]]) {
+    device float *out [[buffer(4)]],constant uint &firstCount [[buffer(5)]],
+    uint tid [[thread_index_in_threadgroup]], uint3 gid [[threadgroup_position_in_grid]]) {
+    uint part=gid.x, count=firstCount+gid.y;
+    uint chunks=(firstCount+127)/128;
+    q+=gid.y*4096;
+    out+=gid.y*(chunks==1 ? 4096 : chunks*64*66);
     // One thread scores one position. Four SIMD groups share a stable
     // softmax, then each lane pair reduces one output channel.
     uint chunk=part/64, h=part%64, lane=tid%32, group=tid/32;
@@ -261,8 +268,9 @@ kernel void attention(device const float *q [[buffer(0)]], device const float *k
 }
 
 kernel void merge_attention(device const float *parts [[buffer(0)]],device float *out [[buffer(1)]],
-    constant uint &chunks [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
-    uint h=tid/32,lane=tid%32;
+    constant uint &chunks [[buffer(2)]],uint3 gid [[thread_position_in_grid]]) {
+    parts+=gid.y*chunks*64*66; out+=gid.y*4096;
+    uint h=gid.x/32,lane=gid.x%32;
     float peak=-INFINITY, sum=0;
     float2 result=0;
     for (uint c=0;c<chunks;c++) {

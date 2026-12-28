@@ -69,30 +69,35 @@ static void block(int l,unsigned pos,int batch) {
     [enc setBuffer:k offset:0 atIndex:9];
     [enc setBuffer:v offset:0 atIndex:10];
     grid(qkv,(4096+512+512)*8,128,batch);
-    // Commit one causal row at a time so the next row cannot evict
-    // a key still needed by this query at the sliding-window boundary.
-    for (int t=0;t<batch;t++,pos++) {
+    // Batch rows with the same chunk count. A full local ring must
+    // advance serially so later writes cannot evict an earlier query's KV.
+    for (int t=0;t<batch;) {
+        unsigned count=l%2 || pos<128 ? pos+1 : 128;
+        unsigned chunks=(count+127)/128;
+        int rows=MIN(batch-t,128-(int)(pos%128));
+        if (!(l%2) && pos>=128) rows=1;
+        if (chunks>1) rows=MIN(rows,(int)(partials.length/(chunks*64*66*4)));
         bind_buffers(enc,@[q,k,v,keys[l],values[l]]);
         [enc setBufferOffset:t*4096*4 atIndex:0];
         [enc setBufferOffset:t*512*4 atIndex:1];
         [enc setBufferOffset:t*512*4 atIndex:2];
         unsigned position[]={pos,l%2 ? pos : pos%128};
         [enc setBytes:position length:8 atIndex:5];
-        launch(enc,rope,72);
-        unsigned count=l%2 || pos<128 ? pos+1 : 128;
-        unsigned chunks=(count+127)/128;
+        grid(rope,72*32,128,rows);
         bind_buffers(enc,@[q,keys[l],values[l]]);
         [enc setBufferOffset:t*4096*4 atIndex:0];
         tensor(a->sinks,64*4,3);
         [enc setBuffer:chunks==1 ? mix : partials offset:chunks==1 ? t*4096*4 : 0 atIndex:4];
         [enc setBytes:&count length:4 atIndex:5];
-        launch(enc,attention,64*chunks*4);
+        grid(attention,64*chunks*128,128,rows);
         if (chunks>1) {
             bind_buffers(enc,@[partials,mix]);
             [enc setBufferOffset:t*4096*4 atIndex:1];
             [enc setBytes:&chunks length:4 atIndex:2];
-            launch(enc,merge,64);
+            grid(merge,64*32,128,rows);
         }
+        t+=rows;
+        pos+=rows;
     }
     matvec(a->out,mix,residual,a->ob,state,2880,4096,batch);
 
