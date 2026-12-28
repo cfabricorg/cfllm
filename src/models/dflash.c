@@ -240,6 +240,18 @@ static int store(Block *b,Cache *cache,int pos,const float *x,int count,float *q
     return 0;
 }
 
+// Draft KV rows are projections of target features, independent of all
+// preceding draft rows. Advance the absolute RoPE position without copying
+// features or launching projections for tiles outside the next live window.
+float *dflash_prompt_taps(DFlash *d,int rows,int end) {
+    if (!d) return NULL;
+    if (end-d->pos-rows>=WINDOW) {
+        d->pos+=rows;
+        return NULL;
+    }
+    return d->taps;
+}
+
 int dflash_append(DFlash *d,int rows) {
     if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows ||
         project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;

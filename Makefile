@@ -99,7 +99,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -191,6 +191,13 @@ $(BUILD)/qtopk-test: tests/qtopk.c src/models/qroute.h src/models/qtopk.h $(CF) 
 
 $(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
 	$(CF) -DCFLLM_TEST -I$(LSP) --link -o $@ $^
+
+$(BUILD)/dflash-window-test: tests/dflash-window.c src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
+	$(CF) -I$(LSP) --link -o $@ $^
+
+.PHONY: check-dflash-window
+check-dflash-window: $(BUILD)/dflash-window-test
+	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target" "$(HOME)/.cache/vllmqwen/qwen4-exuo/draft"
 
 .PHONY: check-qwen4-verify
 check-qwen4-verify: $(BUILD)/qwen4-verify-test

@@ -75,7 +75,6 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     g->rng=sampling->seed<0 ? (unsigned)t.tv_nsec : (unsigned)sampling->seed;
-    float *taps=g->draft ? dflash_taps(g->draft) : NULL;
     for (int i=g->cached; i<n; i+=Q_TILE) {
         struct pollfd fd={client,0,0};
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) {
@@ -83,8 +82,10 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
             return -3;
         }
         int rows=n-i<Q_TILE ? n-i : Q_TILE;
+        // The reusable prefix must have a complete window of its own.
+        float *taps=dflash_prompt_taps(g->draft,rows,i<prefix ? prefix : n);
         g->next=q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
-        if (g->next<0 || (g->draft && dflash_append(g->draft,rows))) { q_end(g); return -2; }
+        if (g->next<0 || (taps && dflash_append(g->draft,rows))) { q_end(g); return -2; }
         if (i+rows==prefix) {
             q_free(cache);
             dflash_free(draft_cache);

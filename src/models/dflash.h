@@ -13,6 +13,9 @@ DFlash *dflash_new(void);
 DFlash *dflash_clone_prefix(const DFlash *src);
 void dflash_free(DFlash *d);
 float *dflash_taps(DFlash *d);
+// For each prefill tile, append only if the returned tap buffer is non-null.
+// end is the next cache snapshot boundary or the full prompt length.
+float *dflash_prompt_taps(DFlash *d,int rows,int end);
 int dflash_append(DFlash *d,int rows);
 // scores borrows Q_TILE contiguous rows of q_vocab() floats for this call.
 int dflash_propose(DFlash *d, int anchor, int count, int *ids, float *scores);
