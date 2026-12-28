@@ -40,7 +40,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
-static void *packer, *tiled, *split8;
+static void *packer, *tiled, *split8, *qrope;
 static void *tiles[9], *hcres, *hcdown, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
@@ -205,7 +205,7 @@ int cuda_start(void) {
            LOAD_KERNEL(draft,draft) ||
            LOAD_KERNEL(draftconv,draftconv) ||
            LOAD_KERNEL(draftnorm,draftnorm) || LOAD_KERNEL(draftrope,draftrope) ||
-           LOAD_KERNEL(attention,attention) ||
+           LOAD_KERNEL(qrope,qrope) || LOAD_KERNEL(attention,attention) ||
            LOAD_KERNEL(attnmerge,attnmerge) ||
            LOAD_KERNEL(tiles[1],bf16) ||
            LOAD_KERNEL(tiles[2],prefill2) ||
@@ -864,6 +864,18 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     if (enqueue_projection(rows,mix->hidden,&projection,slots->shared) ||
         enqueue(expertmix,slots->mix,rows*16,128,WORKER_STREAM)) return finish(1);
     return mix->launch ? 0 : finish(0);
+}
+
+int cuda_qrope(int n,float *queries,float *keys,const void *qn,const void *kn,
+               const float *cosine,const float *sine,int pos,int slots,AttentionLaunch *launch) {
+    if (n<1 || n>8 || pos<0 || slots<n || !queries || !keys || !qn || !kn ||
+        !cosine || !sine || (((unsigned long)qn|(unsigned long)kn)&1)) return 1;
+    unsigned long args[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)qn,
+                          (unsigned long)kn,(unsigned long)cosine,(unsigned long)sine,pos,slots};
+    if (!launch) return run(qrope,args,n*18,128);
+    memcpy(launch->rope,args,sizeof(args));
+    if (enqueue(qrope,launch->rope,n*18,128,WORKER_STREAM)) return finish(1);
+    return 0;
 }
 
 static int valid_projection(const CudaOutput *op) {

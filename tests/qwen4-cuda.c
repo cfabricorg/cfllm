@@ -180,6 +180,50 @@ static int tiled_projections(void) {
     return bad;
 }
 
+static int target_rope(void) {
+    float q[8*8192+1], k[8*512+1], co[12*32], si[12*32];
+    unsigned short qn[256], kn[256];
+    for (int i=0; i<256; i++) {
+        qn[i]=0x3c00+i;
+        kn[i]=0xbf00-i;
+    }
+    for (int i=0; i<12*32; i++) {
+        co[i]=cos(i*0.041);
+        si[i]=sin(i*0.041);
+    }
+    AttentionLaunch launch;
+    for (int n=1; n<=8; n++) {
+        for (int i=0; i<n*8192; i++) q[i]=(i%239-119)*0.013f;
+        for (int i=0; i<n*512; i++) k[i]=(i%181-90)*0.021f;
+        q[n*8192]=k[n*512]=17;
+        int pos=22;
+        if (cuda_qrope(n,q,k,qn,kn,co,si,pos,12,&launch) || cuda_worker_wait() ||
+            q[n*8192]!=17 || k[n*512]!=17) return 1;
+        for (int r=0; r<n; r++) for (int h=0; h<18; h++) {
+            int base=h<16 ? r*8192+h*512 : r*512+(h-16)*256;
+            float *got=(h<16 ? q : k)+base;
+            float x[256], ref[256];
+            for (int i=0; i<256; i++)
+                x[i]=h<16 ? ((base+i)%239-119)*0.013f : ((base+i)%181-90)*0.021f;
+            cf_gemma_bf16(x,h<16 ? qn : kn,ref,256,1e-6f);
+            for (int i=0; i<32; i++) {
+                int j=(pos+r)%12*32+i;
+                float a=ref[i], b=ref[i+32];
+                ref[i]=a*co[j]-b*si[j];
+                ref[i+32]=a*si[j]+b*co[j];
+            }
+#ifdef __aarch64__
+            if (memcmp(ref,got,sizeof(ref))) return 1;
+#else
+            for (int i=0; i<256; i++) if (different(got[i],ref[i])) return 1;
+#endif
+            if (h<16) for (int i=256; i<512; i++)
+                if (got[i]!=((base+i)%239-119)*0.013f) return 1;
+        }
+    }
+    return 0;
+}
+
 static int hc_down(void) {
     static unsigned short w[260*8192];
     float x[8*8192+1], low[8*256+1], inject[8*4+1], ref[260];
@@ -764,6 +808,7 @@ int main(int argc,char **argv) {
     int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
     if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }
     if (bench) return 0;
+    if (target_rope()) { puts("CUDA target head normalization or rotation mismatch"); return 1; }
     if (tiled_projections()) { puts("CUDA packed BF16 projection mismatch"); return 1; }
     if (draft_mlp()) { puts("CUDA draft MLP mismatch"); return 1; }
     if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }

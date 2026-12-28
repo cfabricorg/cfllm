@@ -127,9 +127,13 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // Its slots and all GPU inputs/outputs must live to the next synchronous
 // worker call. Explicitly drain on validation failure before that call.
 typedef struct {
-    unsigned long conv[6], first[8], second[6], projection[5];
+    unsigned long conv[6], rope[8], first[8], second[6], projection[5];
 } AttentionLaunch;
 int cuda_worker_wait(void);
+// Normalize the current Q and K rows in place, then rotate the first
+// 32 pairs using a ring of [slots,32] angles. Keys start at this tile.
+int cuda_qrope(int n,float *queries,float *keys,const void *qn,const void *kn,
+               const float *cosine,const float *sine,int pos,int slots,AttentionLaunch *launch);
 // 1..8 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.
 // NULL selects the dense causal prefix ending at length-n+row (inclusive).

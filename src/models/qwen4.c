@@ -1196,7 +1196,7 @@ int q_load(const char *dir) {
     return target_check(dir,vocab,-1);
 }
 
-static void rope_norm(float *dst, float *src, float *weight, int pos,int width) {
+static int rotary_slot(int pos) {
     int slot=pos%(Q_GROUP+Q_TILE);
     if (rotary_position[slot]!=pos+1) {
         for (int i=0; i<32; i++) {
@@ -1206,6 +1206,11 @@ static void rope_norm(float *dst, float *src, float *weight, int pos,int width) 
         }
         rotary_position[slot]=pos+1;
     }
+    return slot;
+}
+
+static void rope_norm(float *dst, float *src, float *weight, int pos,int width) {
+    int slot=rotary_slot(pos);
     cf_gemma_group(src,weight,dst,width,1e-6f);
     for (int i=0; i<32; i++) {
         float c=cosine[slot][i], s=sine[slot][i];
@@ -1334,44 +1339,55 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     AttentionWork local;
     AttentionWork *work=l->attention ? l->attention : &local;
     float *queries=work->inputs.attention.queries, all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
-    Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
+    // The persistent ARM64 CUDA path rotates keys directly in the KV cache.
+    int device_rope=l->attention && out;
+    float *tile_keys=device_rope ? kv->keys+pos*512 : all_keys;
+    Projection ops[]={{x,&q,queries},{x,&k,tile_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     // MTP prefill only needs the keys and values used by future proposals.
     int first=out ? 0 : 1;
     if (projections(n,ops+first,(kv->index ? 4 : 3)-first,l->mixer)) return 1;
+    // Overlap normalization with the independent host index update.
+    if (device_rope) {
+        for (int r=0; r<n; r++) rotary_slot(pos+r);
+        if (cuda_qrope(n,queries,tile_keys,qn.data,kn.data,cosine[0],sine[0],
+                       pos,Q_GROUP+Q_TILE,&work->launch)) return 1;
+    }
     int *selected=work->inputs.attention.selected;
     if (kv->index) for (int r=0; r<n; r++)
         pool_key(kv,index+(r+1)*stride-128,ik,pos+r);
     if (search && select_rows(kv,index,iq,pos,n,selected)) return 1;
-    widen(knorm,kn.data,256);
-    if (out) widen(qnorm,qn.data,256);
-    for (int r=0; r<n; r++) {
-        float *query_gate=queries+r*8192, *keys=all_keys+r*512;
-        int now=pos+r;
-        for (int h=0; h<512; h+=256)
-            rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
-        if (!out) continue;
-        int *list=selected+r*ATTENTION_STRIDE;
-        int *rows=list+1;
-        int count=search ? list[0] : now+1;
-        int sparse=count<now+1;
-        for (int h=0; h<16; h++) {
-            int base=h/8*256;
-            float query[256], scores[Q_VISIBLE];
-            float *gate=query_gate+h*512+256;
-            rope_norm(query,query_gate+h*512,qnorm,now,256);
-            if (gpu) {
-                memcpy(query_gate+h*512,query,sizeof(query));
-                continue;
+    if (!device_rope) {
+        widen(knorm,kn.data,256);
+        if (out) widen(qnorm,qn.data,256);
+        for (int r=0; r<n; r++) {
+            float *query_gate=queries+r*8192, *keys=all_keys+r*512;
+            int now=pos+r;
+            for (int h=0; h<512; h+=256)
+                rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
+            if (!out) continue;
+            int *list=selected+r*ATTENTION_STRIDE;
+            int *rows=list+1;
+            int count=search ? list[0] : now+1;
+            int sparse=count<now+1;
+            for (int h=0; h<16; h++) {
+                int base=h/8*256;
+                float query[256], scores[Q_VISIBLE];
+                float *gate=query_gate+h*512+256;
+                rope_norm(query,query_gate+h*512,qnorm,now,256);
+                if (gpu) {
+                    memcpy(query_gate+h*512,query,sizeof(query));
+                    continue;
+                }
+                float high=-1e30f;
+                for (int t=0; t<count; t++) {
+                    int row=sparse ? rows[t] : t;
+                    scores[t]=cf_dot(query,kv->keys+row*512+base,256)/16;
+                    if (scores[t]>high) high=scores[t];
+                }
+                float *dst=y+r*4096+h*256;
+                if (sparse) cf_sparse_values(scores,kv->values+base,gate,dst,rows,count,high);
+                else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
             }
-            float high=-1e30f;
-            for (int t=0; t<count; t++) {
-                int row=sparse ? rows[t] : t;
-                scores[t]=cf_dot(query,kv->keys+row*512+base,256)/16;
-                if (scores[t]>high) high=scores[t];
-            }
-            float *dst=y+r*4096+h*256;
-            if (sparse) cf_sparse_values(scores,kv->values+base,gate,dst,rows,count,high);
-            else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
         }
     }
     if (!out) return 0;
