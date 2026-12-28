@@ -16,7 +16,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
     if request "http://127.0.0.1:$port/health" 2>/dev/null; then break; fi
     sleep 1
 done
-request "$base/models" | jq -e '.data[0] | .id == "gpt-oss:20b" and .owned_by == "cfllm" and .max_model_len == 4096' >/dev/null
+request "$base/models" | jq -e '.data[0] | .id == "gpt-oss:20b" and .owned_by == "cfllm" and .max_model_len == 131072' >/dev/null
 body='{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Reply with the number 7."}],"reasoning_effort":"medium","max_tokens":256}'
 request "$base/chat/completions" -d "$body" | jq -e '.choices[0].message.content == "7" and .usage.completion_tokens > 0' >/dev/null
 events=$(request "$base/chat/completions" -d "$(echo "$body" | jq -c '.stream=true')")

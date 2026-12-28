@@ -62,6 +62,42 @@ static int check(const GptMoe *m,int layer) {
     return 0;
 }
 
+// With zero queries and sinks, every cached value and the sink have equal mass.
+// A ramp in V distinguishes a dropped partition from a duplicated one.
+static int check_attention(id<MTLLibrary> lib) {
+    Pipeline attn=pipeline(lib,@"attention"), merge=pipeline(lib,@"merge_attention");
+    Buffer q=alloc_buffer(4096*4), sinks=alloc_buffer(64*4), out=alloc_buffer(4096*4);
+    Buffer kv=alloc_buffer(131072*512*4), parts=alloc_buffer(1024*64*66*4);
+    float *v=kv.contents;
+    for (int p=0;p<131072;p++) for (int i=0;i<512;i++) v[p*512+i]=(p%257)*.01f+i*.001f;
+    unsigned lengths[]={128,129,4097,131071,131072};
+    for (int j=0;j<5;j++) @autoreleasepool {
+        unsigned count=lengths[j], chunks=(count+127)/128;
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        bind_buffers(enc,@[q,kv,kv,sinks,chunks==1 ? out : parts]);
+        [enc setBytes:&count length:4 atIndex:5];
+        launch(enc,attn,64*chunks);
+        if (chunks>1) {
+            bind_buffers(enc,@[parts,out]);
+            [enc setBytes:&chunks length:4 atIndex:2];
+            launch(enc,merge,64);
+        }
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+        double sum=0;
+        for (int p=0;p<count;p++) sum+=(p%257)*.01;
+        for (int i=0;i<4096;i++) {
+            double expected=(sum+count*(i/512*64+i%64)*.001)/(count+1);
+            if (!(fabs(((float *)out.contents)[i]-expected)<1e-5)) return 1;
+        }
+        printf("Metal attention %u tokens passed\n",count);
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     GptWeights g;
     if (argc!=2 || gpt_open(argv[1],&g)) return 1;
@@ -76,6 +112,7 @@ int main(int argc,char **argv) {
             encoding:NSUTF8StringEncoding error:&error];
         id<MTLLibrary> lib=src ? [gpu newLibraryWithSource:src options:nil error:&error] : nil;
         if (!lib) { NSLog(@"%@",error); return 1; }
+        if (check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
         rms=pipeline(lib,@"rms");

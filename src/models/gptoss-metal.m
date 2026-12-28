@@ -1,9 +1,10 @@
 #import "../kernels/gptoss-metal.h"
 
-enum { CONTEXT=4096, VOCAB=201088 };
+enum { VOCAB=201088 };
+static int context;
 static GptWeights g;
-static Pipeline linear, rope, attention;
-static Buffer state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits;
+static Pipeline linear, rope, attention, merge;
+static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
 static id<MTLComputeCommandEncoder> enc;
@@ -48,14 +49,21 @@ static void block(int l,unsigned pos) {
     matvec(a->k,norm,k,a->kb,zeros,512,2880);
     matvec(a->v,norm,v,a->vb,zeros,512,2880);
     bind_buffers(enc,@[q,k,v,keys[l],values[l]]);
-    [enc setBytes:&pos length:4 atIndex:5];
+    unsigned position[]={pos,l%2 ? pos : pos%128};
+    [enc setBytes:position length:8 atIndex:5];
     launch(enc,rope,72);
-    unsigned range[]={l%2==0 && pos>=128 ? pos-127 : 0,pos};
+    unsigned count=l%2 || pos<128 ? pos+1 : 128;
+    unsigned chunks=(count+127)/128;
     bind_buffers(enc,@[q,keys[l],values[l]]);
     tensor(a->sinks,64*4,3);
-    [enc setBuffer:mix offset:0 atIndex:4];
-    [enc setBytes:range length:8 atIndex:5];
-    launch(enc,attention,64);
+    [enc setBuffer:chunks==1 ? mix : partials offset:0 atIndex:4];
+    [enc setBytes:&count length:4 atIndex:5];
+    launch(enc,attention,64*chunks);
+    if (chunks>1) {
+        bind_buffers(enc,@[partials,mix]);
+        [enc setBytes:&chunks length:4 atIndex:2];
+        launch(enc,merge,64);
+    }
     matvec(a->out,mix,residual,a->ob,state,2880,4096);
 
     GptMoe *m=&g.layers[l];
@@ -87,7 +95,7 @@ static void block(int l,unsigned pos) {
 
 static int step(int token,int pos,int predict) {
     @autoreleasepool {
-        if (pos>=CONTEXT || token<0 || token>=VOCAB) return -1;
+        if (pos>=context || token<0 || token>=VOCAB) return -1;
         uint32_t *dst=state.contents;
         for (int i=0;i<2880;i++) dst[i]=(uint32_t)g.embedding[token*2880+i]<<16;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
@@ -128,13 +136,16 @@ static int setup(const char *path) {
     linear=pipeline(lib,@"linear");
     rope=pipeline(lib,@"rope");
     attention=pipeline(lib,@"attention");
+    merge=pipeline(lib,@"merge_attention");
+    partials=alloc_buffer(((context+127)/128)*64*66*4);
     state=alloc_buffer(2880*4); residual=alloc_buffer(2880*4); norm=alloc_buffer(2880*4);
     q=alloc_buffer(4096*4); k=alloc_buffer(512*4); v=alloc_buffer(512*4); mix=alloc_buffer(4096*4);
     ids=alloc_buffer(16); scores=alloc_buffer(16); hidden=alloc_buffer(4*2880*4);
     logits=alloc_buffer(VOCAB*4); zeros=alloc_buffer(VOCAB*4);
     for (int l=0;l<GPT_LAYERS;l++) {
-        keys[l]=alloc_buffer(CONTEXT*512*4);
-        values[l]=alloc_buffer(CONTEXT*512*4);
+        int slots=l%2 ? context : 128;
+        keys[l]=alloc_buffer(slots*512*4);
+        values[l]=alloc_buffer(slots*512*4);
     }
     return 0;
 }
@@ -182,12 +193,12 @@ static int vocabulary(void) {
 }
 
 static int encode(NSString *text,NSMutableArray *tokens) {
-    if (!text || text.length>CONTEXT*8) return 1;
+    if (!text || text.length>context*8) return 1;
     for (NSTextCheckingResult *match in [split matchesInString:text options:0 range:NSMakeRange(0,text.length)]) {
         NSData *p=[[text substringWithRange:match.range] dataUsingEncoding:NSUTF8StringEncoding];
         if (ranks[p]) { [tokens addObject:ranks[p]]; continue; }
-        if (p.length>CONTEXT) return 1;
-        int offsets[CONTEXT+1], n=(int)p.length;
+        if (p.length>4096) return 1;
+        int offsets[4097], n=(int)p.length;
         for (int i=0;i<=n;i++) offsets[i]=i;
         while (n>1) @autoreleasepool {
             int best=VOCAB, at=-1;
@@ -205,15 +216,16 @@ static int encode(NSString *text,NSMutableArray *tokens) {
             [tokens addObject:rank];
         }
     }
-    return tokens.count>CONTEXT;
+    return tokens.count>context;
 }
 
 typedef int (*Send)(int,const char *,int);
 static Send send_bytes;
 static BOOL silent;
 
-int gpt_metal_init(const char *path,Send send_fn,int quiet) {
+int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity) {
     @autoreleasepool {
+        context=capacity;
         send_bytes=send_fn;
         silent=quiet;
         return setup(path) || vocabulary();
@@ -252,7 +264,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         [tokens addObject:@200007];
     }
     [tokens addObject:@200006];
-    if (encode(@"assistant",tokens) || tokens.count+limit>CONTEXT) return 400;
+    if (encode(@"assistant",tokens) || tokens.count+limit>context) return 400;
     int pos=0, next=0;
     double start=NSProcessInfo.processInfo.systemUptime;
     for (NSNumber *t in tokens) {
@@ -343,7 +355,7 @@ int gpt_metal_chat(int fd,const char *body,int limit) {
         id stream=req[@"stream"] ?: @NO;
         id options=req[@"stream_options"] ?: @{};
         if (![n isKindOfClass:NSNumber.class] || [n doubleValue]!=[n intValue] || [n intValue]<1 ||
-            [n intValue]>CONTEXT || ![stream isKindOfClass:NSNumber.class] ||
+            [n intValue]>context || ![stream isKindOfClass:NSNumber.class] ||
             ![options isKindOfClass:NSDictionary.class]) return 400;
         id effort=req[@"reasoning_effort"];
         if (effort && ![@[@"low",@"medium",@"high"] containsObject:effort]) return 400;

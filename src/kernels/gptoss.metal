@@ -106,31 +106,32 @@ kernel void linear(device const ushort4 *w [[buffer(0)]], device const float4 *x
 // 64 query heads share eight KV heads. Cache rotated keys and plain values.
 kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1)]],
     device const float *v [[buffer(2)]],device float *keys [[buffer(3)]],
-    device float *values [[buffer(4)]],constant uint &pos [[buffer(5)]],
+    device float *values [[buffer(4)]],constant uint2 &position [[buffer(5)]],
     uint tid [[thread_position_in_grid]]) {
     uint head=tid/32, j=tid%32;
     uint a=(head%64)*64+j, b=a+32;
     float x=head<64 ? q[a] : k[a], y=head<64 ? q[b] : k[b];
     float ramp=clamp((float(j)-8)/10,0.f,1.f);
-    float theta=pos*pow(150000.f,-float(j)/32)*mix(1.f,1.f/32,ramp);
+    float theta=position.x*pow(150000.f,-float(j)/32)*mix(1.f,1.f/32,ramp);
     float c=cos(theta)*1.34657359f, s=sin(theta)*1.34657359f;
     if (head<64) { q[a]=c*x-s*y; q[b]=s*x+c*y; }
     else {
-        keys[pos*512+a]=c*x-s*y;
-        keys[pos*512+b]=s*x+c*y;
-        values[pos*512+a]=v[a];
-        values[pos*512+b]=v[b];
+        keys[position.y*512+a]=c*x-s*y;
+        keys[position.y*512+b]=s*x+c*y;
+        values[position.y*512+a]=v[a];
+        values[position.y*512+b]=v[b];
     }
 }
 
 kernel void attention(device const float *q [[buffer(0)]], device const float *keys [[buffer(1)]],
     device const float *values [[buffer(2)]],device const float *sinks [[buffer(3)]],
-    device float *out [[buffer(4)]],constant uint2 &range [[buffer(5)]],
+    device float *out [[buffer(4)]],constant uint &count [[buffer(5)]],
     uint tid [[thread_position_in_grid]]) {
-    uint h=tid/32, lane=tid%32, i=h*64+lane;
+    uint chunk=tid/2048, h=tid/32%64, lane=tid%32, i=h*64+lane;
     float2 query=float2(q[i],q[i+32]), result=0;
-    float peak=sinks[h], sum=1;
-    for (uint p=range.x;p<=range.y;p++) {
+    // Include the attention sink exactly once across all partitions.
+    float peak=chunk ? -INFINITY : sinks[h], sum=chunk ? 0 : 1;
+    for (uint p=chunk*128;p<min(count,(chunk+1)*128);p++) {
         uint off=p*512+(h/8)*64+lane;
         float s=simd_sum(dot(query,float2(keys[off],keys[off+32])))*.125f;
         float top=max(peak,s), old=exp(peak-top), next=exp(s-top);
@@ -138,6 +139,29 @@ kernel void attention(device const float *q [[buffer(0)]], device const float *k
         result=result*old+next*float2(values[off],values[off+32]);
         peak=top;
     }
-    out[i]=result.x/sum;
-    out[i+32]=result.y/sum;
+    if (count<=128) {
+        out[i]=result.x/sum;
+        out[i+32]=result.y/sum;
+    } else {
+        uint base=(chunk*64+h)*66;
+        out[base+lane]=result.x;
+        out[base+lane+32]=result.y;
+        if (!lane) { out[base+64]=peak; out[base+65]=sum; }
+    }
+}
+
+kernel void merge_attention(device const float *parts [[buffer(0)]],device float *out [[buffer(1)]],
+    constant uint &chunks [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
+    uint h=tid/32,lane=tid%32;
+    float peak=-INFINITY, sum=0;
+    float2 result=0;
+    for (uint c=0;c<chunks;c++) {
+        uint base=(c*64+h)*66;
+        float s=parts[base+64],top=max(peak,s),old=exp(peak-top),next=exp(s-top);
+        sum=sum*old+next*parts[base+65];
+        result=result*old+next*float2(parts[base+lane],parts[base+lane+32]);
+        peak=top;
+    }
+    out[h*64+lane]=result.x/sum;
+    out[h*64+lane+32]=result.y/sum;
 }

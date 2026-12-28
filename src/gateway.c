@@ -29,9 +29,9 @@ static int (*metal_chat)(int,const char *,int);
 static int metal_open(void) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend: %s\n",dlerror()); return 1; }
-    int (*init)(const char *,int (*)(int,const char *,int),int)=dlsym(lib,"gpt_metal_init");
+    int (*init)(const char *,int (*)(int,const char *,int),int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_chat");
-    if (!init || !metal_chat || init(cfg.weights,send_all,quiet)) {
+    if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
     }
@@ -184,7 +184,7 @@ static void serve(int client, Story *state) {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
             "\"max_model_len\":%d}]}\n",metal_chat ? "gpt-oss:20b" : cfg.snapshot ? "qwen4" : "stories260K",
-            metal_chat ? 4096 : cfg.snapshot ? q_context : 512);
+            metal_chat ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
         return;
@@ -214,7 +214,7 @@ static void serve(int client, Story *state) {
             if (memchr(chat,0,length)) fail(client,400,"Invalid JSON body");
             else if (metal_chat) {
                 int rc=metal_chat(client,chat,0);
-                if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS request or context. Use greedy text chat within 4096 tokens" : "Metal decode failed");
+                if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS request or context. Use greedy text chat within the configured context" : "Metal decode failed");
             }
             else local_reply(client,state,chat,is_chat,&cfg.sampling);
             free(chat);
@@ -359,9 +359,12 @@ int main(int argc, char **argv) {
     if (q_expert_mass && !cfg.snapshot) { fprintf(stderr,"--expert-mass requires a Qwen4 profile\n"); return 1; }
     if (q_expert_mass && !quiet)
         fprintf(stderr,"Adaptive Qwen4 routing retains at least %d%% of top-eight mass. Answers can change.\n",q_expert_mass);
-    if (context && !cfg.snapshot) { fprintf(stderr,"--context requires a Qwen4 profile\n"); return 1; }
+    if (context && cfg.gptoss && (run || !cfg.count)) {
+        if (context>131072) { fprintf(stderr,"GPT-OSS context exceeds 131072 tokens\n"); return 1; }
+        cfg.context=context;
+    } else if (context && !cfg.snapshot) { fprintf(stderr,"--context requires a Qwen4 profile\n"); return 1; }
     if (cfg.snapshot) q_context=context ? context : cfg.context;
-    if (limit>(cfg.gptoss ? 4096 : cfg.snapshot ? q_context : 512)) {
+    if (limit>(cfg.gptoss ? cfg.context : cfg.snapshot ? q_context : 512)) {
         fprintf(stderr,"-n exceeds the configured context\n");
         return 1;
     }
@@ -415,7 +418,7 @@ int main(int argc, char **argv) {
             }
             if (metal_open()) return 1;
             if (run) return metal_chat(-1,argv[3],limit ? limit : 512)!=0;
-            if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, 4096 tokens\n");
+            if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, %d tokens\n",cfg.context);
         } else if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);
     }
     if (inspect) return 1;

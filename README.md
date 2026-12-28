@@ -53,8 +53,11 @@ curl -sS http://127.0.0.1:8184/v1/chat/completions \
 ```
 
 For a single prompt, use `./cfllm -n 256 run etc/gptoss.toml 'What is 2+2?'`.
-Both paths use greedy text generation with a 4096-token context. The
-output budget includes reasoning. Only the final answer is displayed.
+Both paths use greedy text generation with a 131072-token context.
+Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
+of KV storage, with 128 rolling positions on sliding-window layers.
+Prefill currently processes one token at a time, so long prompts can be slow.
+The output budget includes reasoning. Only the final answer is displayed.
 The server uses one worker and supports chat completions with optional
 SSE streaming. Tool calls and nonzero temperature are unsupported.
 
