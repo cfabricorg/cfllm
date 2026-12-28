@@ -148,6 +148,12 @@ to keep FP32 inputs or `--tensor-cores` to enable the same mode on the
 full checkpoint. The full profile and profiles without the key default
 to FP32 inputs. CPU and Metal ignore the TOML setting.
 
+With packed CUDA weights, `run` and servers started with `-j 1` compute
+DeltaNet QKV and Z together. Servers configured for multiple workers
+use separate launches, which gave higher
+[four-client throughput on Thor](rules/XP.md#measure-packed-projections-at-serving-concurrency).
+Both layouts use the same arithmetic and weight allocation.
+
 ## Greedy speculative decoding
 
 Both profiles set `dflash = true` under `[snapshot]`. Pass `--no-dflash`

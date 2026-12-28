@@ -1,5 +1,88 @@
 # XP — lessons from inference experiments
 
+## Measure packed projections at serving concurrency
+
+CFLLM `516cb71` uses one 192-block Tensor Core grid for Qwen4 DeltaNet
+QKV and Z on a single decoder. The two BF16 weights have 2,048 input
+columns, occupy consecutive whole tiles in one allocation and share
+the same activation. Convolution, recurrence and gating read the
+12,288-wide result directly. Servers with multiple workers keep the
+128-block and 64-block grids. This choice is fixed before serving.
+Tests compare both layouts with independent projections for one to
+eight rows, including nonzero gates, history and recurrent state.
+
+On Thor, trace `./cfllm -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'`
+with `nsys profile --sample=none --cpuctxsw=none --trace=cuda --export=sqlite`.
+Use `tools/thor-waits.py TRACE.sqlite --top 200` to separate mixer,
+QKV, Z and QKVZ. Two warm traces per layout ran in separate, joined,
+joined, separate order. All produced the same text and accepted 40 of
+45 proposals in seven DFlash2 blocks. One prefill and seven verifier
+passes saved 30 launches each. Whole-trace kernels fell from 6,668 to
+6,428. Both layouts made 977 calls to `cuStreamSynchronize`.
+
+| Warm trace | QKV plus Z, ms | All kernels except packing, ms | Span excluding packing, ms |
+| --- | ---: | ---: | ---: |
+| Separate A | 64.72 | 551.78 | 915.93 |
+| Joined A | 52.04 | 523.43 | 851.82 |
+| Joined B | 55.84 | 519.94 | 845.42 |
+| Separate B | 65.06 | 524.42 | 874.05 |
+| Final single decoder | 61.11 | 496.27 | 839.85 |
+
+The final binary repeated the launch counts and text on both a warm
+run and the first run after full MTP. The latter took 5,952 ms from
+the first non-packing kernel to the last. Separate checkpoint switches
+from warm kernel timings.
+
+Offline `ptxas -arch=sm_110 -v` and `cuobjdump -sass` showed the same
+two HMMA sites and 40 registers in `tiled`. Row strides left
+`deltaconv` at 31 registers and `delta` at 40. The gate went from 24
+to 26. None spilled. The runtime still loads PTX through the driver.
+
+To isolate the layouts, a temporary server alternated them between
+requests with the same weights, streams and stride-aware consumers.
+With one worker and the 48-token completion above, joined won 14 of 20
+warm pairs. Median HTTP throughput rose from 90.56 to 91.51 tok/s.
+With four workers, run `tools/bench-qwen4-workers.py --clients 4 --rounds 9 PORT`.
+Keep one layout throughout each twelve-prompt round, then switch in
+ABBA order. Discard the first round per layout and invert the order on
+restart. All 240 completions matched in text and token count.
+
+| Four clients, warm aggregate tok/s | Separate | Joined |
+| --- | ---: | ---: |
+| Separate first | 71.02 | 67.52 |
+| Joined first | 70.83 | 69.32 |
+| Both orders, 4,608 tokens per layout | 70.92 | 68.41 |
+
+Independent servers forced to each layout also favored separate grids
+with four clients, 70.01 versus 68.54 tok/s over 2,304 tokens per layout.
+With one client on those four-worker servers, joined won only 11 of
+24 warm pairs. Keep single-stream kernel savings and concurrent HTTP
+throughput as separate acceptance checks.
+
+For the [single-worker samples](../thor-qkvz.csv), launch both binaries
+with `-j 1 -p PORT etc/qwen4-exuo.toml` and use
+`tools/bench-qwen4.sh --pairs=16 PORT1 PORT2`. Reverse startup order
+for run two. Repeat with 28 pairs per launch for runs three and four.
+Keep all samples in the file and exclude rounds zero through three per
+launch from the table. The client times the full HTTP request. Decode
+comes from the server log. Aggregate throughput divides total output
+tokens by summed HTTP time.
+
+| Runs | Layout | Pairs | Median decode, tok/s | Median HTTP, tok/s | Aggregate HTTP, tok/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1–2 | Separate | 24 | 97.54 | 88.44 | 87.65 |
+| 1–2 | Joined | 24 | 99.13 | 89.53 | 81.69 |
+| 3–4 | Separate | 48 | 101.11 | 91.86 | 91.45 |
+| 3–4 | Joined | 48 | 102.21 | 92.44 | 91.87 |
+| All | Separate | 72 | 99.73 | 90.32 | 90.15 |
+| All | Joined | 72 | 100.79 | 91.55 | 88.20 |
+
+Joined won 44 of 72 warm pairs with identical output. Run one, round
+eight took 1.661 s on the joined server. Its four-token prefill ran at
+3.36 tok/s and decode at 100.45 tok/s. That stall reduced aggregate
+throughput across all runs. The cause remains open. Record prefill and
+decode separately before attributing a slow request to a kernel.
+
 ## Count idle helpers and kernel CPU time at a checkpoint switch
 
 CFLLM `880cc20` starts a decoder's CPU helpers on first parallel work.

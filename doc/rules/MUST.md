@@ -32,6 +32,11 @@ it. Apply the checks that cover the changed behavior.
 
 ## Measure dependencies and waits
 
+- Before joining packed projections, check the common input width, tile
+  boundaries and offsets inside one live allocation. Trace the new output
+  stride through every consumer and compare state after replay. Repeat
+  [the throughput test](XP.md#measure-packed-projections-at-serving-concurrency)
+  at serving concurrency with both launch orders.
 - Size shared memory from the highest live index across all warps and
   helper calls. Include tails, reduction slots and padding. Check static
   bytes and spills in the assembled kernel, then measure one stream and
