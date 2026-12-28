@@ -13,11 +13,12 @@ rows = [
     (62, 70, "cf_prefill", 2464), (72, 75, "cf_qscore16", 1),
     (76, 80, "cf_qscoretile", 2), (81, 85, "cf_qrope", 72),
     (90, 95, "cf_attention", 128),
+    (95, 96, "cf_split8", 2336), (97, 98, "cf_attention", 32),
     # Unrelated work and partial trace windows break the chain.
-    (96, 97, "cf_prefill", 2336), (98, 99, "cf_hcdown", 260),
+    (98, 99, "cf_prefill", 2336), (99, 100, "cf_hcdown", 260),
     (101, 102, "cf_attention", 16), (103, 105, "cf_prefill", 2336),
 ]
-assert list(tools["attention_intervals"](rows)) == [(15, 0), (10, 5), (20, 11)]
+assert list(tools["attention_intervals"](rows)) == [(15, 0), (10, 5), (20, 11), (1, 0)]
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
         CREATE TABLE StringIds(id, value);
@@ -35,5 +36,16 @@ with sqlite3.connect(":memory:") as db:
     """)
     # Two queued launches, a different thread, a repeated wait, a graph
     # and a wait entered after its grid started.
-    assert stream_waits(db) == {30: (8, 50), 120: (142, 145)}
+    launches = {}
+    waits = stream_waits(db, launches)
+    assert waits == {30: (8, 50), 120: (142, 145)}
+    assert launches[60] == (1, 55, 56)
+    # First wait overlaps a kernel. The last wait starts late and its
+    # next kernel starts while the host is still in the launch call.
+    launches[150] = (1, 147, 155)
+    launches[170] = (2, 165, 166)
+    waits[150] = (156, 162)
+    spans = [(30, 48), (60, 65), (90, 95), (120, 140), (150, 160), (170, 175)]
+    assert list(tools["relaunch_gaps"](spans, waits, launches)) == [
+        (0, 2, 5, 1, 4), (2, 3, 2, 3, 0)]
 print("CUDA stream wait attribution passed")

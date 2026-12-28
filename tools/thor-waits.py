@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 
-def stream_waits(db):
+def stream_waits(db, launches=None):
     # A worker may submit several grids before waiting. Correlate by
     # submission order, even when the last grid starts after the wait.
     pending = {}
@@ -20,6 +20,8 @@ def stream_waits(db):
             ORDER BY a.start"""):
         if op == "cuLaunchKernel":
             pending[tid] = kernel
+            if launches is not None and kernel is not None:
+                launches[kernel] = (tid, start, end)
         elif op == "cuGraphLaunch":
             # A graph submission can represent many kernels.
             pending.pop(tid, None)
@@ -30,6 +32,23 @@ def stream_waits(db):
     return waits
 
 
+def relaunch_gaps(rows, waits, launches):
+    """Partition a gap only when the same thread waits then launches again."""
+    for prev, current in zip(rows, rows[1:]):
+        a, b = prev[:2]
+        c = current[0]
+        if a not in waits or a not in launches or c not in launches:
+            continue
+        enter, leave = waits[a]
+        tid, submit, returned = launches[c]
+        if tid != launches[a][0] or submit < leave:
+            continue
+        # A wait can begin before the previous kernel ends. The new
+        # kernel can also start before its launch call returns.
+        cuts = [b, *(min(c, max(b, t)) for t in (enter, leave, submit, returned)), c]
+        yield tuple(end - start for start, end in zip(cuts, cuts[1:]))
+
+
 def attention_intervals(rows):
     """Include any rotary and index kernels between target QKV and attention."""
     # Four outputs per block. The indexer can add just its pooled keys
@@ -37,7 +56,7 @@ def attention_intervals(rows):
     grids = {(8192 + 512 + 512 + extra) // 4 for extra in (0, 128, 640)}
     start = None
     for a, b, name, grid in rows:
-        if (name == "cf_bf16" or name.startswith("cf_prefill")) and grid in grids:
+        if (name in ("cf_bf16", "cf_split8") or name.startswith("cf_prefill")) and grid in grids:
             start, busy = b, 0
         elif start is not None:
             if name in ("cf_qrope", "cf_qscore", "cf_qscore16", "cf_qscoretile"):
@@ -48,7 +67,7 @@ def attention_intervals(rows):
             start = None
 
 
-def report(rows, limit, waits=None):
+def report(rows, limit, waits=None, launches=None):
     busy = collections.Counter()
     gaps = collections.Counter()
     calls = collections.Counter()
@@ -68,15 +87,14 @@ def report(rows, limit, waits=None):
             tag = grid
             if grid == 128 and last == "cf_hcdown":
                 tag = "mixer-up"
-            elif last in ("cf_hcmix", "cf_bf16[16]") or (
+            elif last in ("cf_hcmix", "cf_bf16[16]", "cf_split8[32]") or (
                     last and last.startswith("cf_prefill") and last.endswith("[16]")):
                 tag = {128: "qkv", 192: "qkvz"}.get(grid, grid)
             elif grid == 64 and last == "cf_tiled[qkv]":
                 tag = "z"
             name += f"[{tag}]"
         elif name == "cf_split8":
-            # All split projections have the same grid. The last kernel
-            # distinguishes the consumers in a Qwen4 decode trace.
+            # Use the producer to distinguish equal-sized output grids.
             tag = {"cf_gate": "delta-out", "cf_attention": "attn-out",
                    "cf_attnmerge": "attn-out", "cf_swiglu": "draft-down",
                    "cf_replay": "draft-context"}.get(last, grid)
@@ -108,6 +126,13 @@ def report(rows, limit, waits=None):
     if waits is not None:
         print(f"{sum(counts.values())} matched stream waits, {sum(waiting.values())/1e6:.3f} ms "
               f"on host, {sum(tail.values())/1e6:.3f} ms after the final kernel")
+        if launches:
+            parts = list(relaunch_gaps(rows, waits, launches))
+            if parts:
+                labels = ("before wait", "in wait", "before launch", "in launch", "after launch returned")
+                totals = [sum(column)/1e6 for column in zip(*parts)]
+                print(f"{len(parts)} same-thread relaunch gaps, {sum(totals):.3f} ms total, " +
+                      ", ".join(f"{ms:.3f} ms {label}" for ms, label in zip(totals, labels)))
         print("Host waits overlap device work. Grouped by last launch before the wait.")
         for name, ns in waiting.most_common(limit):
             print(f"{ns/1e6:9.3f} ms  {counts[name]:6d} waits  {tail[name]/1e6:8.3f} ms tail  {name}")
@@ -136,7 +161,8 @@ def main():
             print(f"Whole trace has {len(rows)} kernels and {count} synchronization records")
         if args.waits and not db.execute("SELECT 1 FROM sqlite_master WHERE name='CUPTI_ACTIVITY_KIND_RUNTIME'").fetchone():
             parser.error("--waits needs CUDA API events in CUPTI_ACTIVITY_KIND_RUNTIME")
-        waits = stream_waits(db) if args.waits else None
+        launches = {}
+        waits = stream_waits(db, launches) if args.waits else None
     rows = rows[args.skip:][:args.take]
     if args.decode:
         first = next((i for i, row in enumerate(rows) if row[2] == "cf_peaks"), None)
@@ -145,7 +171,7 @@ def main():
         rows = rows[first+1:]
     if not rows:
         parser.error("no kernels in the requested range")
-    report(rows, args.top, waits)
+    report(rows, args.top, waits, launches)
 
 
 if __name__ == "__main__":
