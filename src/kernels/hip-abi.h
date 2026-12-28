@@ -10,7 +10,7 @@ typedef struct {
 typedef struct {
     const float *x;
     float *out;
-    unsigned cols,batch,count,reserved;
+    unsigned cols,batch,count,input_rows;
     HipMatrix matrix[CUDA_PROJECTIONS];
 } HipGroup;
 _Static_assert(sizeof(HipGroup)==192,"gfx1030 kernarg layout");

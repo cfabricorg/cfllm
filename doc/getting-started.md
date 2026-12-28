@@ -7,7 +7,7 @@ download is about 1.2 MB. Once you have the weights you can run it offline.
 
 Run the commands below from the CFLLM repository root. You need a C99
 compiler and Make to build [CFabric](https://github.com/lasarux/cfabric).
-Use CFabric `b701a0723` or later for the native Chapel gfx1030 backend. On Apple silicon,
+Use CFabric `3116b90c6` or later for the native Chapel gfx1030 backend. On Apple silicon,
 install the Xcode command line tools. The TinyStories download uses
 `curl` and `sha256sum`.
 

@@ -312,8 +312,11 @@ static int visit(Model *m) {
     CudaOutput ops[]={{b[0],m->q,Q,D},{b[1],m->gate,Q,D},{b[2],m->rel,384,D},
                       {b[3],m->k,K,D},{b[4],m->v,K,D}};
     if (loop || l%6==5) {
-        if (project(m,m->in[0],ops,3) || project(m,m->in[1],ops+3,1) ||
-            project(m,m->in[2],ops+4,1)) return 1;
+        static const Byte inputs_by_matrix[]={0,0,0,1,2};
+        if (m->hip) {
+            if (hip_project_rows(m->in[0],3,ops,5,inputs_by_matrix)) return 1;
+        } else if (project(m,m->in[0],ops,3) || project(m,m->in[1],ops+3,1) ||
+                   project(m,m->in[2],ops+4,1)) return 1;
     } else if (project(m,m->in[0],ops,5)) return 1;
     for (int h=0;h<24;h++) m->sink[h]=cf_dot(m->in[0],fp(m,w->sink)+h*D,D);
     cache_kv(m);

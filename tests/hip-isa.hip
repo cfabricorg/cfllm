@@ -27,7 +27,8 @@ static __device__ void grouped_grid(const HipGroup &group) {
         const auto &m=group.matrix[i];
         unsigned blocks=(m.rows+3)/4;
         if (block<blocks) {
-            Slot args[]={(Slot)group.x,(Slot)m.weights,(Slot)(group.out+m.offset),
+            unsigned row=(group.input_rows>>(3*i))&7;
+            Slot args[]={(Slot)(group.x+row*group.cols),(Slot)m.weights,(Slot)(group.out+m.offset),
                          m.rows,group.cols,single ? 1u : group.batch};
             cf_chapel_grid_at(args,block);
             return;

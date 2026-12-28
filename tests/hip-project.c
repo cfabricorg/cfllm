@@ -57,6 +57,14 @@ static int check_shape(HipProject run,int cols,int bench) {
             printf("batch %d: %.2f us/group, %.2f tokens/s (projection only)\n",n,us,1e6*n/us);
         }
     }
+    unsigned char indices[]={7,2};
+    if (hip_project_rows(x,7,ops,2,indices)!=1 || hip_project_rows(x,8,ops,2,indices)) return 1;
+    for (int i=0;i<2;i++) for (int r=0;r<ops[i].rows;r++) {
+        double ref=0;
+        for (int k=0;k<cols;k++)
+            ref+=x[indices[i]*cols+k]*widen(((const unsigned short *)ops[i].weights)[r*cols+k]);
+        if (!(fabs(ops[i].out[r]-ref)<=2e-5+2e-5*fabs(ref))) return 1;
+    }
     free(x);
     free(a);
     free(b);

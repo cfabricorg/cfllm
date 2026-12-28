@@ -93,7 +93,7 @@ No RX 6800 results have been measured here.
 
 ## Qwen4 on HIP
 
-With sibling CFabric `b701a0723` or later, run `make hip check-hip-wave`
+With sibling CFabric `3116b90c6` or later, run `make hip check-hip-wave`
 from the CFLLM root. Only CFabric compiles the service, code object and
 tests. The build translates `src/kernels/gpt_batch.chpl` directly to
 `build/gfx1030.hsaco` and embeds it in CFLLM. The runtime loads this object
@@ -131,7 +131,7 @@ specializes the single-token entry separately. It is never linked or run.
 | gfx1030 assembly | Decode global loads before first loop wait | VGPRs used by kernel | Private bytes |
 |---|---:|---:|---:|
 | CFabric grouped kernel, all batch sizes | 8 | 20 | 0 |
-| Clang 23.1.8 decode | 8 | 37 | 0 |
+| Clang 23.1.8 decode | 8 | 39 | 0 |
 
 Each wave combines its 32 partial sums with one cross-row exchange per
 accumulator and one shared LGKM wait. Four DPP adds finish the reduction

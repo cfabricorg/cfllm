@@ -66,6 +66,7 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
                 s[dst]=z;
                 cc=z>>32;
             } else if (kind==0x101) { s[dst]=x-y; cc=x>=y; }
+            else if (kind==0x10e) s[dst]=x&y;
             else if (kind==0x11e) s[dst]=x<<y;
             else if (kind==0x120) s[dst]=x>>y;
             else if (kind==0x126) s[dst]=x*y;
@@ -89,7 +90,7 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
                     weights_read++;
                     v[spec>>24][i].u=*(const unsigned short *)p;
                 } else if (code==0xdc30) {
-                    if (p<(uintptr_t)g->x || p>=(uintptr_t)(g->x+g->batch*g->cols)) abort();
+                    if (p<(uintptr_t)g->x || p>=(uintptr_t)(g->x+(g->input_rows ? 8 : g->batch)*g->cols)) abort();
                     memcpy(&v[spec>>24][i],(void *)p,4);
                 } else abort();
             }

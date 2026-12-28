@@ -71,15 +71,19 @@ static HipWorker *hip_worker(void) {
     return w;
 }
 
-static int hip_project(int n,const float *x,const CudaOutput *ops,int count) {
+static int submit(int n,const float *x,int inputs,const CudaOutput *ops,int count,const unsigned char *indices) {
     if (!ops || !x || n<1 || n>8 || count<1 || count>CUDA_PROJECTIONS) return 1;
     int cols=ops[0].cols, total=0, blocks=0;
-    if (cols<1 || cols>HIP_INPUTS/n) return -1;
+    if (cols<1 || cols>HIP_INPUTS/inputs) return -1;
     HipGroup group={0};
     group.cols=cols;
     group.batch=n;
     group.count=count;
     for (int i=0;i<count;i++) {
+        if (indices) {
+            if (indices[i]>=inputs) return 1;
+            group.input_rows|=(unsigned)indices[i]<<(3*i);
+        }
         int rows=ops[i].rows;
         if (!ops[i].weights || !ops[i].out || ops[i].cols!=cols || rows<1) return 1;
         if (rows>(HIP_OUTPUTS-total)/n || (size_t)rows*cols>0x7fffffff) return -1;
@@ -100,7 +104,7 @@ static int hip_project(int n,const float *x,const CudaOutput *ops,int count) {
     group.x=w->device;
     group.out=w->device+HIP_INPUTS;
     float *stage=w->host+HIP_INPUTS;
-    size_t bytes=n*cols*sizeof(float);
+    size_t bytes=inputs*cols*sizeof(float);
     memcpy(w->host,x,bytes);
     if (hip_error(copy_async(w->device,w->host,bytes,TO_DEVICE,w->stream),"input")) return 1;
     void *params[1]={&group};
@@ -110,6 +114,15 @@ static int hip_project(int n,const float *x,const CudaOutput *ops,int count) {
     for (int i=0;i<count;i++)
         memcpy(ops[i].out,stage+group.matrix[i].offset,n*ops[i].rows*sizeof(float));
     return 0;
+}
+
+static int hip_project(int n,const float *x,const CudaOutput *ops,int count) {
+    return submit(n,x,n,ops,count,NULL);
+}
+
+int hip_project_rows(const float *x,int rows,const CudaOutput *ops,int count,const unsigned char *indices) {
+    if (!indices || rows<1 || rows>8) return 1;
+    return submit(1,x,rows,ops,count,indices);
 }
 
 #define HIP_BIND(fn,name) if (!(fn=dlsym(lib,name))) { fprintf(stderr,"Missing %s\n",name); return NULL; }
