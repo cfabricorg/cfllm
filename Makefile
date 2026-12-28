@@ -333,12 +333,14 @@ $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
 PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
        fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmerge.ptx \
+       vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
        ggq4.ptx ggq6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
 $(BUILD)/fsq4.ptx $(BUILD)/fsq5.ptx $(BUILD)/fsq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DGG_SLICED $(if $(filter %/fsq5.ptx,$@),-DGG_Q5) $(if $(filter %/fsq6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=ggproject $< -o $@
 
 $(BUILD)/fproject.ptx: src/kernels/ggml.h
 $(BUILD)/fnorm.ptx: src/kernels/cuda/scratch.h
+$(BUILD)/cuda.o cfllm $(BUILD)/flashcuda-test: src/kernels/cuda/vision.inc
 $(BUILD)/cuda.o cfllm: src/kernels/cuda/flash.inc src/kernels/fcuda.h src/models/fdecode.h src/models/flash.h
 $(BUILD)/ggq4.ptx $(BUILD)/ggq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(filter %/ggq6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=ggproject $< -o $@

@@ -488,3 +488,9 @@ The Flash `fsq4`, `fsq5`, `fsq6` and `fq8` projections select an expert or
 head per warp. `froute` distributes the router scores over 32 lanes,
 reduces the score and ID separately, and normalizes selected probabilities
 in order on lane zero.
+
+GLM-4.6V runs the encoder before the decoder. `vpatch` computes one
+patch channel per warp. `vgrid` reorders channels or rotates one pair
+per lane. `vlinear` computes eight patches by 16 channels per warp on
+FP16 Tensor Cores. `vattend` uses one warp per patch and head with a
+bidirectional softmax. `vpost` normalizes one merged patch per warp.

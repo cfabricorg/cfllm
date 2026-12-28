@@ -82,7 +82,12 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             !g->graph.destroy || !g->graph.release) g->graph.begin=NULL;
         dlclose(lib);
         if (!g->read || !g->put) return 1;
-        if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
+        if (!s->model->shape) {
+            if (LOAD_KERNEL(g->fn[FNORM],fnorm) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
+                LOAD_KERNEL(g->fn[VLINEAR],vlinear) || LOAD_KERNEL(g->fn[VPATCH],vpatch) ||
+                LOAD_KERNEL(g->fn[VATTEND],vattend) || LOAD_KERNEL(g->fn[VGRID],vgrid) ||
+                LOAD_KERNEL(g->fn[VPOST],vpost)) return 1;
+        } else if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
             LOAD_KERNEL(g->fn[FQ6],ggq6) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
             LOAD_KERNEL(g->fn[FSQ4],fsq4) || LOAD_KERNEL(g->fn[FSQ5],fsq5) ||
             LOAD_KERNEL(g->fn[FSQ6],fsq6) || LOAD_KERNEL(g->fn[FQ8],fq8) ||
@@ -90,7 +95,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
             LOAD_KERNEL(g->fn[FMERGE],fmerge) ||
             LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
-        if (s->model->shape->family==FLASH_HYBRID &&
+        if (s->model->shape && s->model->shape->family==FLASH_HYBRID &&
             (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
     }
     void *host;
@@ -195,7 +200,7 @@ static int fg_submit(struct FlashGpu *g,FlashControl *d,FlashPlan *plan) {
 
 int fg_finish(FlashState *s,int *best) {
     struct FlashGpu *g=s->gpu;
-    int vocab=s->model->shape->vocab;
+    int vocab=best ? s->model->shape->vocab : 0;
     if (best) {
         FAddr args[]={(FAddr)s->w->logits,(FAddr)g->device->winners,vocab};
         fg_launch(s,FPEAKS,HEAD_PARTS/4,128,args,sizeof(args));
@@ -220,3 +225,5 @@ int fg_finish(FlashState *s,int *best) {
     }
     return 0;
 }
+
+#include "vision.inc"

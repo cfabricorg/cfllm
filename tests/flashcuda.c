@@ -118,6 +118,25 @@ static int recurrence(void) {
     return 0;
 }
 
+static int vision(void) {
+    int major,device;
+    if (device_get(&device,0) || attribute(&major,75,device)) return 1;
+    if (major<8) return 0;
+    void *matrix;
+    if (LOAD_KERNEL(matrix,vlinear)) return 1;
+    // Permuted identity over two K tiles with an independent channel bias.
+    unsigned short *w=(unsigned short *)cpu->weights;
+    for (int j=0;j<32;j++) {
+        cpu->bias[j]=j*0.25f;
+        for (int i=0;i<32;i++) w[32*j+i]=i==(j*7)%32 ? 0x3c00 : 0;
+    }
+    for (int i=0;i<16*32;i++) cpu->x[i]=i-240;
+    GRID(matrix,1,128,ADDR(weights),ADDR(x),ADDR(y),ADDR(bias),32,32);
+    for (int i=0;i<16;i++) for (int j=0;j<32;j++)
+        if (close_value(cpu->y[32*i+j],cpu->x[32*i+(j*7)%32]+cpu->bias[j])) return 1;
+    return 0;
+}
+
 int main(void) {
     void *host,*proj,*att,*router;
     FAddr ptr;
@@ -128,7 +147,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (latent(att) || routing(router) || recurrence() || free_host(host)) return 1;
+    if (latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }
