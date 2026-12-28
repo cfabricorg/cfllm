@@ -24,7 +24,5 @@ typedef struct {
     struct FlashGpu *gpu;
 } FlashState;
 int flash_step(FlashState *s,int token,int *best);
-int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
-              const char *image,const char *projector);
 void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count);
 #endif

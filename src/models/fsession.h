@@ -21,6 +21,8 @@ typedef struct {
     float *scores;
 } FlashSession;
 
+int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
+              const char *image,const char *projector,const Sampling *defaults);
 float *flash_image(FlashEngine *e,const char *path,const char *projector,long budget);
 int fs_load(FlashEngine *e,const char *path,int cap,int cuda,long budget,int workers);
 void fs_unload(FlashEngine *e);

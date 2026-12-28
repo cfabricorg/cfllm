@@ -4,7 +4,7 @@
 #include <string.h>
 
 int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
-              const char *image,const char *projector) {
+              const char *image,const char *projector,const Sampling *defaults) {
     double start=seconds();
     FlashEngine e;
     if (!context) context=8192;
@@ -45,18 +45,18 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     if (!quiet) fprintf(stderr,"%s %s %d prompt tokens, estimated %ld bytes at context %d\n",
         e.model.shape->name,cuda ? "CUDA" : "CPU",n,e.estimate,context);
     Sampling sampling={0};
-    if (fs_begin(&q,n,&sampling,-1)) goto done;
-    double first=seconds();
+    if (fs_begin(&q,n,defaults ? defaults : &sampling,-1)) goto done;
+    double first=seconds(),end=first;
     int count=0;
     while (!ft_stop(e.tokens,q.token)) {
+        end=seconds();
         if (fputs(ft_piece(e.tokens,q.token),stdout)<0 || fflush(stdout)) goto done;
         if (++count>=limit) break;
         if (fs_next(&q)) goto done;
     }
-    double end=seconds();
     if (putchar('\n')==EOF || fflush(stdout)) goto done;
     if (!quiet) fprintf(stderr,"load %.3fs, first token %.3fs, prefill %.2f tok/s, decode %.2f tok/s (%d tokens)\n",
-        ready-start,first-start,n/(first-ready),count>1 ? (count-1)/(end-first) : 0.0,count);
+        ready-start,first-start,n/(first-ready),count>1 && end>first ? (count-1)/(end-first) : 0.0,count);
     bad=0;
 done:
     if (bad && q.state.w) fprintf(stderr,"Flash generation failed at position %d\n",q.state.pos);

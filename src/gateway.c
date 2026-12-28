@@ -799,7 +799,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
             }
-            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA,image,projector);
+            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA,image,projector,NULL);
         }
         if (!strcmp(info.arch,"gemma4")) {
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || context || vocab || draft_vocab || effort ||
@@ -854,7 +854,7 @@ int main(int argc, char **argv) {
         if (!(path=model_path(cfg.weights,cache))) return 1;
         if (inspect) return flash_inspect(path,cfg.context);
         if (run) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
-                                  cfg.memory_bytes,cfg.device==DEVICE_CUDA,NULL,NULL);
+                                  cfg.memory_bytes,cfg.device==DEVICE_CUDA,NULL,NULL,&cfg.sampling);
         return serve_flash(path,warmup>=0 ? warmup : cfg.warmup);
     }
     if (thinking>=0 || flash_budget) {
