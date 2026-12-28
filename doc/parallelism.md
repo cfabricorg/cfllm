@@ -407,3 +407,19 @@ after the square reduction. `cf_q3_attend` has one writer per query head,
 an exclusive FP32 scores row per lane and four query heads per KV head.
 Only the prefix through that query's position is visible. Publish the
 extended KV length once all 36 blocks and the final norm succeed.
+
+## Dense CPU rows
+
+[Packed GGML rows](../src/kernels/ggml.c) expand one whole number of
+256-value Q4_K or Q6_K blocks into private FP32 scratch. A lane can
+reuse that row with `cf_dot` across a prompt tile. It never writes to the
+mapped weights.
+
+In [dense.chpl](../src/kernels/dense.chpl), `cf_rms_row` finishes the
+square reduction before any in-place writes. Each iteration of
+`cf_rotate_halves` owns one pair. `cf_geglu` updates the gate in place
+with an independent read-only up projection. `cf_attend_row` reduces
+one query against a strided visible KV prefix. Each query owns its output,
+and concurrent lanes need private score rows. The caller must finish
+appending keys and values before dispatch. Run `make kernels` for packed
+group order, rotation, normalization, gating and masked-tail checks.

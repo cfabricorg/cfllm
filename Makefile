@@ -11,6 +11,7 @@ $(BUILD):
 CFPKG := $(dir $(CF))tools/cfpkg
 LSP := $(dir $(CF))src/lsp
 QWEN4 := $(BUILD)/qwen4.o
+DENSE := $(BUILD)/dense.o
 VERIFY := $(BUILD)/verify.o
 SHORTLIST := $(BUILD)/shortlist.o
 EXUO := $(BUILD)/exuo.o
@@ -28,6 +29,7 @@ ifeq ($(shell $(CF) --print-target),target=aarch64-macos)
 CHAPEL := $(dir $(CF))src/frontend/chapel
 LIBCF := $(dir $(CF))libcfabric.dylib
 QWEN4 := $(BUILD)/qwen4.chpl.c
+DENSE := $(BUILD)/dense.chpl.c
 VERIFY := $(BUILD)/verify.chpl.c
 SHORTLIST := $(BUILD)/shortlist.chpl.c
 EXUO := $(BUILD)/exuo.chpl.c
@@ -48,7 +50,7 @@ metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 $(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CHAPEL)/chapel.h $(CF) $(LIBCF) | $(BUILD)
 	$(CF) -I$(CHAPEL) $(shell grep -q ChapelOptions $(CHAPEL)/internal.h && echo -DCFLLM_CHAPEL_OPTIONS) --link -o $@ $<
 
-$(QWEN4) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
+$(QWEN4) $(DENSE) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 
 $(STORIES) $(QWEN3_OPS): $(BUILD)/%.chpl.c: src/models/%.chpl $(BUILD)/chapel-c
@@ -66,9 +68,16 @@ $(BUILD)/qwen4.o: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 $(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(QWEN4)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/kernels.c src/kernels/qwen4.c $(QWEN4)
 
-kernels: $(BUILD)/kernel-test $(BUILD)/exuo-test
+$(BUILD)/dense.o: src/kernels/dense.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
+$(BUILD)/dense-test: tests/dense.c src/kernels/ggml.c src/kernels/ggml.h src/kernels/dense.h $(DENSE)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+kernels: $(BUILD)/kernel-test $(BUILD)/exuo-test $(BUILD)/dense-test
 	./$<
 	./$(BUILD)/exuo-test
+	./$(BUILD)/dense-test
 
 $(BUILD)/json.o: $(LSP)/json.c $(LSP)/json.h $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
