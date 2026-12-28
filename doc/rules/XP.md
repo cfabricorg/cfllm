@@ -851,3 +851,28 @@ per token. In a separate 16-step run they won 13 of 16 pairs and the
 medians fell from 27.22 to 26.52 ms. All logits matched. These results
 support a small gain with variable timing. They do not measure chat
 latency or speculative decoding.
+
+## Widen four BF16 weights from two packed words
+
+CFabric `d28f74f5f` changes the aligned four-row Metal projection used
+by single-token QKV, output and vocabulary scoring. Each pair of BF16
+weights fits in a 32-bit word. Shift the even values into the high halves,
+mask the odd ones in place and restore column order with `.xzyw` before
+the FP32 dot product. The reduction order, alignment guard and unaligned
+fallback stay unchanged.
+
+On the M1 Max we rotated eight variants over the same mapped GPT-OSS
+weights. Each command ran QKV and output projection for all 24 layers
+using fixed inputs. Across 24 warm rounds the packed version won all
+24 comparisons against the original widening code. Median GPU time
+fell from 4.480 to 3.844 ms. A native BF16 pointer took 3.932 ms, while
+casting a loaded vector to BF16 took 4.478 ms. The two forms of native
+conversion gave different timings despite producing identical values.
+
+For the decode test we rotated three pipeline sets for 24 warm rounds
+on one mapping. Each pass restarted at the same prompt and generated
+16 greedy steps. All 201,088 logits matched at each step. Median wall
+time including comparisons was 29.380 ms per token originally, 29.160
+for attention projections alone and 29.145 with the vocabulary change
+too. The combined change won 14 of 24 rounds. Treat the whole-model
+gain as small and variable. This run excludes prefill and chat delivery.
