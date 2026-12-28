@@ -66,12 +66,20 @@ typedef struct {
 } CudaMixer;
 float *cuda_mixed_rows(void);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
+// A non-null launch queues attention or DeltaNet through projection.
+// Its slots and all GPU inputs/outputs must live to the next synchronous
+// worker call. Explicitly drain on validation failure before that call.
+typedef struct {
+    unsigned long conv[5], first[7], second[6], projection[2][5];
+} AttentionLaunch;
+int cuda_worker_wait(void);
 // 1..8 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.
 // NULL selects the dense causal prefix ending at length-n+row (inclusive).
 // Optionally project the gated [n,4096] rows before the worker stream waits.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
-                   int length,const int *indices,float *out,const CudaOutput *projection);
+                   int length,const int *indices,float *out,const CudaOutput *projection,
+                   AttentionLaunch *launch);
 
 // Four contiguous FP32 input and output rows with shared BF16 weights.
 int cuda_bf16_four(const void *w, const float *x, float *y, int rows, int cols);
@@ -92,7 +100,6 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 typedef struct {
     unsigned long first[7], down[7], shared[2][5], mix[5];
 } ExpertLaunch;
-int cuda_expert_wait(void);
 // The shared branch maps [rows,512] to [rows,2048] with BF16 weights.
 // Its output becomes the mixture destination after the last routed read.
 // Routing weights have eight entries per row and gate has one.
@@ -110,7 +117,7 @@ typedef struct {
     void (*activate)(float *,const float *,int);
     // If provided, queue the grids without a host wait. The caller owns
     // these slots, both packed batches, x, hidden, weights, gate and output
-    // until the next synchronous CUDA call or explicit cuda_expert_wait.
+    // until the next synchronous CUDA call or explicit cuda_worker_wait.
     ExpertLaunch *launch;
 } ExpertMix;
 // With a mix, NULL scratch keeps the routed outputs on device.
@@ -123,7 +130,7 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
 // Optionally project the gated rows before the worker stream waits.
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
-               float *steps, const CudaOutput *projection);
+               float *steps,const CudaOutput *projection,AttentionLaunch *launch);
 // Commit a prefix across contiguous DeltaState layers. Stride is in floats.
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth);
 #endif

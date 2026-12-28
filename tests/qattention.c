@@ -32,7 +32,7 @@ static void reference(int n,int sparse) {
 }
 
 static int gpu(int n) {
-    return cuda_attention(n,query,keys,values,LEN,indices,out+1,NULL);
+    return cuda_attention(n,query,keys,values,LEN,indices,out+1,NULL,NULL);
 }
 
 static int projected(int n,int bench) {
@@ -47,8 +47,8 @@ static int projected(int n,int bench) {
             int chain=(t+i)%2;
             double start=seconds();
             if (chain) {
-                if (cuda_attention(n,query,keys,values,LEN,indices,merged,&b)) return 1;
-            } else if (cuda_attention(n,query,keys,values,LEN,indices,gated,NULL) ||
+                if (cuda_attention(n,query,keys,values,LEN,indices,merged,&b,NULL)) return 1;
+            } else if (cuda_attention(n,query,keys,values,LEN,indices,gated,NULL,NULL) ||
                        cuda_project_group(n,gated,&a,1)) return 1;
             elapsed[chain]+=seconds()-start;
         }
@@ -58,11 +58,13 @@ static int projected(int n,int bench) {
     if (bench) printf("projection rows=%d separate=%.1f us queued=%.1f us\n",
                       n,1e6*elapsed[0]/trials,1e6*elapsed[1]/trials);
     memset(queued,0,n*2048*sizeof(float));
-    if (cuda_attention(n,query,keys,values,LEN,indices,NULL,&b) ||
+    AttentionLaunch pending;
+    if (cuda_attention(n,query,keys,values,LEN,indices,NULL,&b,&pending) ||
+        cuda_worker_wait() ||
         memcmp(separate,queued,n*2048*sizeof(float)) ||
-        !cuda_attention(n,query,keys,values,LEN,indices,NULL,NULL)) return 1;
+        !cuda_attention(n,query,keys,values,LEN,indices,NULL,NULL,NULL)) return 1;
     b.cols=2048;
-    return !cuda_attention(n,query,keys,values,LEN,indices,merged,&b);
+    return !cuda_attention(n,query,keys,values,LEN,indices,merged,&b,NULL);
 }
 
 static int compare(int n,int tokens,int sparse,int bench) {
@@ -79,7 +81,7 @@ static int compare(int n,int tokens,int sparse,int bench) {
     if (!sparse && tokens+n<=ATTENTION_STRIDE) {
         float dense[8*4096+1];
         dense[n*4096]=42;
-        if (cuda_attention(n,query,keys,values,tokens+n-1,NULL,dense,NULL) ||
+        if (cuda_attention(n,query,keys,values,tokens+n-1,NULL,dense,NULL,NULL) ||
             dense[n*4096]!=42 || memcmp(dense,out+1,n*4096*sizeof(float))) return 1;
     }
     double max=0;
@@ -217,8 +219,8 @@ int main(int argc,char **argv) {
             if (compare(n,lengths[i],0,bench && (n==1 || n==4))) return 1;
         if (compare(n,2048,1,bench) || projected(n,bench)) return 1;
     }
-    if (!cuda_attention(8,query,keys,values,ATTENTION_STRIDE,NULL,out,NULL) ||
-        !cuda_attention(8,query,keys,values,7,NULL,out,NULL)) return 1;
+    if (!cuda_attention(8,query,keys,values,ATTENTION_STRIDE,NULL,out,NULL,NULL) ||
+        !cuda_attention(8,query,keys,values,7,NULL,out,NULL,NULL)) return 1;
     indices[0]=ATTENTION_STRIDE;
     if (!gpu(1)) return 1;
     indices[0]=1;

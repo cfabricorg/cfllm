@@ -203,6 +203,17 @@ static int open_in(TensorFile *f, const char *dir, const char *name, int index) 
 }
 
 
+// Only one attention block is in flight on the snapshot worker. Keep
+// its inputs live while the CPU prepares the following MLP projections.
+typedef struct {
+    AttentionLaunch launch;
+    float packed[Q_TILE*8192];
+    union {
+        struct { float gates[Q_TILE*4096], decay[Q_TILE*32], rate[Q_TILE*32]; } delta;
+        int selected[Q_TILE*ATTENTION_STRIDE];
+    } inputs;
+} AttentionWork;
+
 // The forward call owns these buffers across the layer boundary. The
 // next attention projections drain the same stream before any slot reuse.
 typedef struct {
@@ -217,6 +228,7 @@ typedef struct {
     CudaMixer *mixer;
     float *normalized;
     ExpertWork *queued;
+    AttentionWork *attention;
 } Layer;
 
 static Index model;
@@ -404,8 +416,11 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     DeltaWeights temp;
     DeltaWeights *p=f->file ? &temp : recurrent+f->number;
     if ((f->file || !p->ready) && prepare_delta(f,p)) return 1;
-    float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768];
-    float alphas[Q_TILE*32], betas[Q_TILE*32];
+    AttentionWork local;
+    AttentionWork *work=f->attention ? f->attention : &local;
+    float *qkv_rows=work->packed, *gates=work->inputs.delta.gates;
+    float *alphas=work->inputs.delta.decay, *betas=work->inputs.delta.rate;
+    float outputs[Q_TILE*4096], filter[32768];
     Projection ops[]={{x,&p->qkv,qkv_rows},{x,&p->z,gates},{x,&p->a,alphas},{x,&p->b,betas}};
     if (projections(n,ops,4,f->mixer)) return 1;
     if (!gpu) widen(filter,p->conv.data,32768);
@@ -433,7 +448,7 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
         CudaOutput projection={p->proj.data,out,2048,4096};
         return cuda_delta(n,qkv_rows,p->conv.data,state->history,state->memory,
                           alphas,betas,gates,p->norm,NULL,
-                          record ? record->step[0] : NULL,&projection);
+                          record ? record->step[0] : NULL,&projection,f->attention ? &work->launch : NULL);
     }
     return project_tile(n,outputs,&p->proj,out);
 }
@@ -1121,12 +1136,14 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "o_proj.weight",&o,2048,4096) ||
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
-    float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
+    AttentionWork local;
+    AttentionWork *work=l->attention ? l->attention : &local;
+    float *queries=work->packed, all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
     Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     // MTP prefill only needs the keys and values used by future proposals.
     int first=out ? 0 : 1;
     if (projections(n,ops+first,(kv->index ? 4 : 3)-first,l->mixer)) return 1;
-    int selected[Q_TILE*ATTENTION_STRIDE];
+    int *selected=work->inputs.selected;
     if (kv->index) for (int r=0; r<n; r++)
         pool_key(kv,index+(r+1)*stride-128,ik,pos+r);
     if (search && select_rows(kv,index,iq,pos,n,selected)) return 1;
@@ -1165,7 +1182,8 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (!out) return 0;
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
-        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,NULL,&projection);
+        return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,
+                              NULL,&projection,l->attention ? &work->launch : NULL);
     }
     return project_tile(n,y,&o,out);
 }
@@ -1432,6 +1450,10 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
     ExpertWork next;
+#ifdef __aarch64__
+    static AttentionWork pending;
+    if (gpu && s->pos) layer.attention=&pending;
+#endif
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
         if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
@@ -1463,7 +1485,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         int reuse=start>0 && (i%4!=2 || s->kv[(i+1)/4].capacity>=start+n);
         layer.queued=gpu && reuse && i>0 && i<39 ? &next : NULL;
 #endif
-        if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) return -1;
+        if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) goto fail;
         mixer.block=NULL;
         residual(n,i==0 || i==39 ? NULL : layer.mixer,x,out,injection);
     }
@@ -1478,7 +1500,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     return best[rows-1];
 fail:
     // Validation or KV growth can fail before the first consumer launches.
-    if (layer.queued) cuda_expert_wait();
+    if (layer.queued || layer.attention) cuda_worker_wait();
     return -1;
 }
 

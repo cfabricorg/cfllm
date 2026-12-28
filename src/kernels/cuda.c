@@ -495,7 +495,7 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
     return cuda_expert_mix(rows,first,down,x,out,NULL);
 }
 
-int cuda_expert_wait(void) {
+int cuda_worker_wait(void) {
     return finish(0);
 }
 
@@ -547,20 +547,25 @@ static int valid_projection(const CudaOutput *op) {
 
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
-               float *steps, const CudaOutput *projection) {
+               float *steps,const CudaOutput *projection,AttentionLaunch *launch) {
     if (n<1 || n>8 || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
     if (projection && !valid_projection(projection)) return 1;
     if (!out && !projection) return 1;
     if (!out) out=scratch->hidden;
     unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,(unsigned long)steps};
-    if (filter && enqueue(deltaconv,conv,64,128,WORKER_STREAM)) return finish(1);
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
                        (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
-    if (enqueue(delta,a,1024,128,WORKER_STREAM) ||
-        enqueue(gate,b,8*n,128,WORKER_STREAM)) return finish(1);
-    unsigned long args[2][5];
-    return finish(projection && enqueue_projection(n,out,projection,args));
+    AttentionLaunch local;
+    AttentionLaunch *slots=launch ? launch : &local;
+    memcpy(slots->conv,conv,sizeof(conv));
+    memcpy(slots->first,a,sizeof(a));
+    memcpy(slots->second,b,sizeof(b));
+    if ((filter && enqueue(deltaconv,slots->conv,64,128,WORKER_STREAM)) ||
+        enqueue(delta,slots->first,1024,128,WORKER_STREAM) ||
+        enqueue(gate,slots->second,8*n,128,WORKER_STREAM) ||
+        (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
+    return launch ? 0 : finish(0);
 }
 
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {
@@ -572,7 +577,8 @@ int cuda_replay(float *layers,const float *steps,int count,int stride,int depth)
 // The snapshot has a single CUDA worker. Its allocations live with the
 // context and launches reuse the same stream and bounded split storage.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
-                   int length,const int *indices,float *out,const CudaOutput *projection) {
+                   int length,const int *indices,float *out,const CudaOutput *projection,
+                   AttentionLaunch *launch) {
     if (n<1 || n>8 || !queries || !keys || !values || (!out && !projection) || length<n || length>1048576) return 1;
     if (projection && !valid_projection(projection)) return 1;
     if (!indices && length>=ATTENTION_STRIDE) return 1;
@@ -590,8 +596,12 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
                        (unsigned long)indices,attn_scratch,parts,length-n+1};
     unsigned long b[]={attn_scratch,(unsigned long)indices,(unsigned long)queries,
                        (unsigned long)out,parts,length-n+1};
-    if (enqueue(attention,a,n*4*parts,128,WORKER_STREAM) ||
-        enqueue(attnmerge,b,n*32,128,WORKER_STREAM)) return finish(1);
-    unsigned long args[2][5];
-    return finish(projection && enqueue_projection(n,out,projection,args));
+    AttentionLaunch local;
+    AttentionLaunch *slots=launch ? launch : &local;
+    memcpy(slots->first,a,sizeof(a));
+    memcpy(slots->second,b,sizeof(b));
+    if (enqueue(attention,slots->first,n*4*parts,128,WORKER_STREAM) ||
+        enqueue(attnmerge,slots->second,n*32,128,WORKER_STREAM) ||
+        (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
+    return launch ? 0 : finish(0);
 }
