@@ -59,6 +59,7 @@ CASES = {
     "prefill6": ("prefill", "PREFILL_ROWS 6", DENSE),
     "prefill7": ("prefill", "PREFILL_ROWS 7", DENSE),
     "prefill8": ("prefill", "PREFILL_ROWS 8", DENSE),
+    "split8": ("prefill", "PREFILL_SPLIT", DENSE),
     "experts": ("experts", "", EXPERT),
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),
     "expertgroup": ("experts", "EXPERT_GROUP", EXPERT[:-1]+["const unsigned *"]),

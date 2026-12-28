@@ -35,7 +35,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
-static void *packer, *tiled;
+static void *packer, *tiled, *split8;
 static void *tiles[9], *hcres, *hcdown, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
@@ -180,6 +180,7 @@ int cuda_start(void) {
            LOAD_KERNEL(tiles[6],prefill6) ||
            LOAD_KERNEL(tiles[7],prefill7) ||
            LOAD_KERNEL(tiles[8],prefill8) ||
+           LOAD_KERNEL(split8,split8) ||
            LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
            LOAD_KERNEL(experts,experts) ||
@@ -325,6 +326,11 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,unsigned
     a[2]=(unsigned long)op->out;
     a[3]=op->rows;
     a[4]=op->cols;
+    // Only direct, aligned projections. Each warp covers four inputs
+    // and the two halves share a grid, including the output projection
+    // queued behind attention or the draft MLP.
+    if (n==8 && op->rows==2048 && op->cols>=4096 && !((unsigned long)x&7))
+        return enqueue(split8,a,1024,128,WORKER_STREAM);
     return enqueue(tiles[n],a,(op->rows+3)/4,128,WORKER_STREAM);
 }
 

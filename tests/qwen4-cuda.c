@@ -82,6 +82,39 @@ static int dense(void) {
     return 0;
 }
 
+// Compare the two four-token halves of each 256-output strip with
+// serial projections. A shifted input must use the general kernel.
+static int split_projection(void) {
+    static float storage[8*10240+2], result[8*2048+1], ref[8*2048];
+    float *x=storage+(((unsigned long)storage&7)!=0);
+    int widths[]={4096,6144,10240};
+    unsigned short *w=malloc(2048*10240*sizeof(*w));
+    if (!w) return 1;
+    for (int i=0; i<2048*10240; i++) w[i]=0x3c00+(i*17+i/1024)%1093;
+    int failed=1;
+    for (int k=0; k<3; k++) {
+        int cols=widths[k];
+        CudaOutput projection={w,result,2048,cols};
+        for (int i=0; i<8*cols; i++) x[i]=(i%53-26)*0.03125f;
+        for (int t=0; t<8; t++) {
+            if (cuda_bf16(w,x+t*cols,ref+t*2048,2048,cols)) goto done;
+            int row=t*256+255;
+            if (different(ref[t*2048+row],cf_bf16_dot(x+t*cols,w+row*cols,cols))) goto done;
+        }
+        for (int shift=0; shift<2; shift++) {
+            if (shift) memmove(x+1,x,8*cols*sizeof(float));
+            memset(result,0,sizeof(result));
+            result[8*2048]=37;
+            if (cuda_project_group(8,x+shift,&projection,1) || result[8*2048]!=37 ||
+                memcmp(result,ref,sizeof(ref))) goto done;
+        }
+    }
+    failed=0;
+done:
+    free(w);
+    return failed;
+}
+
 extern void cf_hc_silu_row(const float *, float *, int, int);
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
 extern void cf_hc_add(float *,const float *,const float *);
@@ -638,6 +671,7 @@ int main(int argc,char **argv) {
     if (draft_mlp()) { puts("CUDA draft MLP mismatch"); return 1; }
     if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
+    if (split_projection()) { puts("CUDA split output projection mismatch"); return 1; }
     if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }
     if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
     if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }

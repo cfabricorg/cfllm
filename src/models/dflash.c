@@ -38,11 +38,12 @@ typedef struct {
 } Cache;
 
 struct DFlash {
-    int pos;
+    // Keep every projection input pair-aligned relative to the allocation.
     Cache kv[5];
     float taps[Q_TILE*DFLASH_FEATURES];
     float x[B*H], tmp[B*H], coeff[B*512];
     float q[B*H], y[B*H], gate[B*6144], up[B*6144];
+    int pos;
 };
 
 static void unpack(float *dst,const char *src,int n) {
