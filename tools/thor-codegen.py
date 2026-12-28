@@ -34,6 +34,11 @@ __device__ __forceinline__ float cf_cuda_exp2(float v) {
     asm("ex2.approx.f32 %0,%1;" : "=f"(z) : "f"(v));
     return z;
 }
+__device__ __forceinline__ float cf_cuda_rsqrt(float v) {
+    float z;
+    asm("rsqrt.approx.f32 %0,%1;" : "=f"(z) : "f"(v));
+    return z;
+}
 __device__ __forceinline__ float cf_cuda_warp_sum(float v) {
     #pragma unroll
     for (int i=16; i; i>>=1) v+=__shfl_xor_sync(0xffffffff,v,i);
@@ -57,6 +62,11 @@ CASES = {
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),
     "expertgroup": ("experts", "EXPERT_GROUP", EXPERT[:-1]+["const unsigned *"]),
     "groupdown": ("experts", "EXPERT_GROUP\n#define EXPERT_DOWN", EXPERT[:-1]+["const unsigned *"]),
+    "deltaconv": ("deltaconv", "", ["float *", "const unsigned short *", "float *",
+                                   "unsigned", "float *"]),
+    "delta": ("delta", "", ["const float *", "float *", "const float *", "const float *",
+                           "float *", "unsigned", "float *"]),
+    "replay": ("replay", "", ["float *", "const float *", "unsigned", "unsigned"]),
 }
 
 
@@ -67,6 +77,7 @@ def compile_reference(name, inline):
     base = "args.values" if inline else "args"
     args = ", ".join(f"({t}){base}[{i}]" for i, t in enumerate(types))
     code = (f"#define {define}\n" if define else "") + f"""
+#include "cf_cuda.h"
 #define {function} __device__ __forceinline__ {function}
 #include "{file}.c"
 #undef {function}
