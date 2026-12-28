@@ -3,6 +3,7 @@
 #include "qwen4.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
+#include <pthread.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +22,76 @@ static void widen(float *out, const char *src, int count) {
     }
 }
 
-static void project(const float *x, Tensor *w, float *y, float *row) {
-    int cols=w->shape[1];
-    for (int i=0; i<w->shape[0]; i++) {
-        widen(row,w->data+i*cols*2,cols);
-        y[i]=cf_dot(x,row,cols);
+// One decoding thread submits independent row ranges. Workers sleep between
+// projections and publish completion before the caller reuses its scratch.
+typedef void (*ParallelFn)(void *,int,int);
+static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready=PTHREAD_COND_INITIALIZER, done=PTHREAD_COND_INITIALIZER;
+static unsigned generation;
+static int lanes=1, pending;
+static ParallelFn task;
+static void *task_data;
+static int lane_ids[16];
+
+static void *compute(void *arg) {
+    int lane=*(int *)arg;
+    unsigned seen=0;
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        while (generation==seen) pthread_cond_wait(&ready,&lock);
+        seen=generation;
+        pthread_mutex_unlock(&lock);
+        task(task_data,lane,lanes);
+        pthread_mutex_lock(&lock);
+        if (!--pending) pthread_cond_signal(&done);
     }
+    return NULL;
+}
+
+void q_threads(int count) {
+    while (lanes<count && lanes<16) {
+        pthread_t id;
+        lane_ids[lanes]=lanes;
+        if (pthread_create(&id,NULL,compute,lane_ids+lanes)) break;
+        lanes++;
+    }
+}
+
+static void parallel(ParallelFn fn, void *data) {
+    if (lanes==1) { fn(data,0,1); return; }
+    pthread_mutex_lock(&lock);
+    task=fn;
+    task_data=data;
+    pending=lanes-1;
+    generation++;
+    pthread_cond_broadcast(&ready);
+    pthread_mutex_unlock(&lock);
+    fn(data,0,lanes);
+    pthread_mutex_lock(&lock);
+    while (pending) pthread_cond_wait(&done,&lock);
+    pthread_mutex_unlock(&lock);
+}
+
+typedef struct {
+    const float *x;
+    Tensor *w;
+    float *out;
+} Projection;
+
+static void rows(void *data, int lane, int count) {
+    Projection *p=data;
+    int n=p->w->shape[0], cols=p->w->shape[1];
+    float row[8192];
+    for (int i=n*lane/count; i<n*(lane+1)/count; i++) {
+        widen(row,p->w->data+(long)i*cols*2,cols);
+        p->out[i]=cf_dot(p->x,row,cols);
+    }
+}
+
+static void project(const float *x, Tensor *w, float *y) {
+    Projection p={x,w,y};
+    if (w->shape[0]*w->shape[1]<500000) rows(&p,0,1);
+    else parallel(rows,&p);
 }
 
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
@@ -147,10 +212,10 @@ static int mix_streams(Layer *f, const char *block, float *x, float *mix, float 
     widen(row,w[0].data,8192);
     for (int i=0; i<8192; i+=2048)
         cf_gemma_group(x+i,row+i,xn+i,2048,0.000001f);
-    project(xn,w+1,low,row);
-    if (block) project(xn,w+3,injection,row);
+    project(xn,w+1,low);
+    if (block) project(xn,w+3,injection);
     cf_hc_silu_row(low,activated,256,4);
-    project(activated,w+2,gates,row);
+    project(activated,w+2,gates);
     cf_hc_gate_mix(xn,gates,mix,2048);
     return 0;
 }
@@ -180,12 +245,12 @@ static int linear_attention(Layer *f, DeltaState *state, float *x, float *out) {
         bf16(f,LINEAR "out_proj.weight",&proj,2048,4096) ||
         get(f,LINEAR "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
         conv.rank!=3 || conv.shape[0]!=8192 || conv.shape[1]!=1 || conv.shape[2]!=4) return 1;
-    float packed[8192], gate[4096], y[4096], row[4096], filter[32768], w[128];
+    float packed[8192], gate[4096], y[4096], filter[32768], w[128];
     float alpha[32], beta[32], log_decay[32], dt[32];
-    project(x,&qkv,packed,row);
-    project(x,&z,gate,row);
-    project(x,&a,alpha,row);
-    project(x,&b,beta,row);
+    project(x,&qkv,packed);
+    project(x,&z,gate);
+    project(x,&a,alpha);
+    project(x,&b,beta);
     widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
@@ -200,7 +265,7 @@ static int linear_attention(Layer *f, DeltaState *state, float *x, float *out) {
         cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
                       state->memory+h*16384,y+h*128,decay,rate);
     }
-    project(y,&proj,out,row);
+    project(y,&proj,out);
     return 0;
 }
 
@@ -224,6 +289,28 @@ static int packed_projection(Layer *f, int id, const char *part, int rows,
                        factor,x,out,rows,cols);
 }
 
+typedef struct {
+    Layer *layer;
+    int *top;
+    float *x;
+    float output[8][2048];
+    int bad[8];
+} Experts;
+
+static void expert_rows(void *data, int lane, int count) {
+    Experts *p=data;
+    for (int k=lane; k<8; k+=count) {
+        float a[512], b[512], hidden[512];
+        int id=p->top[k];
+        p->bad[k]=1;
+        if (packed_projection(p->layer,id,"gate",512,2048,p->x,a) ||
+            packed_projection(p->layer,id,"up",512,2048,p->x,b)) continue;
+        cf_hc_silu_row(a,hidden,512,1);
+        for (int i=0; i<512; i++) hidden[i]*=b[i];
+        p->bad[k]=packed_projection(p->layer,id,"down",2048,512,hidden,p->output[k]);
+    }
+}
+
 static int moe(Layer *f, float *x, float *out) {
     Tensor router,gate,up,down,shared;
     if (get(f,MLP "gate.weight",&router) || strcmp(router.dtype,"BF16") ||
@@ -232,9 +319,9 @@ static int moe(Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
-    float scores[256], row[2048], a[512], b[512], hidden[512], y[2048], logit;
-    project(x,&router,scores,row);
-    project(x,&shared,&logit,row);
+    float scores[256], a[512], b[512], hidden[512], y[2048], logit;
+    project(x,&router,scores);
+    project(x,&shared,&logit);
     int top[8];
     for (int i=0; i<router.shape[0]; i++) {
         int j=i<8 ? i : 8;
@@ -246,24 +333,24 @@ static int moe(Layer *f, float *x, float *out) {
     }
     double sum=0;
     for (int k=0; k<8; k++) sum+=exp(scores[top[k]]-scores[top[0]]);
+    Experts experts;
+    experts.layer=f;
+    experts.top=top;
+    experts.x=x;
+    parallel(expert_rows,&experts);
     memset(out,0,2048*sizeof(float));
-    for (int k=0; k<=8; k++) {
-        float weight;
-        if (k==8) {
-            project(x,&gate,a,row);
-            project(x,&up,b,row);
-            weight=1.0/(1.0+exp(-logit));
-        } else {
-            if (packed_projection(f,top[k],"gate",512,2048,x,a) ||
-                packed_projection(f,top[k],"up",512,2048,x,b)) return 1;
-            weight=exp(scores[top[k]]-scores[top[0]])/sum;
-        }
-        cf_hc_silu_row(a,hidden,512,1);
-        for (int i=0; i<512; i++) hidden[i]*=b[i];
-        if (k==8) project(hidden,&down,y,row);
-        else if (packed_projection(f,top[k],"down",2048,512,hidden,y)) return 1;
-        for (int i=0; i<2048; i++) out[i]+=weight*y[i];
+    for (int k=0; k<8; k++) {
+        if (experts.bad[k]) return 1;
+        float weight=exp(scores[top[k]]-scores[top[0]])/sum;
+        for (int i=0; i<2048; i++) out[i]+=weight*experts.output[k][i];
     }
+    project(x,&gate,a);
+    project(x,&up,b);
+    cf_hc_silu_row(a,hidden,512,1);
+    for (int i=0; i<512; i++) hidden[i]*=b[i];
+    project(hidden,&down,y);
+    float weight=1.0/(1.0+exp(-logit));
+    for (int i=0; i<2048; i++) out[i]+=weight*y[i];
     if (f->file) printf("router=%ld top_expert=%d ",router.shape[0],top[0]);
     return 0;
 }
@@ -448,10 +535,10 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "o_proj.weight",&o,2048,4096) ||
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
-    float row[4096], query_gate[8192], keys[512], weights[256], y[4096];
-    project(x,&q,query_gate,row);
-    project(x,&k,keys,row);
-    project(x,&v,kv->values[pos],row);
+    float query_gate[8192], keys[512], weights[256], y[4096];
+    project(x,&q,query_gate);
+    project(x,&k,keys);
+    project(x,&v,kv->values[pos]);
     widen(weights,kn.data,256);
     for (int h=0; h<512; h+=256)
         rope_norm(kv->keys[pos]+h,keys+h,weights,pos);
@@ -477,7 +564,7 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
             y[h*256+j]=sum/mass/(1+exp(-gate[j]));
         }
     }
-    project(y,&o,out,row);
+    project(y,&o,out);
     return 0;
 }
 
@@ -538,8 +625,8 @@ static int ple(Layer *l, QState *s, int token, float *x) {
         bf16(l,PLE "norm_conv.weight",&cn,8192,0) ||
         get(l,PLE "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
         conv.bytes!=8192*4*2) return 1;
-    project(input,&k,key,row);
-    project(input,&v,value,row);
+    project(input,&k,key);
+    project(input,&v,value);
     int slot=s->pos%9;
     for (int h=0; h<8192; h+=2048) {
         float a[2048], b[2048], filter[8192];
@@ -588,7 +675,7 @@ int q_step(QState *s, int token, int sample, float *logits) {
     Tensor head;
     if (mix_streams(&layer,NULL,x,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
-    project(mix,&head,logits,out);
+    project(mix,&head,logits);
     int best=0;
     for (int i=0; i<vocab_size; i++) {
         if (!(logits[i]>-1e20f && logits[i]<1e20f)) return -1;

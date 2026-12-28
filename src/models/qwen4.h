@@ -2,6 +2,7 @@
 #define CFLLM_QWEN4_MODEL_H
 #define Q_CONTEXT 512
 typedef struct QState QState;
+void q_threads(int count);
 int q_load(const char *dir);
 int q_vocab(void);
 int q_eos(void);
