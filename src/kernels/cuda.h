@@ -42,6 +42,15 @@ typedef struct {
 int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
                          const float *values,float *out,const CudaOutput *projection);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
+// Keep the mixed rows live through their consumers on the single Qwen4
+// stream. The next mixer may reuse this device buffer after the last read.
+typedef struct {
+    const void *down, *inject, *up;
+    const float *normalized;
+    float *rows, *scales;
+} CudaMixer;
+float *cuda_mixed_rows(void);
+int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // 1..4 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.
 // Optionally project the gated [n,4096] rows before the worker stream waits.

@@ -121,7 +121,7 @@ static int project_tile(int n,const float *x,Tensor *w,float *y) {
     return 0;
 }
 
-int q_projections(int n,Projection *ops,int count) {
+static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
     CudaOutput targets[CUDA_PROJECTIONS];
     if (n<1 || n>DFLASH_STEPS+1 || count<1 || count>CUDA_PROJECTIONS) return 1;
     const float *x=ops[0].x;
@@ -137,7 +137,12 @@ int q_projections(int n,Projection *ops,int count) {
         targets[i].rows=w->shape[0];
         targets[i].cols=w->shape[1];
     }
+    if (mixer) return mixer->rows!=x || cuda_hc_project(n,mixer,targets,count);
     return gpu && cuda_project_group(n,x,targets,count);
+}
+
+int q_projections(int n,Projection *ops,int count) {
+    return projections(n,ops,count,NULL);
 }
 
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
@@ -199,6 +204,8 @@ static int open_in(TensorFile *f, const char *dir, const char *name, int index) 
 typedef struct {
     TensorFile *file; // Standalone shard for inspection, otherwise use the model index.
     int number;
+    CudaMixer *mixer;
+    float *normalized;
 } Layer;
 
 static Index model;
@@ -274,11 +281,22 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
         else snprintf(name,sizeof(name),LAYER "%s_hyper_connection.%s.weight",block,names[i]);
         if (bf16(f,name,w+i,rows[i],cols[i])) return 1;
     }
-    float row[8192], xn[Q_TILE*8192], gates[Q_TILE*8192];
+    float row[8192], local[Q_TILE*8192], gates[Q_TILE*8192];
+    float *xn=block && f->mixer ? f->normalized : local;
     float low[Q_TILE*256], activated[Q_TILE*256];
     widen(row,w[0].data,8192);
     for (int i=0; i<n*8192; i+=2048)
         cf_gemma_group(x+i,row+i%8192,xn+i,2048,0.000001f);
+    // The target resolves the consumer weights before launching the mixer.
+    // Diagnostic, final-head and prediction-layer calls remain standalone.
+    if (block && f->mixer) {
+        f->mixer->down=w[1].data;
+        f->mixer->inject=w[3].data;
+        f->mixer->up=w[2].data;
+        f->mixer->rows=mix;
+        f->mixer->scales=injection;
+        return 0;
+    }
     if (gpu && block)
         return cuda_hc_block(n,w[1].data,w[3].data,w[2].data,xn,mix,injection);
     Projection ops[]={{xn,w+1,low},{xn,w+3,injection}};
@@ -332,7 +350,7 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768], w[128];
     float alphas[Q_TILE*32], betas[Q_TILE*32], log_decay[32], dt[32];
     Projection ops[]={{x,&qkv,qkv_rows},{x,&z,gates},{x,&a,alphas},{x,&b,betas}};
-    if (q_projections(n,ops,4)) return 1;
+    if (projections(n,ops,4,f->mixer)) return 1;
     if (!gpu) widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
@@ -575,7 +593,7 @@ static int moe(int n, Layer *f, float *x, float *out) {
     float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512];
     float logit[Q_TILE];
     Projection ops[]={{x,&router,scores},{x,&shared,logit},{x,&gate,a},{x,&up,b}};
-    if (q_projections(n,ops,4)) return 1;
+    if (projections(n,ops,4,f->mixer)) return 1;
     cf_swiglu(a,b,n*512);
     for (int t=0; t<n; t++) logit[t]=1.0/(1.0+exp(-logit[t]));
     if (f->number==MTP_LAYER) {
@@ -938,7 +956,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     Projection ops[]={{x,&q,queries},{x,&k,all_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     // MTP prefill only needs the keys and values used by future proposals.
     int first=out ? 0 : 1;
-    if (q_projections(n,ops+first,(kv->index ? 4 : 3)-first)) return 1;
+    if (projections(n,ops+first,(kv->index ? 4 : 3)-first,l->mixer)) return 1;
     int selected[Q_TILE*ATTENTION_STRIDE];
     widen(knorm,kn.data,256);
     widen(qnorm,qn.data,256);
@@ -1177,7 +1195,9 @@ int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    Verification *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
-    Layer layer={NULL,0};
+    float normalized[Q_TILE*8192];
+    CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
+    Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
         if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
@@ -1193,20 +1213,22 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
                 s->pos++;
             }
         }
-        if (mix_streams(n,&layer,"attn",x,mix,injection)) return -1;
-        // Draft features are the next attention inputs after layers 19,23,...,35.
-        if (taps && i>=20 && i<=36 && i%4==0)
-            for (int r=0; r<n; r++)
-                memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,mix+r*2048,2048*sizeof(float));
+        int tap=taps && i>=20 && i<=36 && i%4==0;
+        float *input=gpu && !tap ? cuda_mixed_rows() : mix;
+        if (mix_streams(n,&layer,"attn",x,input,injection)) return -1;
         if (i%4==3) {
-            if (attention(n,&layer,s->kv+i/4,start,mix,out)) return -1;
+            if (attention(n,&layer,s->kv+i/4,start,input,out)) return -1;
         } else {
-            if (linear_attention(n,&layer,s->delta+linear,mix,out,
+            if (linear_attention(n,&layer,s->delta+linear,input,out,
                                  trial ? trial->replay+linear : NULL)) return -1;
             linear++;
         }
+        // Only the five draft taps need host-visible attention inputs.
+        if (tap) for (int r=0; r<n; r++)
+            memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,input+r*2048,2048*sizeof(float));
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
-        if (mix_streams(n,&layer,"mlp",x,mix,injection) || moe(n,&layer,mix,out)) return -1;
+        input=gpu ? cuda_mixed_rows() : mix;
+        if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) return -1;
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
     }
     if (s->mtp) memcpy(s->mtp->hidden,x,n*8192*sizeof(float));

@@ -106,6 +106,19 @@ static int hc_down(void) {
             memcmp(scales,inject,n*4*sizeof(float)) ||
             out[n*2048]!=17 || scales[n*4]!=17) return 1;
         for (int i=0; i<n*2048; i++) if (different(out[i],expected[i])) return 1;
+        float direct[4*17], chained[4*17+1];
+        CudaOutput group[]={{w,direct,13,2048},{w+13*2048,direct+13*n,4,2048}};
+        if (cuda_project_group(n,out,group,2)) return 1;
+        group[0].out=chained;
+        group[1].out=chained+13*n;
+        chained[17*n]=23;
+        CudaMixer mixer={w,w+256*8192,w,x+1,cuda_mixed_rows(),scales};
+        if (cuda_hc_project(n,&mixer,group,2) || memcmp(direct,chained,n*17*sizeof(float)) ||
+            chained[17*n]!=23 || memcmp(scales,inject,n*4*sizeof(float))) return 1;
+        // An invalid consumer must fail before even the injection store.
+        group[1].cols=256;
+        scales[0]=42;
+        if (!cuda_hc_project(n,&mixer,group,2) || scales[0]!=42) return 1;
     }
     return 0;
 }

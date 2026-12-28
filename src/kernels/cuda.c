@@ -49,6 +49,7 @@ typedef struct {
         float gates[4*8192];
     } work;
     float hidden[4*4096];
+    float mixed[4*2048];
 } CudaScratch;
 static CudaScratch *scratch;
 
@@ -294,16 +295,21 @@ int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
     return finish(projection && enqueue_projection(n,out,projection,args));
 }
 
-int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
-    if (!x || !ops || n<1 || n>8 || count<1 || count>CUDA_PROJECTIONS) return 1;
+static int valid_group(int n,const float *x,const CudaOutput *ops,int count) {
+    if (!x || !ops || n<1 || n>8 || count<1 || count>CUDA_PROJECTIONS) return 0;
     unsigned long total=0;
     for (int i=0; i<count; i++) {
         if (ops[i].cols!=ops[0].cols || !ops[i].out ||
-            !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 1;
+            !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 0;
         if (!(i%4)) total=0;
         total+=ops[i].rows;
-        if (total>0x7fffffffUL) return 1;
+        if (total>0x7fffffffUL) return 0;
     }
+    return 1;
+}
+
+// The caller has validated every destination before enqueuing any work.
+static int project_group(int n,const float *x,const CudaOutput *ops,int count) {
     if (n<=4 && count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
         unsigned long a[]={(unsigned long)ops[0].weights,(unsigned long)ops[1].weights,
                            (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n,0};
@@ -343,6 +349,12 @@ int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
     return finish(0);
 }
 
+int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
+    return !valid_group(n,x,ops,count) || project_group(n,x,ops,count);
+}
+
+float *cuda_mixed_rows(void) { return scratch->mixed; }
+
 // The projection and four-way reduction share a stream. Only the 2048
 // reduced outputs per token are consumed by the CPU.
 int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) {
@@ -355,17 +367,33 @@ int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) 
     return run(hcmix,b,n*16,128);
 }
 
-// Keep both projections and the gate reduction on the same stream.
-// cuda_hc_mix drains queued work before these argument arrays expire.
+// Keep all argument arrays live until the last consumer drains the stream.
+int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) {
+    if (n<1 || n>4 || !mix || !mix->normalized || !mix->rows || !mix->scales ||
+        !valid_dense(mix->down,256,8192) || !valid_dense(mix->inject,4,8192) ||
+        !valid_dense(mix->up,8192,256)) return 1;
+    float *rows=mix->rows;
+    if (ops || count) {
+        if (!valid_group(n,rows,ops,count) || ops[0].cols!=2048) return 1;
+    }
+    float *low=scratch->hidden;
+    unsigned long down[]={(unsigned long)mix->down,(unsigned long)mix->inject,
+                          (unsigned long)mix->normalized,(unsigned long)low,
+                          (unsigned long)mix->scales,n,1};
+    CudaOutput projection={mix->up,scratch->work.gates,8192,256};
+    unsigned long up[1][5];
+    unsigned long reduce[]={(unsigned long)mix->normalized,(unsigned long)scratch->work.gates,
+                            (unsigned long)rows};
+    if (enqueue(hcdown,down,260,128,WORKER_STREAM) ||
+        enqueue_projection(n,low,&projection,up) ||
+        enqueue(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
+    return count ? project_group(n,rows,ops,count) : finish(0);
+}
+
 int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
                   const float *x,float *out,float *scales) {
-    if (n<1 || n>4 || !x || !out || !scales || !valid_dense(down,256,8192) ||
-        !valid_dense(inject,4,8192) || !valid_dense(up,8192,256)) return 1;
-    float *low=scratch->hidden;
-    unsigned long args[]={(unsigned long)down,(unsigned long)inject,(unsigned long)x,
-                          (unsigned long)low,(unsigned long)scales,n,1};
-    if (enqueue(hcdown,args,260,128,WORKER_STREAM)) return finish(1);
-    return cuda_hc_mix(n,up,low,x,out);
+    CudaMixer mix={down,inject,up,x,out,scales};
+    return cuda_hc_project(n,&mix,NULL,0);
 }
 
 int cuda_bf16(const void *w,const float *x,float *y,int rows,int cols) {
