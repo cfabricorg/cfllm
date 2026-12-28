@@ -31,10 +31,22 @@ static inline float decode_scale(unsigned v) {
 #define SECOND_PAIR(CODE)
 #endif
 
+// The long gate/up rows benefit from a warp-uniform loop counter and
+// pointer-width offsets on Thor. Keep lane-relative iteration for down.
+#if defined(EXPERT_NATIVE) && !defined(EXPERT_DOWN)
+typedef unsigned long StripeIndex;
+#define FIRST_STRIPE 0
+#define STRIPE_AT(I) (lane+(I))
+#else
+typedef unsigned StripeIndex;
+#define FIRST_STRIPE lane
+#define STRIPE_AT(I) (I)
+#endif
+
 // A warp consumes 128 columns per stripe. Four stripes cover the entire
 // down row or a quarter of a gate/up row.
 #define STRIPE(I,ROWS) do { \
-    unsigned j=(I); \
+    StripeIndex j=(I); \
     const float *p=x+4*j; \
     float x0,x1,x2,x3; \
     if (unaligned) { x0=p[0]; x1=p[1]; x2=p[2]; x3=p[3]; } \
@@ -88,9 +100,9 @@ static inline float decode_scale(unsigned v) {
 #if defined(EXPERT_DOWN) && !defined(EXPERT_GROUP)
 #define PROJECT_ONE() FOUR(lane)
 #else
-#define PROJECT_ONE() for (unsigned i=lane; i<ROW_WORDS; i+=128) FOUR(i)
+#define PROJECT_ONE() for (StripeIndex i=FIRST_STRIPE; i<ROW_WORDS; i+=128) FOUR(STRIPE_AT(i))
 #endif
-#define PROJECT_MANY(ROWS) for (unsigned i=lane; i<ROW_WORDS; i+=32) STRIPE(i,ROWS)
+#define PROJECT_MANY(ROWS) for (StripeIndex i=FIRST_STRIPE; i<ROW_WORDS; i+=32) STRIPE(STRIPE_AT(i),ROWS)
 #define OUTPUT(A,B,IDX) do { \
     A=cf_cuda_warp_sum(A)*factors[m]; \
     B=cf_cuda_warp_sum(B)*factors[down ? m : m+1]; \
@@ -159,9 +171,9 @@ void experts(const unsigned short **weights, const unsigned char **scales,
             OUTPUT(e,f,slot3*width+channel);
             SECOND_PAIR(OUTPUT(e2,f2,slot3*width+channel+2);)
         } else {
-            for (unsigned i=lane; i<ROW_WORDS; i+=64) {
-                STRIPE(i,2);
-                STRIPE(i+32,2);
+            for (StripeIndex i=FIRST_STRIPE; i<ROW_WORDS; i+=64) {
+                STRIPE(STRIPE_AT(i),2);
+                STRIPE(STRIPE_AT(i)+32,2);
             }
         }
         OUTPUT(c,d,slot2*width+channel);
