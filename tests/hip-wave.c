@@ -93,6 +93,16 @@ static int wave(HipGroup *g,unsigned block,unsigned first) {
                     memcpy(&v[spec>>24][i],(void *)p,4);
                 } else abort();
             }
+        } else if ((op>>24)==0x06 && a==0xfa) {
+            unsigned spec=word(pc++), mask=(spec>>8)&15;
+            unsigned reg=(op>>17)&127;
+            if ((spec&0xfffff000)!=0xff016000 || (spec&255)!=reg ||
+                ((op>>9)&255)!=reg || s[126]!=0xffffffffu) abort();
+            // Both lanes consume the original pair before either is overwritten.
+            for (int i=0;i<32;i++) if (!(i&mask)) {
+                float sum=v[reg][i].f+v[reg][i^mask].f;
+                v[reg][i].f=v[reg][i^mask].f=sum;
+            }
         } else if (code==0xdacc) {
             unsigned spec=word(pc++);
             for (int i=0;i<32;i++)
