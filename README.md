@@ -116,6 +116,11 @@ and Metal AIR to `build/asm/after`. Set `METAL` to select the Metal compiler.
 
 Run `./tools/bench-gpt-oss.sh --only 8184` to check three integer
 sequences and measure warm end-to-end throughput including prefill.
+Use `./tools/bench-gpt-oss.sh --direct 8184` to measure CFLLM with
+reasoning disabled. Keep these results separate from low reasoning.
+Both modes reject completion replay and allow prompt reuse. Divide
+total completion tokens by total seconds to compare rates. Compare
+total seconds too, since reasoning length can differ between servers.
 Run `./tools/bench-gpt-oss.sh` separately for the Ollama baseline.
 Loading both models together can exhaust unified memory on an M1 Max.
 Use `ollama stop gpt-oss:20b` to release Ollama's copy before native tests.
