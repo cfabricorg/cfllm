@@ -1,0 +1,51 @@
+#!/bin/sh
+# Local Qwen4 HTTP parity, greedy verification, streaming and sampling bypass.
+set -eu
+cd "$(dirname "$0")/.."
+device=${1:---cuda}
+profile=${2:-etc/qwen4-exuo.toml}
+dir=$(mktemp -d)
+pid=
+stop_server() {
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        pid=
+    fi
+}
+trap 'stop_server; rm -rf "$dir"' EXIT
+request() { curl --noproxy '*' -fsS --max-time 180 "$@"; }
+port=$((31000+$$%8000))
+for mode in target draft; do
+    set --
+    if [ "$mode" = draft ]; then set -- --dflash; fi
+    port=$((port+1))
+    base=http://127.0.0.1:$port/v1
+    ./cfllm "$device" "$@" -p "$port" "$profile" 2>"$dir/$mode.log" &
+    pid=$!
+    for attempt in $(seq 1 600); do
+        kill -0 "$pid" || { cat "$dir/$mode.log"; exit 1; }
+        if request "$base/models" 2>/dev/null | grep -q qwen4; then break; fi
+        sleep 0.1
+    done
+    for limit in 9 7 3 1; do
+        stream=false
+        temperature=0
+        if [ "$limit" = 7 ]; then stream=true; fi
+        if [ "$limit" = 3 ]; then temperature=0.65; fi
+        request "$base/completions" -H 'Content-Type: application/json' \
+            -d "{\"model\":\"qwen4\",\"prompt\":\"def fibonacci(n):\",\"seed\":12,\"top_k\":10,\"temperature\":$temperature,\"stream\":$stream,\"max_tokens\":$limit}" >"$dir/body"
+        if [ "$stream" = true ]; then
+            grep -Fq 'data: [DONE]' "$dir/body"
+            sed -n 's/^data: \({.*}\)$/\1/p' "$dir/body" |
+                jq -es 'map(.choices[0].text) | join("") | select(length>0)' >"$dir/$mode.$limit"
+        else
+            jq -e --argjson n "$limit" 'select(.usage.completion_tokens==$n) | .choices[0].text' \
+                "$dir/body" >"$dir/$mode.$limit"
+        fi
+        if [ "$mode" = draft ]; then cmp "$dir/target.$limit" "$dir/draft.$limit"; fi
+    done
+    stop_server
+done
+test "$(grep -c 'DFlash2 blocks=' "$dir/draft.log")" = 2
+echo 'DFlash2 HTTP, SSE, seeded sampling bypass and single-token limit passed'
