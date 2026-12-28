@@ -14,3 +14,17 @@ for change in 's/"tool_call_id":"a"/"tool_call_id":"b"/' 's/"role":"tool"/"role"
     grep -q 'invalid:2:' "$tmp/error"
 done
 echo "Qwen3 training token IDs, loss boundaries and invalid tool histories passed"
+# Remove the final label. Inference after the observation must reproduce
+# the precise supervised prefix, including the empty thinking section.
+sed 's/,{"role":"assistant","content":"ff00"}\]}/]}/' tests/data/qwen3.jsonl | tail -1 >"$tmp/prompt"
+./cfllm prepare qwen3 "$model" "$tmp/prompt" --prompt >"$tmp/input"
+tail -1 "$tmp/actual" | awk -F, '{
+    split($3, pair, ":")
+    printf "{%s", $4
+    for (i=5;i<=pair[2]+3;i++) printf ",%s",$i
+    print "]}"
+}' >"$tmp/expected"
+cmp "$tmp/expected" "$tmp/input"
+if ./cfllm prepare qwen3 "$model" tests/data/qwen3.jsonl --prompt 2>/dev/null; then exit 1; fi
+if ./cfllm prepare qwen3 "$model" "$tmp/prompt" --tokens 2>/dev/null; then exit 1; fi
+echo "Qwen3 inference prefix matches the training mask after tool feedback"

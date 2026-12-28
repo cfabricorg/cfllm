@@ -164,11 +164,14 @@ static int observation(QTokens *t,const char *content,int tool) {
     return end(t);
 }
 
+static int generation(QTokens *t) {
+    return q_special(t,Q_START) || q_text(t,"assistant\n") ||
+        q_special(t,Q_THINK) || q_text(t,"\n\n") || q_special(t,Q_THINK_END) || q_text(t,"\n\n");
+}
+
 static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start) {
-    if (q_special(t,Q_START)) return 1;
+    if (start ? generation(t) : q_special(t,Q_START)) return 1;
     if (start) {
-        if (q_text(t,"assistant\n") || q_special(t,Q_THINK) || q_text(t,"\n\n") || q_special(t,Q_THINK_END) ||
-            q_text(t,"\n\n")) return 1;
         *start=t->count;
         content+=strspn(content,"\n");
     }
@@ -194,19 +197,29 @@ typedef struct {
     long rows,turns,tokens,targets;
 } Stats;
 
-static void record(Stats *s,const QTokens *t,int start,long line,int turn) {
+static void ids(const QTokens *t) {
+    printf("\"input_ids\":[");
+    for (int i=0;i<t->count;i++) printf("%s%d",i ? "," : "",t->ids[i]);
+    puts("]}");
+}
+
+static int record(void *ctx,const QTokens *t,int start,long line,int turn) {
+    Stats *s=ctx;
+    if (turn==1) s->rows++;
     s->turns++;
     s->tokens+=t->count;
     s->targets+=t->count-start;
     if (t->count>s->max) s->max=t->count;
     if (s->emit) {
-        printf("{\"line\":%ld,\"turn\":%d,\"target_start\":%d,\"input_ids\":[",line,turn,start);
-        for (int i=0;i<t->count;i++) printf("%s%d",i ? "," : "",t->ids[i]);
-        puts("]}");
+        printf("{\"line\":%ld,\"turn\":%d,\"target_start\":%d,",line,turn,start);
+        ids(t);
     }
+    return ferror(stdout);
 }
 
-static int conversation(Stats *stats,QTokens *t,TrainChat *c,long line) {
+// When emit is NULL, all assistant turns are history and the final
+// observation needs a generation prefix. Never render a reference answer.
+static int conversation(Q3Turn emit,void *ctx,QTokens *t,TrainChat *c,long line) {
     t->count=0;
     int system=c->items[0].role==TrainSystem,turn=0;
     if (system_turn(t,&c->j,system ? c->items[0].content : NULL,c->tool)) return 1;
@@ -216,31 +229,38 @@ static int conversation(Stats *stats,QTokens *t,TrainChat *c,long line) {
             if (observation(t,m->content,m->role==TrainTool)) return 1;
             continue;
         }
-        int prefix=t->count,start=0;
-        if (assistant(t,&c->j,m->content,m->fn,&start)) return 1;
-        record(stats,t,start,line,++turn);
-        t->count=prefix;
+        if (emit) {
+            int prefix=t->count,start=0;
+            if (assistant(t,&c->j,m->content,m->fn,&start) || emit(ctx,t,start,line,++turn)) return 1;
+            t->count=prefix;
+        }
         if (i+1<c->count && assistant(t,&c->j,m->content,m->fn,NULL)) return 1;
+    }
+    return emit ? 0 : generation(t);
+}
+
+int q3_prompt(QTokens *t,TrainChat *chat,const char *line) {
+    return chat_prompt(chat,line) || conversation(NULL,NULL,t,chat,0);
+}
+
+int q3_user(QTokens *t,const char *user) {
+    return !*user || observation(t,user,0) || generation(t);
+}
+
+int q3_tokenizer(const char *dir) {
+    if (strlen(dir)>1024 || qtoken_load_split(dir,151936,151643,split) ||
+        strcmp(q_piece(151665),"<tool_response>") || strcmp(q_piece(151666),"</tool_response>")) {
+        fprintf(stderr,"Expected a Qwen3 vocabulary and merges in %s\n",dir);
+        return 1;
     }
     return 0;
 }
 
-int prepare_qwen3(int argc,char **argv) {
-    if ((argc!=5 && argc!=6) || strcmp(argv[2],"qwen3") || (argc==6 && strcmp(argv[5],"--tokens"))) {
-        fprintf(stderr,"cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens]\n");
-        return 1;
-    }
-    if (strlen(argv[3])>1024 || qtoken_load_split(argv[3],151936,151643,split) ||
-        strcmp(q_piece(151665),"<tool_response>") || strcmp(q_piece(151666),"</tool_response>")) {
-        fprintf(stderr,"Expected a Qwen3 vocabulary and merges in %s\n",argv[3]);
-        return 1;
-    }
-    FILE *f=!strcmp(argv[4],"-") ? stdin : fopen(argv[4],"rb");
-    if (!f) { perror(argv[4]); return 1; }
-    Stats stats={0};
-    stats.emit=argc==6;
+int q3_dataset(const char *path,Q3Turn emit,void *ctx) {
+    FILE *f=!strcmp(path,"-") ? stdin : fopen(path,"rb");
+    if (!f) { perror(path); return 1; }
     QTokens t;
-    int bad=q_tokens(&t,40960);
+    int bad=q_tokens(&t,40960),any=0;
     char line[65536];
     long number=0;
     while (!bad) {
@@ -248,14 +268,32 @@ int prepare_qwen3(int argc,char **argv) {
         if (!rc) break;
         if (rc<0) { bad=1; break; }
         TrainChat c={0};
-        bad=train_chat(&c,line) || conversation(&stats,&t,&c,number);
+        if (emit) bad=train_chat(&c,line) || conversation(emit,ctx,&t,&c,number);
+        else {
+            bad=q3_prompt(&t,&c,line);
+            if (!bad) { putchar('{'); ids(&t); }
+        }
         train_chat_free(&c);
-        stats.rows++;
+        any=1;
     }
-    bad=bad || !stats.rows || ferror(f);
-    if (bad) fprintf(stderr,"%s:%ld: invalid or unsupported Qwen3 training data\n",argv[4],number);
+    bad=bad || !any || ferror(f);
+    if (bad) fprintf(stderr,"%s:%ld: failed to process Qwen3 conversation\n",path,number);
     if (f!=stdin) fclose(f);
     q_tokens_free(&t);
+    return bad;
+}
+
+int prepare_qwen3(int argc,char **argv) {
+    int prompt=argc==6 && !strcmp(argv[5],"--prompt");
+    if ((argc!=5 && argc!=6) || strcmp(argv[2],"qwen3") ||
+        (argc==6 && !prompt && strcmp(argv[5],"--tokens"))) {
+        fprintf(stderr,"cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n");
+        return 1;
+    }
+    if (q3_tokenizer(argv[3])) return 1;
+    Stats stats={0};
+    stats.emit=argc==6;
+    int bad=q3_dataset(argv[4],prompt ? NULL : record,&stats);
     if (!bad && !stats.emit)
         printf("{\"rows\":%ld,\"turns\":%ld,\"tokens\":%ld,\"targets\":%ld,\"max_tokens\":%d}\n",
                stats.rows,stats.turns,stats.tokens,stats.targets,stats.max);

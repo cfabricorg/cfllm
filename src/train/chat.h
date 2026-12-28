@@ -18,6 +18,7 @@ typedef struct {
     char *name;
 } TrainChat;
 
+int chat_prompt(TrainChat *chat,const char *line);
 int train_chat(TrainChat *chat,const char *line);
 void train_chat_free(TrainChat *chat);
 int merge_training(int argc,char **argv);

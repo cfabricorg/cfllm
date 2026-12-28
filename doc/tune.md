@@ -144,3 +144,9 @@ weights per byte, low nibble first, with one E4M3 scale per 16 weights
 and a global FP32 factor. Embeddings, affine parameters and the separate
 output head are BF16. Inspection validates metadata and scalar factors.
 It does not scan every weight for exceptional values.
+
+Use `cfllm prepare qwen3 "$QWEN3" prompts.jsonl --prompt` for inference
+requests ending in a user or matching tool message. Each line yields
+one `input_ids` array. The chat formatter and non-thinking generation
+prefix are shared with training. The prompt path rejects completed
+assistant answers and calls still awaiting an observation.

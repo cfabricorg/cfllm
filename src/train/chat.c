@@ -52,7 +52,7 @@ void train_chat_free(TrainChat *c) {
     json_free(&c->j);
 }
 
-int train_chat(TrainChat *c,const char *line) {
+static int parse_chat(TrainChat *c,const char *line,int prompt) {
     Json *j=&c->j;
     if (!json_parse(j,line) || single(j,1,"tools",&c->tool)) return 1;
     if (c->tool) {
@@ -98,9 +98,13 @@ int train_chat(TrainChat *c,const char *line) {
         c->calls++;
         next=TrainTool;
     }
+    if (prompt) return next!=TrainAssistant;
     // A standalone tool-selection label has no observation.
     return !c->turns || next==TrainAssistant || (next==TrainTool && c->turns!=1);
 }
+
+int train_chat(TrainChat *c,const char *line) { return parse_chat(c,line,0); }
+int chat_prompt(TrainChat *c,const char *line) { return parse_chat(c,line,1); }
 
 static int field(Json *j,size_t obj,const char *key,const char *fallback) {
     size_t v=json_get(j,obj,key);
