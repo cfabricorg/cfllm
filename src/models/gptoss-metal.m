@@ -370,6 +370,15 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
     }
 }
 
+// A costly wide verification can still have a predictable first guess.
+// Prefer a width with measured savings while the full width cools down.
+static int draft_width(int guesses,int generated,const int *cost,const int *retryAt) {
+    if (!guesses || generated>=retryAt[1+guesses]) return guesses;
+    for (int rows=guesses;rows>=2;rows--)
+        if (generated>=retryAt[rows] && cost[rows]<0) return rows-1;
+    return 0;
+}
+
 // A rejected row is ahead of the accepted position. The local ring has
 // room for the entire live window plus every speculative write.
 static int verify(const int *input,int pos,int count,int *output) {
@@ -903,10 +912,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
                 if (input[j]>=VOCAB && input[j]<VOCAB+1000) input[j]=decimalToken[input[j]-VOCAB];
                 if (input[j]<0 || input[j]>=199998) { guesses=j-1; break; }
             }
-            if (guesses && generated<retryAt[1+guesses]) {
-                skipped++;
-                guesses=0;
-            }
+            int offered=guesses;
+            guesses=draft_width(guesses,generated,cost,retryAt);
+            if (offered && !guesses) skipped++;
             int rows=1+guesses;
             count=verify(input,pos,rows,ready);
             if (count<1) return stream ? 0 : 500;
@@ -918,6 +926,8 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
                 double us=(lastCompute-draftStart)*1e6;
                 int delay=cf_draft_delay(cost,rows,count,(int)MIN(us,INT_MAX));
                 retryAt[rows]=generated+count+delay;
+                if (traceMetal) fprintf(stderr,"Metal verify offered=%d rows=%d useful=%d us=%.0f delay=%d\n",
+                    offered,rows,count,us,delay);
             }
             cursor=0;
             pos+=count;

@@ -39,7 +39,7 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
 
     // Copy the longest matching suffix. Prefer the most recent occurrence
     // on ties and bound the search even for a 128K prompt.
-    var best = 3;
+    var best = 1;
     var at = 0;
     const last = history[size-1];
     const bound = min(4096,size-1);

@@ -230,6 +230,12 @@ int main(int argc,char **argv) {
         if (gpt_draft(pattern,8,predicted,3)!=3 || predicted[0]!=24 ||
             predicted[1]!=50 || predicted[2]!=25) return 1;
         int copied[]={10,39,41,20,7,9,10,39,41,20};
+        int shortCopy[]={10,39,41,20,10,39};
+        if (gpt_draft(shortCopy,6,predicted,3)!=1 || predicted[0]!=41) return 1;
+        if (gpt_draft(shortCopy,5,predicted,3)!=0) return 1;
+        int cost[]={0,20000,-15,0,85}, retry[]={0,0,8,0,24};
+        if (draft_width(3,7,cost,retry)!=0 || draft_width(3,8,cost,retry)!=1 ||
+            draft_width(3,24,cost,retry)!=3 || draft_width(0,8,cost,retry)!=0) return 1;
         predicted[1]=-1;
         if (gpt_draft(copied,10,predicted,2)!=1 || predicted[0]!=7 || predicted[1]!=-1) return 1;
         int repeated[]={10,39,41,20,7,9,87,52,66,21,80,10,39,41,20,7,9,87,52};
