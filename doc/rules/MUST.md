@@ -81,6 +81,34 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   HTTP workload. Compare latency per request and total delivered tokens
   per second at fixed concurrency before choosing CPU, GPU or both.
 
+## Choose the accelerator for the next consumer
+
+- Run `python3.11 tools/bench-apple.py` from the repository root on Apple
+  silicon with macOS 14.4+, Xcode, NumPy and coremltools. The optional
+  probe compiles the same Chapel projection for ARM64 and Metal, and a
+  matching Core ML layer for three device policies. It needs no checkpoint.
+  Record the compute plan's preferred device separately from the allowed
+  devices. Use a device trace for claims about actual placement.
+- Time both a standalone call through completion and a chain of operations
+  sharing one submission. If a producer and consumer are already on Metal,
+  include the cost of breaking that chain, converting formats, waiting and
+  resuming. Measure independent CPU work in parallel only when it has no
+  dependency on the pending result.
+- On the 32 GiB M1 Max, a 4096 × 2880 projection with exactly representable
+  inputs took 785 µs on ARM64 and 290 µs on Metal in one run (31 samples
+  after four warmups). Repeating the same weights 32 times per submission
+  took 47 µs per projection. This measures warm reuse. Real layers stream
+  different weights. Core ML with CPU and GPU enabled planned the CPU.
+  With CPU and Neural Engine enabled it planned the Neural Engine, took
+  768 µs and differed from the FP32 reference by up to 0.00048828125.
+  Keep the Metal path for this shape. Retest before changing placement,
+  especially for larger batches or lower precision.
+- On this target use `make inspect-chapel` for ARM64 disassembly and Metal
+  AIR. Check aligned vector loads, scalar tails and register conversions.
+  Run `make check-chapel-reference` with upstream Chapel to compare outputs,
+  then `make check-gpt-oss-metal check-gpt-oss-verify check-gpt-oss` with
+  the GGUF. Report any unavailable device or fixture explicitly.
+
 ## Keep GPU execution optional
 
 - Generate and embed device code with CFabric. Resolve the driver with

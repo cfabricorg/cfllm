@@ -4,6 +4,15 @@ Use these checks during review with the [required practices](MUST.md).
 
 ## Memory and locality
 
+- Don't infer zero transfers from a shared address space. A framework may
+  pack weights, change precision or stage a contiguous copy. Check device
+  placement, bytes moved and readback waits before splitting a projection.
+  The [Apple probe](MUST.md#choose-the-accelerator-for-the-next-consumer)
+  checks placement plans and numerical error. It cannot count DRAM traffic.
+- Don't credit a 32-dispatch hot loop with the latency of a single cold
+  projection. Keep device setup, single-call latency, amortized time and
+  full-model throughput separate.
+
 - Don't copy a mapped shard per request, transpose weights per token or
   expand a packed matrix to feed one dot product. Check whether a view,
   register conversion or bounded tile can feed the consumer directly.
