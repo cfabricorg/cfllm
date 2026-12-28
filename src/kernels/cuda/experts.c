@@ -1,10 +1,32 @@
 #include "cf_cuda.h"
 
+// A warp consumes 128 columns per stripe. Four stripes cover the entire
+// down row or a quarter of a gate/up row. Keep the original accumulation
+// order while exposing independent packed weight and scale loads.
+#define STRIPE(I) do { \
+    unsigned j=(I); \
+    const float *p=x+4*j; \
+    float x0=p[0], x1=p[1], x2=p[2], x3=p[3]; \
+    unsigned u=wa[j]; \
+    float s=fp8[sa[j/4]]; \
+    a+=s*((fp4[u&15]*x0+fp4[(u>>4)&15]*x1)+(fp4[(u>>8)&15]*x2+fp4[u>>12]*x3)); \
+    if (!down) { \
+        unsigned v=wb[j]; \
+        float t=fp8[sb[j/4]]; \
+        b+=t*((fp4[v&15]*x0+fp4[(v>>4)&15]*x1)+(fp4[(v>>8)&15]*x2+fp4[v>>12]*x3)); \
+    } \
+} while (0)
+
 // One warp computes one activation. Gate and up reuse the same four inputs.
 // Down reads the 512 activated values once per output row.
 void experts(const unsigned short **weights, const unsigned char **scales,
              const float *factors, const float *fp4, const float *fp8,
-             const float *x, float *out, unsigned down, unsigned widths) {
+             const float *x, float *out, unsigned widths) {
+#ifdef EXPERT_DOWN
+    const unsigned down=1;
+#else
+    const unsigned down=0;
+#endif
     unsigned lane=cf_cuda_lane();
     unsigned idx=__cf_tid()/32;
     unsigned cols=down ? 512 : 2048;
@@ -22,17 +44,11 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     }
     x+=offset;
     float a=0, b=0;
-    for (unsigned j=lane; j<cols/4; j+=32) {
-        const float *p=x+4*j;
-        float x0=p[0], x1=p[1], x2=p[2], x3=p[3];
-        unsigned u=wa[j];
-        float s=fp8[sa[j/4]];
-        a+=s*((fp4[u&15]*x0+fp4[(u>>4)&15]*x1)+(fp4[(u>>8)&15]*x2+fp4[u>>12]*x3));
-        if (!down) {
-            unsigned v=wb[j];
-            float t=fp8[sb[j/4]];
-            b+=t*((fp4[v&15]*x0+fp4[(v>>4)&15]*x1)+(fp4[(v>>8)&15]*x2+fp4[v>>12]*x3));
-        }
+    for (unsigned i=lane; i<cols/4; i+=128) {
+        STRIPE(i);
+        STRIPE(i+32);
+        STRIPE(i+64);
+        STRIPE(i+96);
     }
     a=cf_cuda_warp_sum(a)*factors[m];
     if (!down) {

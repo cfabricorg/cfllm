@@ -35,7 +35,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *prefill, *prefill2, *prefill3, *hcdown, *hcmix;
-static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
+static void *dense, *experts, *expertdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static void *peaks, *mtpbank, *qscore, *attention, *attnmerge, *draft;
 // Qwen4 has one worker. Each chain drains its stream before the next
@@ -169,6 +169,7 @@ int cuda_start(void) {
            kernel(&prefill3,"prefill3",ptx_prefill3) ||
            kernel(&hcdown,"hcdown",ptx_hcdown) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
+           kernel(&expertdown,"expert down",ptx_expertdown) ||
            kernel(&expertmix,"expertmix",ptx_expertmix) ||
            kernel(&deltaconv,"deltaconv",ptx_deltaconv) ||
            kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
@@ -396,11 +397,11 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     float *intermediate=scratch->hidden;
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
         (unsigned long)first->factors,(unsigned long)fp4,(unsigned long)fp8,
-        (unsigned long)x,(unsigned long)intermediate,0,widths};
+        (unsigned long)x,(unsigned long)intermediate,widths};
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
         (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
-        (unsigned long)intermediate,(unsigned long)out,1,widths};
-    if (!mix) return pair(experts,a,rows*1024,experts,b,rows*4096);
+        (unsigned long)intermediate,(unsigned long)out,widths};
+    if (!mix) return pair(experts,a,rows*1024,expertdown,b,rows*4096);
     if (!mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
     CudaOutput projection={mix->shared_weights,mix->out,2048,512};
@@ -409,7 +410,7 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
                        (unsigned long)mix->gate,(unsigned long)mix->out,widths};
     if (enqueue_projection(rows,mix->hidden,&projection,args) ||
         enqueue(experts,a,rows*1024,128,WORKER_STREAM)) return finish(1);
-    return pair(experts,b,rows*4096,expertmix,c,rows*16);
+    return pair(expertdown,b,rows*4096,expertmix,c,rows*16);
 }
 
 static int valid_projection(const CudaOutput *op) {
