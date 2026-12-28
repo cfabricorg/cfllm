@@ -103,9 +103,12 @@ python3 tools/bench-pmai.py 9999 --model gpt-oss:20b --effort low
 
 The script uses a temporary pmai home, disables tools and resumes the same
 conversation after a four-second pause. Try `--pause 0` for immediate
-follow-ups. Compare `first_s` and `wall_s` across servers. The client's
-`pmai_tok_s` can include prompt time when reasoning is hidden. The
-`decode_tok_s` column is blank unless both pmai and the server support
+follow-ups. Compare `wall_s` and `wall_tok_s` across servers. The latter
+divides all reported output tokens, including reasoning, by the whole
+request time. For a conversation divide total output by total request
+time. The first streamed token (`first_s`) may be reasoning on some
+servers. The client's `pmai_tok_s` can include prompt time when reasoning
+is hidden. The `decode_tok_s` column is blank unless both pmai and the server support
 decode timings. See the [three-turn measurements](doc/rules/XP.md#measure-resumed-chat-in-the-client).
 
 ## GPT-OSS on Metal

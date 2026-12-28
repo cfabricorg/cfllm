@@ -36,7 +36,7 @@ def run(args, root):
     ]
     writer = csv.writer(sys.stdout)
     writer.writerow(["turn", "input", "cached", "output", "reasoning", "first_s",
-                     "wall_s", "pmai_tok_s", "decode_tok_s", "estimated"])
+                     "wall_s", "wall_tok_s", "pmai_tok_s", "decode_tok_s", "estimated"])
     for turn, prompt in enumerate(PROMPTS, 1):
         if turn > 1:
             time.sleep(args.pause)
@@ -50,9 +50,11 @@ def run(args, root):
         last = stats["lastRequest"]
         if stats["callCount"] != turn or last["modelID"] != args.model:
             raise RuntimeError("Expected one request per turn on the selected model")
+        wall = last["requestWallSeconds"]
         writer.writerow([turn, last["inputTokens"], last.get("cachedTokens"),
                          last["outputTokens"], last.get("reasoningTokens"),
-                         last.get("firstTokenSeconds"), last["requestWallSeconds"],
+                         last.get("firstTokenSeconds"), wall,
+                         last["outputTokens"] / wall if wall > 0 else None,
                          stats.get("lastOutputTokensPerSecond"),
                          last.get("serverDecodeTokensPerSecond"), last["tokensEstimated"]])
         sys.stdout.flush()
