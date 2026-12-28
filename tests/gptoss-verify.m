@@ -150,18 +150,24 @@ static int check_prefix(void) {
     if (resumed<0 || cached!=split) return 1;
     NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
     cachedPrompt=nil;
+    NSArray *opening=[tokens subarrayWithRange:NSMakeRange(0,129)];
+    int first=prefill(opening,0,&cached);
+    if (first<0 || cached) return 1;
+    NSData *initial=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
     start=NSProcessInfo.processInfo.systemUptime;
-    if (prefill(tokens,split,&cached)!=resumed || cached ||
+    if (prefill(tokens,split,&cached)!=resumed || cached!=129 ||
         memcmp(expected.bytes,logits.contents,expected.length)) return 1;
-    printf("Shared prefix %d/%lu matched fresh logits, reused %.3fs, fresh %.3fs\n",
+    printf("Shared prefix %d/%lu matched logits, reused %.3fs, from opening %.3fs\n",
         split,(unsigned long)tokens.count,elapsed,NSProcessInfo.processInfo.systemUptime-start);
     // The second bank retains the prefix even when the edit precedes the checkpoint.
     tokens[split-1]=@92;
     if (prefill(tokens,0,&cached)<0 || cached!=split-1) return 1;
     tokens[split]=@93;
     if (prefill(tokens,0,&cached)<0 || cached!=split) return 1;
-    // Neither snapshot reaches back to this shorter prompt.
-    if (prefill([tokens subarrayWithRange:NSMakeRange(0,129)],0,&cached)<0 || cached) return 1;
+    // Both recent rings have wrapped. Recover the opening and recompute
+    // its last prediction, even after editing the later question twice.
+    if (prefill(opening,0,&cached)!=first || cached!=128 || openingLength ||
+        memcmp(initial.bytes,logits.contents,initial.length)) return 1;
     // A shorter prompt needs its final token evaluated for the prediction.
     if (prefill([tokens subarrayWithRange:NSMakeRange(0,128)],0,&cached)<0 || cached!=127) return 1;
     return 0;

@@ -287,9 +287,11 @@ static int cachedNext;
 static NSData *cachedOutput;
 static BOOL cachedStop;
 static int replyStart, prepared;
-typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
-static LocalKV promptKV, prefixKV;
-static int prefixLength;
+typedef unsigned char LocalLayer[2][LOCAL_SLOTS*512*sizeof(float)];
+typedef LocalLayer LocalKV[GPT_LAYERS/2];
+static LocalKV snapshots[2], prefixKV;
+static LocalLayer *promptKV=snapshots[0], *openingKV=snapshots[1];
+static int prefixLength, openingLength;
 
 static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
     size_t bytes=MIN(positions,LOCAL_SLOTS)*512*sizeof(float);
@@ -324,6 +326,12 @@ int gpt_metal_prepare(void) {
     return remaining>n;
 }
 
+// A wrapped ring must retain the 128 positions before the next write.
+static int reusable(int length,int match) {
+    if (length>LOCAL_SLOTS && length-match>LOCAL_SLOTS-128) return 0;
+    return MIN(length,match);
+}
+
 static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     int pos=0, next=cachedNext;
     while (pos<tokens.count && pos<cachedPrompt.count &&
@@ -331,13 +339,13 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     // Only the exact prompt has a saved prediction. Shorter requests
     // must evaluate their final token even if every input ID matched.
     if (pos==tokens.count && pos<cachedPrompt.count) pos--;
-    // A snapshot can rewind as long as it retains the entire preceding
-    // window. Try the prompt first, then the earlier question checkpoint.
-    BOOL rewind=cachedPrompt.count>LOCAL_SLOTS &&
-        cachedPrompt.count-pos>LOCAL_SLOTS-128;
-    if (rewind) {
-        pos=MIN(pos,prefixLength);
-        if (prefixLength>LOCAL_SLOTS && prefixLength-pos>LOCAL_SLOTS-128) pos=0;
+    // A new conversation can share its system instructions and first
+    // question even after both recent rings have wrapped.
+    LocalLayer *snapshot=promptKV;
+    if (pos && !reusable((int)cachedPrompt.count,pos)) {
+        int recent=reusable(prefixLength,pos), opening=reusable(openingLength,pos);
+        snapshot=recent>=opening ? prefixKV : openingKV;
+        pos=MAX(recent,opening);
     }
     // The live ring holds either the original decode or as much of the
     // visible reply as fit in the idle interval. Require an exact match.
@@ -352,9 +360,17 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
         }
     }
     if (extend) pos+=live;
-    else if (pos) local_snapshot(rewind ? prefixKV : promptKV,YES,pos);
+    else if (pos) local_snapshot(snapshot,YES,pos);
     *cached=pos;
     if (pos==tokens.count) return next;
+    if (openingLength>pos) openingLength=0;
+    if (!openingLength && cachedPrompt.count && pos>=cachedPrompt.count) {
+        // Keep the first prompt by swapping buffers, without copying KV.
+        LocalLayer *spare=openingKV;
+        openingKV=promptKV;
+        promptKV=spare;
+        openingLength=(int)cachedPrompt.count;
+    }
     cachedPrompt=nil;
     cachedOutput=nil;
     replyStart=prepared=0;
