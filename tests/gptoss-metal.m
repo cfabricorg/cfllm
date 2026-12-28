@@ -1,5 +1,65 @@
 #import "../src/kernels/gptoss-metal.h"
 
+static int check_winners(id<MTLLibrary> lib) {
+    Pipeline winners=pipeline(lib,@"winners");
+    enum { count=201088 };
+    Buffer logits=alloc_buffer(count*4), candidates=alloc_buffer(count/128*4);
+    float *scores=logits.contents;
+    for (int i=0;i<count;i++) scores[i]=-42;
+    scores[31]=scores[32]=1;
+    scores[count-1]=2;
+    id<MTLCommandBuffer> cmd=[queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+    bind_buffers(enc,@[logits,candidates]);
+    launch(enc,winners,count/128);
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.error) return 1;
+    uint32_t *ids=candidates.contents;
+    for (int i=0;i<count/128;i++) {
+        unsigned expected=i==0 ? 31 : i==count/128-1 ? count-1 : i*128;
+        if (ids[i]!=expected) return 1;
+    }
+    puts("Metal vocabulary ties and final token passed");
+    return 0;
+}
+
+static int check_linear(id<MTLLibrary> lib) {
+    Pipeline linear=pipeline(lib,@"linear");
+    unsigned widths[]={1,127,128,129,2880,4096};
+    for (int t=0;t<6;t++) @autoreleasepool {
+        unsigned cols=widths[t], rows=4096;
+        Buffer x=alloc_buffer(cols*4), w=alloc_buffer(rows*cols*2), y=alloc_buffer(rows*4);
+        Buffer bias=alloc_buffer(rows*4), skip=alloc_buffer(rows*4);
+        float *input=x.contents, *result=y.contents, *b=bias.contents, *s=skip.contents;
+        uint16_t *weight=w.contents;
+        for (int i=0;i<cols;i++) input[i]=(i%13-6)*.125f;
+        for (int i=0;i<rows*cols;i++) weight[i]=0x3f00+(i%17)*8;
+        for (int i=0;i<rows;i++) { b[i]=i%5; s[i]=i%7; }
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        bind_buffers(enc,@[w,x,y,bias,skip]);
+        [enc setBytes:&cols length:4 atIndex:5];
+        for (int i=0;i<32;i++) launch(enc,linear,rows/4);
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.error) { NSLog(@"%@",cmd.error); return 1; }
+        for (int r=0;r<rows;r++) {
+            float sum=0;
+            for (int i=0;i<cols;i++) {
+                union { uint32_t bits; float value; } f={.bits=(uint32_t)weight[r*cols+i]<<16};
+                sum+=input[i]*f.value;
+            }
+            if (result[r]!=sum+b[r]+s[r]) return 1;
+        }
+        printf("Chapel BF16 %u x %u passed, %.1f us\n",rows,cols,
+               (cmd.GPUEndTime-cmd.GPUStartTime)*1e6/32);
+    }
+    return 0;
+}
+
 static int check(const GptMoe *m,int layer) {
     const size_t vec=GPT_WIDTH*sizeof(float), matrix=GPT_WIDTH*GPT_EXPERTS*GPT_ROW;
     Buffer x=alloc_buffer(vec), norm=alloc_buffer(vec), ids=alloc_buffer(16), scores=alloc_buffer(16);
@@ -22,7 +82,7 @@ static int check(const GptMoe *m,int layer) {
         weights(enc,m->router_bias,32*4,2);
         [enc setBuffer:ids offset:0 atIndex:3];
         [enc setBuffer:scores offset:0 atIndex:4];
-        dispatch(enc,route,256);
+        dispatch(enc,route,route.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
         weights(enc,m->gate,matrix,0);
         weights(enc,m->up,matrix,1);
         weights(enc,m->gate_bias,vec*32,2);
@@ -30,7 +90,7 @@ static int check(const GptMoe *m,int layer) {
         [enc setBuffer:norm offset:0 atIndex:4];
         [enc setBuffer:ids offset:0 atIndex:5];
         [enc setBuffer:hidden offset:0 atIndex:6];
-        for (int i=0;i<repeats;i++) launch(enc,gate,GPT_WIDTH*4);
+        for (int i=0;i<repeats;i++) launch(enc,gate,GPT_WIDTH*4/2);
         weights(enc,m->down,matrix,0);
         weights(enc,m->down_bias,vec*32,1);
         [enc setBuffer:hidden offset:0 atIndex:2];
@@ -38,7 +98,7 @@ static int check(const GptMoe *m,int layer) {
         [enc setBuffer:scores offset:0 atIndex:4];
         [enc setBuffer:x offset:0 atIndex:5];
         [enc setBuffer:out offset:0 atIndex:6];
-        for (int i=0;i<repeats;i++) launch(enc,down,GPT_WIDTH);
+        for (int i=0;i<repeats;i++) launch(enc,down,GPT_WIDTH/2);
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
@@ -70,14 +130,14 @@ static int check_attention(id<MTLLibrary> lib) {
     Buffer kv=alloc_buffer(131072*512*4), parts=alloc_buffer(1024*64*66*4);
     float *v=kv.contents;
     for (int p=0;p<131072;p++) for (int i=0;i<512;i++) v[p*512+i]=(p%257)*.01f+i*.001f;
-    unsigned lengths[]={128,129,4097,131071,131072};
-    for (int j=0;j<5;j++) @autoreleasepool {
+    unsigned lengths[]={1,31,32,33,127,128,129,4097,131071,131072};
+    for (int j=0;j<sizeof(lengths)/sizeof(lengths[0]);j++) @autoreleasepool {
         unsigned count=lengths[j], chunks=(count+127)/128;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
         bind_buffers(enc,@[q,kv,kv,sinks,chunks==1 ? out : parts]);
         [enc setBytes:&count length:4 atIndex:5];
-        launch(enc,attn,64*chunks);
+        launch(enc,attn,64*chunks*4);
         if (chunks>1) {
             bind_buffers(enc,@[parts,out]);
             [enc setBytes:&chunks length:4 atIndex:2];
@@ -108,11 +168,9 @@ int main(int argc,char **argv) {
         printf("%s\n",gpu.name.UTF8String);
         queue=[gpu newCommandQueue];
         NSError *error=nil;
-        NSString *src=[NSString stringWithContentsOfFile:@"src/kernels/gptoss.metal"
-            encoding:NSUTF8StringEncoding error:&error];
-        id<MTLLibrary> lib=src ? [gpu newLibraryWithSource:src options:nil error:&error] : nil;
+        id<MTLLibrary> lib=gpt_library(&error);
         if (!lib) { NSLog(@"%@",error); return 1; }
-        if (check_attention(lib)) return 1;
+        if (check_winners(lib) || check_linear(lib) || check_attention(lib)) return 1;
         gate=pipeline(lib,@"gate_up");
         down=pipeline(lib,@"down_mix");
         rms=pipeline(lib,@"rms");

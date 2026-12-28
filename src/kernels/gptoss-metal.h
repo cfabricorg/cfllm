@@ -9,6 +9,17 @@ static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
 static Pipeline gate, down, rms, route;
 
+static id<MTLLibrary> gpt_library(NSError **error) {
+    NSString *linear=[NSString stringWithContentsOfFile:@"build/gpt-linear.metal"
+        encoding:NSUTF8StringEncoding error:error];
+    if (!linear) return nil;
+    NSString *src=[NSString stringWithContentsOfFile:@"src/kernels/gptoss.metal"
+        encoding:NSUTF8StringEncoding error:error];
+    if (!src) return nil;
+    NSString *source=[NSString stringWithFormat:@"#define CFABRIC_MLX 1\n%@\n%@",linear,src];
+    return [gpu newLibraryWithSource:source options:nil error:error];
+}
+
 static Pipeline pipeline(id<MTLLibrary> lib, NSString *name) {
     NSError *error=nil;
     Pipeline p=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];

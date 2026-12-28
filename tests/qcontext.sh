@@ -19,7 +19,12 @@ reject() {
 }
 write_profile ''
 expect 131072
+write_profile 'device = "metal"'
+expect 131072
+expect 131072 --cpu
+reject --metal --cuda
 write_profile 'cuda_blocking = true'
+expect 131072 --metal
 expect 131072
 write_profile 'cuda_blocking = 1'
 reject

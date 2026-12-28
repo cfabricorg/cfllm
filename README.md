@@ -1,7 +1,7 @@
 # CFLLM
 
 CFLLM uses C for the service and storage, Chapel for model math and CFabric for compilation.
-Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor).
+Use [GPT-OSS on Metal](#gpt-oss-on-metal), run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor). Qwen4 also supports [Metal index scoring on Apple silicon](#qwen4-index-scoring-on-apple-silicon).
 
 ## Run locally
 
@@ -43,6 +43,13 @@ make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
 ./cfllm etc/gptoss.toml
 ```
+
+CFabric compiles the BF16 attention projections and vocabulary head from
+`src/kernels/gptoss.chpl` to `build/gpt-linear.metal`. Rebuild the sibling
+CFabric compiler and library together for four-row Metal vectorization.
+The native Metal backend binds the GGUF buffers directly. It shares input
+loads across two MXFP4 expert rows, computes attention in 128-position
+partitions and reduces the vocabulary to one candidate per 128 logits.
 
 The fetch target uses `jq` to find the model in `$OLLAMA_MODELS` (default
 `~/.ollama/models`). It calls `ollama pull gpt-oss:20b` if missing. It links
@@ -156,6 +163,21 @@ the server profile's listening port.
 
 Paths inside profiles resolve relative to the TOML file. A leading `~/`
 uses the current home directory. The package manifest stays at the root.
+
+## Qwen4 index scoring on Apple silicon
+
+Run `make` and use `./cfllm --metal -n 12 run etc/qwen4.toml 'Hello'`
+or set `device = "metal"` under `[snapshot]` for the CLI or server.
+This keeps the CPU decoder and offloads compressed key scoring from 65,536
+tokens onward. Shorter scans stay on the CPU to avoid dispatch overhead.
+Use `--cpu` to override the profile or run without Metal.
+
+CFabric generates Metal source from the same Chapel `cf_qscore` used for
+CPU and CUDA. The decoder writes pooled keys directly into shared Metal
+buffers and selects the top 512 groups on the CPU. Floating-point reduction
+order can change close rankings. Run `make check-qscore-metal` on a Mac
+with GPU access to compare scores, selected rows and scan times through
+1,048,576 tokens. No Python or MLX installation is required.
 
 ## Qwen4 on Thor
 

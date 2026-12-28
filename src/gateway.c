@@ -301,9 +301,10 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Specify --expert-mass once with a percentage from 50 to 99\n");
                 return 1;
             }
-        } else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--hybrid")) {
+        } else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--metal") || !strcmp(argv[i],"--hybrid")) {
             if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
             device=!strcmp(argv[i],"--cpu") ? DEVICE_CPU :
+                   !strcmp(argv[i],"--metal") ? DEVICE_METAL :
                    !strcmp(argv[i],"--cuda") ? DEVICE_CUDA : DEVICE_HYBRID;
         } else if (!strcmp(argv[i],"-c") || !strcmp(argv[i],"--context")) {
             const char *s=argv[++i];
@@ -336,7 +337,7 @@ int main(int argc, char **argv) {
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [--cpu|--cuda|--hybrid] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--cuda] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
+        puts("Usage: cfllm [--cpu|--metal|--cuda|--hybrid] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-p PORT] [config.toml] | cfllm [--cpu|--metal|--cuda] [--dflash|--no-dflash|--mtp|--no-mtp] [--expert-mass P] [-c CONTEXT] [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     if (inspect && q_expert_mass) { fprintf(stderr,"--expert-mass requires generation\n"); return 1; }
@@ -373,6 +374,10 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Device selection requires a local model\n");
         return 1;
     }
+    if (cfg.device==DEVICE_METAL && !cfg.snapshot) {
+        fprintf(stderr,"--metal requires a Qwen4 profile\n");
+        return 1;
+    }
     if (cfg.device==DEVICE_HYBRID && (run || cfg.snapshot || cfg.workers<2)) {
         fprintf(stderr,"Hybrid mode requires a Stories server with at least two workers\n");
         return 1;
@@ -397,7 +402,19 @@ int main(int argc, char **argv) {
             cuda_set_blocking(cfg.cuda_blocking);
             if (q_cuda()) return 1;
             if (!quiet) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
-        } else q_threads(cfg.threads);
+        } else {
+            if (cfg.device==DEVICE_METAL) {
+                void *lib=dlopen("build/qscore.dylib",RTLD_NOW);
+                if (!lib) { fprintf(stderr,"Cannot load Qwen4 Metal backend: %s\n",dlerror()); return 1; }
+                const QMetal *(*init)(void)=dlsym(lib,"qscore_metal_init");
+                if (!init || q_metal(init())) {
+                    fprintf(stderr,"Cannot initialize Qwen4 Metal scoring\n");
+                    return 1;
+                }
+                if (!quiet) fprintf(stderr,"Qwen4 CPU with Metal index scoring from 65536 tokens\n");
+            }
+            q_threads(cfg.threads);
+        }
         if (mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp)) {
             if (q_mtp_load()) {
                 fprintf(stderr,"MTP requires the full Qwen4 target with one BF16 prediction layer\n");

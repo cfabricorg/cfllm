@@ -86,10 +86,16 @@ static void rows(void *data, int lane, int count) {
 }
 
 static int gpu;
+static const QMetal *metal;
+int q_metal(const QMetal *api) {
+    if (!api || gpu) return 1;
+    metal=api;
+    return 0;
+}
 int q_on_cuda(void) { return gpu; }
-const char *q_backend(void) { return gpu ? "CUDA" : "CPU"; }
+const char *q_backend(void) { return gpu ? "CUDA" : metal ? "CPU+Metal" : "CPU"; }
 int q_cuda(void) {
-    if (cuda_start()) return 1;
+    if (metal || cuda_start()) return 1;
     gpu=1;
     return 0;
 }
@@ -699,6 +705,7 @@ int q_context=Q_CONTEXT;
 
 typedef struct {
     float *keys, *values, *index, *scores;
+    void *metal_index;
     // Keep the last incomplete group intact even during a speculative tile.
     float raw[Q_GROUP+Q_TILE][128];
     int capacity;
@@ -717,8 +724,15 @@ static int reserve(KV *kv,int count) {
     while (cap<count) cap*=2;
     if (cap>q_context) cap=q_context;
     if (grow(&kv->keys,cap*512) || grow(&kv->values,cap*512)) return 1;
-    if (q_context>Q_VISIBLE && (grow(&kv->index,cap/Q_GROUP*128) ||
-                                grow(&kv->scores,cap/Q_GROUP))) return 1;
+    if (q_context>Q_VISIBLE) {
+        int groups=cap/Q_GROUP;
+        if (grow(&kv->scores,groups)) return 1;
+        if (metal) {
+            float *index=metal->resize(&kv->metal_index,groups);
+            if (!index) return 1;
+            kv->index=index;
+        } else if (grow(&kv->index,groups*128)) return 1;
+    }
     kv->capacity=cap;
     return 0;
 }
@@ -752,20 +766,19 @@ QState *q_new(void) {
     return s;
 }
 
+static void free_kv(KV *kv) {
+    free(kv->keys);
+    free(kv->values);
+    if (kv->metal_index) metal->resize(&kv->metal_index,0);
+    else free(kv->index);
+    free(kv->scores);
+}
+
 void q_free(QState *s) {
     if (!s) return;
-    for (int i=0; i<10; i++) {
-        free(s->kv[i].keys);
-        free(s->kv[i].values);
-        free(s->kv[i].index);
-        free(s->kv[i].scores);
-    }
+    for (int i=0; i<10; i++) free_kv(&s->kv[i]);
     if (s->mtp) {
-        KV *kv=&s->mtp->kv;
-        free(kv->keys);
-        free(kv->values);
-        free(kv->index);
-        free(kv->scores);
+        free_kv(&s->mtp->kv);
         free(s->mtp);
     }
     free(s->trial);
@@ -897,6 +910,8 @@ static int index_row(KV *kv,float *row,float *knorm,float *qnorm,int pos,int *ro
     int groups=tokens/Q_GROUP;
     if (gpu && groups>=16384) {
         if (cuda_qscore(queries,kv->index,kv->scores,groups)) return -1;
+    } else if (metal && groups>=16384) {
+        if (metal->score(queries,kv->metal_index,kv->scores,groups)) return -1;
     } else cf_qscore(queries,kv->index,kv->scores,groups);
     return q_select(tokens,kv->scores,rows);
 }

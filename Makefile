@@ -36,7 +36,7 @@ SCALAR := $(QWEN4)
 $(BUILD)/bench-scalar: SCALAR_FLAGS := --no-simd
 LINK_FLAGS := --grow-buffers -I$(BUILD)
 cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
-cfllm: $(CFPKG)/toml.h
+cfllm: $(CFPKG)/toml.h | $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 
 $(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CF) $(LIBCF) | $(BUILD)
 	$(CF) -I$(CHAPEL) --link -o $@ $<
@@ -69,7 +69,7 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES)
-cfllm: src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
 
@@ -139,6 +139,11 @@ $(BUILD)/gptoss-test: tests/gptoss.c $(GPT_SRC) src/models/gptoss.h src/models/f
 check-gpt-oss-cpu: $(BUILD)/gptoss-test
 	./$< build/models/gpt-oss-20b.gguf
 
+$(BUILD)/gpt-linear.metal: src/kernels/gptoss.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_linear $< -o $@.new && mv $@.new $@
+
+$(BUILD)/gptoss.dylib $(BUILD)/gptoss-metal: | $(BUILD)/gpt-linear.metal
+
 $(BUILD)/gptoss-metal: tests/gptoss-metal.m src/kernels/gptoss-metal.h $(GPT_SRC) src/models/gptoss.h src/models/formats.h | $(BUILD)
 	xcrun clang -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(GPT_SRC)
 
@@ -167,6 +172,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
+	rm -f $(BUILD)/gpt-linear.metal $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
@@ -312,3 +318,16 @@ bench-attention: $(BUILD)/attention-test
 	./$< --bench
 run:
 	./cfllm --dflash  -p 9999 --cuda etc/qwen4-exuo.toml
+
+$(BUILD)/qscore.metal: src/kernels/qwen4.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=cf_qscore $< -o $@.new && mv $@.new $@
+
+$(BUILD)/qscore.dylib: src/kernels/qscore-metal.m src/kernels/qscore-metal.h | $(BUILD)
+	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $<
+
+$(BUILD)/qscore-metal-test: tests/qscore-metal.c src/kernels/qscore-metal.h src/kernels/qwen4.h src/models/qindex.h src/models/qtopk.h $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $< $(QWEN4)
+
+.PHONY: check-qscore-metal
+check-qscore-metal: $(BUILD)/qscore-metal-test $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
+	./$<

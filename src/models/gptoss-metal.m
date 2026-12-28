@@ -3,8 +3,8 @@
 enum { VOCAB=201088 };
 static int context;
 static GptWeights g;
-static Pipeline linear, rope, attention, merge;
-static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits;
+static Pipeline linear, winners, rope, attention, merge;
+static Buffer partials, state, residual, norm, q, k, v, mix, ids, scores, hidden, zeros, logits, candidates;
 static Buffer keys[GPT_LAYERS], values[GPT_LAYERS];
 static NSMutableDictionary<NSValue *,id<MTLBuffer>> *buffers;
 static id<MTLComputeCommandEncoder> enc;
@@ -39,7 +39,7 @@ static void matvec(const unsigned short *w, Buffer x, Buffer y, const float *bia
     else [enc setBuffer:zeros offset:0 atIndex:3];
     [enc setBuffer:skip offset:0 atIndex:4];
     [enc setBytes:&cols length:4 atIndex:5];
-    launch(enc,linear,rows);
+    launch(enc,linear,rows/4);
 }
 
 static void block(int l,unsigned pos) {
@@ -58,7 +58,7 @@ static void block(int l,unsigned pos) {
     tensor(a->sinks,64*4,3);
     [enc setBuffer:chunks==1 ? mix : partials offset:0 atIndex:4];
     [enc setBytes:&count length:4 atIndex:5];
-    launch(enc,attention,64*chunks);
+    launch(enc,attention,64*chunks*4);
     if (chunks>1) {
         bind_buffers(enc,@[partials,mix]);
         [enc setBytes:&chunks length:4 atIndex:2];
@@ -73,7 +73,7 @@ static void block(int l,unsigned pos) {
     tensor(m->router_bias,32*4,2);
     [enc setBuffer:ids offset:0 atIndex:3];
     [enc setBuffer:scores offset:0 atIndex:4];
-    dispatch(enc,route,256);
+    dispatch(enc,route,route.maxTotalThreadsPerThreadgroup>=1024 ? 1024 : 256);
     int matrix=GPT_ROW*2880*32;
     tensor(m->gate,matrix,0);
     tensor(m->up,matrix,1);
@@ -82,7 +82,7 @@ static void block(int l,unsigned pos) {
     [enc setBuffer:norm offset:0 atIndex:4];
     [enc setBuffer:ids offset:0 atIndex:5];
     [enc setBuffer:hidden offset:0 atIndex:6];
-    launch(enc,gate,2880*4);
+    launch(enc,gate,2880*4/2);
     tensor(m->down,matrix,0);
     tensor(m->down_bias,2880*32*4,1);
     [enc setBuffer:hidden offset:0 atIndex:2];
@@ -90,7 +90,7 @@ static void block(int l,unsigned pos) {
     [enc setBuffer:scores offset:0 atIndex:4];
     [enc setBuffer:residual offset:0 atIndex:5];
     [enc setBuffer:state offset:0 atIndex:6];
-    launch(enc,down,2880);
+    launch(enc,down,2880/2);
 }
 
 // Grow global KV only when a request reaches a new high-water mark.
@@ -120,6 +120,8 @@ static int step(int token,int pos,int predict) {
         if (predict) {
             normalize(state,g.norm);
             matvec(g.output,norm,logits,NULL,zeros,VOCAB,2880);
+            bind_buffers(enc,@[logits,candidates]);
+            launch(enc,winners,VOCAB/128);
         }
         [enc endEncoding];
         enc=nil;
@@ -129,7 +131,11 @@ static int step(int token,int pos,int predict) {
         if (!predict) return 0;
         float *s=logits.contents;
         int best=0;
-        for (int i=1;i<VOCAB;i++) if (s[i]>s[best]) best=i;
+        uint32_t *ids=candidates.contents;
+        for (int i=0;i<VOCAB/128;i++) {
+            if (ids[i]>=VOCAB) return -1;
+            if (s[ids[i]]>s[best]) best=ids[i];
+        }
         return isfinite(s[best]) ? best : -1;
     }
 }
@@ -181,15 +187,15 @@ static int setup(const char *path) {
     queue=[gpu newCommandQueue];
     buffers=[NSMutableDictionary dictionary];
     NSError *error=nil;
-    NSString *src=[NSString stringWithContentsOfFile:@"src/kernels/gptoss.metal"
-        encoding:NSUTF8StringEncoding error:&error];
-    id<MTLLibrary> lib=src ? [gpu newLibraryWithSource:src options:nil error:&error] : nil;
+    id<MTLLibrary> lib=gpt_library(&error);
     if (!lib) { NSLog(@"%@",error); return 1; }
     gate=pipeline(lib,@"gate_up");
     down=pipeline(lib,@"down_mix");
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     linear=pipeline(lib,@"linear");
+    winners=pipeline(lib,@"winners");
+    candidates=alloc_buffer((VOCAB/128)*4);
     rope=pipeline(lib,@"rope");
     attention=pipeline(lib,@"attention");
     merge=pipeline(lib,@"merge_attention");

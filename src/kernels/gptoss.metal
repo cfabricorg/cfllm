@@ -1,38 +1,42 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant float fp4[16]={0,.5,1,1.5,2,3,4,6,0,-.5,-1,-1.5,-2,-3,-4,-6};
-
-// Each SIMD group computes one row, with 90 packed blocks shared across 32 lanes.
-inline float project(device const uchar *w, device const float *x, uint lane) {
+// Two adjacent rows share each pair of activation loads. Each lane
+// expands four split E2M1 pairs with parallel 16-bit masks. The two
+// halves of each uint hold bytes 0 and 2, then 1 and 3.
+inline float2 project(device const uchar *w, device const float *x, uint lane) {
     device const float4 *input=(device const float4 *)x;
-    float sum=0;
+    float2 sum=0;
+    uint j=lane%4;
     for (uint b=lane/4;b<90;b+=8) {
-        device const uchar *p=w+17*b;
-        uint j=lane%4;
-        uchar4 v=*(device const packed_uchar4 *)(p+1+4*j);
-        float4 lo,hi;
-        for (uint t=0;t<4;t++) {
-            lo[t]=fp4[v[t]&15];
-            hi[t]=fp4[v[t]>>4];
+        float4 x0=input[b*8+j], x1=input[b*8+j+4];
+        for (uint r=0;r<2;r++) {
+            device const uchar *p=w+r*1530+17*b;
+            uint v=as_type<uint>(uchar4(*(device const packed_uchar4 *)(p+1+4*j)));
+            uint2 m=uint2(v,v>>8);
+            uint2 lo=((m&0x00070007)<<9)|((m&0x00080008)<<12);
+            uint2 hi=((m&0x00700070)<<5)|((m&0x00800080)<<8);
+            // Half values are E2M1 times 2^-14. Restore the exponent once
+            // per block and preserve the original dot product order.
+            float partial=dot(float4(as_type<half4>(lo)).xzyw,x0)
+                         +dot(float4(as_type<half4>(hi)).xzyw,x1);
+            sum[r]+=partial*as_type<float>((uint(p[0])+14)<<23);
         }
-        float partial=dot(lo,input[b*8+j])+dot(hi,input[b*8+j+4]);
-        sum+=partial*as_type<float>(uint(p[0])<<23);
     }
-    return simd_sum(sum);
+    return float2(simd_sum(sum.x),simd_sum(sum.y));
 }
 
 kernel void gate_up(device const uchar *gate [[buffer(0)]], device const uchar *up [[buffer(1)]],
     device const float *gb [[buffer(2)]], device const float *ub [[buffer(3)]],
     device const float *x [[buffer(4)]], device const uint *ids [[buffer(5)]],
     device float *hidden [[buffer(6)]], uint tid [[thread_position_in_grid]]) {
-    uint i=tid/32, lane=tid%32, r=ids[i/2880]*2880+i%2880;
-    float g=project(gate+r*1530,x,lane);
-    float u=project(up+r*1530,x,lane);
+    uint i=tid/32*2, lane=tid%32, r=ids[i/2880]*2880+i%2880;
+    float2 g=project(gate+r*1530,x,lane);
+    float2 u=project(up+r*1530,x,lane);
     if (!lane) {
-        g=min(7.f,g+gb[r]);
-        u=clamp(u+ub[r],-7.f,7.f);
-        hidden[i]=(u+1)*g/(1+exp(-1.702f*g));
+        g=min(7.f,g+*(device const float2 *)(gb+r));
+        u=clamp(u+*(device const float2 *)(ub+r),-7.f,7.f);
+        *(device float2 *)(hidden+i)=(u+1)*g/(1+exp(-1.702f*g));
     }
 }
 
@@ -40,14 +44,14 @@ kernel void down_mix(device const uchar *down [[buffer(0)]], device const float 
     device const float *hidden [[buffer(2)]], device const uint *ids [[buffer(3)]],
     device const float *scores [[buffer(4)]], device const float *x [[buffer(5)]],
     device float *out [[buffer(6)]], uint tid [[thread_position_in_grid]]) {
-    uint i=tid/32, lane=tid%32;
-    float sum=x[i];
+    uint i=tid/32*2, lane=tid%32;
+    float2 sum=*(device const float2 *)(x+i);
     for (uint k=0;k<4;k++) {
         uint r=ids[k]*2880+i;
-        float d=project(down+r*1530,hidden+k*2880,lane);
-        sum+=scores[k]*(d+bias[r]);
+        float2 d=project(down+r*1530,hidden+k*2880,lane);
+        sum+=scores[k]*(d+*(device const float2 *)(bias+r));
     }
-    if (!lane) out[i]=sum;
+    if (!lane) *(device float2 *)(out+i)=sum;
 }
 
 // One SIMD group per token for RMSNorm.
@@ -61,10 +65,11 @@ kernel void rms(device const float *x [[buffer(0)]],device const float *w [[buff
 
 kernel void route(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
     device const float *bias [[buffer(2)]],device uint *ids [[buffer(3)]],
-    device float *scores [[buffer(4)]],uint tid [[thread_position_in_threadgroup]]) {
+    device float *scores [[buffer(4)]],uint tid [[thread_position_in_threadgroup]],
+    uint width [[threads_per_threadgroup]]) {
     threadgroup float logits[32];
     uint lane=tid%32;
-    for (uint e=tid/32;e<32;e+=8) {
+    for (uint e=tid/32;e<32;e+=width/32) {
         float s=0;
         for (uint i=lane;i<2880;i+=32) s+=x[i]*w[e*2880+i];
         s=simd_sum(s);
@@ -87,20 +92,31 @@ kernel void route(device const float *x [[buffer(0)]], device const float *w [[b
     }
 }
 
-inline float bf(ushort a) { return as_type<float>(uint(a)<<16); }
-
-kernel void linear(device const ushort4 *w [[buffer(0)]], device const float4 *x [[buffer(1)]],
+// Use the Chapel helper with native Metal buffer bindings. Each SIMD
+// group processes four rows. The generated grid loop handles scalar tails.
+kernel void linear(device const ushort *w [[buffer(0)]], device const float *x [[buffer(1)]],
     device float *y [[buffer(2)]], device const float *bias [[buffer(3)]],
     device const float *residual [[buffer(4)]], constant uint &cols [[buffer(5)]],
+    uint tid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    uint64_t args[]={uint64_t(x),uint64_t(w),uint64_t(bias),uint64_t(residual),
+                     uint64_t(y),threads/32*4,cols};
+    cf_mlx_0(args,tid,threads,128,32);
+}
+
+// One winner per 128 logits. Break ties in favor of the lowest token ID.
+kernel void winners(device const float *logits [[buffer(0)]],device uint *ids [[buffer(1)]],
     uint tid [[thread_position_in_grid]]) {
-    uint row=tid/32, lane=tid%32;
-    float s=0;
-    for (uint i=lane;i<cols/4;i+=32) {
-        ushort4 a=w[row*(cols/4)+i];
-        s+=dot(as_type<float4>(uint4(a)<<16),x[i]);
+    uint lane=tid%32, start=(tid/32)*128;
+    uint best=start+lane;
+    float high=logits[best];
+    for (uint j=32;j<128;j+=32) {
+        uint i=start+j+lane;
+        float value=logits[i];
+        if (value>high) { high=value; best=i; }
     }
-    s=simd_sum(s);
-    if (!lane) y[row]=s+bias[row]+residual[row];
+    float top=simd_max(high);
+    uint token=simd_min(high==top ? best : 0xffffffffu);
+    if (!lane) ids[tid/32]=token;
 }
 
 // 64 query heads share eight KV heads. Cache rotated keys and plain values.
@@ -126,27 +142,46 @@ kernel void rope(device float *q [[buffer(0)]], device const float *k [[buffer(1
 kernel void attention(device const float *q [[buffer(0)]], device const float *keys [[buffer(1)]],
     device const float *values [[buffer(2)]],device const float *sinks [[buffer(3)]],
     device float *out [[buffer(4)]],constant uint &count [[buffer(5)]],
-    uint tid [[thread_position_in_grid]]) {
-    uint chunk=tid/2048, h=tid/32%64, lane=tid%32, i=h*64+lane;
-    float2 query=float2(q[i],q[i+32]), result=0;
-    // Include the attention sink exactly once across all partitions.
-    float peak=chunk ? -INFINITY : sinks[h], sum=chunk ? 0 : 1;
-    for (uint p=chunk*128;p<min(count,(chunk+1)*128);p++) {
-        uint off=p*512+(h/8)*64+lane;
-        float s=simd_sum(dot(query,float2(keys[off],keys[off+32])))*.125f;
-        float top=max(peak,s), old=exp(peak-top), next=exp(s-top);
-        sum=sum*old+next;
-        result=result*old+next*float2(values[off],values[off+32]);
-        peak=top;
+    uint tid [[thread_position_in_threadgroup]], uint part [[threadgroup_position_in_grid]]) {
+    // One thread scores one position. Four SIMD groups share a stable
+    // softmax, then each lane pair reduces one output channel.
+    uint chunk=part/64, h=part%64, lane=tid%32, group=tid/32;
+    uint start=chunk*128, n=min(count-start,128u);
+    uint base=start*512+(h/8)*64;
+    threadgroup float weights[128], peaks[4], sums[4];
+    float score=-INFINITY;
+    if (tid<n) {
+        device const float4 *query=(device const float4 *)(q+h*64);
+        device const float4 *key=(device const float4 *)(keys+base+tid*512);
+        float s=0;
+        for (uint j=0;j<16;j++) s+=dot(query[j],key[j]);
+        score=s*.125f;
     }
-    if (count<=128) {
-        out[i]=result.x/sum;
-        out[i+32]=result.y/sum;
-    } else {
-        uint base=(chunk*64+h)*66;
-        out[base+lane]=result.x;
-        out[base+lane+32]=result.y;
-        if (!lane) { out[base+64]=peak; out[base+65]=sum; }
+    float high=simd_max(score);
+    if (!lane) peaks[group]=high;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float peak=max(max(peaks[0],peaks[1]),max(peaks[2],peaks[3]));
+    if (!chunk) peak=max(peak,sinks[h]);
+    float weight=tid<n ? exp(score-peak) : 0;
+    weights[tid]=weight;
+    float mass=simd_sum(weight);
+    if (!lane) sums[group]=mass;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sum=sums[0]+sums[1]+sums[2]+sums[3];
+    if (!chunk) sum+=exp(sinks[h]-peak);
+    float result=0;
+    uint col=tid%64;
+    for (uint j=tid/64;j<n;j+=2) result+=weights[j]*values[base+j*512+col];
+    threadgroup float other[64];
+    if (tid>=64) other[col]=result;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid<64) {
+        result+=other[col];
+        if (count<=128) out[h*64+col]=result/sum;
+        else {
+            out[part*66+col]=result;
+            if (!tid) { out[part*66+64]=peak; out[part*66+65]=sum; }
+        }
     }
 }
 
