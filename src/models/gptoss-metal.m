@@ -298,7 +298,8 @@ static int emit(int fd,NSDictionary *event,BOOL stream) {
 static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort) {
     double start=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *tokens=[NSMutableArray array];
-    if (effort) {
+    BOOL direct=[effort isEqual:@"none"] || [effort isEqual:@"off"];
+    if (effort && !direct) {
         [tokens addObject:@200006];
         if (encode(@"system",tokens)) return 400;
         [tokens addObject:@200008];
@@ -321,7 +322,14 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         [tokens addObject:@200007];
     }
     [tokens addObject:@200006];
-    if (encode(@"assistant",tokens) || tokens.count+limit>context) return 400;
+    if (encode(@"assistant",tokens)) return 400;
+    // Explicit low-latency option. Start inside the Harmony final message.
+    if (direct) {
+        [tokens addObject:@200005];
+        if (encode(@"final",tokens)) return 400;
+        [tokens addObject:@200008];
+    }
+    if (tokens.count+limit>context) return 400;
     int pos=(int)tokens.count, cached=0;
     int next=prefill(tokens,&cached);
     if (next<0) return 500;
@@ -337,7 +345,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (emit(fd,event,YES)) return 0;
     }
     double first=0;
-    int generated=0, visible=0, phase=0;
+    int generated=0, visible=0, phase=direct ? 3 : 0;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
     while (generated<limit) {
@@ -416,7 +424,7 @@ int gpt_metal_chat(int fd,const char *body,int limit) {
             [n intValue]>context || ![stream isKindOfClass:NSNumber.class] ||
             ![options isKindOfClass:NSDictionary.class]) return 400;
         id effort=req[@"reasoning_effort"];
-        if (effort && ![@[@"low",@"medium",@"high"] containsObject:effort]) return 400;
+        if (effort && ![@[@"low",@"medium",@"high",@"none",@"off"] containsObject:effort]) return 400;
         return generate(fd,req[@"messages"],[n intValue],[stream boolValue],
             [options[@"include_usage"] isEqual:@YES],effort);
     }

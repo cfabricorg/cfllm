@@ -24,4 +24,8 @@ printf '%s\n' "$events" | grep -Fq 'data: [DONE]'
 printf '%s\n' "$events" | sed -n 's/^data: \({.*}\)$/\1/p' | jq -se '
     ([.[].choices[].delta.content // empty] | join("")) == "7" and
     (last.usage | .prompt_tokens > 0 and .prompt_tokens_details.cached_tokens == .prompt_tokens)' >/dev/null
+direct=$(echo "$body" | jq -c '.reasoning_effort="none" | .max_tokens=8')
+request "$base/chat/completions" -d "$direct" | jq -e '
+    .choices[0].message.content == "7" and .choices[0].finish_reason == "stop" and
+    .usage.prompt_tokens_details.cached_tokens == 1' >/dev/null
 echo 'GPT-OSS model discovery, chat, cached prompt and streaming passed'

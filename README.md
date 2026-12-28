@@ -61,6 +61,17 @@ The output budget includes reasoning. Only the final answer is displayed.
 The server uses one worker and supports chat completions with optional
 SSE streaming. Tool calls and nonzero temperature are unsupported.
 
+For lower latency on simple HTTP requests, set `"reasoning_effort":"none"`
+(or `"off"`). This CFLLM option starts the Harmony final message directly
+and can reduce answer quality. Omit it for normal reasoning. The server
+reports prefill time, generated tokens/s and visible tokens/s separately.
+The visible rate includes time spent on the prompt and reasoning.
+
+The single worker retains the previous prompt's KV state. Repeated prompts
+and conversations extending the previous prompt can reuse it. Check
+`usage.prompt_tokens_details.cached_tokens` for the actual count.
+Global KV storage grows on demand from 1024 positions.
+
 Use `make check-gpt-oss-cpu` for the CPU expert reference,
 `make check-gpt-oss-metal` for projection timing and CPU/GPU comparisons,
 and `make check-gpt-oss` for native HTTP and streaming tests.
