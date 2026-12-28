@@ -91,9 +91,13 @@ FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
 SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/tune.c src/train/qwen3.c src/train/chat.c
+GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
+GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
+SERVER += $(GEMMA4_SRC) src/models/g4run.c
+cfllm: $(GEMMA4_HEADERS) src/kernels/dense.h
 SERVER += src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
-OBJECTS := $(CUDA) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
+OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
 cfllm: src/train/q3tune.h src/models/q3ops.h src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/models/inkling.h src/models/ink-layout.h src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: $(HIP_HEADERS) src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
@@ -577,8 +581,6 @@ check-qwen3: cfllm $(BUILD)/q3decode-test
 check-qwen3-tune: cfllm
 	./tests/q3tune.sh "$(QWEN3_DIR)"
 
-GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
-GEMMA4_HEADERS := src/models/gemma4.h src/models/gguf.h src/kernels/ggml.h
 $(BUILD)/gemma4-test: tests/gemma4.c $(GEMMA4_SRC) $(GEMMA4_HEADERS) src/models/gguf.c src/models/formats.c | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 

@@ -1,0 +1,194 @@
+// Greedy Gemma 4 31B CPU reference. Only the prompt is tiled. The cache
+// holds at most one sliding window, so all layers see the same causal prefix.
+#include "gemma4.h"
+#include "qwen4.h"
+#include "../kernels/dense.h"
+#include "../kernels/ggml.h"
+#include "../timing.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+extern float cf_dot(const float *,const float *,int);
+
+typedef struct {
+    int pos,cap;
+    float *cache;
+    float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
+    float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
+    float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF];
+    float local[G4_TILE*256],global[G4_TILE*512],ones[512];
+    float scores[16][G4_CONTEXT],logits[G4_VOCAB];
+} State;
+
+typedef struct {
+    const G4Matrix *w;
+    const float *x;
+    float *y;
+    int n;
+} Projection;
+
+static void rows(void *arg,int lane,int lanes) {
+    Projection *p=arg;
+    const G4Matrix *w=p->w;
+    float row[G4_FF];
+    for (int i=w->rows*lane/lanes;i<w->rows*(lane+1)/lanes;i++) {
+        gg_unpack(w->data+(long)i*w->stride,w->type,row,w->cols);
+        for (int r=0;r<p->n;r++) p->y[r*w->rows+i]=cf_dot(p->x+r*w->cols,row,w->cols);
+    }
+}
+
+static void project(const G4Matrix *w,const float *x,float *y,int n) {
+    Projection p={w,x,y,n};
+    q_parallel(rows,&p);
+}
+
+static void normalize(const float *x,const float *w,float *out,int n) {
+    for (int i=0;i<n;i++) cf_rms_row(x+i*G4_D,w,out+i*G4_D,G4_D,1e-6f);
+}
+
+static void angles(float *out,int width,int pos,float base,const float *freq) {
+    for (int j=0;j<width/2;j++) {
+        double phase=pos*pow(base,-2.0*j/width);
+        if (freq) phase/=freq[j];
+        out[j]=cos(phase);
+        out[j+width/2]=sin(phase);
+    }
+}
+
+typedef struct {
+    const G4Layer *b;
+    State *s;
+    const float *keys,*values;
+    int n;
+} Attention;
+
+static void attend(void *arg,int lane,int lanes) {
+    Attention *a=arg;
+    int width=a->b->width,stride=a->b->kv;
+    int group=G4_HEADS/(stride/width);
+    State *s=a->s;
+    for (int i=lane;i<a->n*G4_HEADS;i+=lanes) {
+        int offset=(i%G4_HEADS)/group*width;
+        cf_attend_row(s->q+i*width,a->keys+offset,a->values+offset,
+                      s->scores[lane],s->a+i*width,s->pos+i/G4_HEADS+1,width,stride);
+    }
+}
+
+static void layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
+    normalize(s->x,b->input,s->h,n);
+    float *k=keys+s->pos*b->kv,*v=values+s->pos*b->kv;
+    project(&b->q,s->h,s->q,n);
+    project(&b->k,s->h,k,n);
+    if (b->v.data) project(&b->v,s->h,v,n);
+    // Global V shares the raw K projection, before K normalization and RoPE.
+    else memcpy(v,k,n*b->kv*sizeof(float));
+    int width=b->width;
+    for (int r=0;r<n;r++) {
+        const float *angle=(width==256 ? s->local : s->global)+r*width;
+        for (int j=0;j<G4_HEADS;j++) {
+            float *q=s->q+(r*G4_HEADS+j)*width;
+            cf_rms_row(q,b->qnorm,q,width,1e-6f);
+            cf_rotate_halves(q,angle,width/2);
+        }
+        for (int j=0;j<b->kv;j+=width) {
+            int o=r*b->kv+j;
+            cf_rms_row(k+o,b->knorm,k+o,width,1e-6f);
+            cf_rms_row(v+o,s->ones,v+o,width,1e-6f);
+            cf_rotate_halves(k+o,angle,width/2);
+        }
+    }
+    Attention a={b,s,keys,values,n};
+    q_parallel(attend,&a);
+    project(&b->o,s->a,s->h,n);
+    normalize(s->h,b->post,s->h,n);
+    for (int i=0;i<n*G4_D;i++) s->x[i]+=s->h[i];
+    normalize(s->x,b->ffn,s->h,n);
+    project(&b->gate,s->h,s->gate,n);
+    project(&b->up,s->h,s->up,n);
+    cf_geglu(s->gate,s->up,n*G4_FF);
+    project(&b->down,s->gate,s->h,n);
+    normalize(s->h,b->out,s->h,n);
+    for (int i=0;i<n*G4_D;i++) s->x[i]=(s->x[i]+s->h[i])*b->scale[0];
+}
+
+static int forward(const G4Model *m,State *s,const int *ids,int n) {
+    if (n<1 || n>G4_TILE || n>s->cap-s->pos) return 1;
+    const G4Matrix *w=&m->embed;
+    for (int r=0;r<n;r++) {
+        if (ids[r]<0 || ids[r]>=G4_VOCAB) return 1;
+        float *x=s->x+r*G4_D;
+        gg_unpack(w->data+(long)ids[r]*w->stride,w->type,x,G4_D);
+        float scale=sqrtf(G4_D);
+        for (int i=0;i<G4_D;i++) x[i]*=scale;
+        angles(s->local+256*r,256,s->pos+r,10000,NULL);
+        angles(s->global+512*r,512,s->pos+r,1000000,m->freq);
+    }
+    float *kv=s->cache;
+    for (int i=0;i<G4_LAYERS;i++) {
+        const G4Layer *b=m->layers+i;
+        long span=(long)s->cap*b->kv;
+        layer(s,b,kv,kv+span,n);
+        kv+=2*span;
+    }
+    normalize(s->x+(n-1)*G4_D,m->norm,s->h,1);
+    for (int i=0;i<G4_D;i++) if (!isfinite(s->h[i])) return 1;
+    s->pos+=n;
+    return 0;
+}
+
+static int generate(const G4Model *m,State *s,const int *ids,int n,int limit) {
+    s->cap=n+limit-1;
+    long width=0;
+    for (int i=0;i<G4_LAYERS;i++) width+=m->layers[i].kv;
+    s->cache=malloc(2*width*s->cap*sizeof(float));
+    if (!s->cache) return 1;
+    for (int i=0;i<512;i++) s->ones[i]=1;
+    double start=seconds();
+    while (s->pos<n) {
+        int count=n-s->pos;
+        if (forward(m,s,ids+s->pos,count<G4_TILE ? count : G4_TILE)) return 1;
+    }
+    int generated=0;
+    while (generated<limit) {
+        // Tied head. Argmax is invariant under the monotone final soft cap.
+        project(&m->embed,s->h,s->logits,1);
+        int best=0;
+        for (int i=0;i<G4_VOCAB;i++) {
+            if (!isfinite(s->logits[i])) return 1;
+            if (s->logits[i]>s->logits[best]) best=i;
+        }
+        if (best==1 || best==106 || best==50) break;
+        if (g4_write(m->tokenizer,best,stdout) || fflush(stdout)) return 1;
+        generated++;
+        if (generated<limit && forward(m,s,&best,1)) return 1;
+    }
+    report_rate("Gemma 4 CPU including prompt",start,generated);
+    return putchar('\n')==EOF || fflush(stdout);
+}
+
+int g4_run(const char *path,const char *prompt,int limit) {
+    if (limit>G4_CONTEXT) {
+        fprintf(stderr,"Gemma 4 CPU context limit is %d tokens\n",G4_CONTEXT);
+        return 1;
+    }
+    G4Model m;
+    if (g4_open(&m,path)) return 1;
+    int ids[G4_CONTEXT];
+    int n=g4_prompt(m.tokenizer,prompt,ids);
+    int bad=n<1 || n>G4_CONTEXT-limit+1;
+    if (bad) fprintf(stderr,"Invalid Gemma 4 prompt or context limit exceeded (%d tokens)\n",G4_CONTEXT);
+    else {
+        long cpus=sysconf(_SC_NPROCESSORS_ONLN);
+        q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
+        if (!quiet) fprintf(stderr,"Gemma 4 31B on CPU, %d prompt tokens\n",n);
+        State *s=calloc(1,sizeof(*s));
+        bad=!s || generate(&m,s,ids,n,limit);
+        if (bad) fprintf(stderr,"Gemma 4 CPU generation failed\n");
+        if (s) free(s->cache);
+        free(s);
+    }
+    g4_close(&m);
+    return bad;
+}

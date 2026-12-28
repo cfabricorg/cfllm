@@ -2,6 +2,7 @@
 #include "config.h"
 #include "pull.h"
 #include "models/gguf.h"
+#include "models/gemma4.h"
 #include "train/tune.h"
 #include "train/chat.h"
 #include "train/qwen3.h"
@@ -580,6 +581,14 @@ int main(int argc, char **argv) {
         if (!run) { fprintf(stderr,"Use run or inspect with a GGUF file\n"); return 1; }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
+        if (!strcmp(info.arch,"gemma4")) {
+            if (device>DEVICE_CPU || adapter || context || vocab || draft_vocab || effort ||
+                reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
+                fprintf(stderr,"Gemma 4 31B supports --cpu, -q and -n for greedy text generation\n");
+                return 1;
+            }
+            return g4_run(path,argv[3],limit ? limit : 64);
+        }
         if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
             fprintf(stderr,"Unsupported GGUF for run (architecture=%s, tensors=%ld)\n",
                     info.arch,info.tensors);
