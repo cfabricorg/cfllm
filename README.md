@@ -194,7 +194,10 @@ A Chapel predictor looks for recurring
 suffixes and periodic patterns. A match of four to seven tokens proposes
 only one continuation token. Longer matches and arithmetic patterns
 can propose up to three. The model checks each against greedy decoding.
-Only the matching prefix and the model's next token are emitted. Set
+Only the matching prefix and the model's next token are emitted. Each
+response tracks the time per useful prediction. If a batch size costs
+more than single-token decoding, the predictor temporarily skips that
+size and retries after 8, 16 or 48 tokens. Set
 `CFLLM_GPT_SERIAL=1` before launch to disable batching, drafting and
 completion replay for comparison.
 The output budget includes reasoning. Only the final answer is displayed.

@@ -383,7 +383,7 @@ inspect-chapel: cfllm $(BUILD)/gptoss.dylib $(BUILD)/qscore.ptx $(BUILD)/qscore.
 check-chapel-reference: $(BUILD)/chpl/libreference.a
 	sed 's/gpt_draft/cf_draft/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
 	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
-	sed 's/cf_verified_rows/fabric_verified_rows/g' src/kernels/verify.chpl >$(BUILD)/chpl/verify.chpl
+	sed -e 's/cf_verified_rows/fabric_verified_rows/g' -e 's/cf_draft_delay/fabric_draft_delay/g' src/kernels/verify.chpl >$(BUILD)/chpl/verify.chpl
 	$(CF) -c $(BUILD)/chpl/verify.chpl -o $(BUILD)/chpl/verify.o
 	sed 's/cf_vocab_pages/fabric_vocab_pages/g' src/kernels/shortlist.chpl >$(BUILD)/chpl/shortlist.chpl
 	$(CF) -c $(BUILD)/chpl/shortlist.chpl -o $(BUILD)/chpl/shortlist.o

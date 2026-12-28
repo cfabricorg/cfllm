@@ -10,3 +10,32 @@ export proc cf_verified_rows(draft: c_ptrConst(int(32)), target: c_ptrConst(int(
     }
     return rows;
 }
+
+// One zeroed array per generation. Slot one tracks the time for a single
+// prediction. Other slots track excess cost in hundredths of that time
+// for each verification width. Count the correction as useful work.
+export proc cf_draft_delay(cost: c_ptr(int(32)), rows: int(32),
+                           useful: int(32), micros: int(32)): int(32) {
+    if rows < 1 || rows > 8 || useful < 1 || useful > rows || micros <= 0 then return 0:int(32);
+    const baseline = cost[1]:int;
+    const elapsed = micros:int;
+    if rows == 1 {
+        if baseline <= 0 then cost[1] = micros;
+        else {
+            // A single scheduling stall must not make every draft look cheap.
+            const sample = min(elapsed,2*baseline);
+            cost[1] = ((7*baseline+sample+4)/8):int(32);
+        }
+        return 0:int(32);
+    }
+    if baseline <= 0 then return 0:int(32);
+    const excess = 100*elapsed/baseline - 100*useful:int;
+    const score = 3*cost[rows]:int/4 + max(-100,min(100,excess));
+    cost[rows] = score:int(32);
+    // Reprobe after a bounded number of committed tokens. Losing on a
+    // short suffix never disables a profitable wider continuation.
+    if score >= 150 then return 48:int(32);
+    if score >= 75 then return 16:int(32);
+    if score > 0 then return 8:int(32);
+    return 0:int(32);
+}

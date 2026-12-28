@@ -1,6 +1,14 @@
 #include "../src/speculative.h"
 #include <stdio.h>
 int main(void) {
+    int cost[9]={0};
+    if (cf_draft_delay(cost,1,1,20000) || cost[1]!=20000) return 5;
+    // 30 ms buys one prediction after a miss but two on a hit.
+    if (cf_draft_delay(cost,2,1,30000)!=8 || cf_draft_delay(cost,2,1,30000)!=16) return 5;
+    if (cf_draft_delay(cost,4,4,60000) || cf_draft_delay(cost,4,3,60000)) return 5;
+    if (!cf_draft_delay(cost,2,2,30000) || cf_draft_delay(cost,2,2,30000)) return 5;
+    if (cf_draft_delay(cost,1,1,2147483647) || cost[1]!=22500) return 5;
+    if (cf_draft_delay(cost,8,1,2147483647)!=16 || cf_draft_delay(cost,9,1,1)) return 5;
     int target[9], draft[8], cases = 0;
     GreedyStep s;
     // Both stop markers terminate a tile even when guesses match.

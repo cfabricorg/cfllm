@@ -762,7 +762,8 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     NSMutableData *completion=history ? [NSMutableData dataWithLength:limit*sizeof(int)] : nil;
     int *output=completion.mutableBytes;
     if (replay) pos+=replay-1;
-    int ready[TILE], cursor=0, count=0, proposed=0, accepted=0, cooldown=0;
+    int ready[TILE], cursor=0, count=0, proposed=0, accepted=0;
+    int cost[TILE+1]={0}, retryAt[TILE+1]={0}, skipped=0;
     while (generated<limit) {
         if (generated<replay) next=((const int *)prior.bytes)[generated];
         if (history) {
@@ -803,18 +804,28 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (cursor==count) {
             int input[TILE]={next};
             int room=MIN(tileWidth,limit-generated);
-            int guesses=0;
-            if (cooldown) cooldown--;
-            else if (!noDraft && room>1) guesses=gpt_draft(history,prefix+generated,input+1,room-1);
+            double draftStart=NSProcessInfo.processInfo.systemUptime;
+            int guesses=!noDraft && room>1 ? gpt_draft(history,prefix+generated,input+1,room-1) : 0;
             for (int j=1;j<=guesses;j++) {
                 if (input[j]>=VOCAB && input[j]<VOCAB+1000) input[j]=decimalToken[input[j]-VOCAB];
                 if (input[j]<0 || input[j]>=199998) { guesses=j-1; break; }
             }
-            count=verify(input,pos,1+guesses,ready);
+            if (guesses && generated<retryAt[1+guesses]) {
+                skipped++;
+                guesses=0;
+            }
+            int rows=1+guesses;
+            count=verify(input,pos,rows,ready);
             if (count<1) return stream ? 0 : 500;
             proposed+=guesses;
             accepted+=count-1;
-            if (guesses && count==1) cooldown=8;
+            // Timing can only suppress future proposals. Every emitted ID
+            // remains a full target prediction, including the correction.
+            if (!noDraft && tileWidth>1) {
+                double us=(lastCompute-draftStart)*1e6;
+                int delay=cf_draft_delay(cost,rows,count,(int)MIN(us,INT_MAX));
+                retryAt[rows]=generated+count+delay;
+            }
             cursor=0;
             pos+=count;
         }
@@ -833,6 +844,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     generation_timing(&timing,(int)tokens.count,cached,generated,replay,start,decode,end);
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
     if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);
+    if (traceMetal) fprintf(stderr,"Metal draft skipped=%d baseline_us=%d\n",skipped,cost[1]);
     if (!silent && decoding) fprintf(stderr,"Metal: %lu prompt (%d cached) in %.3fs, %d generated, "
         "%.2f decode tok/s, %d visible, %.2f visible tok/s end-to-end, first visible %.3fs\n",
         (unsigned long)tokens.count,cached,decode-start,generated,

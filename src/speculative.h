@@ -5,6 +5,9 @@
 // Return the number of usable target rows, including any correction.
 int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int alternate);
 
+// cost[1..max_rows] starts at zero. Delay only this width, in tokens.
+int cf_draft_delay(int *cost,int rows,int useful,int micros);
+
 typedef struct {
     int accepted;   // Draft positions whose staged state can be retained.
     int discard;    // Remaining staged positions to roll back.

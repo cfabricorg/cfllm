@@ -5,6 +5,7 @@
 
 extern int32_t cf_draft(const int32_t *, int32_t, int32_t *, int32_t);
 extern int32_t fabric_verified_rows(const int32_t *, const int32_t *, int32_t, int32_t, int32_t);
+extern int32_t fabric_draft_delay(int32_t *, int32_t, int32_t, int32_t);
 extern int32_t fabric_vocab_pages(const int32_t *, int32_t, int32_t, int32_t, int32_t, int32_t *);
 
 extern void cf_head(const uint16_t *, const float *, float *, int32_t, int32_t);
@@ -65,6 +66,14 @@ int main(int argc, char **argv) {
         if (fabric_verified_rows(ref,got,count+1,3,5) != cf_verified_rows(ref,got,count+1,3,5)) return 1;
     }
     puts("chpl and CFabric agree on 4096 drafting and verification cases");
+    int32_t costs[9]={0}, other[9]={0};
+    for (int i=0;i<4096;i++) {
+        int width=1+sample()%8, useful=1+sample()%width;
+        int us=i%47 ? sample()%120000 : INT32_MAX;
+        if (cf_draft_delay(costs,width,useful,us)!=fabric_draft_delay(other,width,useful,us)
+            || memcmp(costs,other,sizeof(costs))) return 1;
+    }
+    puts("chpl and CFabric agree on 4096 adaptive draft decisions");
     for (int test=0;test<256;test++) {
         int32_t hits[1571], ref[1571], got[1571];
         int budget=32+sample()%1540;
