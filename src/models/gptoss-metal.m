@@ -4,7 +4,10 @@
 #include "../speculative.h"
 #include "../vocab.h"
 
-enum { VOCAB=GPT_VOCAB, TILE=4, LOCAL_SLOTS=256 };
+#ifndef GPT_TILE
+#define GPT_TILE 4
+#endif
+enum { VOCAB=GPT_VOCAB, TILE=GPT_TILE, LOCAL_SLOTS=256 };
 enum { PREFILL=16 };
 extern int gpt_draft(const int *,int,int *,int);
 static int vocabRows=VOCAB;

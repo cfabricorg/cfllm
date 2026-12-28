@@ -13,7 +13,7 @@ static Pipeline gate, down, rms, route;
 // pass groups four SIMD groups together to mix the selected experts.
 enum { GPT_EXPERT_TILES = GPT_WIDTH / 4 * GPT_TOP };
 
-static id<MTLLibrary> gpt_library(NSError **error) {
+static NSString *gpt_source(NSError **error) {
     NSString *linear=[NSString stringWithContentsOfFile:@"build/gpt-linear.metal"
         encoding:NSUTF8StringEncoding error:error];
     if (!linear) return nil;
@@ -29,11 +29,15 @@ static id<MTLLibrary> gpt_library(NSError **error) {
     NSString *src=[NSString stringWithContentsOfFile:@"src/kernels/gptoss.metal"
         encoding:NSUTF8StringEncoding error:error];
     if (!src) return nil;
-    NSString *source=[NSString stringWithFormat:@"#define CFABRIC_MLX 1\n%@\n"
+    return [NSString stringWithFormat:@"#define CFABRIC_MLX 1\n%@\n"
         @"#define cf_mlx_0 cf_head\n%@\n#undef cf_mlx_0\n"
         @"#define cf_mlx_0 cf_vocab\n%@\n#undef cf_mlx_0\n"
         @"#define cf_mlx_0 cf_batch\n%@\n#undef cf_mlx_0\n%@",linear,head,vocab,batch,src];
-    return [gpu newLibraryWithSource:source options:nil error:error];
+}
+
+static id<MTLLibrary> gpt_library(NSError **error) {
+    NSString *source=gpt_source(error);
+    return source ? [gpu newLibraryWithSource:source options:nil error:error] : nil;
 }
 
 // Specialize the Chapel matrix helper once for each live batch width.
