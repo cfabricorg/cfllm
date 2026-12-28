@@ -83,6 +83,35 @@ order, aggregate throughput went from 65.78 to 69.66 tok/s. In the
 reverse order it went from 68.81 to 73.74. Pooled throughput rose
 from 67.26 to 71.64 tok/s. Clocks and competing work were uncontrolled.
 
+For a [second set of twelve prompts](../thor-draft-holdout.csv), send
+the prompt strings as literal UTF-8 to a single loopback client on the
+same four-worker servers. Decode the CSV's literal `\n` as a newline.
+Use greedy completions of up to 48 tokens. The candidate also includes
+`e4c6b88` for JSON escapes. Alternate request order per prompt, discard
+round zero per launch and reverse server startup order on restart.
+All 48 measured pairs agreed, including a 36-token SQL answer. Pooled
+HTTP throughput across 2,256 tokens per build rose from 52.93 to
+54.88 tok/s. The first launch was tied at 53.03 and 53.04 tok/s.
+The second launch gave 52.84 and 56.87 tok/s respectively.
+
+## Budget device time separately from the gaps
+
+On Thor, profile one worker with Nsight Systems and inspect five complete
+warm Fibonacci requests with `tools/thor-waits.py TRACE.sqlite --waits
+--decode --skip START --take 6428`. Locate each start at the first mixer
+after a deliberate 140 ms client pause. Exclude partial requests.
+The decode section starts after prefill's peak reduction. Medians were
+394.68 ms of device span, 353.04 ms of kernel time, 43.22 ms between
+kernels and 0.75 ms of host wait time after kernels finished. These
+are separate medians. Time waiting on running kernels overlaps device
+work and cannot be subtracted again.
+
+At 150 decode tok/s, 47 tokens have a budget of 313.33 ms. Even
+eliminating every gap would leave about 40 ms of excess kernel time
+in this trace. Grouped expert gate/up and down took 72.03 and 44.63 ms,
+joined QKVZ 42.34 ms and recurrence 8.78 ms. Test expert bandwidth and
+projection traffic before pursuing more host wait reductions.
+
 ## Queue the draft filter with its consumers
 
 CFLLM `deebbb6` queues the DFlash2 coefficient projection, two-tap

@@ -1,0 +1,73 @@
+run,round,prompt,output_tokens,baseline_seconds,candidate_seconds,text_match
+1,0,def merge_sort(nums):,48,0.66363,0.54424,same
+1,0,def factorial(n):,48,0.751646,0.75569,same
+1,0,fn main() {,48,0.87258,0.849984,same
+1,0,"function debounce(fn, delay) {",48,0.722489,0.741772,same
+1,0,The three laws of motion are,48,1.106398,1.112859,same
+1,0,"In a small village in the mountains,",48,1.369356,1.402014,same
+1,0,"To make a good cup of coffee,",48,0.878023,0.900923,same
+1,0,La ciudad de Barcelona está,48,1.619533,1.688605,same
+1,0,A stack is a data structure that,48,1.371078,1.206092,same
+1,0,#!/usr/bin/env python3\nimport sys\n,48,0.929323,1.042012,same
+1,0,public static void main(String[] args) {,48,0.664976,0.563703,same
+1,0,"SELECT name, COUNT(*) AS count FROM",36,0.638724,0.735821,same
+1,1,def merge_sort(nums):,48,0.549201,0.549009,same
+1,1,def factorial(n):,48,0.764561,0.656454,same
+1,1,fn main() {,48,0.761035,0.731824,same
+1,1,"function debounce(fn, delay) {",48,0.646041,0.649733,same
+1,1,The three laws of motion are,48,1.035523,1.129242,same
+1,1,"In a small village in the mountains,",48,1.391417,1.351697,same
+1,1,"To make a good cup of coffee,",48,0.829296,0.826653,same
+1,1,La ciudad de Barcelona está,48,1.493848,1.398282,same
+1,1,A stack is a data structure that,48,1.147695,1.209596,same
+1,1,#!/usr/bin/env python3\nimport sys\n,48,0.918323,0.861916,same
+1,1,public static void main(String[] args) {,48,0.54966,0.549902,same
+1,1,"SELECT name, COUNT(*) AS count FROM",36,0.611616,0.631832,same
+1,2,def merge_sort(nums):,48,0.54866,0.540586,same
+1,2,def factorial(n):,48,0.752003,0.653281,same
+1,2,fn main() {,48,0.76636,0.754886,same
+1,2,"function debounce(fn, delay) {",48,0.62626,0.652921,same
+1,2,The three laws of motion are,48,1.03711,1.136559,same
+1,2,"In a small village in the mountains,",48,1.473758,1.582056,same
+1,2,"To make a good cup of coffee,",48,0.846137,0.860271,same
+1,2,La ciudad de Barcelona está,48,1.398345,1.377722,same
+1,2,A stack is a data structure that,48,1.149717,1.194844,same
+1,2,#!/usr/bin/env python3\nimport sys\n,48,0.869546,0.831094,same
+1,2,public static void main(String[] args) {,48,0.538764,0.545036,same
+1,2,"SELECT name, COUNT(*) AS count FROM",36,0.567766,0.593563,same
+2,0,def merge_sort(nums):,48,0.663337,0.617395,same
+2,0,def factorial(n):,48,0.789819,0.755187,same
+2,0,fn main() {,48,0.958661,0.879527,same
+2,0,"function debounce(fn, delay) {",48,0.762282,0.709226,same
+2,0,The three laws of motion are,48,1.161952,1.240243,same
+2,0,"In a small village in the mountains,",48,1.332738,1.300111,same
+2,0,"To make a good cup of coffee,",48,0.866787,0.831996,same
+2,0,La ciudad de Barcelona está,48,1.439433,1.324987,same
+2,0,A stack is a data structure that,48,1.08869,1.104719,same
+2,0,#!/usr/bin/env python3\nimport sys\n,48,0.875794,0.867916,same
+2,0,public static void main(String[] args) {,48,0.553669,0.556554,same
+2,0,"SELECT name, COUNT(*) AS count FROM",36,0.603951,0.576941,same
+2,1,def merge_sort(nums):,48,0.516125,0.457309,same
+2,1,def factorial(n):,48,0.904774,0.678183,same
+2,1,fn main() {,48,0.955051,0.790858,same
+2,1,"function debounce(fn, delay) {",48,0.737243,0.744405,same
+2,1,The three laws of motion are,48,1.153878,0.967302,same
+2,1,"In a small village in the mountains,",48,1.379892,1.314163,same
+2,1,"To make a good cup of coffee,",48,0.806721,0.763346,same
+2,1,La ciudad de Barcelona está,48,1.464845,1.304402,same
+2,1,A stack is a data structure that,48,1.086889,1.069435,same
+2,1,#!/usr/bin/env python3\nimport sys\n,48,0.893244,0.882101,same
+2,1,public static void main(String[] args) {,48,0.526339,0.512669,same
+2,1,"SELECT name, COUNT(*) AS count FROM",36,0.603637,0.575332,same
+2,2,def merge_sort(nums):,48,0.528272,0.466966,same
+2,2,def factorial(n):,48,0.736656,0.671908,same
+2,2,fn main() {,48,0.738755,0.680455,same
+2,2,"function debounce(fn, delay) {",48,0.641703,0.610397,same
+2,2,The three laws of motion are,48,1.005492,0.991779,same
+2,2,"In a small village in the mountains,",48,1.36182,1.322026,same
+2,2,"To make a good cup of coffee,",48,0.80075,0.762301,same
+2,2,La ciudad de Barcelona está,48,1.432383,1.280863,same
+2,2,A stack is a data structure that,48,1.092595,1.035931,same
+2,2,#!/usr/bin/env python3\nimport sys\n,48,0.876428,0.881061,same
+2,2,public static void main(String[] args) {,48,0.521436,0.499738,same
+2,2,"SELECT name, COUNT(*) AS count FROM",36,0.584269,0.573355,same
