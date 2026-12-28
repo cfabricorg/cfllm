@@ -23,8 +23,8 @@ curl -sS http://127.0.0.1:9000/v1/completions \
   -d '{"model":"stories260K","prompt":"Once upon a time","max_tokens":64,"temperature":0.8,"top_k":40,"top_p":0.95}'
 ```
 
-Use `"stream":true` for SSE. The chat endpoint accepts a single user
-message. The decoder has a 512-token context. Local profiles never forward
+Use `"stream":true` for SSE. TinyStories accepts a single user message
+and has a 512-token context. Local profiles never forward
 a prompt. Running `./cfllm` alone loads [the gateway](etc/cfllm.toml) on
 port 8181 and forwards requests to a separately running server on port 8000.
 
@@ -118,10 +118,54 @@ curl -sS -N http://127.0.0.1:8184/v1/chat/completions \
   -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":12,"stream":true}'
 ```
 
-`run` and `/v1/completions` take a raw continuation prompt. Chat renders a
-single user turn with reasoning off. The local context is 512 tokens.
+`run` and `/v1/completions` take a raw continuation prompt. Chat accepts
+text conversations with system, developer, user, assistant and tool roles.
 The CLI and server print prefill, decode and total output tok/s on stderr.
 See the [Thor benchmark and performance plan](doc/qwen4-thor.md).
+
+### Chat with pmai
+
+Start the server and run the client in another terminal.
+
+```sh
+./cfllm --cuda -p 9999 etc/qwen4-exuo.toml
+pmai -q --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off 'What is 2+2? Answer with one digit.'
+```
+
+For interactive chat without project context or tools, run
+`pmai -i --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off`.
+Follow-up questions keep the chat history. Use `/new` to clear it.
+Normal mode can send thousands of tokens of tool definitions and project
+instructions before the first question. The target worker caches one
+matching tool template of up to 8,192 tokens. It keeps user messages out
+of this cache. DFlash requests evaluate the full prompt.
+
+The chat endpoint supports function definitions with `tool_choice` set to
+`auto` or `none`. CFLLM returns calls to the client for execution. Send the
+assistant calls and subsequent tool results back with the next request.
+Use `stream_options.include_usage` for a final SSE usage event. Chat defaults
+to 512 output tokens and reasoning off. Set `max_tokens` for a longer answer.
+Explicit reasoning levels are `none`, `off`, `low`, `high` and `xhigh`.
+
+### Qwen4 context size
+
+Both Qwen4 profiles default to 131,072 tokens. Set `context = 131072` in the
+existing `[snapshot]` section. The `-c` or `--context` flag overrides that
+value for either the server or a single `run`. Use a decimal token count up
+to the checkpoint limit of 1,048,576.
+
+```sh
+./cfllm --cuda --context 1048576 -p 9999 etc/qwen4-exuo.toml
+./cfllm -c 8192 -n 32 run etc/qwen4.toml 'The capital of France is'
+```
+
+The template, tool definitions and conversation all consume context. Oversize
+prompts return HTTP 400. The separate `[server].max_body_bytes` limit applies
+to the JSON request before tokenization and defaults to 16 MiB in these profiles.
+The ten attention layers grow their FP32 key, value and index caches on demand.
+They use about 5.2 GiB at 128K positions and 41.3 GiB at 1M, in addition to
+weights and other state. Allow time for prefill even with sparse attention.
+The draft uses its own 2,048-token sliding window.
 
 ```sh
 ./cfllm inspect etc/qwen4-exuo.toml

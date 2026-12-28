@@ -121,6 +121,23 @@ Handling a single unit weight directly brought that case to 2.37 µs against
   committed prefix valid on failure. Preserve local-only routing, request
   isolation, streaming order and backpressure when changing the server.
 
+## Budget the full chat context
+
+- Test a second turn with a real client. Count template tokens, tool schemas,
+  reasoning history and tool results before prefill. Keep user text separate
+  from tokenizer control IDs. Check JSON and SSE for the same tool call.
+- Track the target context, attention selection budget, draft sliding window,
+  output cap and HTTP byte limit separately. Exercise CLI overrides of TOML.
+  Grow KV storage with the live sequence and keep the draft window large
+  enough to hold uncommitted proposals without evicting committed inputs.
+- Check the dense-to-sparse boundary and every incomplete compression group.
+  Pool keys before normalization, use the group's first position for RoPE
+  and preserve the causal tail after speculative rejection. Verify sparse
+  scores, selected rows and values separately from tokenizer length tests.
+- Reuse a prefix only after matching every token ID under the same model.
+  Copy committed recurrent, convolution and index state with live KV rows.
+  Report reused tokens separately from freshly evaluated prefill tokens.
+
 ## Measure speculative decoding by committed output
 
 - Check the draft vocabulary, mask ID, tapped target layers, block size and
