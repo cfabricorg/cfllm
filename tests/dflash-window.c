@@ -42,18 +42,26 @@ int main(int argc,char **argv) {
             memcpy(live,all,rows*DFLASH_FEATURES*sizeof(float));
             if (dflash_append(b,rows)) return 1;
         }
+        if (i+rows==128 || i+rows==DRAFT_WINDOW) {
+            DFlash *shorter=dflash_clone_prefix(a);
+            if (!shorter || compare(a,shorter,x,y)) return 1;
+            dflash_free(shorter);
+        }
         if (i+rows==DRAFT_WINDOW) {
             // Start the proposals three slots before wrap. The filter
             // must still use the previous token across the ring boundary.
             DFlash *left=dflash_clone_prefix(a), *right=dflash_clone_prefix(a);
-            if (!left || !right || dflash_append(left,5) || dflash_append(right,5) ||
+            if (!left || !right) return 1;
+            memcpy(dflash_taps(left),all,5*DFLASH_FEATURES*sizeof(float));
+            memcpy(dflash_taps(right),all,5*DFLASH_FEATURES*sizeof(float));
+            if (dflash_append(left,5) || dflash_append(right,5) ||
                 compare(left,right,x,y)) return 1;
             dflash_free(left);
             dflash_free(right);
         }
         if (i+rows==prefix) {
             DFlash *copy=dflash_clone_prefix(b);
-            if (!copy || compare(a,b,x,y)) return 1;
+            if (!copy || compare(a,copy,x,y)) return 1;
             dflash_free(b);
             b=copy;
         }

@@ -183,16 +183,32 @@ int dflash_enabled(void) { return model.ready; }
 
 DFlash *dflash_new(void) {
     if (!model.ready) return NULL;
-    return calloc(1,sizeof(DFlash));
+    DFlash *d=malloc(sizeof(DFlash));
+    if (d) {
+        // Position bounds every KV read. A zero tag forces RoPE to
+        // populate that slot, and each projection writes its own rows.
+        d->pos=0;
+        memset(d->position,0,sizeof(d->position));
+    }
+    return d;
 }
 
-// Clone only committed ring state at a prompt tile boundary. The query,
-// proposal and target tap buffers belong to the individual request.
+// Copy the committed window in at most two spans. Leave tentative
+// proposals and unfilled slots out of the cached prefix.
 DFlash *dflash_clone_prefix(const DFlash *src) {
     DFlash *d=dflash_new();
-    if (d) {
-        d->pos=src->pos;
-        memcpy(d->kv,src->kv,sizeof(d->kv));
+    if (!d) return NULL;
+    d->pos=src->pos;
+    int start=d->pos>WINDOW ? d->pos-WINDOW : 0;
+    while (start<d->pos) {
+        int slot=start%N, rows=d->pos-start;
+        if (rows>N-slot) rows=N-slot;
+        size_t bytes=rows*K*sizeof(float);
+        for (int i=0; i<5; i++) {
+            memcpy(d->kv[i].keys+slot*K,src->kv[i].keys+slot*K,bytes);
+            memcpy(d->kv[i].values+slot*K,src->kv[i].values+slot*K,bytes);
+        }
+        start+=rows;
     }
     return d;
 }
