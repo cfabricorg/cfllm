@@ -104,6 +104,16 @@ static int project(const float *x, Tensor *w, float *y) {
     return 0;
 }
 
+// A tile contains consecutive positions of one sequence. Its projections
+// are independent, but each stateful operation consumes rows in time order.
+static int project_tile(int n,const float *x,Tensor *w,float *y) {
+    if (n==1) return project(x,w,y);
+    if (n==Q_TILE && gpu) return cuda_bf16_four(w->data,x,y,w->shape[0],w->shape[1]);
+    for (int t=0; t<n; t++)
+        if (project(x+t*w->shape[1],w,y+t*w->shape[0])) return 1;
+    return 0;
+}
+
 // Keep names after releasing the index header. Each entry must be consumed exactly once.
 typedef struct { char *key; int shard, seen, resident; Tensor tensor; } Entry;
 typedef struct {
@@ -218,7 +228,7 @@ static int embedding(Layer *f, long vocab, long token, float *x) {
     return 0;
 }
 
-static int mix_streams(Layer *f, const char *block, float *x, float *mix, float *injection) {
+static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix, float *injection) {
     const char *names[]={"hc_norm","input_mix_weight_down","input_mix_weight_up","block_inject_weight"};
     int rows[]={8192,256,8192,4}, cols[]={0,8192,256,8192};
     Tensor w[4];
@@ -228,15 +238,17 @@ static int mix_streams(Layer *f, const char *block, float *x, float *mix, float 
         else snprintf(name,sizeof(name),LAYER "%s_hyper_connection.%s.weight",block,names[i]);
         if (bf16(f,name,w+i,rows[i],cols[i])) return 1;
     }
-    float row[8192], xn[8192], gates[8192], low[256], activated[256];
+    float row[8192], xn[Q_TILE*8192], gates[Q_TILE*8192];
+    float low[Q_TILE*256], activated[Q_TILE*256];
     widen(row,w[0].data,8192);
-    for (int i=0; i<8192; i+=2048)
-        cf_gemma_group(x+i,row+i,xn+i,2048,0.000001f);
-    if (project(xn,w+1,low)) return 1;
-    if (block && project(xn,w+3,injection)) return 1;
-    cf_hc_silu_row(low,activated,256,4);
-    if (project(activated,w+2,gates)) return 1;
-    cf_hc_gate_mix(xn,gates,mix,2048);
+    for (int i=0; i<n*8192; i+=2048)
+        cf_gemma_group(x+i,row+i%8192,xn+i,2048,0.000001f);
+    if (project_tile(n,xn,w+1,low)) return 1;
+    if (block && project_tile(n,xn,w+3,injection)) return 1;
+    cf_hc_silu_row(low,activated,n*256,4);
+    if (project_tile(n,activated,w+2,gates)) return 1;
+    for (int t=0; t<n; t++)
+        cf_hc_gate_mix(xn+t*8192,gates+t*8192,mix+t*2048,2048);
     return 0;
 }
 
@@ -245,7 +257,7 @@ int qwen4_first_mix(TensorFile *file, long vocab, long token, float *mix, float 
     Layer *f=&zero;
     float x[8192];
     return !mix || !injection || embedding(f,vocab,token,x) ||
-           mix_streams(f,"attn",x,mix,injection);
+           mix_streams(1,f,"attn",x,mix,injection);
 }
 
 typedef struct {
@@ -253,7 +265,7 @@ typedef struct {
     float memory[32*128*128];
 } DeltaState;
 
-static int linear_attention(Layer *f, DeltaState *state, float *x, float *out) {
+static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out) {
     Tensor qkv,z,a,b,conv,log_a,bias,norm,proj;
     if (bf16(f,LINEAR "in_proj_qkv.weight",&qkv,8192,2048) ||
         bf16(f,LINEAR "in_proj_z.weight",&z,4096,2048) ||
@@ -265,31 +277,32 @@ static int linear_attention(Layer *f, DeltaState *state, float *x, float *out) {
         bf16(f,LINEAR "out_proj.weight",&proj,2048,4096) ||
         get(f,LINEAR "conv1d.weight",&conv) || strcmp(conv.dtype,"BF16") ||
         conv.rank!=3 || conv.shape[0]!=8192 || conv.shape[1]!=1 || conv.shape[2]!=4) return 1;
-    float packed[8192], gate[4096], y[4096], filter[32768], w[128];
-    float alpha[32], beta[32], log_decay[32], dt[32];
-    if (project(x,&qkv,packed)) return 1;
-    if (project(x,&z,gate)) return 1;
-    if (project(x,&a,alpha)) return 1;
-    if (project(x,&b,beta)) return 1;
+    float qkv_rows[Q_TILE*8192], gates[Q_TILE*4096], outputs[Q_TILE*4096], filter[32768], w[128];
+    float alphas[Q_TILE*32], betas[Q_TILE*32], log_decay[32], dt[32];
+    if (project_tile(n,x,&qkv,qkv_rows) || project_tile(n,x,&z,gates) ||
+        project_tile(n,x,&a,alphas) || project_tile(n,x,&b,betas)) return 1;
     widen(filter,conv.data,32768);
     widen(w,norm.data,128);
     widen(log_decay,log_a.data,32);
     widen(dt,bias.data,32);
-    cf_delta_conv(packed,filter,state->history);
-    for (int h=0; h<32; h++) {
-        float *q=packed+h/2*128;
-        double u=alpha[h]+dt[h];
-        double step=u>20 ? u : log1p(exp(u));
-        float decay=exp(-exp(log_decay[h])*step);
-        float rate=1.0/(1.0+exp(-beta[h]));
-        alpha[h]=decay;
-        beta[h]=rate;
-        if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
-                      state->memory+h*16384,y+h*128,decay,rate);
+    for (int t=0; t<n; t++) {
+        float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
+        float *alpha=alphas+t*32, *beta=betas+t*32;
+        cf_delta_conv(packed,filter,state->history);
+        for (int h=0; h<32; h++) {
+            float *q=packed+h/2*128;
+            double u=alpha[h]+dt[h];
+            double step=u>20 ? u : log1p(exp(u));
+            float decay=exp(-exp(log_decay[h])*step);
+            float rate=1.0/(1.0+exp(-beta[h]));
+            alpha[h]=decay;
+            beta[h]=rate;
+            if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
+                          state->memory+h*16384,y+h*128,decay,rate);
+        }
+        if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
     }
-    if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
-    if (project(y,&proj,out)) return 1;
-    return 0;
+    return project_tile(n,outputs,&proj,out);
 }
 
 // NVFP4 uses low nibble first, one E4M3 scale per 16 weights and one
@@ -345,19 +358,9 @@ static void expert_rows(void *data, int lane, int count) {
     }
 }
 
-static int moe(Layer *f, float *x, float *out) {
-    Tensor router,gate,up,down,shared;
-    if (get(f,MLP "gate.weight",&router) || strcmp(router.dtype,"BF16") ||
-        router.rank!=2 || router.shape[0]<8 || router.shape[0]>256 || router.shape[1]!=2048 ||
-        bf16(f,MLP "shared_expert.gate_proj.weight",&gate,512,2048) ||
-        bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
-        bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
-        bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
-    float scores[256], a[512], b[512], hidden[512], y[2048], logit;
-    if (project(x,&router,scores)) return 1;
-    if (project(x,&shared,&logit)) return 1;
+static int routed(Layer *f, int count, float *scores, float *x, float *out) {
     int top[8];
-    for (int i=0; i<router.shape[0]; i++) {
+    for (int i=0; i<count; i++) {
         int j=i<8 ? i : 8;
         while (j>0 && scores[i]>scores[top[j-1]]) {
             if (j<8) top[j]=top[j-1];
@@ -386,14 +389,32 @@ static int moe(Layer *f, float *x, float *out) {
         float weight=exp(scores[top[k]]-scores[top[0]])/sum;
         for (int i=0; i<2048; i++) out[i]+=weight*experts.output[k][i];
     }
-    if (project(x,&gate,a)) return 1;
-    if (project(x,&up,b)) return 1;
-    cf_hc_silu_row(a,hidden,512,1);
-    for (int i=0; i<512; i++) hidden[i]*=b[i];
-    if (project(hidden,&down,y)) return 1;
-    float weight=1.0/(1.0+exp(-logit));
-    for (int i=0; i<2048; i++) out[i]+=weight*y[i];
-    if (f->file) printf("router=%ld top_expert=%d ",router.shape[0],top[0]);
+    if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
+    return 0;
+}
+
+static int moe(int n, Layer *f, float *x, float *out) {
+    Tensor router,gate,up,down,shared;
+    if (get(f,MLP "gate.weight",&router) || strcmp(router.dtype,"BF16") ||
+        router.rank!=2 || router.shape[0]<8 || router.shape[0]>256 || router.shape[1]!=2048 ||
+        bf16(f,MLP "shared_expert.gate_proj.weight",&gate,512,2048) ||
+        bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
+        bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
+        bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
+    float scores[Q_TILE*256], a[Q_TILE*512], b[Q_TILE*512], hidden[Q_TILE*512];
+    float y[Q_TILE*2048], logit[Q_TILE];
+    if (project_tile(n,x,&router,scores) || project_tile(n,x,&shared,logit) ||
+        project_tile(n,x,&gate,a) || project_tile(n,x,&up,b)) return 1;
+    cf_hc_silu_row(a,hidden,n*512,1);
+    for (int i=0; i<n*512; i++) hidden[i]*=b[i];
+    if (project_tile(n,hidden,&down,y)) return 1;
+    int count=router.shape[0];
+    for (int t=0; t<n; t++) {
+        int base=t*2048;
+        if (routed(f,count,scores+t*count,x+base,out+base)) return 1;
+        float weight=1.0/(1.0+exp(-logit[t]));
+        for (int i=0; i<2048; i++) out[base+i]+=weight*y[base+i];
+    }
     return 0;
 }
 
@@ -401,18 +422,18 @@ static int first_layer(TensorFile *file, long vocab, long token) {
     Layer zero={file,0};
     Layer *f=&zero;
     float x[8192], mix[2048], injection[4], out[2048];
-    if (embedding(f,vocab,token,x) || mix_streams(f,"attn",x,mix,injection)) return 1;
+    if (embedding(f,vocab,token,x) || mix_streams(1,f,"attn",x,mix,injection)) return 1;
     float energy=cf_energy(mix,2048);
     if (!(energy>0 && energy<1e30f)) return 1;
     printf("token=%ld layer=0 attention_input[0]=%.8g squared_norm=%.8g injection[0]=%.8g\n",
            token,(double)mix[0],(double)energy,(double)injection[0]);
     DeltaState *state=calloc(1,sizeof(DeltaState));
     if (!state) return 1;
-    int bad=linear_attention(f,state,mix,out);
+    int bad=linear_attention(1,f,state,mix,out);
     free(state);
     if (bad) return 1;
     cf_hc_add(x,out,injection);
-    if (mix_streams(f,"mlp",x,mix,injection) || moe(f,mix,out)) return 1;
+    if (mix_streams(1,f,"mlp",x,mix,injection) || moe(1,f,mix,out)) return 1;
     cf_hc_add(x,out,injection);
     energy=cf_energy(x,8192);
     printf("layer_output_squared_norm=%.8g\n",(double)energy);
@@ -574,7 +595,7 @@ static void rope_norm(float *dst, float *src, float *weight, int pos) {
 
 #define ATTN LAYER "self_attn."
 // All keys fit in the indexer's selection budget for this context length.
-static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
+static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     Tensor q,k,v,o,qn,kn;
     if (bf16(l,ATTN "q_proj.weight",&q,8192,2048) ||
         bf16(l,ATTN "k_proj.weight",&k,512,2048) ||
@@ -582,28 +603,30 @@ static int attention(Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "o_proj.weight",&o,2048,4096) ||
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
-    float query_gate[8192], keys[512], weights[256], y[4096];
-    if (project(x,&q,query_gate)) return 1;
-    if (project(x,&k,keys)) return 1;
-    if (project(x,&v,kv->values+pos*512)) return 1;
-    widen(weights,kn.data,256);
-    for (int h=0; h<512; h+=256)
-        rope_norm(kv->keys[pos]+h,keys+h,weights,pos);
-    widen(weights,qn.data,256);
-    for (int h=0; h<16; h++) {
-        int base=h/8*256;
-        float query[256], scores[Q_CONTEXT];
-        float *gate=query_gate+h*512+256;
-        rope_norm(query,query_gate+h*512,weights,pos);
-        float high=-1e30f;
-        for (int t=0; t<=pos; t++) {
-            scores[t]=cf_dot(query,kv->keys[t]+base,256)/16;
-            if (scores[t]>high) high=scores[t];
+    float queries[Q_TILE*8192], all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
+    if (project_tile(n,x,&q,queries) || project_tile(n,x,&k,all_keys) ||
+        project_tile(n,x,&v,kv->values+pos*512)) return 1;
+    widen(knorm,kn.data,256);
+    widen(qnorm,qn.data,256);
+    for (int r=0; r<n; r++) {
+        float *query_gate=queries+r*8192, *keys=all_keys+r*512;
+        int now=pos+r;
+        for (int h=0; h<512; h+=256)
+            rope_norm(kv->keys[now]+h,keys+h,knorm,now);
+        for (int h=0; h<16; h++) {
+            int base=h/8*256;
+            float query[256], scores[Q_CONTEXT];
+            float *gate=query_gate+h*512+256;
+            rope_norm(query,query_gate+h*512,qnorm,now);
+            float high=-1e30f;
+            for (int t=0; t<=now; t++) {
+                scores[t]=cf_dot(query,kv->keys[t]+base,256)/16;
+                if (scores[t]>high) high=scores[t];
+            }
+            cf_attention_values(scores,kv->values+base,gate,y+r*4096+h*256,now+1,high);
         }
-        cf_attention_values(scores,kv->values+base,gate,y+h*256,pos+1,high);
     }
-    if (project(y,&o,out)) return 1;
-    return 0;
+    return project_tile(n,y,&o,out);
 }
 
 #define PLE LAYER "ple."
@@ -699,37 +722,39 @@ int q_project(const float *x, Tensor *w, float *y) {
     return project(x,w,y);
 }
 
-int q_step(QState *s, int token, int sample, float *logits) {
-    return q_step_tapped(s,token,sample,logits,NULL);
-}
-
-int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps) {
-    if (!s || s->pos>=Q_CONTEXT || token<0 || token>=vocab_size) return -1;
+int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {
+    if (!s || !ids || n<1 || n>Q_TILE || s->pos>Q_CONTEXT-n || (sample && !logits)) return -1;
     Layer layer={NULL,0};
-    float x[8192], mix[2048], injection[4], out[2048];
-    if (embedding(&layer,vocab_size,token,x)) return -1;
+    float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
+    for (int r=0; r<n; r++)
+        if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
     int linear=0;
+    int start=s->pos;
     for (int i=0; i<40; i++) {
         layer.number=i;
-        if (i==1 && ple(&layer,s,token,x)) return -1;
-        // Draft tap IDs refer to the preceding layer. Write the next
-        // attention input directly into its slice of the draft projection.
-        float *input=mix;
-        if (taps && i>=20 && i<=36 && i%4==0) input=taps+(i-20)/4*2048;
-        if (mix_streams(&layer,"attn",x,input,injection)) return -1;
+        if (i==1) {
+            for (int r=0; r<n; r++) {
+                if (ple(&layer,s,ids[r],x+r*8192)) return -1;
+                s->previous[1]=s->previous[0];
+                s->previous[0]=ids[r];
+                s->pos++;
+            }
+        }
+        if (mix_streams(n,&layer,"attn",x,mix,injection)) return -1;
+        // Draft features are the next attention inputs after layers 19,23,...,35.
+        if (taps && i>=20 && i<=36 && i%4==0)
+            for (int r=0; r<n; r++)
+                memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,mix+r*2048,2048*sizeof(float));
         if (i%4==3) {
-            if (attention(&layer,s->kv+i/4,s->pos,input,out)) return -1;
-        } else if (linear_attention(&layer,s->delta+linear++,input,out)) return -1;
-        cf_hc_add(x,out,injection);
-        if (mix_streams(&layer,"mlp",x,mix,injection) || moe(&layer,mix,out)) return -1;
-        cf_hc_add(x,out,injection);
+            if (attention(n,&layer,s->kv+i/4,start,mix,out)) return -1;
+        } else if (linear_attention(n,&layer,s->delta+linear++,mix,out)) return -1;
+        for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
+        if (mix_streams(n,&layer,"mlp",x,mix,injection) || moe(n,&layer,mix,out)) return -1;
+        for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
     }
-    s->previous[1]=s->previous[0];
-    s->previous[0]=token;
-    s->pos++;
     if (!sample) return 0;
     Tensor head;
-    if (mix_streams(&layer,NULL,x,mix,NULL) ||
+    if (mix_streams(1,&layer,NULL,x+(n-1)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
     if (project(mix,&head,logits)) return -1;
     int best=0;
@@ -739,3 +764,28 @@ int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps) 
     }
     return best;
 }
+
+int q_step(QState *s,int token,int sample,float *logits) {
+    return q_tile(s,&token,1,sample,logits,NULL);
+}
+
+int q_step_tapped(QState *s,int token,int sample,float *logits,float *taps) {
+    return q_tile(s,&token,1,sample,logits,taps);
+}
+
+int q_prefill(QState *s,const int *ids,int n,float *logits) {
+    if (!s || !ids || n<1 || n>Q_CONTEXT-s->pos || !logits) return -1;
+    for (int i=0; i<n; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
+    while (n>Q_TILE) {
+        if (q_tile(s,ids,Q_TILE,0,NULL,NULL)<0) return -1;
+        ids+=Q_TILE;
+        n-=Q_TILE;
+    }
+    return q_tile(s,ids,n,1,logits,NULL);
+}
+
+#ifdef CFLLM_TEST
+int q_same_state(const QState *a,const QState *b) {
+    return !memcmp(a,b,sizeof(*a));
+}
+#endif

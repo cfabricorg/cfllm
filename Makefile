@@ -96,7 +96,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -163,3 +163,10 @@ check-qwen4-cuda: $(BUILD)/qwen4-cuda-test
 
 $(BUILD)/qwen4-cuda-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda.o $(BUILD)/qwen4.o
 	$(CF) --link -o $@ $^
+
+$(BUILD)/qwen4-prefill-test: tests/qwen4-prefill.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
+	$(CF) -DCFLLM_TEST -I$(LSP) --link -o $@ $^
+
+.PHONY: check-qwen4-prefill
+check-qwen4-prefill: $(BUILD)/qwen4-prefill-test
+	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target" --cuda

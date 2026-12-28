@@ -197,9 +197,9 @@ static int store(Block *b,Cache *cache,int pos,const float *x) {
     return 0;
 }
 
-int dflash_append(DFlash *d) {
+int dflash_append(DFlash *d,const float *taps) {
     float x[H];
-    if (!d || d->pos>=Q_CONTEXT || q_project(d->taps,&model.fc,x)) return 1;
+    if (!d || d->pos>=Q_CONTEXT || q_project(taps,&model.fc,x)) return 1;
     norm(x,model.context,H);
     for (int i=0; i<5; i++)
         if (store(model.layer+i,d->kv+i,d->pos,x)) return 1;

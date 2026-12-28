@@ -1,0 +1,51 @@
+#include "../src/models/dflash.h"
+#include "../src/timing.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int q_same_state(const QState *a,const QState *b);
+
+static int compare(QState *serial,QState *batch,const int *ids,int n,float *a,float *b) {
+    float ref[Q_TILE*DFLASH_FEATURES], taps[Q_TILE*DFLASH_FEATURES];
+    double start=seconds();
+    int best=-1;
+    for (int i=0; i<n; i++) {
+        best=q_step_tapped(serial,ids[i],i==n-1,a,n<=Q_TILE ? ref+i*DFLASH_FEATURES : NULL);
+        if (best<0) return 1;
+    }
+    double mid=seconds();
+    int got=n<=Q_TILE ? q_tile(batch,ids,n,1,b,taps) : q_prefill(batch,ids,n,b);
+    double end=seconds();
+    if ((n<=Q_TILE && memcmp(ref,taps,n*DFLASH_FEATURES*sizeof(float))) ||
+        got!=best || memcmp(a,b,q_vocab()*sizeof(float)) || !q_same_state(serial,batch)) {
+        fprintf(stderr,"prefill mismatch for %d tokens, best %d vs %d\n",n,best,got);
+        return 1;
+    }
+    printf("%s %d prompt tokens, serial %.2f tok/s, batched %.2f tok/s, identical logits and state\n",
+           q_backend(),n,n/(mid-start),n/(end-mid));
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    if (argc<2 || q_load(argv[1])) return 1;
+    if (argc>2) {
+        if (strcmp(argv[2],"--cuda") || q_cuda()) return 1;
+    } else q_threads(8);
+    QState *serial=q_new(), *batch=q_new();
+    float *a=malloc(q_vocab()*sizeof(float)), *b=malloc(q_vocab()*sizeof(float));
+    if (!serial || !batch || !a || !b) return 1;
+    int ids[]={791,6864,315,9822,374,12395,13,198,785,220,17,10,17,28,19,13};
+    int bad[]={1,-1};
+    if (q_prefill(batch,bad,2,b)>=0 || q_prefill(batch,ids,0,b)>=0 ||
+        q_prefill(batch,ids,Q_CONTEXT+1,b)>=0 || !q_same_state(serial,batch)) return 1;
+    ids[7]=q_eos();
+    int sizes[]={4,5,2,3,1,16,16,16};
+    for (int i=0; i<(argc>2 ? 8 : 5); i++)
+        if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
+    free(a);
+    free(b);
+    q_free(serial);
+    q_free(batch);
+    return 0;
+}

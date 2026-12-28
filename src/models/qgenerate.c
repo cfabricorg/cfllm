@@ -65,9 +65,19 @@ int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampl
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     g->rng=sampling->seed<0 ? (unsigned)t.tv_nsec : (unsigned)sampling->seed;
-    for (int i=0; i<n; i++) {
-        g->next=q_step_tapped(g->state,ids[i],i+1==n,g->scores,dflash_taps(g->draft));
-        if (g->next<0 || (g->draft && dflash_append(g->draft))) { q_end(g); return -2; }
+    if (g->draft) {
+        float taps[Q_TILE*DFLASH_FEATURES];
+        for (int i=0; i<n; i+=Q_TILE) {
+            int rows=n-i<Q_TILE ? n-i : Q_TILE;
+            g->next=q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
+            if (g->next<0) { q_end(g); return -2; }
+            for (int r=0; r<rows; r++) {
+                if (dflash_append(g->draft,taps+r*DFLASH_FEATURES)) { q_end(g); return -2; }
+            }
+        }
+    } else {
+        g->next=q_prefill(g->state,ids,n,g->scores);
+        if (g->next<0) { q_end(g); return -2; }
     }
     g->prompt=n;
     g->pos=n;
@@ -103,7 +113,7 @@ static int verify_next(QGeneration *g,int anchor) {
         g->corrections++;
         g->width=0;
     }
-    if (g->generated+1<g->limit && g->pos<Q_CONTEXT && dflash_append(g->draft)) return -1;
+    if (g->generated+1<g->limit && g->pos<Q_CONTEXT && dflash_append(g->draft,dflash_taps(g->draft))) return -1;
     return id;
 }
 

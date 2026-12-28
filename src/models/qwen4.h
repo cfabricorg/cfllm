@@ -1,6 +1,7 @@
 #ifndef CFLLM_QWEN4_MODEL_H
 #define CFLLM_QWEN4_MODEL_H
 #define Q_CONTEXT 512
+#define Q_TILE 4
 typedef struct QState QState;
 int q_cuda(void);
 const char *q_backend(void);
@@ -10,5 +11,8 @@ int q_vocab(void);
 int q_eos(void);
 QState *q_new(void);
 void q_free(QState *s);
+// Consecutive IDs for one sequence. Only the last row produces logits.
+// Discard the state after any evaluation error.
+int q_prefill(QState *s,const int *ids,int n,float *logits);
 int q_step(QState *s, int token, int sample, float *logits);
 #endif

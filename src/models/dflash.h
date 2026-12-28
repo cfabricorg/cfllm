@@ -12,11 +12,13 @@ int dflash_enabled(void);
 DFlash *dflash_new(void);
 void dflash_free(DFlash *d);
 float *dflash_taps(DFlash *d);
-int dflash_append(DFlash *d);
+int dflash_append(DFlash *d,const float *taps);
 int dflash_propose(DFlash *d, int anchor, int count, int *ids);
 
 // Borrow the target's validated mappings and projection executor.
 int q_shared_weights(Tensor *embedding, Tensor *head);
 int q_project(const float *x, Tensor *w, float *y);
+// Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
+int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);
 int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps);
 #endif
