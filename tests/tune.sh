@@ -12,6 +12,11 @@ fail_if_accepted() {
 printf '%s\n' '{"messages":[{"role":"user","content":"Print four bytes as hex\n"},{"role":"assistant","content":"p8 4"}]}' >"$tmp/train"
 echo '{"messages":[{"role":"user","content":"Show two bytes in hex"},{"role":"assistant","content":"p8 2"}]}' >"$tmp/eval"
 profile=etc/stories.toml
+PATH="" ./cfllm prepare stories - --profile "$profile" <"$tmp/train" >"$tmp/stats"
+grep -q '"rows":1,"turns":1,"tokens":[0-9]*,"targets":5,"max_tokens":' "$tmp/stats"
+awk 'BEGIN { for (i=0;i<600;i++) printf "z" }' >"$tmp/long"
+sed "s/p8 4/$(cat "$tmp/long")/" "$tmp/train" >"$tmp/overflow"
+fail_if_accepted ./cfllm prepare stories "$tmp/overflow" --profile "$profile"
 ./cfllm tune "$profile" "$tmp/train" "$tmp/first" --epochs 25 --eval "$tmp/eval" >"$tmp/report"
 grep -q '"targets":5,"epochs":25,"steps":25' "$tmp/report"
 grep -q '"eval_targets":5,"eval_loss":' "$tmp/report"

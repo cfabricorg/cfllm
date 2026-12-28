@@ -405,7 +405,7 @@ static void show_usage(void) {
          "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
          "cfllm merge INPUT.jsonl ...\n"
-         "cfllm prepare stories INPUT.jsonl\n"
+         "cfllm prepare stories INPUT.jsonl [--profile PROFILE]\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
          "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N]\n"
          "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
@@ -455,7 +455,11 @@ int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"split")) return split_training(argc,argv);
     if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);
-    if (argc==4 && !strcmp(argv[1],"prepare") && !strcmp(argv[2],"stories")) return prepare_stories(argv[3]);
+    if (argc>=4 && !strcmp(argv[1],"prepare") && !strcmp(argv[2],"stories")) {
+        if (argc==4) return prepare_stories(argv[3],NULL);
+        if (argc==6 && !strcmp(argv[4],"--profile")) return prepare_stories(argv[3],argv[5]);
+        return 1;
+    }
     if (argc>1 && !strcmp(argv[1],"prepare")) return prepare_qwen3(argc,argv);
     const char *adapter=NULL;
     cfg.sampling.top_p=1;

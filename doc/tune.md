@@ -34,6 +34,9 @@ questions to measure transfer. Serve the result with
   model uses this compact format for experiments, with only the function
   name from the schema. Serve the exact prompt through `run`. Plain
   two-message text pairs retain their original format.
+- Add `--profile etc/stories.toml` after the input filename to check
+  token lengths and print JSON counts. This opens the local Stories
+  checkpoint and tokenizer and skips all decoder and optimizer steps.
 - The user span uses the serving tokenizer, including BOS and its initial
   space. The answer starts a fresh BPE span without either prefix. Only
   answer tokens and EOS contribute to next-token loss. At most 512 input

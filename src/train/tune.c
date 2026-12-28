@@ -24,6 +24,8 @@ typedef struct {
 typedef struct {
     Example *items;
     size_t count,capacity,rows,turns,calls,results;
+    int measure,max;
+    size_t tokens;
     unsigned long long identity;
 } Dataset;
 
@@ -85,6 +87,13 @@ static int append_turn(Dataset *d,Story *s,const char *prompt,const char *target
     int first=0;
     int n=stories_pair(s,prompt,target,&first);
     if (n<0) return 1;
+    if (d->measure) {
+        d->turns++;
+        d->count+=n-first;
+        d->tokens+=n;
+        if (d->max<n) d->max=n;
+        return 0;
+    }
     if (d->count+n-first>d->capacity) {
         size_t cap=d->capacity ? 2*d->capacity : 512;
         if (cap>(size_t)-1/sizeof(Example)) return 1;
@@ -187,8 +196,24 @@ static int dataset(Dataset *d,const char *path) {
     return bad;
 }
 
-int prepare_stories(const char *path) {
-    return dataset(NULL,path) || fflush(stdout) || ferror(stdout);
+static int story_profile(const char *path) {
+    Config cfg={0};
+    if (read_config(path,&cfg) || cfg.count || cfg.gptoss || cfg.snapshot ||
+        cfg.device!=DEVICE_CPU || stories_load(cfg.weights,cfg.tokenizer)) {
+        fprintf(stderr,"Expected a local CPU Stories profile\n");
+        return 1;
+    }
+    return 0;
+}
+
+int prepare_stories(const char *path,const char *profile) {
+    if (!profile) return dataset(NULL,path) || fflush(stdout) || ferror(stdout);
+    Dataset stats={0};
+    stats.measure=1;
+    if (story_profile(profile) || dataset(&stats,path)) return 1;
+    printf("{\"rows\":%zu,\"turns\":%zu,\"tokens\":%zu,\"targets\":%zu,\"max_tokens\":%d}\n",
+           stats.rows,stats.turns,stats.tokens,stats.count,stats.max);
+    return fflush(stdout) || ferror(stdout);
 }
 
 static void update(Checkpoint *c,float *grad,int n) {
@@ -283,7 +308,6 @@ static int fit(Checkpoint *c,Dataset *train,Dataset *eval,const char *resume,int
 }
 
 int tune(int argc,char **argv) {
-    Config cfg={0};
     const char *resume=NULL,*eval_path=NULL;
     int epochs=0;
     if (argc<5) goto usage;
@@ -297,11 +321,7 @@ int tune(int argc,char **argv) {
                 (epochs=atoi(v))<1 || epochs>MaxEpochs) goto usage;
         } else goto usage;
     }
-    if (read_config(argv[2],&cfg) || cfg.count || cfg.gptoss || cfg.snapshot ||
-        cfg.device!=DEVICE_CPU || stories_load(cfg.weights,cfg.tokenizer)) {
-        fprintf(stderr,"tune requires a local CPU Stories profile\n");
-        return 1;
-    }
+    if (story_profile(argv[2])) return 1;
     Dataset train={0},eval={0};
     Checkpoint c={0};
     int bad=dataset(&train,argv[3]) || (eval_path && dataset(&eval,eval_path)) ||
