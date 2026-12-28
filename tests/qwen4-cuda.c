@@ -58,6 +58,24 @@ static int dense(void) {
 }
 
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
+static int hc_down(void) {
+    static unsigned short w[260*8192];
+    float x[4*8192+1], low[4*256+1], inject[4*4+1], ref[260];
+    CudaOutput ops[]={{w,low,256,8192},{w+256*8192,inject,4,8192}};
+    for (int i=0; i<260*8192; i++) w[i]=0x3c00+(i%721);
+    for (int i=0; i<=4*8192; i++) x[i]=(i%27-13)*0.03125f;
+    for (int n=1; n<=4; n++) {
+        low[n*256]=inject[n*4]=17;
+        if (cuda_project_group(n,x+1,ops,2) || low[n*256]!=17 || inject[n*4]!=17) return 1;
+        for (int r=0; r<n; r++) {
+            if (cuda_bf16(w,x+1+r*8192,ref,260,8192) ||
+                memcmp(low+r*256,ref,256*sizeof(float)) ||
+                memcmp(inject+r*4,ref+256,4*sizeof(float))) return 1;
+        }
+    }
+    return 0;
+}
+
 static int hc_mix(void) {
     static unsigned short w[8192*256];
     float low[4*256], x[4*8192], gates[8192], ref[2048], out[4*2048+1];
@@ -165,6 +183,7 @@ static int delta(void) {
 int main(void) {
     if (cuda_start()) return 1;
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
+    if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }
     if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
     if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }
     if (delta()) { puts("CUDA recurrence mismatch"); return 1; }

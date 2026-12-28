@@ -99,7 +99,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f cfllm cfllm.new $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
+	rm -f cfllm cfllm.new $(BUILD)/bench-hc-down $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
@@ -147,7 +147,7 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(BU
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
-PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx experts.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx hcdown.ptx experts.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/delta.ptx $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
@@ -193,4 +193,11 @@ bench-hc: $(BUILD)/bench-hc
 	./$<
 
 $(BUILD)/bench-hc: tests/bench-hc.c $(BUILD)/cuda.o $(BUILD)/qwen4.o
+	$(CF) --link -o $@ $^
+
+.PHONY: bench-hc-down
+bench-hc-down: $(BUILD)/bench-hc-down
+	./$<
+
+$(BUILD)/bench-hc-down: tests/bench-hc-down.c $(BUILD)/cuda.o
 	$(CF) --link -o $@ $^

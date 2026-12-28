@@ -31,7 +31,7 @@ static void *ctx;
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
-static void *prefill, *hcmix;
+static void *prefill, *hcdown, *hcmix;
 static void *dense, *experts, *delta, *replay, *gate, *story;
 
 static int check(int rc,const char *op) {
@@ -133,6 +133,7 @@ int cuda_start(void) {
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
     return kernel(&prefill,"prefill",ptx_prefill) ||
+           kernel(&hcdown,"hcdown",ptx_hcdown) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
            kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
            kernel(&gate,"gate",ptx_gate) || kernel(&hcmix,"hcmix",ptx_hcmix);
@@ -202,6 +203,11 @@ int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {
     if (!x || !ops || n<1 || n>4 || count<1 || count>4) return 1;
     for (int i=0; i<count; i++)
         if (ops[i].cols!=ops[0].cols || !ops[i].out || !valid_dense(ops[i].weights,ops[i].rows,ops[i].cols)) return 1;
+    if (n>1 && count==2 && ops[0].cols==8192 && ops[0].rows==256 && ops[1].rows==4) {
+        unsigned long a[]={(unsigned long)ops[0].weights,(unsigned long)ops[1].weights,
+                           (unsigned long)x,(unsigned long)ops[0].out,(unsigned long)ops[1].out,n};
+        return run(hcdown,a,260,128);
+    }
     unsigned long args[4][3][5];
     for (int i=0; i<count; i++)
         if (enqueue_projection(n,x,ops+i,args[i])) return finish(1);
