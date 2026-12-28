@@ -34,7 +34,7 @@ static int (*error_name)(int,const char **);
 static void *prefill, *hcdown, *hcmix;
 static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *qscore, *attention, *attnmerge;
+static void *qscore, *attention, *attnmerge, *draft;
 static unsigned long attn_scratch;
 
 static int check(int rc,const char *op) {
@@ -136,6 +136,7 @@ int cuda_start(void) {
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
     return kernel(&qscore,"qscore",ptx_qscore) ||
+           kernel(&draft,"draft",ptx_draft) ||
            kernel(&attention,"attention",ptx_attention) ||
            kernel(&attnmerge,"attnmerge",ptx_attnmerge) ||
            kernel(&prefill,"prefill",ptx_prefill) ||
@@ -214,6 +215,18 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,
         r+=tile;
     }
     return 0;
+}
+
+int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
+                         const float *values,float *out,const CudaOutput *projection) {
+    if (n<1 || n>8 || pos<0 || !queries || !keys || !values || !out) return 1;
+    if (projection && (!projection->out || projection->cols!=2048 ||
+        !valid_dense(projection->weights,projection->rows,2048))) return 1;
+    unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
+                       (unsigned long)out,pos};
+    if (enqueue(draft,a,n*16,128,WORKER_STREAM)) return finish(1);
+    unsigned long args[4][5];
+    return finish(projection && enqueue_projection(n,out,projection,args));
 }
 
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count) {

@@ -30,4 +30,7 @@ void cf_sparse_values(const float *scores, const float *values, const float *gat
                       float *y, const int *rows, int count, float peak);
 void cf_delta_head(const float *, const float *, const float *, const float *,
                    const float *, float *, float *, float, float);
+// One row of 16 rotated 128-channel queries over the draft KV ring.
+void qwen4_draft_row(int pos,const float *query,const float *keys,
+                     const float *values,float *y);
 #endif

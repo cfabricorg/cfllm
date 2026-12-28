@@ -3,13 +3,14 @@
 // advance the persistent draft context. The query block reuses its tail.
 #include "dflash.h"
 #include "../kernels/qwen4.h"
+#include "../kernels/cuda.h"
+#include "../kernels/draft.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern float cf_dot(const float *, const float *, int);
-enum { H=2048, K=256, B=DFLASH_STEPS+1, WINDOW=2048, N=WINDOW+B };
+enum { H=2048, K=256, B=DFLASH_STEPS+1, WINDOW=DRAFT_WINDOW, N=DRAFT_CAPACITY };
 
 typedef struct {
     Tensor coeff;
@@ -251,30 +252,6 @@ static void convolve(DFlash *d,Conv *c,int rows,int side) {
     }
 }
 
-static void attend(Block *b,Cache *cache,int pos,float *query,float *y) {
-    float scores[WINDOW];
-    int start=pos>=WINDOW ? pos+1-WINDOW : 0;
-    for (int h=0; h<16; h++) {
-        float *q=query+128*h, *v=y+128*h;
-        int offset=h/8*128;
-        rope(q,b->qnorm,pos);
-        float peak=-1e30f;
-        for (int t=start; t<=pos; t++) {
-            scores[t-start]=cf_dot(q,cache->keys+(t%N)*K+offset,128)*0.08838834765f;
-            if (scores[t-start]>peak) peak=scores[t-start];
-        }
-        float mass=0;
-        for (int j=0; j<128; j++) v[j]=0;
-        for (int t=start; t<=pos; t++) {
-            float a=exp(scores[t-start]-peak);
-            mass+=a;
-            const float *row=cache->values+(t%N)*K+offset;
-            for (int j=0; j<128; j++) v[j]+=a*row[j];
-        }
-        for (int j=0; j<128; j++) v[j]/=mass;
-    }
-}
-
 static int run_block(DFlash *d,int layer,int rows) {
     Block *b=model.layer+layer;
     for (int step=0; step<2; step++) {
@@ -290,8 +267,15 @@ static int run_block(DFlash *d,int layer,int rows) {
             Cache *kv=d->kv+layer;
             if (store(b,kv,d->pos,d->tmp,rows,d->q)) return 1;
             for (int r=0; r<rows; r++)
-                attend(b,kv,d->pos+r,d->q+r*H,d->y+r*H);
-            if (project_rows(d->y,&b->o,d->tmp,rows)) return 1;
+                for (int h=0; h<16; h++) rope(d->q+r*H+128*h,b->qnorm,d->pos+r);
+            if (q_on_cuda()) {
+                CudaOutput op={b->o.data,d->tmp,H,H};
+                if (cuda_draft_attention(rows,d->pos,d->q,kv->keys,kv->values,d->y,&op)) return 1;
+            } else {
+                for (int r=0; r<rows; r++)
+                    qwen4_draft_row(d->pos+r,d->q+r*H,kv->keys,kv->values,d->y+r*H);
+                if (project_rows(d->y,&b->o,d->tmp,rows)) return 1;
+            }
         } else {
             Projection ops[]={{d->tmp,&b->gate,d->gate},{d->tmp,&b->up,d->up}};
             if (q_projections(rows,ops,2)) return 1;

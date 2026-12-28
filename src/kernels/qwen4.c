@@ -1,4 +1,5 @@
 #include "qwen4.h"
+#include "draft.h"
 #include <math.h>
 
 extern void cf_gemma_group(const float *, const float *, float *, int, float);
@@ -85,4 +86,29 @@ int qwen4_nvfp4(const unsigned char *src, const unsigned char *scales, float fac
         out[r]=cf_dot(x,row,cols);
     }
     return 0;
+}
+
+void qwen4_draft_row(int pos,const float *query,const float *keys,
+                      const float *values,float *y) {
+    float scores[DRAFT_WINDOW];
+    int start=pos>=DRAFT_WINDOW ? pos+1-DRAFT_WINDOW : 0;
+    for (int h=0; h<16; h++) {
+        const float *q=query+128*h;
+        float *v=y+128*h;
+        int offset=h/8*128;
+        float peak=-1e30f;
+        for (int t=start; t<=pos; t++) {
+            scores[t-start]=cf_dot(q,keys+(t%DRAFT_CAPACITY)*256+offset,128)*0.08838834765f;
+            if (scores[t-start]>peak) peak=scores[t-start];
+        }
+        float mass=0;
+        for (int j=0; j<128; j++) v[j]=0;
+        for (int t=start; t<=pos; t++) {
+            float a=exp(scores[t-start]-peak);
+            mass+=a;
+            const float *row=values+(t%DRAFT_CAPACITY)*256+offset;
+            for (int j=0; j<128; j++) v[j]+=a*row[j];
+        }
+        for (int j=0; j<128; j++) v[j]/=mass;
+    }
 }

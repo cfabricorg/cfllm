@@ -25,6 +25,10 @@ typedef struct {
     float *out;
     int rows, cols;
 } CudaOutput;
+// Causal draft heads [n,16,128], two circular KV heads per position.
+// Optionally enqueue the BF16 output projection before returning.
+int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
+                         const float *values,float *out,const CudaOutput *projection);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
 // 1..4 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.

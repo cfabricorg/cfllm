@@ -1,5 +1,6 @@
 #include "../src/kernels/cuda.h"
 #include "../src/kernels/qwen4.h"
+#include "../src/kernels/draft.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,8 +277,43 @@ static int delta(void) {
     return 0;
 }
 
+static int draft_attention(void) {
+    static float keys[DRAFT_CAPACITY*256], values[DRAFT_CAPACITY*256];
+    static float queries[8*2048], out[8*2048+1], ref[2048];
+    static unsigned short w[9*2048];
+    float projected[8*9+1], serial[9];
+    CudaOutput projection={w,projected,9,2048};
+    for (int i=0; i<9*2048; i++) w[i]=0x3c00+(i%421);
+    for (int i=0; i<8*2048; i++) queries[i]=((i*23+i/17)%71-35)*0.0625f;
+    for (int i=0; i<DRAFT_CAPACITY*256; i++) {
+        keys[i]=((i*37+i/11)%97-48)*0.03125f;
+        values[i]=((i*13+i/19)%89-44)*0.015625f;
+    }
+    int starts[]={0,1,3,28,DRAFT_WINDOW-4,DRAFT_CAPACITY-3,1048568,0};
+    for (int n=1; n<=8; n++) {
+        int pos=starts[n-1];
+        out[n*2048]=projected[n*9]=42;
+        if (cuda_draft_attention(n,pos,queries,keys,values,out,&projection) ||
+            out[n*2048]!=42 || projected[n*9]!=42) return 1;
+        for (int r=0; r<n; r++) {
+            qwen4_draft_row(pos+r,queries+r*2048,keys,values,ref);
+            for (int j=0; j<2048; j++)
+                if (different(out[r*2048+j],ref[j])) {
+                    fprintf(stderr,"draft attention mismatch at position %d channel %d: %g vs %g\n",
+                            pos+r,j,(double)out[r*2048+j],(double)ref[j]);
+                    return 1;
+                }
+            if (cuda_bf16(w,out+r*2048,serial,9,2048) ||
+                memcmp(projected+r*9,serial,sizeof(serial))) return 1;
+        }
+    }
+    return !cuda_draft_attention(9,0,queries,keys,values,out,NULL) ||
+           !cuda_draft_attention(1,-1,queries,keys,values,out,NULL);
+}
+
 int main(void) {
     if (cuda_start()) return 1;
+    if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
     if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }
     if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
