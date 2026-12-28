@@ -36,7 +36,8 @@ static int sample(int rows,int cols,int n) {
     return 0;
 }
 
-int main(void) {
+int main(int argc,char **argv) {
+    if (argc>2) return 1;
     if (cuda_start()) return 1;
     w=malloc(8192*2048*sizeof(*w));
     // Four tokens select 32 experts. Each expert owns three 1M-weight
@@ -54,6 +55,15 @@ int main(void) {
         p->factors[k]=(i+1)*0.00025f;
         for (int j=0; j<524288; j++) data[524288*i+j]=(i*3+j*13+j/23)%256;
         for (int j=0; j<65536; j++) scale[65536*i+j]=(i+j)%65;
+    }
+    // An output path selects the isolated expert comparison.
+    if (argc==2) {
+        for (int i=0; i<3; i++) if (sample(0,0,24)) goto done;
+        FILE *fp=fopen(argv[1],"wb");
+        if (!fp) goto done;
+        failed=fwrite(out,1,sizeof(out),fp)!=sizeof(out);
+        if (fclose(fp)) failed=1;
+        goto done;
     }
     failed=sample(8192,2048,42) || sample(2048,2048,80) || sample(256,8192,80) ||
            sample(8192,256,80) || sample(4,8192,80) || sample(0,0,24);
