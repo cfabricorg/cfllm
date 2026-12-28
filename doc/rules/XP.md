@@ -217,3 +217,52 @@ per call against 1202.11 µs before the change (1000 calls, process CPU
 time). Use `make check-chapel-reference` to compare against upstream
 Chapel on both offset rows and tails. GPU generation does not use this
 CPU dot loop.
+
+## Fuse normalization with expert selection
+
+The [Metal router](../../src/kernels/gptoss.metal) computes RMS scale
+once, writes the 2,880 normalized FP32 values to threadgroup memory for
+32 router dots, and stores the same values for the expert projection.
+This removes one dispatch in each of 24 layers. The row costs 11,520
+bytes of threadgroup memory. Compare normalization at equal threadgroup
+widths because the width determines the reduction order.
+
+On the M1 Max we alternated the separate and fused paths, cycling through
+all 24 layers ten times per sample. After one warmup pair, seven pairs
+gave the following median GPU times per layer and ranges in microseconds.
+
+| States | Separate | Fused |
+|---:|---:|---:|
+| 1 | 18.96 (18.45–20.86) | 16.36 (13.45–19.87) |
+| 4 | 22.53 (18.76–24.82) | 13.11 (12.57–21.45) |
+
+For a fresh greedy decode, we started at token ID 42 and fed each
+prediction into the next of 24 single-row passes. We bypassed drafting,
+prompt reuse and completion replay. After one warmup pair, eight pairs
+gave 32.03 tokens/s (20.44–36.01) separately and 33.38 (28.33–37.42)
+fused. All predicted IDs matched. Five pairs favored fusion. The full
+decoder result was more variable than the routing measurement.
+
+## A spare state can save weight reads
+
+The [four-state Chapel kernel](../../src/kernels/gpt_batch.chpl)
+shares each weight vector across four states. The decoder already owns
+four input and output slots. With three live states it can compute the
+spare row and omit it from winner selection. This is safe because each
+state has an independent accumulator and the spare output stays inside
+the allocation. The [Metal test](../../tests/gptoss-metal.m) fills the
+unused state with NaNs and compares all 603,264 active logits.
+
+Two M1 Max runs compared the previous three-state projection with the
+four-state tile. Each run used one warmup pair and eight alternating pairs
+of eight dispatches. Times are milliseconds per projection.
+
+| Run | Three independent states | Four-state tile |
+|---:|---:|---:|
+| 1 | 30.31 (25.45–38.32) | 18.17 (16.51–23.89) |
+| 2 | 12.27 (11.66–19.34) | 8.42 (7.90–14.30) |
+
+The tile won every three-state pair despite large shifts in device
+throughput. At two states it won only three pairs in the second run.
+Keep the independent path for one and two states. Count only live
+predictions when reporting verification throughput.

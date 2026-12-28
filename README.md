@@ -48,9 +48,10 @@ make fetch-gpt-oss
 CFabric compiles the BF16 attention projections and vocabulary head from
 `src/kernels/gptoss.chpl` and `src/kernels/gpt_vocab.chpl` to Metal.
 The vocabulary kernel shares one activation vector across four rows.
-For four simultaneous predictions, `src/kernels/gpt_batch.chpl` shares
-each weight load across all four inputs as well. Both schedules write
-contiguous logits for each token. The Metal tests retain
+For three or four simultaneous predictions, `src/kernels/gpt_batch.chpl`
+shares weight loads across four states. With three predictions, winner
+selection skips the spare row. Both schedules write contiguous logits
+for each token. The Metal tests retain
 `gpt_head.chpl` as a four-token reference. CFabric also compiles
 `src/kernels/gpt_draft.chpl` directly to an ARM64 object.
 The native Metal backend binds the GGUF buffers directly. It shares input

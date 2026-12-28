@@ -115,9 +115,12 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
     Pipeline vocab4=pipeline(lib,@"vocab4");
     Buffer x=alloc_buffer(4*cols*4), zero=alloc_buffer(rows*4);
     Buffer ref=alloc_buffer(4*rows*4), got=alloc_buffer(4*rows*4);
-    for (int i=0;i<4*cols;i++) ((float *)x.contents)[i]=sinf(i*.031f);
     unsigned width=cols;
     for (int batch=1;batch<=4;batch++) {
+        // Poison unused states so a three-token tile cannot silently mix
+        // in data left by an earlier request.
+        for (int i=0;i<4*cols;i++)
+            ((float *)x.contents)[i]=i<batch*cols ? sinf(i*.031f) : NAN;
         double ms[2];
         for (int run=0;run<4;run++) @autoreleasepool {
             int test=run%2, repeats=run<2 ? 1 : 8;
@@ -131,10 +134,11 @@ static int check_vocab(id<MTLLibrary> lib,const unsigned short *w) {
                 [enc setBuffer:zero offset:0 atIndex:4];
                 [enc setBytes:&width length:4 atIndex:5];
             }
-            Pipeline path=test ? (batch==4 ? vocab4 : vocab) : (batch==4 ? head : linear);
+            BOOL tiled=test && batch>=3;
+            Pipeline path=test ? (tiled ? vocab4 : vocab) : (batch==4 ? head : linear);
             [enc setComputePipelineState:path];
             MTLSize grid=!test && batch==4 ? MTLSizeMake(rows*32,1,1) :
-                MTLSizeMake(rows*8,batch==4 ? 1 : batch,1);
+                MTLSizeMake(rows*8,tiled ? 1 : batch,1);
             for (int i=0;i<repeats;i++)
                 [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(128,1,1)];
             [enc endEncoding];
