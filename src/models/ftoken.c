@@ -189,11 +189,26 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
                 if (len<8 || strcmp(body+len-8,"/nothink")) ID(b+31);
             }
         } else if (f==FLASH_REKA) {
-            size_t len=strlen(body);
+            // The Reka template folds the initial system message into
+            // the first human turn and omits earlier reasoning spans.
+            int first=!i;
+            const char *prefix="";
+            if (system) {
+                if (i || count<2 || strcmp(messages[1].role,"user")) goto fail;
+                prefix=body;
+                body=messages[++i].body;
+            }
+            size_t len=strlen(body)+strlen(prefix);
             if (len>512L*cap) goto fail;
             char *joined=malloc(len+32);
             if (!joined) goto fail;
-            snprintf(joined,len+32,"%s%s: %s <sep>",i ? " " : "",assistant ? "assistant" : system ? "system" : "human",body);
+            snprintf(joined,len+32,"%s%s: %s%s%s <sep>",first ? "" : " ",assistant ? "assistant" : "human",
+                     prefix,system ? " " : "",body);
+            if (assistant) {
+                char *start=strstr(joined,"<reasoning>");
+                char *end=start ? strstr(start,"</reasoning>") : NULL;
+                if (end) memmove(start,end+12,strlen(end+12)+1);
+            }
             int bad=text(t,match,joined,ids,&n,cap);
             free(joined);
             if (bad) goto fail;

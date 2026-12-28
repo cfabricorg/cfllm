@@ -62,6 +62,36 @@ static int flash_emit(Output *o,const char *piece,char *tail,int *pending,int fi
     return 0;
 }
 
+// Some templates spell reasoning delimiters as ordinary BPE pieces.
+// Retain a possible delimiter prefix across tokens and streamed chunks.
+static int flash_tagged(Output *o,const char *piece,int reka,char *held,char *tail,int *pending) {
+    char buf[544];
+    size_t n=strlen(held)+strlen(piece);
+    if (n>=sizeof(buf)) return 1;
+    strcpy(buf,held);
+    strcat(buf,piece);
+    held[0]=0;
+    char *p=buf;
+    while (*p) {
+        const char *tag=reka ? (o->thinking ? "</reasoning>" : "<reasoning>") :
+                               (o->thinking ? "</think>" : "<think>");
+        char *mark=strstr(p,tag);
+        if (!mark) {
+            char *last=strrchr(p,'<');
+            if (last && !strncmp(last,tag,strlen(last))) {
+                strcpy(held,last);
+                *last=0;
+            }
+            return flash_emit(o,p,tail,pending,0);
+        }
+        *mark=0;
+        if (flash_emit(o,p,tail,pending,1)) return 1;
+        o->thinking=!o->thinking;
+        p=mark+strlen(tag);
+    }
+    return 0;
+}
+
 void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const Sampling *defaults) {
     Json j={0};
     Output o={0};
@@ -117,7 +147,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     int f=q->engine->model.shape->family;
     o.thinking=think && (f==FLASH_GLM || f==FLASH_HYBRID);
     int generated=0,reason=0,pending=0;
-    char tail[129]={0};
+    char tail[129]={0},held[16]={0};
     const char *finish="\"length\"";
     while (generated<limit) {
         if (ft_stop(t,q->token)) { finish="\"stop\""; break; }
@@ -138,6 +168,10 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
         } else if (mark) {
             if (flash_emit(&o,"",tail,&pending,1)) goto done;
             o.thinking=mark>0;
+        } else if (chat && (f==FLASH_REKA || f==FLASH_SKY)) {
+            int before=o.thinking;
+            if (flash_tagged(&o,ft_piece(t,q->token),f==FLASH_REKA,held,tail,&pending)) goto done;
+            if (before || o.thinking) reason++;
         } else {
             if (o.thinking) reason++;
             if (flash_emit(&o,ft_piece(t,q->token),tail,&pending,0)) goto done;
@@ -146,7 +180,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
         if (poll(&fd,1,0)>0 && (fd.revents&(POLLERR|POLLHUP))) goto done;
         if (generated<limit && fs_next(q)) goto done;
     }
-    if (flash_emit(&o,"",tail,&pending,1)) goto done;
+    if (flash_emit(&o,held,tail,&pending,1)) goto done;
     GenerationTiming timing;
     generation_timing(&timing,prompt,q->cached,generated,0,start,first,last);
     finish_reply(&o,prompt,generated,reason,finish,usage,&timing);
