@@ -189,8 +189,14 @@ int cuda_experts(PackedBatch *first, PackedBatch *down, const float *x, float *o
 
 int cuda_delta(float *packed, float *state, float *decay, float *rate,
                float *z, float *norm, float *out) {
-    unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
-                       (unsigned long)rate,(unsigned long)out};
+    return cuda_delta_into(packed,state,state,decay,rate,z,norm,out);
+}
+
+int cuda_delta_into(const float *packed, const float *previous, float *next,
+                    const float *decay, const float *rate, const float *z,
+                    const float *norm, float *out) {
+    unsigned long a[]={(unsigned long)packed,(unsigned long)next,(unsigned long)decay,
+                       (unsigned long)rate,(unsigned long)out,(unsigned long)previous};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
-    return run(delta,a,1024,128) || run(gate,b,8,128);
+    return run(delta,a,1024,128) || (z && run(gate,b,8,128));
 }

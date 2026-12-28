@@ -18,6 +18,9 @@ int dflash_propose(DFlash *d, int anchor, int count, int *ids);
 // Borrow the target's validated mappings and projection executor.
 int q_shared_weights(Tensor *embedding, Tensor *head);
 int q_project_rows(const float *x, Tensor *w, float *y, int count);
+// CUDA only. ids[0] is committed. Return 1..Q_TILE verified predictions.
+// Provide Q_TILE rows of logits and taps. Discard state on a negative result.
+int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result);
 // Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);
 int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps);

@@ -265,7 +265,22 @@ typedef struct {
     float memory[32*128*128];
 } DeltaState;
 
-static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out) {
+// Retain the small inputs needed to replay an accepted recurrent update.
+// One 2 MiB scratch matrix serves all 30 layers, regardless of draft width.
+typedef struct {
+    const char *filter;
+    float raw[Q_TILE-1][8192], decay[Q_TILE-1][32], rate[Q_TILE-1][32];
+} DeltaReplay;
+
+typedef struct {
+    DeltaReplay replay[30];
+    DeltaState scratch;
+    float ple[Q_TILE-1][8192];
+    int best[Q_TILE];
+} Verification;
+
+static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
+                            DeltaReplay *record, DeltaState *scratch) {
     Tensor qkv,z,a,b,conv,log_a,bias,norm,proj;
     if (bf16(f,LINEAR "in_proj_qkv.weight",&qkv,8192,2048) ||
         bf16(f,LINEAR "in_proj_z.weight",&z,4096,2048) ||
@@ -288,7 +303,16 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     for (int t=0; t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
         float *alpha=alphas+t*32, *beta=betas+t*32;
-        cf_delta_conv(packed,filter,state->history);
+        DeltaState *dst=state;
+        if (record && t) {
+            dst=scratch;
+            if (t==1) {
+                record->filter=conv.data;
+                memcpy(dst->history,state->history,sizeof(dst->history));
+            }
+            memcpy(record->raw[t-1],packed,8192*sizeof(float));
+        }
+        cf_delta_conv(packed,filter,dst->history);
         for (int h=0; h<32; h++) {
             float *q=packed+h/2*128;
             double u=alpha[h]+dt[h];
@@ -300,7 +324,12 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
             if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,w,
                           state->memory+h*16384,y+h*128,decay,rate);
         }
-        if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
+        if (record && t) {
+            memcpy(record->decay[t-1],alpha,32*sizeof(float));
+            memcpy(record->rate[t-1],beta,32*sizeof(float));
+            const float *src=t==1 ? state->memory : dst->memory;
+            if (cuda_delta_into(packed,src,dst->memory,alpha,beta,gate,w,y)) return 1;
+        } else if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
     }
     return project_tile(n,outputs,&proj,out);
 }
@@ -429,7 +458,7 @@ static int first_layer(TensorFile *file, long vocab, long token) {
            token,(double)mix[0],(double)energy,(double)injection[0]);
     DeltaState *state=calloc(1,sizeof(DeltaState));
     if (!state) return 1;
-    int bad=linear_attention(1,f,state,mix,out);
+    int bad=linear_attention(1,f,state,mix,out,NULL,NULL);
     free(state);
     if (bad) return 1;
     cf_hc_add(x,out,injection);
@@ -529,6 +558,7 @@ struct QState {
     KV kv[10];
     float ple[9][8192];
     int pos, previous[2];
+    Verification *trial;
 };
 
 int q_vocab(void) { return vocab_size; }
@@ -545,7 +575,10 @@ QState *q_new(void) {
     return s;
 }
 
-void q_free(QState *s) { free(s); }
+void q_free(QState *s) {
+    if (s) free(s->trial);
+    free(s);
+}
 
 int q_load(const char *dir) {
     TensorFile f;
@@ -726,7 +759,8 @@ int q_project_rows(const float *x, Tensor *w, float *y, int count) {
     return 0;
 }
 
-int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {
+static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
+                   Verification *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>Q_CONTEXT-n || (sample && !logits)) return -1;
     Layer layer={NULL,0};
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
@@ -751,22 +785,81 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
                 memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,mix+r*2048,2048*sizeof(float));
         if (i%4==3) {
             if (attention(n,&layer,s->kv+i/4,start,mix,out)) return -1;
-        } else if (linear_attention(n,&layer,s->delta+linear++,mix,out)) return -1;
+        } else {
+            if (linear_attention(n,&layer,s->delta+linear,mix,out,
+                                 trial ? trial->replay+linear : NULL,
+                                 trial ? &trial->scratch : NULL)) return -1;
+            linear++;
+        }
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
         if (mix_streams(n,&layer,"mlp",x,mix,injection) || moe(n,&layer,mix,out)) return -1;
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
     }
     if (!sample) return 0;
     Tensor head;
-    if (mix_streams(1,&layer,NULL,x+(n-1)*8192,mix,NULL) ||
-        bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
-    if (project(mix,&head,logits)) return -1;
+    int rows=trial ? n : 1;
+    if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
+        bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
+        project_tile(rows,mix,&head,logits)) return -1;
     int best=0;
-    for (int i=0; i<vocab_size; i++) {
-        if (!(logits[i]>-1e20f && logits[i]<1e20f)) return -1;
-        if (logits[i]>logits[best]) best=i;
+    for (int r=0; r<rows; r++) {
+        const float *scores=logits+r*vocab_size;
+        best=0;
+        for (int i=0; i<vocab_size; i++) {
+            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return -1;
+            if (scores[i]>scores[best]) best=i;
+        }
+        if (trial) trial->best[r]=best;
     }
     return best;
+}
+
+int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {
+    return forward(s,ids,n,sample,logits,taps,NULL);
+}
+
+// The first input is an already emitted anchor. Keep its update in place.
+// Later inputs consume scratch state until the target confirms the prefix.
+int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result) {
+    if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>Q_CONTEXT-Q_TILE) return -1;
+    for (int i=0; i<Q_TILE; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
+    if (!s->trial) {
+        s->trial=malloc(sizeof(Verification));
+        if (!s->trial) return -1;
+        // Back the scratch pages before the first GPU write.
+        memset(&s->trial->scratch,0,sizeof(DeltaState));
+    }
+    Verification *v=s->trial;
+    int start=s->pos, previous=s->previous[0];
+    for (int i=1; i<Q_TILE; i++)
+        memcpy(v->ple[i-1],s->ple[(start+i)%9],sizeof(v->ple[0]));
+    if (forward(s,ids,Q_TILE,1,logits,taps,v)<0) return -1;
+    int used=0;
+    while (used<Q_TILE) {
+        int token=v->best[used];
+        result[used++]=token;
+        if (token==eos_id || token==eos_id+2 || used==Q_TILE || ids[used]!=token) break;
+    }
+    // KV entries past pos are unreachable and overwritten on the next append.
+    for (int i=used; i<Q_TILE; i++)
+        memcpy(s->ple[(start+i)%9],v->ple[i-1],sizeof(v->ple[0]));
+    s->pos=start+used;
+    s->previous[0]=ids[used-1];
+    s->previous[1]=used>1 ? ids[used-2] : previous;
+    if (used>1) {
+        float filter[32768], unused[4096];
+        for (int i=0; i<30; i++) {
+            DeltaState *state=s->delta+i;
+            DeltaReplay *r=v->replay+i;
+            widen(filter,r->filter,32768);
+            for (int j=0; j<used-1; j++) {
+                cf_delta_conv(r->raw[j],filter,state->history);
+                if (cuda_delta_into(r->raw[j],state->memory,state->memory,r->decay[j],
+                                    r->rate[j],NULL,NULL,unused)) return -1;
+            }
+        }
+    }
+    return used;
 }
 
 int q_step(QState *s,int token,int sample,float *logits) {
@@ -790,6 +883,13 @@ int q_prefill(QState *s,const int *ids,int n,float *logits) {
 
 #ifdef CFLLM_TEST
 int q_same_state(const QState *a,const QState *b) {
-    return !memcmp(a,b,sizeof(*a));
+    if (a->pos!=b->pos || memcmp(a->previous,b->previous,sizeof(a->previous)) ||
+        memcmp(a->delta,b->delta,sizeof(a->delta)) || memcmp(a->ple,b->ple,sizeof(a->ple))) return 0;
+    for (int i=0; i<10; i++) {
+        size_t bytes=a->pos*512*sizeof(float);
+        if (memcmp(a->kv[i].keys,b->kv[i].keys,bytes) ||
+            memcmp(a->kv[i].values,b->kv[i].values,bytes)) return 0;
+    }
+    return 1;
 }
 #endif

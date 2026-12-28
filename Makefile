@@ -174,3 +174,10 @@ check-qwen4-prefill: $(BUILD)/qwen4-prefill-test
 
 $(BUILD)/qtopk-test: tests/qtopk.c src/models/qtopk.h $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<
+
+$(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda.o $(BUILD)/json.o $(BUILD)/qwen4.o
+	$(CF) -DCFLLM_TEST -I$(LSP) --link -o $@ $^
+
+.PHONY: check-qwen4-verify
+check-qwen4-verify: $(BUILD)/qwen4-verify-test
+	./$< "$(HOME)/.cache/vllmqwen/qwen4-exuo/target"
