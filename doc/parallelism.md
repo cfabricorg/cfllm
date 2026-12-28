@@ -338,6 +338,26 @@ A local `make bench` pass on the M1 Max (CFabric `394e7df59`) measured
 hot microbenchmarks with seven rotated samples per shape. The activation
 showed no gain. Inspect exponential lowering before tuning its loop width.
 
+## Shared CUDA and HIP projections
+
+The [linear](../src/kernels/cuda/linear.c) grid uses four 32-lane
+groups per block. Each group reduces one input and weight row in FP32.
+The input is a contiguous tile of 1–32 rows. NVFP4 stores adjacent pairs,
+MXFP4 stores opposite half-block pairs and BF16 expands in registers.
+The Q4_K and Q6_K grids share a weight row over up to four input rows.
+The same grids run in the HIP plugin. `tests/linear.c` checks tail groups,
+the output stride, guard values and repeated use against a host reference
+with tolerance `0.0002 * (1 + abs(reference))`.
+
+A process owns one immutable mapping set. One mutex serializes the shared
+cache and staging buffers across CPU expert calls and HTTP workers.
+A projection uploads its tile, launches the grid and reads FP32 outputs
+before releasing the lock. The resident weight budget is half the initial
+free memory, or a quarter alongside the grouped HIP cache. On a miss
+beyond that budget, row chunks fit a 32 MiB transfer buffer. Each HIP
+TinyStories worker uses a separate stream and pinned input/output area
+with its own KV and adapter copy. One block runs the `stories` grid.
+
 ## Radeon HIP projections
 
 The native Qwen4 Radeon backend uses Chapel `gpt_batch` for row-major BF16
@@ -349,8 +369,10 @@ can change rounding. The fixture checks every result against FP64 with
 absolute and relative tolerances of 2e-5.
 
 The model owns immutable mappings until exit. First access reserves a
-weight span under a shared lock, capped at 2048 entries and 75% of free
-device memory at initialization. Capacity misses allow CPU execution.
+weight span under a shared lock, capped at 2048 entries. The embedded
+gfx1030 backend uses up to 75% of initially free memory and falls back
+to the CPU on a capacity miss. The HIP plugin uses half for grouped
+weights and stages projections that exceed this budget.
 Each worker owns one nonblocking stream and matching pinned and device
 buffers of 8,470,528 bytes each. A warm group transfers 4 × batch × cols
 bytes in and 4 × batch × total rows out. One dispatch and one stream wait

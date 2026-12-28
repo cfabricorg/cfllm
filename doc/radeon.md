@@ -1,5 +1,11 @@
 # Radeon RX 6800 and NVIDIA CUDA
 
+See [GPU profiles](gpu.md) for all six models. With hipcc installed,
+`make hip HIP_ARCH=gfx1030` also builds the optional HIP plugin.
+Use `make check-linear-hip` for packed projections and
+`make check-stories-hip` for TinyStories generation, HTTP concurrency,
+sampling and output adapters.
+
 ## Standalone Inkling 2 Mini SQ15
 
 CFLLM reads the [SC117 abliterated SQ15 pack](https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata)
@@ -109,7 +115,10 @@ separate server on port 8102. To launch the reference engine, install
 its [HIP runtime](https://github.com/Niko1221/Strata/blob/main/docs/AMD_HIP.md)
 and Inkling component. Set `STRATA_DIR` and `STRATA_PYTHON` for that
 installation and pass `--strata` to the helper. DFlash options also
-select this external engine.
+select this external engine. Use `--backend cuda` or `--backend hip`
+to select a Strata backend. The [Inkling GPU profile](../etc/gpu/inkling.toml)
+and `cfllm --hip run inkling:sq15 PROMPT` also use Strata. The gateway
+forwards JSON bodies and streamed replies unchanged.
 
 Stop any server using port 8102. To measure and then serve the selected
 configuration, run
@@ -159,7 +168,7 @@ No RX 6800 results have been measured here.
 ## Qwen4 on HIP
 
 With sibling CFabric `88f88be4d` or later, run `make hip check-hip-wave`
-from the CFLLM root. Only CFabric compiles the service, code object and
+from the CFLLM root. CFabric compiles the service, code object and
 tests. The build translates `src/kernels/gpt_batch.chpl` directly to
 `build/gfx1030.hsaco` and embeds it in CFLLM. The runtime loads this object
 without hipcc, HIPRTC, a separate plugin or a kernel source file.
@@ -175,14 +184,18 @@ make bench-hip
 
 Set `device = "hip"` in the snapshot table to select it in a profile.
 Large dense BF16 projections and the full output head can run on HIP.
-Attention, routed experts, compact vocabulary selection and sampling stay
-on CPU. Use `make check-hip-wave` for a CPU simulation of the emitted
-machine instructions and staging calls without ROCm. The device benchmark reports the average of 100 warm
-projection groups per batch size, including staging, transfers and wait.
+When the HIP plugin is present, Qwen4 also offloads routed NVFP4 experts.
+The CPU handles attention, routing, compact vocabulary selection and
+sampling. Use `make check-hip-wave` for a CPU simulation of the embedded
+machine instructions and staging calls without ROCm. The device benchmark
+reports the average of 100 warm projection groups per batch size,
+including staging, transfers and wait.
 
 ### Inspect RX 6800 code generation without a GPU
 
-The optional comparison requires LLVM with the AMDGPU target.
+The optional comparison requires LLVM with the AMDGPU target. The
+probe compiles the grouped Chapel kernels, shared matrix kernels and
+TinyStories. It excludes the HIP runtime and host launch code.
 
 ```sh
 make inspect-gfx1030 HIP_CLANG=/path/to/clang++ HIP_OBJDUMP=/path/to/llvm-objdump
