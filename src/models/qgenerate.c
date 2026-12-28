@@ -108,9 +108,9 @@ static int verify_next(QGeneration *g,int anchor) {
     if (g->delivered<g->queued) return g->ready[g->delivered++];
     int remaining=g->limit-g->generated;
     if (remaining>q_context+1-g->pos) remaining=q_context+1-g->pos;
-    // A serial tail cannot benefit from proposals. No subsequent tile
-    // can fit, so neither the draft head nor its KV updates are needed.
-    if (g->batch && (remaining<Q_TILE || g->fallback)) {
+    // A partial tile can use existing guesses. Avoid another draft when
+    // there is room for fewer than four predictions.
+    if (g->batch && (g->fallback || (remaining<Q_TILE && (!g->width || remaining==1)))) {
         double start=seconds();
         int id=q_step(g->state,anchor,1,g->scores);
         g->serial_time+=seconds()-start;
@@ -119,7 +119,10 @@ static int verify_next(QGeneration *g,int anchor) {
     }
     if (!g->width) {
         int count=remaining<DFLASH_STEPS ? remaining : DFLASH_STEPS;
-        if (g->batch && remaining<2*Q_TILE) count=Q_TILE-1;
+        // The last prediction is a bonus. A second tile needs at least
+        // two rows to share any weights.
+        if (g->batch && remaining<2*Q_TILE)
+            count=remaining>=Q_TILE+2 ? remaining-1 : Q_TILE-1;
         double start=seconds();
         if (dflash_propose(g->draft,anchor,count,g->guesses,g->scores)) return -1;
         g->draft_time+=seconds()-start;
