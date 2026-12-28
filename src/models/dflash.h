@@ -13,7 +13,9 @@ DFlash *dflash_new(void);
 void dflash_free(DFlash *d);
 float *dflash_taps(DFlash *d);
 int dflash_append(DFlash *d,int rows);
-int dflash_propose(DFlash *d, int anchor, int count, int *ids);
+// scores borrows Q_TILE contiguous rows of q_vocab() floats for this call.
+int dflash_propose(DFlash *d, int anchor, int count, int *ids, float *scores);
+int q_on_cuda(void);
 
 // Borrow the target's validated mappings and projection executor.
 int q_shared_weights(Tensor *embedding, Tensor *head);

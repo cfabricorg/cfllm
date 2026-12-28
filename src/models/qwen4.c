@@ -90,6 +90,7 @@ static void rows(void *data, int lane, int count) {
 }
 
 static int gpu;
+int q_on_cuda(void) { return gpu; }
 const char *q_backend(void) { return gpu ? "CUDA" : "CPU"; }
 int q_cuda(void) {
     if (cuda_start()) return 1;

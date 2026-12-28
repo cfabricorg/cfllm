@@ -52,6 +52,17 @@ static int check(int n, int groups, int shared) {
     return 0;
 }
 
+extern void cf_dflash_swiglu(float *,const float *,int);
+
+static int test_swiglu(void) {
+    for (int i=0; i<6146; i++) output[i]=input[i];
+    cf_dflash_swiglu(output+1,affine+1,6144);
+    if (output[0]!=input[0] || output[6145]!=input[6145]) return 1;
+    for (int i=1; i<=6144; i++)
+        if (!close_enough(output[i],input[i]/(1+exp(-input[i]))*affine[i])) return 1;
+    return 0;
+}
+
 static int test_bf16(void) {
     static unsigned short w[10241];
     double ref=0;
@@ -171,6 +182,7 @@ int main(void) {
             if (rc) { printf("failed n=%d shared=%d check=%d\n", sizes[i], shared, rc); return rc; }
         }
     }
+    if (test_swiglu()) { puts("Draft SwiGLU mismatch"); return 14; }
     if (test_bf16()) { puts("BF16 mismatch"); return 13; }
     if (test_packed()) { puts("NVFP4 mismatch"); return 10; }
     if (test_delta()) { puts("Gated delta mismatch"); return 11; }

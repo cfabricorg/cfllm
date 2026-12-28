@@ -41,7 +41,6 @@ struct DFlash {
     float taps[Q_TILE*DFLASH_FEATURES];
     float x[B*H], tmp[B*H], coeff[B*512];
     float q[B*H], y[B*H], gate[B*6144], up[B*6144];
-    float *scores;
 };
 
 static void unpack(float *dst,const char *src,int n) {
@@ -170,17 +169,10 @@ int dflash_enabled(void) { return model.ready; }
 
 DFlash *dflash_new(void) {
     if (!model.ready) return NULL;
-    DFlash *d=calloc(1,sizeof(DFlash));
-    if (!d) return NULL;
-    d->scores=malloc(DFLASH_STEPS*q_vocab()*sizeof(float));
-    if (!d->scores) { free(d); return NULL; }
-    return d;
+    return calloc(1,sizeof(DFlash));
 }
 
-void dflash_free(DFlash *d) {
-    if (d) free(d->scores);
-    free(d);
-}
+void dflash_free(DFlash *d) { free(d); }
 
 float *dflash_taps(DFlash *d) { return d ? d->taps : NULL; }
 
@@ -320,8 +312,8 @@ static int select_id(const float *scores,float *h,int previous) {
     return best;
 }
 
-int dflash_propose(DFlash *d,int anchor,int count,int *ids) {
-    if (!d || !ids || anchor<0 || anchor>=q_vocab() ||
+int dflash_propose(DFlash *d,int anchor,int count,int *ids,float *scores) {
+    if (!d || !ids || !scores || anchor<0 || anchor>=q_vocab() ||
         count<1 || count>DFLASH_STEPS || d->pos+count>Q_CONTEXT) return 1;
     unpack(d->x,model.embed.data+anchor*H*2,H);
     unpack(d->x+H,model.embed.data+model.mask*H*2,H);
@@ -329,12 +321,20 @@ int dflash_propose(DFlash *d,int anchor,int count,int *ids) {
     for (int i=0; i<5; i++) if (run_block(d,i,count+1)) return 1;
     float *hidden=d->x+H;
     for (int i=0; i<count; i++) norm(hidden+i*H,model.norm,H);
-    if (q_project_rows(hidden,&model.head,d->scores,count) ||
-        q_project_rows(hidden,&model.hidden,d->q,count)) return 1;
-    for (int i=0; i<count; i++) {
-        anchor=select_id(d->scores+i*q_vocab(),d->q+i*256,anchor);
-        if (anchor<0) return 1;
-        ids[i]=anchor;
+    if (q_project_rows(hidden,&model.hidden,d->q,count)) return 1;
+    // The target does not need its logits during greedy drafting. Reuse
+    // those four rows. With three masks remaining, include the preceding
+    // row in one CUDA tile to stream the vocabulary weights only once.
+    for (int r=0; r<count; r+=Q_TILE) {
+        int n=count-r<Q_TILE ? count-r : Q_TILE;
+        int pad=n==Q_TILE-1 && q_on_cuda();
+        const float *input=d->x+(r+1-pad)*H;
+        if (q_project_rows(input,&model.head,scores,n+pad)) return 1;
+        for (int j=0; j<n; j++) {
+            anchor=select_id(scores+(j+pad)*q_vocab(),d->q+(r+j)*256,anchor);
+            if (anchor<0) return 1;
+            ids[r+j]=anchor;
+        }
     }
     return 0;
 }

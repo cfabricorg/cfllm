@@ -4,7 +4,6 @@
 #include "../timing.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <math.h>
 #include <time.h>
 
@@ -50,8 +49,8 @@ int q_begin(QGeneration *g, const char *prompt, int chat, int limit, const Sampl
     g->state=q_new();
     int speculate=dflash_enabled() && limit>1 && n<Q_CONTEXT &&
                   (!sampling->temperature || sampling->top_k==1);
-    g->batch=speculate && !strcmp(q_backend(),"CUDA");
-    g->scores=malloc((g->batch ? Q_TILE : 1)*q_vocab()*sizeof(float));
+    g->batch=speculate && q_on_cuda();
+    g->scores=malloc((speculate ? Q_TILE : 1)*q_vocab()*sizeof(float));
     g->draft=speculate ? dflash_new() : NULL;
     if (!g->state || !g->scores || (speculate && !g->draft)) { q_end(g); return -2; }
     g->sampling=*sampling;
@@ -85,7 +84,7 @@ static int verify_next(QGeneration *g,int anchor) {
     if (!g->width) {
         int count=remaining<DFLASH_STEPS ? remaining : DFLASH_STEPS;
         double start=seconds();
-        if (dflash_propose(g->draft,anchor,count,g->guesses)) return -1;
+        if (dflash_propose(g->draft,anchor,count,g->guesses,g->scores)) return -1;
         g->draft_time+=seconds()-start;
         g->width=count;
         g->cursor=0;
