@@ -1,5 +1,6 @@
 #import "../kernels/gptoss-metal.h"
 #include <mach/mach.h>
+#include <time.h>
 #include "../timing.h"
 #include "../speculative.h"
 #include "../vocab.h"
@@ -715,7 +716,15 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         [tokens addObject:@200006];
         if (encode(@"system",tokens)) return 400;
         [tokens addObject:@200008];
-        if (encode([@"Reasoning: " stringByAppendingString:effort],tokens)) return 400;
+        time_t now=time(NULL);
+        struct tm today;
+        char date[11];
+        if (!localtime_r(&now,&today) || !strftime(date,sizeof(date),"%Y-%m-%d",&today)) return 500;
+        NSString *system=[NSString stringWithFormat:
+            @"You are ChatGPT, a large language model trained by OpenAI.\n"
+            @"Knowledge cutoff: 2024-06\nCurrent date: %s\n\nReasoning: %@\n\n"
+            @"# Valid channels: analysis, commentary, final. Channel must be included for every message.",date,effort];
+        if (encode(system,tokens)) return 400;
         [tokens addObject:@200007];
     }
     int split=0;
@@ -733,7 +742,10 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         }
         [tokens addObject:@200008];
         if (i && [role isEqual:@"user"]) split=(int)tokens.count;
-        if (encode(m[@"content"],tokens)) return 400;
+        NSString *content=m[@"content"];
+        if (effort && !direct && [role isEqual:@"system"])
+            content=[@"\n\n# Instructions\n\n" stringByAppendingString:content];
+        if (encode(content,tokens)) return 400;
         [tokens addObject:@200007];
     }
     [tokens addObject:@200006];

@@ -1119,3 +1119,32 @@ The follow-ups reused most of the prompt. Turn 12 reused 1,007 of
 Use the paired measurements for kernel decisions and the wall times
 for the actual conversation. A faster prefill alone cannot remove that
 reasoning delay.
+
+## Match GPT-OSS chat formatting before comparing reasoning
+
+Both pmai clients sent low effort to their respective servers. The native
+server only put the effort line into the system message. For an explicit
+reasoning level, use the GPT-OSS Harmony system header with the model
+identity, cutoff, date, effort and valid channels. Format system instructions
+as a developer message with the instructions heading. The first coding
+prompt then had 193 tokens on both servers, up from 136 on CFLLM.
+
+The [coding data](../pmai-coding-m1-max.csv) includes two more runs of
+`tools/bench-pmai.py 18238 --suite coding --effort low` with full vocabulary,
+tools disabled and four seconds between turns. The cap experiment kept
+the old short header. The Harmony run had no separate reasoning cap.
+
+| Follow-ups 2 through 12 | Output tokens | Reasoning | Request seconds | Median first event, s |
+| --- | ---: | ---: | ---: | ---: |
+| cfllm-strip | 2662 | 1808 | 70.10 | 0.924 |
+| cfllm-cap128 | 1339 | 502 | 34.17 | 0.835 |
+| cfllm-harmony | 912 | 136 | 25.71 | 0.775 |
+| Ollama | 1003 | unreported | 48.01 | 0.706 |
+
+With Harmony, turn 12 produced 16 reasoning tokens and first text at
+0.946 s. All turns returned visible text. The 128-token cap stopped
+analysis on three turns with the old header. These are individual chats.
+The answers changed, and the measurements do not establish equal quality.
+Ollama may stream reasoning before visible text. Compare request time
+separately from decode throughput and keep effort, cap and template in
+the experiment record.
