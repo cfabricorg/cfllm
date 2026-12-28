@@ -17,6 +17,20 @@ HEADER = """
 #pragma once
 #include <cuda_fp16.h>
 #define cf_cuda_from_f16(x) __half2float(__ushort_as_half((unsigned short)(x)))
+#ifdef EXPERT_NATIVE
+__device__ __forceinline__ float cf_cuda_from_e4m3(unsigned char code) {
+    unsigned pair;
+    asm("cvt.rn.f16x2.e4m3x2 %0,%1;" : "=r"(pair) : "h"((unsigned short)code));
+    return cf_cuda_from_f16(pair);
+}
+__device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned short codes) {
+    unsigned lo, hi;
+    asm("{ .reg .b8 x,y; mov.b16 {x,y},%2; "
+        "cvt.rn.f16x2.e2m1x2 %0,x; cvt.rn.f16x2.e2m1x2 %1,y; }"
+        : "=r"(lo), "=r"(hi) : "h"(codes));
+    return lo | ((unsigned long long)hi << 32);
+}
+#else
 __device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned short codes) {
     unsigned mag=__byte_perm(0xbebcb880,0xc6c4c2c0,codes&0x7777);
     unsigned flip;
@@ -24,6 +38,7 @@ __device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned sho
     mag^=flip<<7;
     return __byte_perm(mag,0,0x1404) | ((unsigned long long)__byte_perm(mag,0,0x3424)<<32);
 }
+#endif
 #define cf_cuda_lane() (threadIdx.x & 31u)
 #define __cf_tid() ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x)
 #define cf_cuda_uint_as_float __uint_as_float
@@ -64,15 +79,17 @@ CASES = {
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),
     "expertgroup": ("experts", "EXPERT_GROUP", EXPERT[:-1]+["const unsigned *"]),
     "groupdown": ("experts", "EXPERT_GROUP\n#define EXPERT_DOWN", EXPERT[:-1]+["const unsigned *"]),
+    "expertgroup110": ("experts", "EXPERT_GROUP\n#define EXPERT_NATIVE", EXPERT[:-1]+["const unsigned *"]),
+    "groupdown110": ("experts", "EXPERT_GROUP\n#define EXPERT_NATIVE\n#define EXPERT_DOWN", EXPERT[:-1]+["const unsigned *"]),
     "deltaconv": ("deltaconv", "", ["float *", "const unsigned short *", "float *",
-                                   "unsigned", "float *"]),
+                                   "unsigned", "float *", "unsigned"]),
     "delta": ("delta", "", ["const float *", "float *", "const float *", "const float *",
-                           "float *", "unsigned", "float *"]),
+                           "float *", "unsigned", "float *", "unsigned"]),
     "replay": ("replay", "", ["float *", "const float *", "unsigned", "unsigned"]),
 }
 
 
-def compile_reference(name, inline):
+def compile_reference(name, inline, arch):
     file, define, types = CASES[name]
     function = "mtpbank" if name == "mtpbank" else file
     parameter = "Slots args" if inline else "const unsigned long *args"
@@ -80,9 +97,14 @@ def compile_reference(name, inline):
     args = ", ".join(f"({t}){base}[{i}]" for i, t in enumerate(types))
     code = (f"#define {define}\n" if define else "") + f"""
 #include "cf_cuda.h"
+#ifdef EXPERT_NATIVE
+// The scale decoder in experts.c is a static inline device helper.
+#define inline __device__ __forceinline__
+#endif
 #define {function} __device__ __forceinline__ {function}
 #include "{file}.c"
 #undef {function}
+#undef inline
 struct Slots {{ unsigned long values[{len(types)}]; }};
 extern "C" __global__ void cf_k_0({parameter}, unsigned long globals) {{
     {function}({args});
@@ -91,15 +113,15 @@ extern "C" __global__ void cf_k_0({parameter}, unsigned long globals) {{
     src = OUT / (name+".cu")
     src.write_text(code)
     ptx = src.with_suffix(".ptx")
-    subprocess.run(["nvcc", "-arch=sm_110", "-I", SOURCE, "-I", OUT,
+    subprocess.run(["nvcc", "-arch="+arch, "-I", SOURCE, "-I", OUT,
                     "--ptx", src, "-o", ptx], check=True)
     return ptx
 
 
-def inspect(name, compiler, ptx):
+def inspect(name, compiler, ptx, arch):
     prefix = OUT / f"{name}-{compiler}"
     cubin = prefix.with_suffix(".cubin")
-    log = subprocess.run(["ptxas", "-v", "-arch=sm_110", ptx, "-o", cubin],
+    log = subprocess.run(["ptxas", "-v", "-arch="+arch, ptx, "-o", cubin],
                          stderr=subprocess.PIPE, text=True)
     prefix.with_suffix(".stats").write_text(log.stderr)
     if log.returncode:
@@ -113,7 +135,8 @@ def inspect(name, compiler, ptx):
     spill = re.search(r"(\d+) bytes spill stores, (\d+) bytes spill loads", log.stderr)
     return [name, compiler, reg, *spill.groups(), len(ops)-ops.count("NOP"),
             sum(op.startswith(("LDG.", "LD.")) for op in ops), ops.count("FFMA"), ops.count("SHFL.BFLY"),
-            sum(op.startswith("HMMA.") for op in ops)]
+            sum(op.startswith("HMMA.") for op in ops), ops.count("PRMT"),
+            sum(op.startswith("F2FP.") for op in ops)]
 
 
 def main():
@@ -124,12 +147,15 @@ def main():
     if not kernels:
         raise ValueError("Build the embedded kernels with make cfllm first")
     for name in kernels:
-        rows.append(inspect(name, "cfabric", BUILD/(name+".ptx")))
+        ptx = BUILD/(name+".ptx")
+        source = ptx.read_text()
+        arch = "sm_110a" if ".target sm_110a" in source else "sm_110"
+        rows.append(inspect(name, "cfabric", ptx, arch))
         if name in CASES:
-            inline = ".b8 cf_args[" in (BUILD/(name+".ptx")).read_text()
-            rows.append(inspect(name, "nvcc", compile_reference(name, inline)))
+            inline = ".b8 cf_args[" in source
+            rows.append(inspect(name, "nvcc", compile_reference(name, inline, arch), arch))
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow("kernel compiler registers spill_store_bytes spill_load_bytes non_nop global_or_generic_load ffma shuffle hmma".split())
+    writer.writerow("kernel compiler registers spill_store_bytes spill_load_bytes non_nop global_or_generic_load ffma shuffle hmma prmt f2fp".split())
     writer.writerows(rows)
 
 
