@@ -100,6 +100,58 @@ identical results. Real activations require separate quality checks.
 python3 bench/chapel_cuda_tiles.py --rows 2048 12288 142742 --prefill8 ../cfllm/build/prefill8.ptx
 ```
 
+## Reuse packed conversions in Chapel matrix projections
+
+On M1 Max on 2026-12-28, CFabric `002acf5f1` extended the aligned
+single-row BF16 conversion to batched projections. Split each pair of
+32-bit words once per weight vector, restore column order and reuse the
+four FP32 values across the live inputs. Keep the unaligned fallback.
+With 16 inputs and the 24 GPT-OSS QKV and output projections, the new
+conversion won 16 of 16 warm comparisons. Median GPU time fell from
+22.39 to 18.54 ms. Unrolling by four increased it to 41.19 ms.
+
+CFLLM `83987cb` shifted MXFP4 nibbles before masking so both halves
+use the same magnitude and sign masks. No changes to stored weights or
+allocation sizes were needed. The fixed-expert comparison won 12 of
+16 pairs (8.72 to 8.39 ms). In 12 alternating full-model pairs of
+12 greedy steps, median wall time fell from 27.14 to 25.45 ms/token
+with eight wins. Timing varied across pairs. All final logits matched.
+The combined BF16 and MXFP4 variant reduced median 16-token prefill
+with one final prediction from 171.29 to 164.83 ms over 12 pairs.
+
+## Measure the entire greedy winner reduction
+
+Two GPU-only prototypes fused the full vocabulary projection with
+local selection and reduced score/ID pairs in a final GPU dispatch.
+One used threadgroup logits, the other four private logits per SIMD
+group. Both returned the reference winner and score on the tested inputs.
+With 1,024 threads, the first took 3.174 ms versus 3.168 ms for the
+existing GPU passes (six wins in 16). The best median for private
+storage was 4.904 versus 4.926 ms (five wins in 12). The runs measured
+GPU time only. The existing final CPU selection took about 11 µs in
+the earlier trace. Neither result justified replacing the production
+head or retaining a second serving path.
+
+## Charge failed speculation to the width that ran
+
+The [coding comparison](../parallelism.md#compare-coding-turns) uses
+the greedy conversation as the common history. A separate traced run
+of the same 12 direct prompts produced the following costs, including
+drafting and rejected work through command completion. A correction
+is a useful prediction. Every generated token matched the earlier
+adaptive run with the original drafter in the local replay check.
+
+| Rows | Calls | Useful predictions | Rejected rows | ms per useful prediction |
+|---:|---:|---:|---:|---:|
+| 1 | 365 | 365 | 0 | 30.12 |
+| 2 | 65 | 108 | 22 | 26.78 |
+| 4 | 77 | 269 | 39 | 21.77 |
+
+These widths ran on different histories. They reflect selection by
+the drafter and cannot establish the best width at every position.
+The narrow fallback only triggers if a wider check is cooling down
+and a narrower width has saved time. It did not trigger in this trace.
+
 ## Keep partial prompt batches together
 
 On M1 Max on 2026-12-28, GPT-OSS prefill used to split 14 remaining

@@ -60,6 +60,41 @@ the medians give rough break-even estimates of 1.45, 2.06 and 2.82 useful
 rows for widths two, three and four before drafting. These are costs,
 not observed acceptance. Benchmark real outputs before enabling a policy.
 
+## Compare coding turns
+
+On a Mac with the GPT-OSS weights linked and the local Ollama daemon
+running, leave both engines unloaded. From the repository root run
+
+```sh
+make cfllm
+python3 tools/bench-gpt-decode.py --rounds 2 >build/coding.jsonl
+```
+
+Each round starts a fresh local CFLLM server with drafting disabled,
+then one with adaptive drafting, then loads Ollama. Alternate rounds
+reverse that order. The script warms each engine before timing and
+releases it afterwards. It uses a 65,536-token context, greedy direct
+answers, 12 coding turns and a 192-token cap. Use `--turns` and
+`--tokens` for shorter checks. The first greedy run supplies the
+assistant history for every engine. Ollama receives raw Harmony text.
+CFLLM replies must match exactly and completion replay fails the run.
+Check `match` and `finish` before comparing timings. Different output
+lengths can dominate wall time and the engines count decode differently.
+
+For per-width costs, run a separate trace and summarize it.
+
+```sh
+python3 tools/bench-gpt-decode.py --trace 2>build/coding.trace
+python3 tools/summarize-drafts.py build/coding.trace
+```
+
+The trace includes the warmup and only instruments adaptive CFLLM. For each
+`Metal verify` line, `offered` excludes the anchor and `rows` includes
+it. Accepted guesses equal `useful - 1`. Rejected rows equal
+`rows - useful`. Skipped guesses never ran. Divide summed `us` by summed `useful` per width to
+include corrections and failed guesses in the cost. The trace adds
+logging overhead and should stay off during throughput comparisons.
+
 ## Measure full decode
 
 Run the fixed C programming prompt with a 65,536-token context limit,
@@ -191,7 +226,7 @@ interior tiles skip the head, and verification predicts every live row.
 | `vocab_pages`, `cf_vocab_pages` | Optional host page selection and indirect BF16 head. Skipping rows may change reasoning, continuation and winning IDs. | Keep opt-in. Measure misses on identical histories across languages and code with `make profile-decode`. Excluded from the full-vocabulary trace. |
 | `winners` | Per-128-logit GPU candidates followed by CPU selection after command completion. | Check readback time before adding a device-wide second reduction. A faster argmax cannot avoid computing the scores. |
 | `head4`, `gpt_head` | Reference path for testing the batched head. | Retain as an independent comparison. No steady-state credit for speeding up a test. |
-| `gpt_draft`, `cf_verified_rows`, `cf_draft_delay` | Bounded CPU period/suffix search, then target verification. A suffix of four through seven tokens proposes one guess. Rejecting a row invalidates subsequent guesses. Each width backs off separately if a tile costs more than decoding its useful rows one by one. | Include the correction in useful rows and drafting time in cost. Compare with serial decoding on the same prompt and verify every emitted ID. |
+| `gpt_draft`, `cf_verified_rows`, `cf_draft_delay` | Bounded CPU period/suffix search, then target verification. A suffix of two through seven tokens proposes one guess. Rejecting a row invalidates subsequent guesses. During backoff a smaller width with measured savings can still verify the prefix. | Include the correction in useful rows and drafting time in cost. Compare with serial decoding on the same prompt and verify every emitted ID. |
 
 ## Qwen4 and CUDA
 

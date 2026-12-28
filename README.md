@@ -226,16 +226,19 @@ For a single prompt, use `./cfllm -n 256 run etc/gptoss.toml 'What is 2+2?'`.
 Both paths use greedy text generation with a 131072-token context.
 Use `-c 8192` for a smaller KV cache. The full context uses about 3 GiB
 of KV storage, with 128 rolling positions on sliding-window layers.
-Prefill processes 16 or 8 known tokens at a time, then up to four for
-the tail. Verification stays at up to four tokens per pass.
+Prefill processes up to 16 known tokens per pass, including the tail.
+Verification stays at up to four tokens per pass.
 A Chapel predictor looks for recurring
-suffixes and periodic patterns. A match of four to seven tokens proposes
+suffixes and periodic patterns. A match of two to seven tokens proposes
 only one continuation token. Longer matches and arithmetic patterns
 can propose up to three. The model checks each against greedy decoding.
 Only the matching prefix and the model's next token are emitted. Each
 response tracks the time per useful prediction. If a batch size costs
 more than single-token decoding, the predictor temporarily skips that
-size and retries after 8, 16 or 48 tokens. Set
+size and retries after 8, 16 or 48 tokens. During that interval it can
+still verify a shorter prefix at a width that has saved time in this
+response. See the [coding benchmark](doc/parallelism.md#compare-coding-turns)
+for a comparison with drafting disabled and with Ollama. Set
 `CFLLM_GPT_SERIAL=1` before launch to disable batching, drafting and
 completion replay for comparison.
 The output budget includes reasoning. Only the final answer is displayed.
@@ -288,7 +291,10 @@ requests with at most 1,024 tokens including the output limit use a
 separate slot so an effort decision can reuse its own prefix and preserve
 the conversation. The slot allocates up to 60 MiB of KV on first use and
 holds up to three 12 MiB local snapshots. Larger requests share the main
-slot. Changing the effort header can invalidate most of a cached prompt.
+slot. If that slot is empty and still at its initial size, an expanding
+direct conversation can take its place without copying KV. An exact
+continuation can stay there if the output budget shrinks again.
+Changing the effort header can invalidate most of a cached prompt.
 For prompts over 128 tokens, a local KV snapshot (up to 12 MiB) lets a
 changed question reuse a matching system or conversation prefix. With a single
 long message the snapshot targets the start of the final 128-token chunk.
