@@ -11,6 +11,8 @@ compiled by [CFabric](https://github.com/lasarux/cfabric). Tested configurations
 include [GPT-OSS 20B on Apple M1 Max](doc/gpt-oss.md) and
 [Qwen4 on NVIDIA Jetson AGX Thor](doc/qwen4.md).
 
+For Radeon RX 6800 experiments, see [Inkling SQ15 and Qwen4 on HIP](doc/radeon.md).
+
 ## Try it on CPU
 
 With [CFabric built in `../cfabric`](doc/getting-started.md#build-cfllm),

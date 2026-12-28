@@ -333,3 +333,26 @@ A local `make bench` pass on the M1 Max (CFabric `394e7df59`) measured
 4,253.2 and 638.4 ns, and HC SiLU at 4,983.6 and 4,987.5 ns. These are
 hot microbenchmarks with seven rotated samples per shape. The activation
 showed no gain. Inspect exponential lowering before tuning its loop width.
+
+## Radeon HIP projections
+
+The optional Qwen4 plugin uses Chapel `gpt_batch` for row-major BF16
+weights and FP32 input and output, with FP32 accumulators. It groups up
+to ten disjoint outputs sharing 1–8 input rows. One 128-thread block
+covers up to four rows of one matrix. Each 32-lane group reuses weights
+across up to four tokens, then shuffles partial sums. FMA and tree order
+can change rounding. The fixture checks every result against FP64 with
+absolute and relative tolerances of 2e-5.
+
+The model owns immutable mappings until exit. First access uploads each
+weight span under a shared lock, capped at 2048 entries and 75% of free
+device memory at initialization. Capacity misses allow CPU execution.
+Each worker owns one nonblocking stream and matching pinned and device
+buffers of 8,470,528 bytes each. A warm group transfers 4 × batch × cols
+bytes in and 4 × batch × total rows out. One dispatch and one stream wait
+precede copying to the CPU consumers. No device-wide wait is requested.
+The [Radeon checks](radeon.md) include group wall time. GPU execution
+and CPU wait still need separate profiling on hardware.
+
+Inkling SQ15 uses Strata's separate engine. Its HTTP benchmark reports
+server decode timing and client wall time independently.
