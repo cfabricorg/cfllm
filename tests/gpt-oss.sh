@@ -42,4 +42,13 @@ for count in 4 2 32; do
             (.choices[0].message.content | startswith($p) and length>($p|length))' >/dev/null ;;
     esac
 done
+# A changed question can reuse a developer message longer than the local ring.
+shared=$(echo "$direct" | jq -c '.max_tokens=1 |
+    .messages=[{"role":"developer","content":("context " * 150)}, .messages[0]]')
+request "$base/chat/completions" -d "$shared" | jq -e '.usage.prompt_tokens > 128' >/dev/null
+changed=$(echo "$shared" | jq -c '.messages[1].content="Give the number 9."')
+request "$base/chat/completions" -d "$changed" | jq -e '
+    .usage | .prompt_tokens_details.cached_tokens > 128 and
+    .prompt_tokens_details.cached_tokens < .prompt_tokens and
+    .completion_tokens_details.cached_tokens == 0' >/dev/null
 echo 'GPT-OSS model discovery, chat, cached prompt and streaming passed'

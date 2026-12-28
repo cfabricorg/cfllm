@@ -222,9 +222,11 @@ static NSArray<NSNumber *> *cachedPrompt;
 static int cachedNext;
 static NSData *cachedOutput;
 static BOOL cachedStop;
-static unsigned char localKV[GPT_LAYERS/2][2][128*512*sizeof(float)];
+typedef unsigned char LocalKV[GPT_LAYERS/2][2][128*512*sizeof(float)];
+static LocalKV promptKV, prefixKV;
+static int prefixLength;
 
-static void local_snapshot(BOOL restore,int positions) {
+static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
     size_t bytes=MIN(positions,128)*512*sizeof(float);
     for (int l=0;l<GPT_LAYERS;l+=2) {
         if (restore) {
@@ -237,13 +239,19 @@ static void local_snapshot(BOOL restore,int positions) {
     }
 }
 
-static int prefill(NSArray<NSNumber *> *tokens,int *cached) {
+static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     int pos=0, next=cachedNext;
     while (pos<tokens.count && pos<cachedPrompt.count &&
            tokens[pos].intValue==cachedPrompt[pos].intValue) pos++;
-    // A long ring cannot rewind. A short one still has every earlier slot.
-    if (pos<cachedPrompt.count && cachedPrompt.count>128) pos=0;
+    // Only the exact prompt has a saved prediction. Shorter requests
+    // must evaluate their final token even if every input ID matched.
     if (pos==tokens.count && pos<cachedPrompt.count) pos--;
+    BOOL rewind=pos<cachedPrompt.count && cachedPrompt.count>128;
+    if (rewind) {
+        // After the ring wraps, only its exact snapshot end is usable.
+        if (pos>=prefixLength) pos=prefixLength;
+        else if (prefixLength>128) pos=0;
+    }
     // The live ring ends just before the last returned token. An exact
     // extension can use it in place. Otherwise restore the prompt snapshot.
     int live=cachedOutput ? (int)(cachedOutput.length/sizeof(int))-1 : 0;
@@ -255,18 +263,31 @@ static int prefill(NSArray<NSNumber *> *tokens,int *cached) {
         }
     }
     if (extend) pos+=live;
-    else if (pos) local_snapshot(YES,pos);
+    else if (pos) local_snapshot(rewind ? prefixKV : promptKV,YES,pos);
     *cached=pos;
     if (pos==tokens.count) return next;
     cachedPrompt=nil;
     cachedOutput=nil;
+    // Keep one extra ring before the last question. For a single long
+    // message, checkpoint the start of its final 128-token chunk.
+    if (tokens.count<=128) split=0;
+    else if (!split) split=((int)tokens.count-1)/128*128;
+    if (prefixLength>pos || !split) prefixLength=0;
     while (pos<tokens.count) {
+        if (split && split<=pos) {
+            if (prefixLength!=split) {
+                local_snapshot(prefixKV,NO,pos);
+                prefixLength=pos;
+            }
+            split=0;
+        }
         int input[TILE], n=MIN(tileWidth,tokens.count-pos);
+        if (split) n=MIN(n,split-pos);
         for (int i=0;i<n;i++) input[i]=tokens[pos+i].intValue;
         if (forward(input,pos,n,pos+n==tokens.count,&next)) return -1;
         pos+=n;
     }
-    local_snapshot(NO,pos);
+    local_snapshot(promptKV,NO,pos);
     cachedPrompt=[tokens copy];
     cachedNext=next;
     return next;
@@ -424,7 +445,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (encode([@"Reasoning: " stringByAppendingString:effort],tokens)) return 400;
         [tokens addObject:@200007];
     }
-    for (id m in messages) {
+    int split=0;
+    for (NSUInteger i=0;i<messages.count;i++) {
+        id m=messages[i];
         if (![m isKindOfClass:NSDictionary.class] ||
             ![@[@"user",@"assistant",@"system",@"developer"] containsObject:m[@"role"]] ||
             ![m[@"content"] isKindOfClass:NSString.class]) return 400;
@@ -436,6 +459,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             if (encode(@"final",tokens)) return 400;
         }
         [tokens addObject:@200008];
+        if (i && [role isEqual:@"user"]) split=(int)tokens.count;
         if (encode(m[@"content"],tokens)) return 400;
         [tokens addObject:@200007];
     }
@@ -457,7 +481,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (replay) {
         cached=pos;
         if (!cachedStop && replay<limit) cachedOutput=nil;
-    } else next=prefill(tokens,&cached);
+    } else next=prefill(tokens,split,&cached);
     if (next<0) return 500;
     double decode=NSProcessInfo.processInfo.systemUptime;
     NSDictionary *base=@{@"id":[@"chatcmpl-" stringByAppendingString:NSUUID.UUID.UUIDString],

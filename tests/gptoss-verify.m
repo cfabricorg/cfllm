@@ -4,7 +4,7 @@
 static int check_tile(int start) {
     int expected[TILE+1], actual[TILE], input[TILE];
     expected[0]=42;
-    local_snapshot(NO,start);
+    local_snapshot(promptKV,NO,start);
     float serial[TILE][GPT_WIDTH];
     for (int i=0;i<TILE;i++) {
         if (forward(expected+i,start+i,1,1,expected+i+1)) return 1;
@@ -12,7 +12,7 @@ static int check_tile(int start) {
     }
     for (int n=2;n<=TILE;n++) {
         for (int used=1;used<=n;used++) {
-            local_snapshot(YES,start);
+            local_snapshot(promptKV,YES,start);
             memcpy(input,expected,n*sizeof(int));
             if (used<n) input[used]=(input[used]+1)%VOCAB;
             if (verify(input,start,n,actual)!=used ||
@@ -33,6 +33,36 @@ static int check_tile(int start) {
     return 0;
 }
 
+// Reuse a wrapped system prefix after both the question and a generated
+// continuation wrote to the ring. Compare all logits with a fresh prefill.
+static int check_prefix(void) {
+    enum { split=131 };
+    NSMutableArray *tokens=[NSMutableArray array];
+    for (int i=0;i<split+5;i++) [tokens addObject:@(20+i%31)];
+    int cached,next=prefill(tokens,split,&cached);
+    if (next<0 || cached || forward(&next,(int)tokens.count,1,0,NULL)) return 1;
+    tokens[split]=@91;
+    double start=NSProcessInfo.processInfo.systemUptime;
+    int resumed=prefill(tokens,split,&cached);
+    double elapsed=NSProcessInfo.processInfo.systemUptime-start;
+    if (resumed<0 || cached!=split) return 1;
+    NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
+    cachedPrompt=nil;
+    start=NSProcessInfo.processInfo.systemUptime;
+    if (prefill(tokens,split,&cached)!=resumed || cached ||
+        memcmp(expected.bytes,logits.contents,expected.length)) return 1;
+    printf("Shared prefix %d/%lu matched fresh logits, reused %.3fs, fresh %.3fs\n",
+        split,(unsigned long)tokens.count,elapsed,NSProcessInfo.processInfo.systemUptime-start);
+    // One mismatch before a wrapped snapshot makes that snapshot unusable.
+    tokens[split-1]=@92;
+    if (prefill(tokens,0,&cached)<0 || cached) return 1;
+    tokens[split]=@93;
+    if (prefill(tokens,0,&cached)<0 || cached!=128) return 1;
+    // A shorter prompt needs its final token evaluated for the prediction.
+    if (prefill([tokens subarrayWithRange:NSMakeRange(0,128)],0,&cached)<0 || cached!=127) return 1;
+    return 0;
+}
+
 int main(int argc,char **argv) {
     @autoreleasepool {
         context=2048;
@@ -48,21 +78,23 @@ int main(int argc,char **argv) {
         // A follow-up prompt consumes the previous output except its last
         // token directly from KV. Check against a complete fresh prefill.
         int cached, output[3];
-        output[0]=prefill(@[@42,@17],&cached);
+        output[0]=prefill(@[@42,@17],0,&cached);
         if (output[0]<0 || cached || forward(output,2,1,1,output+1) ||
             forward(output+1,3,1,1,output+2)) return 1;
         cachedOutput=[NSData dataWithBytes:output length:sizeof(output)];
         NSArray *extended=@[@42,@17,@(output[0]),@(output[1]),@(output[2]),@83];
-        int resumed=prefill(extended,&cached);
+        int resumed=prefill(extended,0,&cached);
         if (resumed<0 || cached!=4) return 1;
         cachedPrompt=nil;
-        if (prefill(extended,&cached)!=resumed || cached) return 1;
+        if (prefill(extended,0,&cached)!=resumed || cached) return 1;
         int prefix[TILE]={17,81,39,103};
         for (int pos=0;pos<127;pos+=TILE)
             if (forward(prefix,pos,MIN(TILE,127-pos),0,NULL)) return 1;
         if (check_tile(127)) return 1;
         // A batch can cross the global cache's growth boundary in one launch.
         if (forward(prefix,1022,TILE,0,NULL) || keys[1].length<1026*512*4) return 1;
+        cachedPrompt=nil;
+        if (check_prefix()) return 1;
         puts("Chapel drafting and global KV growth passed");
     }
     return 0;
