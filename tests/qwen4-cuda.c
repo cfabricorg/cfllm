@@ -91,19 +91,21 @@ static int hc_down(void) {
     CudaOutput ops[]={{w,low,256,8192},{w+256*8192,inject,4,8192}};
     for (int i=0; i<260*8192; i++) w[i]=0x3c00+(i%721);
     for (int i=0; i<=8*8192; i++) x[i]=(i%27-13)*0.03125f;
-    for (int n=1; n<=8; n++) {
+    // Adjacent starting addresses exercise both the paired and scalar loads.
+    for (int n=1; n<=8; n++) for (int offset=0; offset<2; offset++) {
+        const float *input=x+offset;
         low[n*256]=inject[n*4]=17;
-        if (cuda_project_group(n,x+1,ops,2) || low[n*256]!=17 || inject[n*4]!=17) return 1;
+        if (cuda_project_group(n,input,ops,2) || low[n*256]!=17 || inject[n*4]!=17) return 1;
         for (int r=0; r<n; r++) {
-            if (cuda_bf16(w,x+1+r*8192,ref,260,8192) ||
+            if (cuda_bf16(w,input+r*8192,ref,260,8192) ||
                 memcmp(low+r*256,ref,256*sizeof(float)) ||
                 memcmp(inject+r*4,ref+256,4*sizeof(float))) return 1;
         }
         float out[8*2048+1], expected[8*2048], scales[8*4+1], activated[8*256];
         out[n*2048]=scales[n*4]=17;
         cf_hc_silu_row(low,activated,n*256,4);
-        if (cuda_hc_mix(n,w,activated,x+1,expected) ||
-            cuda_hc_block(n,w,w+256*8192,w,x+1,out,scales) ||
+        if (cuda_hc_mix(n,w,activated,input,expected) ||
+            cuda_hc_block(n,w,w+256*8192,w,input,out,scales) ||
             memcmp(scales,inject,n*4*sizeof(float)) ||
             out[n*2048]!=17 || scales[n*4]!=17) return 1;
         for (int i=0; i<n*2048; i++) if (different(out[i],expected[i])) return 1;
@@ -113,7 +115,7 @@ static int hc_down(void) {
         group[0].out=chained;
         group[1].out=chained+13*n;
         chained[17*n]=23;
-        CudaMixer mixer={w,w+256*8192,w,x+1,cuda_mixed_rows(),scales};
+        CudaMixer mixer={w,w+256*8192,w,input,cuda_mixed_rows(),scales};
         if (cuda_hc_project(n,&mixer,group,2) || memcmp(direct,chained,n*17*sizeof(float)) ||
             chained[17*n]!=23 || memcmp(scales,inject,n*4*sizeof(float))) return 1;
 #ifdef __aarch64__
