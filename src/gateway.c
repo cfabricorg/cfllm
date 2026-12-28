@@ -6,6 +6,7 @@
 #include "timing.h"
 #include "vocab.h"
 #include "models/gptoss.h"
+#include "models/inkling.h"
 #include "local.h"
 #include "guide.h"
 #include "kernels/hip.h"
@@ -416,6 +417,7 @@ static void show_usage(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
     if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
     if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);
     if (argc==4 && !strcmp(argv[1],"prepare") && !strcmp(argv[2],"stories")) return prepare_stories(argv[3]);

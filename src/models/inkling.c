@@ -1,0 +1,490 @@
+// Standalone, single-sequence decoder for SC117 Inkling 2 Mini SQ-15.
+#include "inkling.h"
+#include "ink-layout.h"
+#include "qtoken.h"
+#include "../kernels/hip.h"
+#include "../kernels/qwen4.h"
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+extern int pthread_detach(pthread_t);
+
+enum { D=INK_D,F=INK_F,K=1024,Q=3072,V=INK_V };
+extern float cf_dot(const float *,const float *,int);
+typedef unsigned short BF;
+typedef unsigned char Byte;
+typedef void (*Task)(void *,int,int);
+
+// The dispatching thread also computes its share. No task allocation on
+// the decode path. One synchronous job per layer phase, never per row.
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t ready,done;
+    Task task;
+    void *arg;
+    int epoch,workers,pending;
+} Pool;
+static Pool pool={PTHREAD_MUTEX_INITIALIZER,PTHREAD_COND_INITIALIZER,PTHREAD_COND_INITIALIZER};
+
+static void *worker(void *arg) {
+    int epoch=0;
+    pthread_mutex_lock(&pool.lock);
+    for (;;) {
+        while (epoch==pool.epoch) pthread_cond_wait(&pool.ready,&pool.lock);
+        epoch=pool.epoch;
+        pthread_mutex_unlock(&pool.lock);
+        pool.task(pool.arg,(int)(intptr_t)arg,pool.workers);
+        pthread_mutex_lock(&pool.lock);
+        if (!--pool.pending) pthread_cond_signal(&pool.done);
+    }
+    return NULL;
+}
+
+static void parallel(Task task,void *arg) {
+    pthread_mutex_lock(&pool.lock);
+    pool.arg=arg;
+    pool.task=task;
+    pool.pending=pool.workers-1;
+    pool.epoch++;
+    pthread_cond_broadcast(&pool.ready);
+    pthread_mutex_unlock(&pool.lock);
+    task(arg,0,pool.workers);
+    pthread_mutex_lock(&pool.lock);
+    while (pool.pending) pthread_cond_wait(&pool.done,&pool.lock);
+    pthread_mutex_unlock(&pool.lock);
+}
+
+typedef struct {
+    float *kv;
+    int capacity;
+    float history[6*K+6*D];
+} Cache;
+
+typedef struct {
+    InkPack pack;
+    HipProject hip;
+    Cache cache[48];
+    const BF *weights[24][6], *head;
+    float states[5][D], bank[2][D], msg[4][D], in[3][D];
+    float q[Q],gate[Q],k[K],v[K],rel[384],sink[24],attn[Q];
+    float prob[128], partial[8][D], scratch[D], hidden[D], logits[V];
+    int top[8],depth,pos,layer,visit;
+} Model;
+
+static const float *fp(Model *m,unsigned off) {
+    return (const float *)(m->pack.trunk+off);
+}
+
+static void norm(float *y,const float *x,const float *w,int n) {
+    float inv=1.f/sqrtf(cf_dot(x,x,n)/n+1e-6f);
+    for (int i=0;i<n;i++) y[i]=x[i]*inv*(w ? w[i] : 1.f);
+}
+
+static float sigmoid(float x) { return 1.f/(1.f+expf(-x)); }
+
+// Frozen depth states are stored normalized. The newest residual remains
+// unnormalized so both sublayers can accumulate into it.
+static void mix(float *out,float states[][D],int n,const float *query) {
+    float score[5],max=-1e30f,sum=0;
+    for (int i=0;i<n;i++) {
+        score[i]=cf_dot(states[i],query,D)/48.f;
+        if (score[i]>max) max=score[i];
+    }
+    for (int i=0;i<n;i++) sum+=(score[i]=expf(score[i]-max));
+    memset(out,0,D*sizeof(float));
+    for (int j=0;j<n;j++) {
+        float a=score[j]/sum;
+        for (int i=0;i<D;i++) out[i]+=a*states[j][i];
+    }
+}
+
+static void control(Model *m,float *x,int channel) {
+    const unsigned *w=ink_layers[m->layer].controller[channel];
+    const float *msg=m->msg[channel];
+    float cat[2*D],z[64];
+    norm(cat,x,NULL,D);
+    norm(cat+D,msg,NULL,D);
+    for (int i=0;i<64;i++) z[i]=cf_dot(cat,fp(m,w[0])+2*D*i,2*D);
+    for (int i=0;i<D;i++) {
+        float gain=tanhf(cf_dot(z,fp(m,w[1])+64*i,64));
+        float forget=tanhf(cf_dot(z,fp(m,w[2])+64*i,64));
+        x[i]=(1-forget)*x[i]+gain*msg[i];
+    }
+}
+
+static void inputs(void *arg,int id,int workers) {
+    Model *m=arg;
+    int l=m->layer,global=l%6==5,loop=m->visit>=18 && m->visit<42;
+    const InkLayer *w=ink_layers+l;
+    for (int j=id;j<(global || loop ? 3 : 1);j+=workers) {
+        float *x=m->in[j];
+        if (!l) memcpy(x,m->hidden,D*sizeof(float));
+        else mix(x,m->states,m->depth+1,fp(m,w->mix)+(global ? j*D : 0));
+        if (loop) {
+            unsigned off=j ? INK_PASS_KV : INK_PASS;
+            mix(m->msg[j],m->bank,2,fp(m,off)+(2*(l-6)+(j==2))*D);
+            control(m,x,j);
+        }
+        norm(x,x,fp(m,w->norm[j]),D);
+    }
+}
+
+static void conv(float *x,float *history,int n,const float *w,const float *dyn) {
+    float scale=dyn ? 1.f/3 : 1.f/sqrtf(5);
+    for (int i=0;i<n;i++) {
+        float y=x[i];
+        for (int j=0;j<4;j++) {
+            float a=dyn ? w[(3-j)*n+i]+dyn[(i/128)*4+3-j] : w[4*i+j];
+            y+=a*(j==3 ? x[i] : history[j*n+i]);
+        }
+        history[i]=history[n+i];
+        history[n+i]=history[2*n+i];
+        history[2*n+i]=x[i];
+        x[i]=y*scale;
+    }
+}
+
+static void clip(float *x,const float *w,int n,float tau) {
+    if (w) for (int i=0;i<n;i++) x[i]*=w[i];
+    float ratio=2*sqrtf(n)/(sqrtf(cf_dot(x,x,n))+1e-6f);
+    float scale=tau*(ratio<1 ? ratio : 1);
+    for (int i=0;i<n;i++) x[i]*=scale;
+}
+
+static void attention(void *arg,int id,int workers) {
+    Model *m=arg;
+    Cache *c=m->cache+m->visit;
+    const InkLayer *w=ink_layers+m->layer;
+    int start=m->pos<c->capacity ? 0 : m->pos+1-c->capacity;
+    const float *bias=fp(m,w->bias);
+    float tau=m->layer%6==5 && m->pos>=8192 ? 1+.1f*logf((m->pos+1)/8192.f) : 1;
+    for (int h=id;h<24;h+=workers) {
+        float *q=m->q+h*128,*r=m->rel+h*16,*out=m->attn+h*128;
+        clip(q,fp(m,w->qclip)+h*128,128,tau);
+        clip(r,fp(m,w->rclip)+h*16,16,tau);
+        float max=m->sink[h],sum=1;
+        memset(out,0,128*sizeof(float));
+        for (int t=start;t<=m->pos;t++) {
+            const float *kv=c->kv+(t%c->capacity)*2*K+(h/3)*128;
+            int d=m->pos-t;
+            float score=cf_dot(q,kv,128)/sqrtf(128);
+            if (d<1024) for (int j=0;j<16;j++) score+=r[j]*bias[j*1024+d];
+            float next=score>max ? score : max;
+            float prev=expf(max-next),p=expf(score-next);
+            for (int j=0;j<128;j++) out[j]=prev*out[j]+p*kv[K+j];
+            sum=prev*sum+p;
+            max=next;
+        }
+        for (int j=0;j<128;j++) out[j]*=sigmoid(m->gate[128*h+j])/sum;
+    }
+}
+
+static void cache_kv(Model *m) {
+    const InkLayer *w=ink_layers+m->layer;
+    Cache *c=m->cache+m->visit;
+    float *kv=c->kv+(m->pos%c->capacity)*2*K;
+    for (int j=0;j<2;j++) {
+        float taps[32],*x=j ? m->v : m->k;
+        if (w->taps[j]) for (int i=0;i<32;i++)
+            taps[i]=cf_dot(m->in[j+1],fp(m,w->taps[j])+i*D,D);
+        conv(x,c->history+j*3*K,K,fp(m,w->conv[j]),w->taps[j] ? taps : NULL);
+        for (int i=0;i<K;i+=128) {
+            if (j) norm(x+i,x+i,NULL,128);
+            else clip(x+i,NULL,128,1);
+        }
+        memcpy(kv+j*K,x,K*sizeof(float));
+    }
+}
+
+static void route(Model *m) {
+    const InkLayer *w=ink_layers+m->layer;
+    float scores[128],total=0;
+    for (int i=0;i<128;i++) {
+        m->prob[i]=sigmoid(cf_dot(m->in[0],fp(m,w->router)+D*i,D));
+        scores[i]=m->prob[i]+fp(m,w->correction)[i];
+        int j=i<8 ? i : 8;
+        while (j && scores[m->top[j-1]]<scores[i]) {
+            if (j<8) m->top[j]=m->top[j-1];
+            j--;
+        }
+        if (j<8) m->top[j]=i;
+    }
+    for (int i=0;i<8;i++) total+=m->prob[m->top[i]];
+    for (int i=0;i<8;i++) m->prob[m->top[i]]*=8.f/(total+1e-20f);
+}
+
+static void experts(void *arg,int id,int workers) {
+    Model *m=arg;
+    float row[D],act[F];
+    for (int k=id;k<8;k+=workers) {
+        const InkExpert *w=&m->pack.experts[m->layer][m->top[k]];
+        const Byte *body=w->body,*dn=body+w->split;
+        const float *sc=(const float *)body;
+        int sf=w->gate==15;
+        for (int i=0;i<F;i++) {
+            float pair[2];
+            for (int j=0;j<2;j++) {
+                int r=2*i+j;
+                if (sf) ink_sf4(row,body+16+r*D/2,body+16+D*D/2+r*D/16,sc[0]/sc[1],D);
+                else ink_unpack(row,body+D+r*9*(6+32*w->gate),w->gate,D);
+                pair[j]=cf_dot(row,m->in[0],D);
+            }
+            act[i]=4*tanhf(pair[0]/4)*sigmoid(pair[0])*25*tanhf(pair[1]/25);
+            if (!sf) act[i]/=ink_half(body[2*i]+256*body[2*i+1]);
+        }
+        for (int r=0;r<D;r+=2) {
+            if (sf) ink_sf4(row,dn+r*F/2,dn+D*F/2+r*F/16,sc[2]/sc[3],D);
+            else ink_unpack(row,dn+r/2*9*(6+32*w->down),w->down,D);
+            m->partial[k][r]=cf_dot(row,act,F);
+            m->partial[k][r+1]=cf_dot(row+F,act,F);
+        }
+    }
+}
+
+static void q8(float *x,const Byte *base,int rows,int cols,int i) {
+    const signed char *q=(const signed char *)(base+4*rows+i*cols);
+    float scale=((const float *)base)[i];
+    for (int j=0;j<cols;j++) x[j]=scale*q[j];
+}
+
+typedef struct {
+    const Byte *packed;
+    BF *dst;
+    int rows,cols;
+} Expand;
+
+// Expand immutable Q8 and S6 rows once. Native BF16 matrices stay mapped.
+static void expand(void *arg,int id,int workers) {
+    Expand *e=arg;
+    float row[Q];
+    for (int i=e->rows*id/workers;i<e->rows*(id+1)/workers;i++) {
+        if (e->rows==V) ink_unpack(row,e->packed+i*9*198,6,D);
+        else q8(row,e->packed,e->rows,e->cols,i);
+        for (int j=0;j<e->cols;j++) {
+            union { float f; unsigned u; } x;
+            x.f=row[j];
+            e->dst[i*e->cols+j]=(x.u+32767+((x.u>>16)&1))>>16;
+        }
+    }
+}
+
+static const BF *convert(Model *m,unsigned off,int rows,int cols) {
+    Expand e={m->pack.trunk+off,malloc(rows*cols*sizeof(BF)),rows,cols};
+    if (e.dst) parallel(expand,&e);
+    return e.dst;
+}
+
+typedef struct {
+    const float *x;
+    CudaOutput *ops;
+    int count;
+} Job;
+
+static void cpu_projection(void *arg,int id,int workers) {
+    Job *job=arg;
+    for (int j=0;j<job->count;j++) {
+        CudaOutput *op=job->ops+j;
+        const BF *w=op->weights;
+        for (int i=op->rows*id/workers;i<op->rows*(id+1)/workers;i++)
+            op->out[i]=cf_bf16_dot(job->x,w+i*op->cols,op->cols);
+    }
+}
+
+static int project(Model *m,const float *x,CudaOutput *ops,int count) {
+    if (m->hip) return m->hip(1,x,ops,count);
+    Job job={x,ops,count};
+    parallel(cpu_projection,&job);
+    return 0;
+}
+
+static int visit(Model *m) {
+    int l=m->layer,loop=m->visit>=18 && m->visit<42;
+    const InkLayer *w=ink_layers+l;
+    const BF **b=m->weights[l];
+    float *hist=m->cache[m->visit].history+6*K;
+    norm(m->states[m->depth],m->hidden,NULL,D);
+    if (loop || l%6==5) parallel(inputs,m);
+    else inputs(m,0,1);
+    CudaOutput ops[]={{b[0],m->q,Q,D},{b[1],m->gate,Q,D},{b[2],m->rel,384,D},
+                      {b[3],m->k,K,D},{b[4],m->v,K,D}};
+    if (loop || l%6==5) {
+        if (project(m,m->in[0],ops,3) || project(m,m->in[1],ops+3,1) ||
+            project(m,m->in[2],ops+4,1)) return 1;
+    } else if (project(m,m->in[0],ops,5)) return 1;
+    for (int h=0;h<24;h++) m->sink[h]=cf_dot(m->in[0],fp(m,w->sink)+h*D,D);
+    cache_kv(m);
+    parallel(attention,m);
+    CudaOutput out={b[5],m->scratch,D,Q};
+    if (project(m,m->attn,&out,1)) return 1;
+    conv(m->scratch,hist,D,fp(m,w->conv[2]),NULL);
+    if (l%6==0) {
+        m->depth++;
+        memcpy(m->hidden,m->scratch,D*sizeof(float));
+    } else for (int i=0;i<D;i++) m->hidden[i]+=m->scratch[i];
+    norm(m->states[m->depth],m->hidden,NULL,D);
+    mix(m->in[0],m->states,m->depth+1,fp(m,w->mlp_mix));
+    if (loop) {
+        mix(m->msg[3],m->bank,2,fp(m,INK_PASS)+(2*(l-6)+1)*D);
+        control(m,m->in[0],3);
+    }
+    norm(m->in[0],m->in[0],fp(m,w->mlp_norm),D);
+    route(m);
+    parallel(experts,m);
+    memset(m->scratch,0,D*sizeof(float));
+    for (int k=0;k<8;k++) {
+        float a=m->prob[m->top[k]];
+        for (int i=0;i<D;i++) m->scratch[i]+=a*m->partial[k][i];
+    }
+    conv(m->scratch,hist+3*D,D,fp(m,w->conv[3]),NULL);
+    for (int i=0;i<D;i++) m->hidden[i]+=m->scratch[i];
+    return 0;
+}
+
+static int physical(int v) { return v<18 ? v : v<42 ? 6+(v-6)%12 : v-24; }
+
+static int step(Model *m,int token,int predict) {
+    float prelude[D];
+    q8(m->hidden,m->pack.trunk+INK_EMBED,201024,D,token);
+    norm(m->hidden,m->hidden,fp(m,INK_EMBED_NORM),D);
+    m->depth=0;
+    for (int v=0;v<48;v++) {
+        if (v==6) memcpy(prelude,m->hidden,sizeof(prelude));
+        if (v==18 || v==30) {
+            memcpy(m->bank[0],m->states[2],sizeof(prelude));
+            norm(m->bank[1],m->hidden,NULL,D);
+            m->depth=1;
+            memcpy(m->hidden,prelude,sizeof(prelude));
+        }
+        m->visit=v;
+        m->layer=physical(v);
+        if (visit(m) || !isfinite(m->hidden[0])) {
+            fprintf(stderr,"Inkling failed at position %d visit %d\n",m->pos,v);
+            return -1;
+        }
+    }
+    m->pos++;
+    if (!predict) return 0;
+    norm(m->states[4],m->hidden,NULL,D);
+    mix(m->scratch,m->states,5,fp(m,INK_MIX));
+    norm(m->scratch,m->scratch,fp(m,INK_NORM),D);
+    CudaOutput head={m->head,m->logits,V,D};
+    if (project(m,m->scratch,&head,1)) return -1;
+    // The final tanh soft cap preserves greedy order.
+    int best=0;
+    for (int i=0;i<V;i++) {
+        if (!isfinite(m->logits[i])) return -1;
+        if (m->logits[i]>m->logits[best]) best=i;
+    }
+    return best;
+}
+
+static int prepare(Model *m,int context,int threads) {
+    pool.workers=1;
+    for (int i=1;i<threads;i++) {
+        pthread_t thread;
+        if (pthread_create(&thread,NULL,worker,(void *)(intptr_t)i)) return 1;
+        pthread_detach(thread);
+        pool.workers++;
+    }
+    for (int v=0;v<48;v++) {
+        int n=physical(v)%6==5 || context<1024 ? context : 1024;
+        m->cache[v].capacity=n;
+        m->cache[v].kv=malloc(n*2*K*sizeof(float));
+        if (!m->cache[v].kv) return 1;
+    }
+    for (int l=0;l<24;l++) {
+        const InkLayer *w=ink_layers+l;
+        unsigned offsets[]={w->q,w->gate,w->rel,w->k,w->v,w->out};
+        for (int i=0;i<6;i++) {
+            const BF *b=(const BF *)(m->pack.trunk+offsets[i]);
+            if (l%6!=5 && (i<2 || i==5)) b=convert(m,offsets[i],i==5 ? D : Q,i==5 ? Q : D);
+            if (!b) return 1;
+            m->weights[l][i]=b;
+        }
+    }
+    m->head=convert(m,INK_HEAD,V,D);
+    return !m->head;
+}
+
+static double now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return t.tv_sec+t.tv_nsec*1e-9;
+}
+
+static int message(QTokens *t,int role,const char *s) {
+    if (t->count+3>t->capacity) return 1;
+    t->ids[t->count++]=role;
+    t->ids[t->count++]=200004;
+    if (q_text(t,s) || t->count>=t->capacity) return 1;
+    t->ids[t->count++]=200010;
+    return 0;
+}
+
+int ink_main(int argc,char **argv) {
+    int cpu=0,limit=32,threads=8,raw=0,i=2;
+    const char *dir=NULL;
+    while (i<argc && argv[i][0]=='-') {
+        const char *arg=argv[i++];
+        if (!strcmp(arg,"--cpu")) cpu=1;
+        else if (!strcmp(arg,"--hip")) cpu=0;
+        else if (!strcmp(arg,"--raw")) raw=1;
+        else if (i<argc && !strcmp(arg,"-n")) limit=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--threads")) threads=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--tokenizer")) dir=argv[i++];
+        else goto usage;
+    }
+    if (argc-i!=2 || threads<1 || threads>64 || limit<1 || limit>32768) goto usage;
+    const char *path=argv[i],*prompt=argv[i+1];
+    char folder[1024];
+    if (!dir) {
+        const char *slash=strrchr(path,'/');
+        int len=slash ? slash-path+1 : 0;
+        if (len>990) goto usage;
+        memcpy(folder,path,len);
+        strcpy(folder+len,"strata-tokenizer");
+        dir=folder;
+    }
+    Model *m=calloc(1,sizeof(Model));
+    if (!m || ink_open(&m->pack,path)) {
+        fprintf(stderr,"Expected SC117 Inkling 2 Mini abliterated SQ15 layout\n");
+        return 1;
+    }
+    if (!cpu && !(m->hip=cfllm_hip_init())) return 1;
+    QTokens t;
+    if (qtoken_inkling(dir) || q_tokens(&t,32768)) {
+        fprintf(stderr,"Cannot load Inkling o200k vocab, merges or PCRE2 from %s\n",dir);
+        return 1;
+    }
+    int bad=raw ? q_text(&t,prompt) :
+        message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt);
+    if (bad || t.count<1 || t.count+limit>32768) goto usage;
+    fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",cpu ? "CPU" : "gfx1030",threads,t.count);
+    if (prepare(m,t.count+limit,threads)) return 1;
+    double start=now();
+    int next=0;
+    for (int j=0;j<t.count;j++) {
+        next=step(m,t.ids[j],j==t.count-1);
+        if (next<0) return 1;
+    }
+    double first=now();
+    int generated=0;
+    while (generated<limit && next!=200006 && next!=199999) {
+        if (next<199998 || raw) fputs(q_piece(next),stdout);
+        fflush(stdout);
+        if (++generated==limit) break;
+        next=step(m,next,1);
+        if (next<0) return 1;
+    }
+    putchar('\n');
+    fprintf(stderr,"First token %.3f s, generated %d",first-start,generated);
+    if (m->pos>t.count) fprintf(stderr,", %.3f decode tok/s",(m->pos-t.count)/(now()-first));
+    fputc('\n',stderr);
+    return 0;
+usage:
+    fprintf(stderr,"usage: cfllm inkling [--hip|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] MODEL PROMPT\n");
+    return 1;
+}
