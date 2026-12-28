@@ -19,7 +19,8 @@ void fproject(const unsigned char *w,const float *x,float *y,unsigned type,
         else { // Q5_0
             const unsigned char *p=w+(j/32)*22;
             unsigned hi=(p[2+lane/8]>>(lane%8))&1,lo=(p[6+lane%16]>>(lane/16*4))&15;
-            v=cf_cuda_from_f16(*(const unsigned short *)p)*((int)(lo+16*hi)-16);
+            float code=cf_cuda_uint_as_float(0x4b000000u|lo|(hi<<4))-8388624.0f;
+            v=cf_cuda_from_f16(*(const unsigned short *)p)*code;
         }
         sum+=x[j]*v;
     }
