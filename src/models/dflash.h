@@ -17,11 +17,11 @@ float *dflash_taps(DFlash *d);
 // end is the next cache snapshot boundary or the full prompt length.
 float *dflash_prompt_taps(DFlash *d,int rows,int end);
 int dflash_append(DFlash *d,int rows);
-// scores borrows Q_TILE contiguous rows of q_output_rows(target) floats.
-// A null target requests the full vocabulary for standalone draft tests.
+// scores borrows Q_TILE contiguous rows of q_output_rows(selection) floats.
+// A null selection requests the full vocabulary for standalone draft tests.
 // wide recommends verifying the entire block in the first CUDA tile.
-int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,float *scores,int *wide);
-int q_project_head(const QState *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima);
+int dflash_propose(DFlash *d,const QVocab *selection,int anchor,int count,int *ids,float *scores,int *wide);
+int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima);
 int q_on_cuda(void);
 
 // Borrow the target's validated mappings and projection executor.

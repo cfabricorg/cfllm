@@ -363,6 +363,7 @@ static void show_usage(void) {
          "\n"
          "Qwen4 generation options\n"
          "  --dflash, --no-dflash    Use or disable the matching DFlash2 checkpoint\n"
+         "  --draft-vocab N          Limit only the DFlash2 proposal head (minimum 4096)\n"
          "  --mtp, --no-mtp          Use or disable MTP on the full target\n"
          "  --expert-mass P          Change routing to retain 50 to 99 percent of mass");
     printf("  -c, --context COUNT      Set 1 to %d tokens (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
@@ -374,7 +375,7 @@ static void show_usage(void) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0, limit=0, device=-1, context=0, vocab=0;
+    int port = 0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
     int args=1, dflash=-1, mtp=-1, warmup=0;
@@ -399,14 +400,16 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
-        else if (!strcmp(argv[i],"--vocab")) {
+        else if (!strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--draft-vocab")) {
+            const char *option=argv[i];
+            int *budget=!strcmp(option,"--vocab") ? &vocab : &draft_vocab;
             const char *s=argv[++i];
             long n=s ? strtol(s,NULL,10) : 0;
-            if (vocab || n<=0 || strspn(s,"0123456789")!=strlen(s)) {
-                fprintf(stderr,"Specify --vocab once with a positive row limit\n");
+            if (*budget || n<=0 || strspn(s,"0123456789")!=strlen(s)) {
+                fprintf(stderr,"Specify %s once with a positive row limit\n",option);
                 return 1;
             }
-            vocab=n>2147483647 ? 2147483647 : (int)n;
+            *budget=n>2147483647 ? 2147483647 : (int)n;
         }
         else if (!strcmp(argv[i],"--mtp") || !strcmp(argv[i],"--no-mtp")) {
             if (mtp>=0) { fprintf(stderr,"Specify only one MTP override\n"); return 1; }
@@ -535,6 +538,12 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Speculative decoding overrides require a Qwen4 generation profile\n");
         return 1;
     }
+    int use_mtp=mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp);
+    int use_dflash=!use_mtp && (dflash<0 ? cfg.dflash : dflash);
+    if (draft_vocab && (draft_vocab<4096 || !cfg.snapshot || inspect || !use_dflash)) {
+        fprintf(stderr,"--draft-vocab requires DFlash2 generation and at least 4096 rows\n");
+        return 1;
+    }
     if (cfg.snapshot) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
         if (!quiet) fprintf(stderr,"Qwen4 context: %d tokens\n",q_context);
@@ -553,6 +562,13 @@ int main(int argc, char **argv) {
         else if (!cfg.gptoss) story_vocab=vocab;
     }
     if (cfg.snapshot) {
+        if (use_dflash && (draft_vocab || cfg.draft_vocab)) {
+            int target=q_vocab_limit ? q_vocab_limit : q_vocab();
+            int rows=vocab_budget(draft_vocab ? draft_vocab : cfg.draft_vocab,q_vocab());
+            q_draft_vocab_limit=rows<target ? rows : target;
+            if (!quiet) fprintf(stderr,"DFlash2 vocabulary: %d rows, target: %d rows\n",
+                               q_draft_vocab_limit,target);
+        }
         if (qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
             return 1;
@@ -575,12 +591,12 @@ int main(int argc, char **argv) {
             }
             q_threads(cfg.threads);
         }
-        if (mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp)) {
+        if (use_mtp) {
             if (q_mtp_load()) {
                 fprintf(stderr,"MTP requires the full Qwen4 target with one BF16 prediction layer\n");
                 return 1;
             }
-        } else if ((dflash<0 ? cfg.dflash : dflash) && dflash_load(cfg.draft)) {
+        } else if (use_dflash && dflash_load(cfg.draft)) {
             fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
             return 1;
         }

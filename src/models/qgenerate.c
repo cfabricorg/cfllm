@@ -15,7 +15,7 @@
 
 static int choose(QGeneration *g,int best) {
     if (best<0 || !g->sampling.temperature || g->sampling.top_k==1) return best;
-    int vocab=q_output_rows(g->state), count=g->sampling.top_k;
+    int vocab=q_output_rows(q_target_vocab(g->state)), count=g->sampling.top_k;
     if (!count || count>vocab) count=vocab;
     Choice local[512];
     Choice *c=count<=512 ? local : malloc(count*sizeof(Choice));
@@ -31,7 +31,7 @@ static int choose(QGeneration *g,int best) {
     double draw=(double)g->rng/4294967296.0*c[count-1].mass;
     int i=0;
     while (i+1<count && c[i].mass<=draw) i++;
-    int token=q_output_token(g->state,c[i].id);
+    int token=q_output_token(q_target_vocab(g->state),c[i].id);
     if (c!=local) free(c);
     return token;
 }
@@ -155,7 +155,7 @@ static int verify_next(QGeneration *g,int anchor) {
             // The final row can supply the bonus token.
             if (g->batch && remaining<2*VERIFY_ROWS)
                 count=remaining>=VERIFY_ROWS+2 ? remaining-1 : VERIFY_ROWS-1;
-            if (dflash_propose(g->draft,g->state,anchor,count,g->guesses,g->scores,&wide)) return -1;
+            if (dflash_propose(g->draft,q_draft_vocab(g->state),anchor,count,g->guesses,g->scores,&wide)) return -1;
         }
         g->draft_time+=seconds()-start;
         g->width=count;

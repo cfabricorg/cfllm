@@ -843,6 +843,10 @@ typedef struct {
     float hidden[Q_TILE*8192];
 } MtpState;
 
+struct QVocab {
+    int rows, pages[248320/VOCAB_PAGE];
+};
+
 struct QState {
     MtpState *mtp;
     DeltaState delta[30];
@@ -850,29 +854,45 @@ struct QState {
     float ple[9][8192];
     int pos, previous[2];
     // Built once per request. A cached prompt can have a different suffix.
-    int output_rows, pages[248320/VOCAB_PAGE];
+    QVocab output, draft;
 };
 
 int q_vocab(void) { return vocab_size; }
 int q_eos(void) { return eos_id; }
-int q_vocab_limit;
+int q_vocab_limit, q_draft_vocab_limit;
 
 int q_select_vocab(QState *s,const int *ids,int count) {
-    s->output_rows=0;
-    if (!q_vocab_limit || q_vocab_limit>=vocab_size) return 0;
+    s->output.rows=s->draft.rows=0;
+    int target=q_vocab_limit && q_vocab_limit<vocab_size ? q_vocab_limit : vocab_size;
+    int draft=q_draft_vocab_limit && q_draft_vocab_limit<target ? q_draft_vocab_limit : target;
+    if (draft==vocab_size) return 0;
     int hits[248320/VOCAB_PAGE]={0};
     for (int i=0;i<count;i++) {
         if (ids[i]<0 || ids[i]>=vocab_size) return 1;
         hits[ids[i]/VOCAB_PAGE]++;
     }
-    if (vocab_select(hits,vocab_size,eos_id,q_vocab_limit,s->pages)) return 1;
-    s->output_rows=q_vocab_limit;
+    if (target<vocab_size) {
+        if (vocab_select(hits,vocab_size,eos_id,target,s->output.pages)) return 1;
+        s->output.rows=target;
+    }
+    if (draft<target) {
+        if (vocab_select(hits,vocab_size,eos_id,draft,s->draft.pages)) return 1;
+        s->draft.rows=draft;
+    }
     return 0;
 }
 
-int q_output_rows(const QState *s) { return s && s->output_rows ? s->output_rows : vocab_size; }
-int q_output_token(const QState *s,int row) {
-    return s && s->output_rows ? vocab_token(s->pages,row) : row;
+const QVocab *q_target_vocab(const QState *s) {
+    return s && s->output.rows ? &s->output : NULL;
+}
+
+const QVocab *q_draft_vocab(const QState *s) {
+    return s && s->draft.rows ? &s->draft : q_target_vocab(s);
+}
+
+int q_output_rows(const QVocab *s) { return s ? s->rows : vocab_size; }
+int q_output_token(const QVocab *s,int row) {
+    return s ? vocab_token(s->pages,row) : row;
 }
 
 QState *q_new(void) {
@@ -1352,7 +1372,7 @@ int q_mtp_append(QState *s,const int *next,int rows) {
 }
 
 typedef struct {
-    const QState *state;
+    const QVocab *vocab;
     const unsigned short *weights;
     const float *x;
     float *out;
@@ -1360,16 +1380,16 @@ typedef struct {
 
 static void selected_rows(void *data,int lane,int count) {
     SelectedHead *h=data;
-    int n=h->state->output_rows;
+    int n=h->vocab->rows;
     for (int i=n*lane/count;i<n*(lane+1)/count;i++) {
-        int id=vocab_token(h->state->pages,i);
+        int id=vocab_token(h->vocab->pages,i);
         h->out[i]=cf_bf16_dot(h->x,h->weights+(long)id*2048,2048);
     }
 }
 
-int q_project_head(const QState *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima) {
+int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima) {
     int rows=q_output_rows(s);
-    const int *pages=s && s->output_rows ? s->pages : NULL;
+    const int *pages=s ? s->pages : NULL;
     if (gpu) {
         if (cuda_head(n,head->data,x,rows,logits,best,maxima,pages)) return 1;
         if (pages && best) for (int r=0;r<n;r++) best[r]=vocab_token(pages,best[r]);
@@ -1407,7 +1427,7 @@ int q_mtp_propose(QState *s,int anchor,int *guess,float *logits) {
     cf_hc_add(x,out,inject);
     if (mix_streams(1,&l,"mlp",x,mix,inject) || moe(1,&l,mix,out)) return 1;
     cf_hc_add(x,out,inject);
-    if (mix_streams(1,&l,NULL,x,mix,NULL) || q_project_head(s,1,&mtp.head,mix,logits,guess,NULL)) return 1;
+    if (mix_streams(1,&l,NULL,x,mix,NULL) || q_project_head(q_target_vocab(s),1,&mtp.head,mix,logits,guess,NULL)) return 1;
     d->pos++;
     return 0;
 }
@@ -1479,7 +1499,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     int single, *best=predictions ? predictions : &single;
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048) ||
-        q_project_head(s,rows,&head,mix,logits,best,NULL)) return -1;
+        q_project_head(q_target_vocab(s),rows,&head,mix,logits,best,NULL)) return -1;
     return best[rows-1];
 fail:
     // Validation or KV growth can fail before the first consumer launches.

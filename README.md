@@ -81,11 +81,29 @@ full accuracy.
   The shared Chapel selector drops whole 128-row pages until the head
   fits, retaining the final control pages. Half the budget normally goes
   to low merge ranks. The rest favors pages frequent in the prompt.
-  The original weights stay in place. Target, MTP and DFlash2 score the
+  The original weights stay in place. Target, MTP and DFlash2 normally score the
   same pages. With Qwen4 Metal index scoring the output head runs on CPU.
 - TinyStories on CPU or CUDA scores the first N rows. It needs at least
   259 to keep its control and byte tokens. Values above 512 use all rows.
 - Forwarding profiles and `inspect` reject this local generation option.
+
+### Limit DFlash2 proposals independently
+
+```sh
+./cfllm --cuda --dflash --draft-vocab 65536 -p 9999 etc/qwen4-exuo.toml
+```
+
+Set `draft_vocab = 65536` under `[snapshot]` for the same limit. The CLI
+overrides the profile. The minimum request is 4,096 rows. The draft uses
+the same page selection rule as `--vocab`, rebuilding its list from the
+whole prompt on each request. The target still checks proposals against
+its full vocabulary unless you also set `--vocab`. In that case the draft
+budget cannot exceed the target budget. By default both use the same list.
+
+The Exuo example scores 65,430 draft rows and 142,742 target rows.
+A smaller draft saves projection work but can cause more rejections.
+Measure accepted tokens and total output time on representative prompts.
+A profile's `draft_vocab` has no effect with DFlash2 disabled.
 
 ### Measure prompt and decode time separately
 

@@ -6,7 +6,7 @@ profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
 help=$(./cfllm --help)
 test "$help" = "$(./cfllm -h)"
-for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab; do
+for option in --cpu --cuda --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab; do
     printf '%s\n' "$help" | grep -q -- "$option"
 done
 write_profile() {
@@ -42,6 +42,19 @@ write_profile 'cuda_blocking = 1'
 reject
 write_profile 'dflash = true'
 expect 131072 --no-dflash
+expect 131072 --draft-vocab 65536
+reject --draft-vocab 4095
+reject --draft-vocab 1x
+reject --draft-vocab 65536 --draft-vocab 8192
+reject --draft-vocab 65536 --no-dflash
+reject --draft-vocab 65536 --mtp
+write_profile 'draft_vocab = 65536'
+expect 131072 --dflash --draft-vocab 8192
+expect 131072 --no-dflash
+write_profile 'draft_vocab = 4095'
+reject
+write_profile 'draft_vocab = "65536"'
+reject
 write_profile 'dflash = false'
 expect 131072 --dflash
 reject --dflash --no-dflash

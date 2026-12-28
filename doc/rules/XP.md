@@ -24,6 +24,20 @@ All ten pairs gave identical text on this prompt. Both caps exclude
 possible target answers from a vocabulary of 142,742. Measure a separate
 draft-only cap against the same target policy and record acceptance.
 
+With `--draft-vocab` and the same benchmark settings, the target scored
+all 142,742 rows. All ten warm pairs matched text and accepted 38 of
+48 proposals in ten verification tiles. Draft time covers all seven
+blocks per request. Each row has its own full-vocabulary control.
+
+| Requested draft cap | Draft rows | Full draft ms | Capped draft ms | Full tok/s | Capped tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 65,536 | 65,430 | 120.3 | 92.6 | 61.29 | 63.62 |
+| 32,768 | 32,662 | 111.3 | 72.9 | 62.02 | 63.66 |
+
+The smaller cap saved more draft time on this code prompt. Verification
+still took over 530 ms per request. Acceptance on prose and other
+languages can differ.
+
 ## Keep partial prompt batches together
 
 On M1 Max on 2026-12-28, GPT-OSS prefill used to split 14 remaining

@@ -40,20 +40,38 @@ int main(void) {
     x[2048]=-1;
     x[6144]=2;
     int best[Q_TILE];
-    if (q_project_head(s,Q_TILE,&head,x,full,best,NULL) || best[0]!=7000 || best[1]!=8202) return 1;
+    if (q_project_head(q_target_vocab(s),Q_TILE,&head,x,full,best,NULL) || best[0]!=7000 || best[1]!=8202) return 1;
     q_vocab_limit=vocab_budget(4300,vocab_size);
     int n=q_vocab_limit;
-    if (n!=4235 || q_select_vocab(s,prompt,4) || q_output_rows(s)!=n ||
-        q_project_head(s,Q_TILE,&head,x,small,best,NULL) ||
+    if (n!=4235 || q_select_vocab(s,prompt,4) || q_output_rows(q_target_vocab(s))!=n ||
+        q_project_head(q_target_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
         best[0]!=6001 || best[1]!=8202 || best[2]!=0 || best[3]!=6001) return 1;
     int prev=-1;
     for (int i=0;i<n;i++) {
-        int id=q_output_token(s,i);
-        if (id<=prev || id>=vocab_size || check_address(i,weights,small,s->pages,id)) return 1;
+        int id=q_output_token(q_target_vocab(s),i);
+        if (id<=prev || id>=vocab_size || check_address(i,weights,small,s->output.pages,id)) return 1;
         for (int r=0;r<Q_TILE;r++)
             if (small[r*n+i]!=full[r*vocab_size+id]) return 1;
         prev=id;
     }
+    if (q_draft_vocab(s)!=q_target_vocab(s)) return 1;
+    q_draft_vocab_limit=n;
+    q_vocab_limit=0;
+    if (q_select_vocab(s,prompt,4) || q_target_vocab(s) ||
+        q_output_rows(q_draft_vocab(s))!=n ||
+        q_project_head(q_draft_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
+        best[0]!=6001 || best[1]!=8202 ||
+        q_project_head(q_target_vocab(s),Q_TILE,&head,x,full,best,NULL) ||
+        best[0]!=7000 || best[1]!=8202) return 1;
+    // A changed suffix must rebuild the draft pages even on a prefix hit.
+    prompt[0]=7000;
+    q_vocab_limit=vocab_budget(5600,vocab_size);
+    if (q_select_vocab(s,prompt,4) || q_output_rows(q_target_vocab(s))!=q_vocab_limit ||
+        q_output_rows(q_draft_vocab(s))!=n ||
+        q_project_head(q_draft_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
+        best[0]!=7000) return 1;
+    q_draft_vocab_limit=vocab_size;
+    if (q_select_vocab(s,prompt,4) || q_draft_vocab(s)!=q_target_vocab(s)) return 1;
     q_free(s);
     free(weights);
     free(full);

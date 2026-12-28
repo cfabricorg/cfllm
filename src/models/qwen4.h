@@ -19,10 +19,14 @@ int q_mtp_start(QState *s);
 int q_mtp_append(QState *s,const int *next,int rows);
 int q_mtp_propose(QState *s,int anchor,int *guess,float *logits);
 int q_vocab(void);
-extern int q_vocab_limit;
+extern int q_vocab_limit, q_draft_vocab_limit;
+typedef struct QVocab QVocab;
+// Borrowed until the next q_select_vocab. NULL means the full vocabulary.
+const QVocab *q_target_vocab(const QState *s);
+const QVocab *q_draft_vocab(const QState *s);
 int q_select_vocab(QState *s,const int *ids,int count);
-int q_output_rows(const QState *s);
-int q_output_token(const QState *s,int row);
+int q_output_rows(const QVocab *s);
+int q_output_token(const QVocab *s,int row);
 int q_eos(void);
 QState *q_new(void);
 void q_free(QState *s);

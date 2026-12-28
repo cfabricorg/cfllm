@@ -330,12 +330,12 @@ static int run_block(DFlash *d,int layer,int rows) {
 
 // Evaluate just the predecessor row selected by the greedy path through
 // the 16 candidates. Other rows of the 16 by 16 edge matrix are unused.
-static int select_id(const QState *target,const float *scores,float *h,int previous,const float *maxima,float *corrected) {
+static int select_id(const QVocab *selection,const float *scores,float *h,int previous,const float *maxima,float *corrected) {
     float pred[256];
     int ids[16]={0};
     float logits[16];
     for (int j=0; j<16; j++) logits[j]=-1e30f;
-    int vocab=q_output_rows(target);
+    int vocab=q_output_rows(selection);
     for (int i=0; i<vocab; i++) {
         // Later equal scores cannot displace an earlier candidate.
         if (maxima && !(i%HEAD_SLICE) && maxima[i/HEAD_SLICE]<=logits[15]) {
@@ -360,7 +360,7 @@ static int select_id(const QState *target,const float *scores,float *h,int previ
     float high=-1e30f;
     const unsigned short *table=(const unsigned short *)model.successor.data;
     for (int j=0; j<16; j++) {
-        int token=q_output_token(target,ids[j]);
+        int token=q_output_token(selection,ids[j]);
         float score=logits[j]+cf_bf16_dot(h,table+token*256,256);
         corrected[j]=score;
         if (score>high) { high=score; best=token; }
@@ -368,7 +368,7 @@ static int select_id(const QState *target,const float *scores,float *h,int previ
     return best;
 }
 
-int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,float *scores,int *wide) {
+int dflash_propose(DFlash *d,const QVocab *selection,int anchor,int count,int *ids,float *scores,int *wide) {
     if (!d || !ids || !scores || !wide || anchor<0 || anchor>=q_vocab() ||
         count<1 || count>DFLASH_STEPS || d->pos+count>q_context) return 1;
     unpack(d->x,model.embed.data+anchor*H*2,H);
@@ -381,11 +381,11 @@ int dflash_propose(DFlash *d,const QState *target,int anchor,int count,int *ids,
     // Reuse the target's logit storage for all seven proposals.
     float peaks[Q_TILE*HEAD_PARTS];
     int gpu=q_on_cuda();
-    int rows=q_output_rows(target);
-    if (q_project_head(target,count,&model.head,hidden,scores,NULL,gpu ? peaks : NULL)) return 1;
+    int rows=q_output_rows(selection);
+    if (q_project_head(selection,count,&model.head,hidden,scores,NULL,gpu ? peaks : NULL)) return 1;
     float corrected[DFLASH_STEPS*16];
     for (int j=0; j<count; j++) {
-        anchor=select_id(target,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL,corrected+j*16);
+        anchor=select_id(selection,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL,corrected+j*16);
         if (anchor<0) return 1;
         ids[j]=anchor;
     }
