@@ -1,8 +1,7 @@
 # CFLLM
 
 CFLLM uses C for the service and storage, Chapel for model math and CFabric for compilation.
-The native CPU decoder generates text with TinyStories 260K. Native Qwen4
-currently runs the first decoder layer for a single token.
+Run TinyStories 260K locally or [serve Qwen4 on CPU or NVIDIA Thor](#qwen4-on-thor).
 
 ## Run locally
 
@@ -64,12 +63,39 @@ the server profile's listening port.
 | GGUF | Inspect v2/v3 metadata. Run the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) with embedded vocabulary and tied output. |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Use `etc/stories.toml`. |
-| Qwen4 NVFP4 | Check the sharded target and DFlash2 draft. Execute layer zero on CPU with FP32 activations. |
+| Qwen4 NVFP4 | Generate text through all 40 layers on CPU or NVIDIA Thor. Inspect the DFlash2 draft separately. |
 
 Paths inside profiles resolve relative to the TOML file. A leading `~/`
 uses the current home directory. The package manifest stays at the root.
 
 ## Qwen4 on Thor
+
+Use the existing weights and PCRE2 8-bit runtime. CFabric emits and embeds
+PTX during the build. With `--cuda` the NVIDIA driver JITs it at startup.
+This path requires coherent access to host page tables and was tested on
+Jetson AGX Thor. Device initialization errors stop the request.
+
+```sh
+../cfabric/cfpkg build
+./cfllm --cuda -n 12 run etc/qwen4-exuo.toml 'The capital of France is'
+./cfllm --cuda -p 8184 etc/qwen4-exuo.toml
+```
+
+Omit `--cuda` for the CPU defaults or set `device = "cuda"` under
+`[snapshot]` in either Qwen4 TOML file. The default profile port is 8183.
+A single request worker owns the decoder and CUDA context. The CPU profile
+uses `threads` for parallel projections and expert evaluation.
+
+```sh
+curl -sS -N http://127.0.0.1:8184/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":12,"stream":true}'
+```
+
+`run` and `/v1/completions` take a raw continuation prompt. Chat renders a
+single user turn with reasoning off. The local context is 512 tokens.
+The CLI and server print prefill, decode and total output tok/s on stderr.
+See the [Thor benchmark and performance plan](doc/qwen4-thor.md).
 
 ```sh
 ./cfllm inspect etc/qwen4-exuo.toml
@@ -85,12 +111,12 @@ selected vocabulary. Inspection opens read-only mappings, validates index
 membership, shapes and byte ranges, checks the tokenizer file is readable
 and checks the draft projection shape. It leaves the running server alone.
 
-[Layer zero](src/models/qwen4.c) runs the embedding, four-stream mixing,
-gated delta attention, shared expert and eight routed NVFP4 experts.
-The CPU path widens one weight row at a time. It does not reproduce the
-GPU's activation quantization. Full Qwen4 generation still needs tokenization,
-the remaining layers including PLE and full attention, final logits and
-a decode loop. DFlash2 draft inference is also pending.
+The [decoder](src/models/qwen4.c) maps validated target shards and uses
+the [local tokenizer](src/models/qtoken.c). CUDA handles BF16 projections,
+the eight selected NVFP4 experts and the recurrent state update. The CPU
+handles tokenization, routing, full-attention scoring, mixing and sampling.
+The target path uses FP32 activations and can choose different tokens from
+vLLM. DFlash2 draft generation is pending.
 
 ## Tests
 
@@ -98,7 +124,8 @@ a decode loop. DFlash2 draft inference is also pending.
 make check
 make fetch-stories fetch-gguf
 make check-local check-gguf check-safe
-make check-qwen4  # requires both cached snapshots above
+make check-qwen4 check-qwen4-inference  # requires both cached snapshots above
+make check-qwen4-cuda  # numerical checks on Thor
 ```
 
 See the [implementation plan](doc/PLAN.md) and [documentation](doc/README.md).
