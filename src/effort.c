@@ -151,12 +151,12 @@ int parse_local(char *json, int chat, Request *req) {
     Field f;
     char *end = value_end(space(json));
     if (!end || *space(end)) return -1;
-    if (find_field(json,"\"model\"",&f) != 1 || !match(f.start,f.end,"\"stories260K\"")) return -1;
+    if (find_field(json,"\"model\"",&f) != 1 || !match(f.start,f.end,req->qwen ? "\"qwen4\"" : "\"stories260K\"")) return -1;
     int has = find_field(json,"\"stream\"",&f);
     if (has < 0) return -1;
     req->stream = has && match(f.start,f.end,"true");
     if (has && !req->stream && !match(f.start,f.end,"false")) return -1;
-    req->limit = 64;
+    req->limit = req->qwen ? 16 : 64;
     has = find_field(json,"\"max_tokens\"",&f);
     if (has < 0) return -1;
     if (has) {
@@ -179,8 +179,10 @@ int parse_local(char *json, int chat, Request *req) {
         if (*f.start<'0' || *f.start>'9' || tail!=f.end ||
             set_sampling(&req->sampling,i,x)) return -1;
     }
-    if (find_field(json,"\"tools\"",&f) || find_field(json,"\"stop\"",&f) ||
-        find_field(json,"\"reasoning_effort\"",&f)) return -1;
+    if (find_field(json,"\"tools\"",&f) || find_field(json,"\"stop\"",&f)) return -1;
+    has=find_field(json,"\"reasoning_effort\"",&f);
+    if (has && (has<0 || !req->qwen || !chat ||
+        (!match(f.start,f.end,"\"none\"") && !match(f.start,f.end,"\"off\"")))) return -1;
     if (chat) {
         if (find_field(json,"\"messages\"",&f) != 1 || *f.start != '[') return -1;
         char *user = space(f.start+1);

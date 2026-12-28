@@ -29,9 +29,9 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
-SERVER := src/models/qtoken.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+SERVER := src/models/qgenerate.c src/models/qtoken.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 OBJECTS := $(BUILD)/qwen4.o $(BUILD)/json.o $(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o
-cfllm: $(SERVER) src/models/qtoken.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
+cfllm: $(SERVER) src/models/qgenerate.h src/models/qtoken.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) --link -o $@.new $(SERVER) $(OBJECTS)
 	mv $@.new $@
 

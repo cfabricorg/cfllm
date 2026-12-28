@@ -4,3 +4,15 @@ target = "~/.cache/vllmqwen/qwen4-exuo/target"
 draft = "~/.cache/vllmqwen/qwen4-exuo/draft"
 tokenizer = "~/.cache/vllmqwen/qwen4-exuo/target"
 token = 42
+threads = 8
+
+[server]
+port = 8183
+workers = 1
+idle_seconds = 300
+max_body_bytes = 65536
+
+[sampling]
+temperature = 0.0
+top_k = 20
+top_p = 0.95

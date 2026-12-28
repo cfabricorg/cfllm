@@ -3,6 +3,8 @@
 #include "timing.h"
 #include "local.h"
 #include "models/formats.h"
+#include "models/qgenerate.h"
+#include "models/qtoken.h"
 #include "models/safetensors.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,20 +162,23 @@ static void serve(int client, Story *state) {
         fail(client, 400, "Invalid request length");
         return;
     }
-    if (state && get) {
+    int local=state || cfg.snapshot;
+    if (local && get) {
         const char *models = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"stories260K\",\"object\":\"model\",\"owned_by\":\"cfllm\"}]}\n";
+        if (cfg.snapshot) models="HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+            "{\"object\":\"list\",\"data\":[{\"id\":\"qwen4\",\"object\":\"model\",\"owned_by\":\"cfllm\"}]}\n";
         send_all(client,models,strlen(models));
         return;
     }
-    if (state && !strcmp(buf,"POST /v1/responses HTTP/1.1")) {
+    if (local && !strcmp(buf,"POST /v1/responses HTTP/1.1")) {
         fail(client,404,"Local model supports completions and chat completions");
         return;
     }
     char *chat = NULL;
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
-    if (state || is_chat) {
+    if (local || is_chat) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -183,7 +188,7 @@ static void serve(int client, Story *state) {
             have += n;
         }
         chat[length] = 0;
-        if (state) {
+        if (local) {
             local_reply(client,state,chat,is_chat,&cfg.sampling);
             free(chat);
             return;
@@ -228,8 +233,8 @@ static void serve(int client, Story *state) {
 }
 
 static void *worker(void *unused) {
-    Story *state = cfg.count ? NULL : calloc(1,sizeof(Story));
-    if (!cfg.count && !state) exit(1);
+    Story *state = cfg.count || cfg.snapshot ? NULL : calloc(1,sizeof(Story));
+    if (!cfg.count && !cfg.snapshot && !state) exit(1);
     for (;;) {
         int client = accept(listener, NULL, NULL);
         if (client < 0) { sleep(1); continue; }
@@ -242,11 +247,18 @@ static void *worker(void *unused) {
 int main(int argc, char **argv) {
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
-    int port = 0;
+    int port = 0, limit=0;
     int args=1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"-p")) {
+        else if (!strcmp(argv[i],"-n")) {
+            const char *s=argv[++i];
+            if (limit || !s || !*s || strlen(s)>3 || strspn(s,"0123456789")!=strlen(s) ||
+                (limit=atoi(s))<1 || limit>512) {
+                fprintf(stderr,"-n requires an output limit from 1 to 512\n");
+                return 1;
+            }
+        } else if (!strcmp(argv[i],"-p")) {
             const char *s = argv[++i];
             if (port || !s || !*s || strlen(s)>5 || strspn(s,"0123456789")!=strlen(s) ||
                 (port=atoi(s))<1 || port>65535) {
@@ -262,8 +274,8 @@ int main(int argc, char **argv) {
     argc=args;
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
-    if ((port && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        puts("Usage: cfllm [-q] [-p PORT] [config.toml] | cfllm run MODEL PROMPT | cfllm inspect MODEL");
+    if ((limit && !run) || (port && (run || inspect)) || (!run && !inspect && argc > 2)) {
+        puts("Usage: cfllm [-q] [-p PORT] [config.toml] | cfllm [-q] [-n COUNT] run MODEL PROMPT | cfllm inspect MODEL");
         return 1;
     }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
@@ -283,8 +295,13 @@ int main(int argc, char **argv) {
     } else if (read_config(path,&cfg)) return 1;
     if (cfg.snapshot) {
         if (inspect) return inspect_qwen4(cfg.weights,cfg.draft,cfg.tokenizer,cfg.token);
-        fprintf(stderr,"Qwen4 generation is incomplete. Use cfllm inspect %s for the native model check.\n",path);
-        return 1;
+        if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
+        if (qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
+            fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
+            return 1;
+        }
+        q_threads(cfg.threads);
+        if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
     }
     if (inspect) return 1;
     if (port) {
@@ -293,7 +310,7 @@ int main(int argc, char **argv) {
         }
         cfg.port=port;
     }
-    if (!cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
+    if (!cfg.snapshot && !cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
     }
@@ -307,7 +324,7 @@ int main(int argc, char **argv) {
         printf("%s",argv[3]);
         char piece[8];
         int generated=0;
-        while (generated<64 && stories_next(state,piece)) {
+        while (generated<(limit ? limit : 64) && stories_next(state,piece)) {
             printf("%s",piece);
             generated++;
         }

@@ -1,0 +1,18 @@
+#ifndef CFLLM_QGENERATE_H
+#define CFLLM_QGENERATE_H
+#include "../sampling.h"
+#include "qwen4.h"
+
+typedef struct {
+    QState *state;
+    float *scores;
+    Sampling sampling;
+    unsigned rng;
+    int pos, next;
+} QGeneration;
+
+int q_begin(QGeneration *g, const char *prompt, int chat, const Sampling *sampling);
+int q_next(QGeneration *g, const char **piece);
+void q_end(QGeneration *g);
+int q_run(const char *prompt, int limit, const Sampling *sampling);
+#endif

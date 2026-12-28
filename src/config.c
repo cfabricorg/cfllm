@@ -30,25 +30,18 @@ static int file_path(CfPkgTomlValue *local, const char *name, char *path, const 
 
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
-    if (snapshot) {
-        if (root->as.table.count!=1 || snapshot->kind!=CFPKG_TOML_TABLE ||
-            snapshot->as.table.count!=4) return 1;
-        CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
-        if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
-            token->as.integer>=248320) return 1;
-        cfg->snapshot=1;
-        cfg->token=token->as.integer;
-        return file_path(snapshot,"target",cfg->weights,config) ||
-               file_path(snapshot,"draft",cfg->draft,config) ||
-               file_path(snapshot,"tokenizer",cfg->tokenizer,config);
-    }
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     CfPkgTomlValue *model = cfpkg_toml_table_get(root, "qwen4");
     CfPkgTomlValue *local = cfpkg_toml_table_get(root,"local");
-    if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
+    if (snapshot && !server) {
+        cfg->port=8183;
+        cfg->workers=1;
+        cfg->idle=300;
+        cfg->max_body=65536;
+    } else if (!server || server->kind != CFPKG_TOML_TABLE) return 1;
     CfPkgTomlValue *sampling=cfpkg_toml_table_get(root,"sampling");
     if (sampling) {
-        if (!local || sampling->kind!=CFPKG_TOML_TABLE) return 1;
+        if ((!local && !snapshot) || sampling->kind!=CFPKG_TOML_TABLE) return 1;
         const char *names[]={"temperature","top_p","top_k","seed"};
         int count=0;
         for (int i=0; i<4; i++) {
@@ -61,12 +54,30 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         }
         if (count!=sampling->as.table.count) return 1;
     }
-    if (root->as.table.count != 2+(sampling!=NULL) || server->as.table.count != 4) return 1;
-    cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
-    cfg->workers = number(cfpkg_toml_table_get(server, "workers"), 64);
-    cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
-    cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
-    if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
+    if (root->as.table.count != 1+(server!=NULL)+(sampling!=NULL)) return 1;
+    if (server) {
+        if (server->as.table.count != 4) return 1;
+        cfg->port = number(cfpkg_toml_table_get(server, "port"), 65535);
+        cfg->workers = number(cfpkg_toml_table_get(server, "workers"), 64);
+        cfg->idle = number(cfpkg_toml_table_get(server, "idle_seconds"), 3600);
+        cfg->max_body = number(cfpkg_toml_table_get(server, "max_body_bytes"), 67108864);
+        if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
+    }
+    if (snapshot) {
+        CfPkgTomlValue *threads=cfpkg_toml_table_get(snapshot,"threads");
+        cfg->threads=threads ? number(threads,16) : 8;
+        if (!cfg->threads || cfg->workers!=1) return 1;
+        if (snapshot->kind!=CFPKG_TOML_TABLE ||
+            snapshot->as.table.count!=4+(threads!=NULL)) return 1;
+        CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
+        if (!token || token->kind!=CFPKG_TOML_INTEGER || token->as.integer<0 ||
+            token->as.integer>=248320) return 1;
+        cfg->snapshot=1;
+        cfg->token=token->as.integer;
+        return file_path(snapshot,"target",cfg->weights,config) ||
+               file_path(snapshot,"draft",cfg->draft,config) ||
+               file_path(snapshot,"tokenizer",cfg->tokenizer,config);
+    }
     if (local) {
         if (local->kind == CFPKG_TOML_TABLE && local->as.table.count == 1) {
             if (file_path(local,"weights",cfg->weights,config)) return 1;
