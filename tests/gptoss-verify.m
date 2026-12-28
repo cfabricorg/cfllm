@@ -83,7 +83,7 @@ static int check_shortlist(void) {
     return 0;
 }
 
-// Cross a bank boundary with both prefill widths. Check every state
+// Cross a bank boundary with every wide prompt size. Check every state
 // and every final logit against the original four-token schedule.
 static int check_prefill_widths(int start) {
     int input[PREFILL], next;
@@ -95,11 +95,15 @@ static int check_prefill_widths(int start) {
         memcpy(reference[i],state.contents,TILE*sizeof(reference[0]));
     }
     NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
-    for (int n=8;n<=PREFILL;n*=2) {
+    for (int n=TILE+1;n<=PREFILL;n++) {
         local_snapshot(active->promptKV->data,YES,start);
         for (int i=0;i<PREFILL;i+=n) {
-            if (forward(input+i,start+i,n,i+n==PREFILL,&next) ||
-                memcmp(reference[i],state.contents,n*sizeof(reference[0]))) return 1;
+            int live=MIN(n,PREFILL-i);
+            if (forward(input+i,start+i,live,i+live==PREFILL,&next) ||
+                memcmp(reference[i],state.contents,live*sizeof(reference[0]))) {
+                fprintf(stderr,"Prompt state mismatch at %d with width %d\n",start+i,live);
+                return 1;
+            }
         }
         if (memcmp(expected.bytes,logits.contents,expected.length)) return 1;
     }

@@ -200,6 +200,10 @@ static BOOL matrix_tile(int batch,const unsigned short *w) {
 
 // Each full four-row grid can work on a separate block of four inputs.
 static int projectionLimit=PREFILL/4;
+static BOOL variable_rows(int batch) {
+    return batch>TILE && batch!=8 && batch!=PREFILL;
+}
+
 static int projection_blocks(int batch) {
     return MIN(projectionLimit,(batch+3)/4);
 }
@@ -314,7 +318,7 @@ static void trace_batch(id<MTLCommandBuffer> cmd,int pos,int batch,int predict,
 // Predict either the final prompt row, every verification row, or none.
 static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
     @autoreleasepool {
-        if (pos<0 || batch<1 || (batch>TILE && batch!=8 && batch!=PREFILL) ||
+        if (pos<0 || batch<1 || batch>PREFILL ||
             predict<0 || predict>MIN(batch,TILE) || pos+batch>context) return 1;
         double start=traceMetal ? NSProcessInfo.processInfo.systemUptime : 0;
         reserve_kv(pos+batch-1);
@@ -326,6 +330,8 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         }
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         enc=[cmd computeCommandEncoder];
+        // Slots 0–10 change per layer. Bind the tail length once for both projections.
+        if (variable_rows(batch)) [enc setBytes:&batch length:sizeof(batch) atIndex:11];
         for (int l=0;l<GPT_LAYERS;l++) block(l,pos,batch);
         if (predict) {
             finalRms.offset[0]=(batch-predict)*2880*4;
@@ -496,8 +502,7 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
         // Wider tiles only consume known prompt tokens. Keep speculative
         // writes and vocabulary projection bounded by TILE.
         int input[PREFILL], left=(split ? split : (int)tokens.count)-pos;
-        int n=MIN(tileWidth,left);
-        if (tileWidth>1 && left>=8 && promptWidth>=8) n=left>=promptWidth ? promptWidth : 8;
+        int n=tileWidth==1 ? 1 : MIN(promptWidth,left);
         for (int i=0;i<n;i++) input[i]=tokens[pos+i].intValue;
         if (forward(input,pos,n,pos+n==tokens.count,&next)) return -1;
         pos+=n;
@@ -524,11 +529,15 @@ static int setup(const char *path) {
     rms=pipeline(lib,@"rms");
     route=pipeline(lib,@"route");
     qkv=pipeline(lib,@"qkv");
-    for (unsigned b=2;b<=PREFILL;b++) {
-        if (b>TILE && b!=8 && b!=PREFILL) continue;
+    for (unsigned b=1;b<=PREFILL;b++) {
+        if (variable_rows(b)) {
+            qkvBatch[b]=qkvBatch[1];
+            outBatch[b]=outBatch[1];
+            continue;
+        }
         qkvBatch[b]=make_pipeline(lib,@"qkv_batch",b);
         outBatch[b]=make_pipeline(lib,@"out_batch",b);
-        if (b<=TILE) vocabBatch[b]=make_pipeline(lib,@"vocab_batch",b);
+        if (b>=2 && b<=TILE) vocabBatch[b]=make_pipeline(lib,@"vocab_batch",b);
     }
     vocab=pipeline(lib,@"vocab");
     if (vocabRows!=VOCAB) {

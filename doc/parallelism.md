@@ -95,6 +95,7 @@ make build/profile-waits
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-experts
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-down
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-widths
+./build/profile-waits build/models/gpt-oss-20b.gguf --compare-tails
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-grids
 ./build/profile-waits build/models/gpt-oss-20b.gguf --compare-bias
 make profile-tiles
@@ -113,6 +114,11 @@ gate/up projections over the same fresh 309-token lookup. Discard trial
 zero for both paths. Each pass must reproduce every vocabulary logit.
 The `--compare-widths` variant rotates maximum prompt widths of 4, 8
 and 16 with expert pairing enabled and checks the same logits.
+Use `--compare-tails` to alternate between one command and the old
+8/4/remainder schedule at lengths 5–7 and 9–15. Both paths start at
+position 128 after the same lookup prefix and score the final row.
+Discard trial zero and pair the remaining times by trial and length.
+The benchmark fails if any of the 201,088 logits change within a pair.
 Use `--compare-down` to hold gate/up pairing fixed while alternating
 the down projection. The stage trace includes `prefill8` and `prefill16`
 without a vocabulary pass, as well as the original four-row `prefill`.

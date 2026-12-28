@@ -168,7 +168,10 @@ bias before storing each result and `src/kernels/gpt_residual.chpl` adds
 the output bias and residual in order. The vocabulary projection uses
 `src/kernels/gpt_batch.chpl`. Each kernel shares activations and weights
 across four rows and up to four input states at a time. Wider prompts use
-consecutive blocks of four.
+consecutive blocks of four. Prefill handles up to 16 known tokens per
+command, including partial batches. For example, 14 remaining tokens
+share one pass through the layers and only the last needs a vocabulary
+projection.
 Only live rows update the KV cache or participate in winner selection.
 The Metal tests retain `gpt_head.chpl` as a four-token reference.
 CFabric also compiles `src/kernels/gpt_draft.chpl` to an ARM64 object.

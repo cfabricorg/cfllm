@@ -1,5 +1,29 @@
 # XP — lessons from inference experiments
 
+## Keep partial prompt batches together
+
+On M1 Max on 2026-12-28, GPT-OSS prefill used to split 14 remaining
+tokens into groups of 8, 4 and 2. Passing all 14 through the layers
+together gives the Chapel attention projections four neighboring
+input blocks and lets expert pairs span the old boundaries. Only the
+last prompt row needs the vocabulary head. Speculative verification
+already shares its head weights across up to four live predictions.
+The single-token path is unchanged.
+
+The [tail comparison](../parallelism.md#how-to-measure) used a fixed
+128-token lookup prefix and every affected length (5–7 and 9–15).
+With one cold pair discarded per length, the single pass won 36 of 40
+pairs. Summed elapsed time fell from 7.424 to 6.695 seconds (9.8%).
+For 14 tokens the median fell from 248.7 to 220.2 ms. Every paired
+final logit matched byte for byte. The benchmark excludes the common
+prefix, startup and generation. It ran on CFLLM `d3e05b6` with the
+prefill patch and CFabric's existing four-input projection kernels.
+
+Compiling separate QKV and output pipelines for ten extra widths would
+add 20 pipelines. Two shared pipelines take the live row count once per
+command. The common widths retain their existing specializations.
+The new setup cost was not isolated from other startup work.
+
 ## Separate GPU execution from CPU wake time
 
 On 2026-12-28 on M1 Max, the [fixed C prompt](../parallelism.md#measure-full-decode)

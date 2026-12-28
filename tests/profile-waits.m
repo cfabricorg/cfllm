@@ -164,9 +164,44 @@ static NSString *lookup(int count) {
     return text;
 }
 
+// Compare the previous 8/4/remainder schedule with one live prompt
+// batch. Keep the same prefix, final vocabulary projection and routing.
+static int compare_tails(void) {
+    NSMutableArray *tokens=[NSMutableArray array];
+    if (vocabulary() || encode(lookup(40),tokens) || tokens.count<128+PREFILL) return 1;
+    int input[128+PREFILL], next;
+    for (int i=0;i<128+PREFILL;i++) input[i]=[tokens[i] intValue];
+    for (int i=0;i<128;i+=PREFILL)
+        if (forward(input+i,i,PREFILL,0,NULL)) return 1;
+    puts("trial,rows,passes,seconds");
+    for (int r=0;r<RUNS;r++) for (int n=TILE+1;n<PREFILL;n++) @autoreleasepool {
+        if (n==8) continue;
+        NSData *reference=nil;
+        for (int k=0;k<2;k++) {
+            BOOL together=(r+k)%2;
+            int passes=0;
+            double start=now();
+            for (int i=0;i<n;passes++) {
+                int left=n-i, rows=together ? left : left>=8 ? 8 : MIN(TILE,left);
+                if (forward(input+128+i,128+i,rows,rows==left,&next)) return 1;
+                i+=rows;
+            }
+            double elapsed=now()-start;
+            if (!reference) reference=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
+            if (memcmp(reference.bytes,logits.contents,reference.length)) {
+                fprintf(stderr,"Tail logits changed at width %d in trial %d\n",n,r);
+                return 1;
+            }
+            printf("%d,%d,%d,%.6f\n",r,n,passes,elapsed);
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
+
 // Compare entire prompt passes, including routing and the final full head.
 // Run the original kernel over exactly the same batch, not serial prefill.
-typedef enum { WIDTHS, GATE, DOWN, GRIDS, BIAS } Comparison;
+typedef enum { WIDTHS, GATE, DOWN, GRIDS, BIAS, TAILS } Comparison;
 static int compare_prefill(Comparison mode) {
     NSMutableArray *tokens=[NSMutableArray arrayWithObject:@200006];
     if (vocabulary() || encode(@"system",tokens)) return 1;
@@ -236,6 +271,7 @@ int main(int argc,char **argv) {
         Comparison mode=GATE;
         if (argc==3) {
             if (!strcmp(argv[2],"--compare-widths")) mode=WIDTHS;
+            else if (!strcmp(argv[2],"--compare-tails")) mode=TAILS;
             else if (!strcmp(argv[2],"--compare-down")) mode=DOWN;
             else if (!strcmp(argv[2],"--compare-bias")) mode=BIAS;
             else if (!strcmp(argv[2],"--compare-grids")) mode=GRIDS;
@@ -245,6 +281,7 @@ int main(int argc,char **argv) {
         // splits wide tiles into many extra RoPE, attention and merge passes.
         context=131072;
         if (setup(argv[1])) return 1;
+        if (mode==TAILS) return compare_tails();
         if (argc==3) return compare_prefill(mode);
         Trace *trace=[Trace new];
         if (![trace prepare]) { fprintf(stderr,"Metal stage timestamps unavailable\n"); return 1; }
