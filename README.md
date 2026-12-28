@@ -17,7 +17,9 @@ See [Inkling setup and verification](doc/radeon.md) for the tokenizer,
 standalone chat server and CPU reference path.
 
 For local Qwen3-8B NVFP4 and TinyStories experiments, see
-[CPU inference, tool conversations and output adapter training](doc/tune.md).
+[CPU inference, tool conversations and LoRA training](doc/tune.md).
+Use [Qwen3 attention LoRA](doc/tune.md#tune-qwen3-query-and-value-projections)
+to train query and value adapters through the frozen decoder.
 
 ## Try it on CPU
 

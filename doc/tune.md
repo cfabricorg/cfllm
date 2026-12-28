@@ -1,4 +1,11 @@
-# Train a CPU output adapter
+# Train LoRA adapters on the CPU
+
+For Qwen3-8B, start with [query and value projections](#tune-qwen3-query-and-value-projections)
+or the [output head](#tune-a-qwen3-output-adapter). Both use the same
+non-thinking chat template for supervised training and local generation.
+For a small end-to-end check, use TinyStories below.
+
+## TinyStories
 
 Use the [TinyStories files](getting-started.md) and a CFabric build.
 This small model tests the training loop and adapter lifecycle. The current
@@ -112,7 +119,7 @@ basic CJK ideographs and selected punctuation and symbol blocks. Other
 characters fail preparation. Treat a nonzero exit as invalidating the
 entire stream. Use a temporary file before publishing tokenized output.
 
-Use the same JSONL input for [Qwen3 training](#tune-a-qwen3-output-adapter).
+Use the same JSONL input for [Qwen3 training](#tune-qwen3-query-and-value-projections).
 The trainer prepares the token IDs and loss boundaries internally.
 
 ## Merge chat sources
@@ -185,6 +192,91 @@ loads the checkpoint and optional adapter once, reusing KV rows only for
 the exact shared token prefix. The stream reserves address space for
 40,960 positions. Invalid input or an incomplete generation ends the
 process with a nonzero status. No partial reply is emitted for that turn.
+
+## Tune Qwen3 query and value projections
+
+Use the local two-shard Qwen3-8B ModelOpt NVFP4 directory as `QWEN3`.
+Start with a short conversation and a small number of layers. CPU training
+through the full decoder can take a long time. Use fresh output filenames.
+
+```sh
+./cfllm prepare qwen3 "$QWEN3" train.jsonl
+./cfllm tune qwen3 "$QWEN3" train.jsonl build/qv.adapter \
+  --lora qv --layers 2 --rank 8 --alpha 16 --lr 0.0005 \
+  --accum 3 --epochs 2 --threads 12 --eval dev.jsonl
+./cfllm eval qwen3 "$QWEN3" dev.jsonl --adapter build/qv.adapter --threads 12
+./cfllm run qwen3 "$QWEN3" --adapter build/qv.adapter --threads 12 --chat prompt.json
+./cfllm tune qwen3 "$QWEN3" train.jsonl build/continued.adapter \
+  --resume build/qv.adapter --epochs 1 --threads 12
+```
+
+Select `--lora qv` for attention adapters. A fresh run without this flag
+keeps the existing head trainer. Resume and inference detect the saved
+format. The `--chat-stream -` protocol works with either format.
+
+| Q/V option | Default | Meaning |
+| --- | ---: | --- |
+| `--layers` | 36 | Number of consecutive blocks at the end of the decoder, from 1 to 36 |
+| `--rank` | 8 | Rank of each independent query and value update, from 1 to 128 |
+| `--alpha` | rank | Positive numerator of the LoRA scale, at most 65,536 |
+| `--lr` | 0.0002 | Constant AdamW learning rate, greater than zero and at most one |
+| `--accum` | 1 | Assistant turns per optimizer step, from 1 to 65,536 |
+
+Each adapted projection adds `(alpha/rank) B(Ax)` to its frozen output.
+For queries this happens before head normalization and rotary embedding.
+For values the adapted rows enter the KV cache. The frozen projection
+weights are decoded directly from packed rows. No dense weight delta is
+materialized. A starts from a uniform distribution with seed 42, B at
+zero. The initial logits therefore match the base.
+
+The [trainer](../src/train/q3lora.c) processes whole assistant turns in
+file order. Loss includes the response and its turn ending. Masked prompt
+and tool tokens can still influence later predictions through attention.
+An update divides the accumulated gradient by the actual number of
+supervised tokens, clips its global norm at one and applies FP32 AdamW
+with betas 0.9 and 0.999, epsilon 1e-8 and weight decay 0.01. The final
+partial batch is flushed at each epoch boundary. `--eval` is read-only.
+Standalone evaluation runs the base and adapter on the same histories.
+
+The [decoder](../src/models/q3decode.c) checkpoints one 4,096-element
+residual per input position per adapted block, then recomputes intermediate
+activations during the backward pass. It traverses tiles in reverse so
+later queries contribute to gradients of earlier keys and values. The
+attention score scratch grows linearly with context. Training memory
+includes the following allocations in addition to the base model.
+
+- FP32 parameters, gradients and both AdamW moments use 16 bytes per
+  trainable parameter. There are `13,312 × rank × layers` parameters.
+  At rank eight across all layers this is 3,833,856 parameters and
+  58.5 MiB for those four arrays.
+- Per sequence position, KV uses 288 KiB, saved residuals use 16 KiB
+  per adapted layer and gradient storage uses another 24 KiB. At full
+  depth this totals 888 KiB per position before tile scratch. The
+  training sequence has one position fewer than the rendered token count.
+- With a frozen prefix, at most 512 MiB per dataset is used to cache
+  the residuals entering the first adapted block across updates. Later
+  turns recompute those rows when necessary. Token IDs remain resident.
+  No activation from an adapted block is reused after an update.
+
+The local `CFQ3QVA1` checkpoint stores Q then V in ascending layer order.
+Each pair contains FP32 A[rank,4096] and B[output,rank] in row-major order,
+with output widths 4,096 and 1,024 respectively. The file includes both
+moment arrays, optimizer step, completed epochs, hyperparameters, base
+and data fingerprints and a corruption checksum. Use trusted files from
+the same build and ABI. Resume requires the original training IDs and loss
+boundaries. It inherits the saved options and rejects changes. The epoch
+count on resume is additional. The base checkpoint remains read-only.
+
+```sh
+make check
+make check-qwen3-grad QWEN3_DIR="$QWEN3"
+make check-qwen3-lora QWEN3_DIR="$QWEN3"
+```
+
+The numerical test compares gradients of both factors with central
+differences across two blocks and a tile boundary. The CLI test checks
+resumed checkpoint bytes, loss, domain checks and loading for inference.
+These checks use local weights and require no Python training framework.
 
 ## Tune a Qwen3 output adapter
 
