@@ -398,7 +398,8 @@ static int score_tile(void *fn,int n,const float *q,const float *keys,float *sco
     if (n==1 && fn==qscoretile) return cuda_qscore(q,keys,scores,max);
     unsigned long args[]={(unsigned long)q,(unsigned long)keys,(unsigned long)scores,
                           stride,(unsigned long)groups,n,max};
-    return run(fn,args,(max+3)/4,128);
+    // Four warps per block, four index keys per warp in both tiled kernels.
+    return run(fn,args,(max+15)/16,128);
 }
 
 int cuda_qscore_tile(int n,const float *q,const float *keys,float *scores,int stride,const int *groups) {

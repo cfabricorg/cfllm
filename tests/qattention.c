@@ -151,6 +151,12 @@ static int scoring(int groups,int bench) {
     if (!tile) return 1;
     for (int i=0; i<8*512; i++) queries[i]=(rand()%1531-765)/243.0f;
     for (int r=0; r<8; r++) limits[r]=groups-(7-r)/4;
+    // Cover every partial four-warp block and rows ending many blocks
+    // before the longest row. Keep the benchmark's adjacent prefixes.
+    if (groups==513 && !bench) {
+        int tails[]={1,2,3,4,5,511,512,513};
+        memcpy(limits,tails,sizeof(tails));
+    }
     for (int i=0; i<groups*128; i++) k[i]*=0.17f;
     for (int n=2; n<=8; n++) {
         for (int i=0; i<=n*groups; i++) tile[i]=-999;
@@ -158,19 +164,21 @@ static int scoring(int groups,int bench) {
         for (int r=0; r<n; r++) {
             if (cuda_qscore(queries+r*512,k,cpu,limits[r]) ||
                 memcmp(tile+r*groups,cpu,limits[r]*sizeof(float))) return 1;
-            if (limits[r]<groups && tile[r*groups+limits[r]]!=-999) return 1;
+            for (int i=limits[r]; i<groups; i++) if (tile[r*groups+i]!=-999) return 1;
         }
     }
 #ifdef __aarch64__
     if (groups<=16384) {
         for (int n=1; n<=8; n++) {
-            if (cuda_qscore16(n,queries,k,tile,groups,limits)) return 1;
+            for (int i=0; i<=n*groups; i++) tile[i]=-999;
+            if (cuda_qscore16(n,queries,k,tile,groups,limits) || tile[n*groups]!=-999) return 1;
             for (int r=0; r<n; r++) {
                 cf_qscore(queries+r*512,k,cpu,limits[r]);
                 if (memcmp(tile+r*groups,cpu,limits[r]*sizeof(float))) {
                     fprintf(stderr,"ARM64 score mismatch row %d groups %d\n",r,limits[r]);
                     return 1;
                 }
+                for (int i=limits[r]; i<groups; i++) if (tile[r*groups+i]!=-999) return 1;
             }
         }
         if (bench) {

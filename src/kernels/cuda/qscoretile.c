@@ -1,30 +1,29 @@
 #include "cf_cuda.h"
+#include "qscore.h"
 
-// One warp keeps a complete 128-channel key in registers while the
-// consecutive queries are scored. Match cf_qscore's FP32 reduction tree.
-#define DOT(HEAD, SUM) do { \
-    const float *p=query+(HEAD)*128; \
-    float v=0; \
-    v+=p[0]*k0; v+=p[32]*k1; v+=p[64]*k2; v+=p[96]*k3; \
-    SUM=cf_cuda_warp_sum(v); \
+// Use all 32 lanes for each head, matching cf_qscore's FP32 tree.
+#define REDUCE(V,SUM) SUM=cf_cuda_warp_sum(V)
+#define POS(X) ((X)>0 ? (X) : 0)
+#define STORE(I) do { \
+    if (!lane && g##I<end) \
+        scores[r*stride+g##I]=POS(a##I)+POS(b##I)+POS(c##I)+POS(d##I); \
 } while (0)
 
 void qscoretile(const float *queries,const float *keys,float *scores,
                 unsigned stride,const unsigned *limits,unsigned n,unsigned groups) {
-    unsigned group=__cf_tid()/32;
-    if (group>=groups) return;
+    unsigned group=__cf_tid()/32*4;
     unsigned lane=cf_cuda_lane();
-    const float *key=keys+group*128+lane;
-    float k0=key[0], k1=key[32], k2=key[64], k3=key[96];
+    unsigned start=cf_cuda_block()*(cf_cuda_block_size()/32)*4;
+    LOAD_KEY(0); LOAD_KEY(1); LOAD_KEY(2); LOAD_KEY(3);
     for (unsigned r=0; r<n; r++) {
-        if (group>=limits[r]) continue;
+        unsigned end=limits[r];
+        if (start>=end) continue;
         const float *query=queries+r*512+lane;
-        float a,b,c,d;
-        DOT(0,a);
-        DOT(1,b);
-        DOT(2,c);
-        DOT(3,d);
-        if (!lane)
-            scores[r*stride+group]=(a>0 ? a : 0)+(b>0 ? b : 0)+(c>0 ? c : 0)+(d>0 ? d : 0);
+        float a0,b0,c0,d0,a1,b1,c1,d1,a2,b2,c2,d2,a3,b3,c3,d3;
+        DOT(0,a0,a1,a2,a3);
+        DOT(1,b0,b1,b2,b3);
+        DOT(2,c0,c1,c2,c3);
+        DOT(3,d0,d1,d2,d3);
+        STORE(0); STORE(1); STORE(2); STORE(3);
     }
 }

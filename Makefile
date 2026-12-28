@@ -319,6 +319,7 @@ $(BUILD)/prefill2.ptx $(BUILD)/prefill3.ptx $(BUILD)/prefill5.ptx $(BUILD)/prefi
 $(BUILD)/peaks.ptx: src/kernels/cuda/peaks.h
 $(BUILD)/draft.ptx: src/kernels/draft.h
 $(BUILD)/draft.ptx $(BUILD)/draftnorm.ptx $(BUILD)/draftrope.ptx $(BUILD)/qrope.ptx $(BUILD)/hcdown.ptx $(BUILD)/hcres.ptx $(BUILD)/stories.ptx: src/kernels/cuda/scratch.h
+$(BUILD)/qscore16.ptx $(BUILD)/qscoretile.ptx: src/kernels/cuda/qscore.h
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
