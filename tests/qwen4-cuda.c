@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // The parallel reductions reorder FP32 operations. Check every element
 // against the CPU path, including every recurrent state coefficient.
@@ -331,8 +332,52 @@ static int draft_attention(void) {
            !cuda_draft_attention(1,-1,queries,keys,values,out,NULL);
 }
 
-int main(void) {
+static double micros(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return t.tv_sec*1e6+t.tv_nsec/1000.;
+}
+
+static int mtp_bank(int down,int bench) {
+    int rows=down ? 2048 : 1024, cols=down ? 512 : 2048;
+    int top[8]={7,3,4,0,6,5,1,2};
+    float x[8192], actual[8*2048+1], ref[8*2048];
+    unsigned short *w=malloc(8*rows*cols*sizeof(*w));
+    if (!w) return 1;
+    for (int i=0; i<8*rows*cols; i++) w[i]=0x3c00+(i%431);
+    for (int i=0; i<8192; i++) x[i]=(i%41-20)*0.125f;
+    CudaOutput ops[8];
+    for (int i=0; i<8; i++) ops[i]=(CudaOutput){w+top[i]*rows*cols,ref+i*rows,rows,cols};
+    actual[8*rows]=-123;
+    double elapsed[2]={0};
+    int reps=bench ? 64 : 1;
+    for (int r=0; r<reps; r++) {
+        for (int j=0; j<2; j++) {
+            int grouped=(r+j)%2;
+            double start=micros();
+            if (grouped) {
+                if (cuda_mtp_bank(w,x,actual,top,down)) return 1;
+            } else if (down) {
+                for (int i=0; i<8; i++)
+                    if (cuda_bf16(ops[i].weights,x+i*1024,ops[i].out,rows,cols)) return 1;
+            } else if (cuda_project_group(1,x,ops,8)) return 1;
+            elapsed[grouped]+=micros()-start;
+        }
+    }
+    if (bench) printf("MTP %dx%d separate=%.1f us grouped=%.1f us\n",
+                      rows,cols,elapsed[0]/reps,elapsed[1]/reps);
+    top[7]=256;
+    int bad=actual[8*rows]!=-123 || memcmp(actual,ref,8*rows*sizeof(float)) ||
+            !cuda_mtp_bank(w,x,actual,top,down);
+    free(w);
+    return bad;
+}
+
+int main(int argc,char **argv) {
     if (cuda_start()) return 1;
+    int bench=argc==2 && !strcmp(argv[1],"--bench-mtp");
+    if (mtp_bank(0,bench) || mtp_bank(1,bench)) { puts("CUDA MTP bank mismatch"); return 1; }
+    if (bench) return 0;
     if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
     if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }

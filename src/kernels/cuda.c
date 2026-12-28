@@ -37,7 +37,7 @@ static int (*error_name)(int,const char **);
 static void *prefill, *prefill2, *prefill3, *hcdown, *hcmix;
 static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *qscore, *attention, *attnmerge, *draft;
+static void *mtpbank, *qscore, *attention, *attnmerge, *draft;
 // Qwen4 has one worker. Each chain drains its stream before the next
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
@@ -158,7 +158,8 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
-    return kernel(&qscore,"qscore",ptx_qscore) ||
+    return kernel(&mtpbank,"mtpbank",ptx_mtpbank) ||
+           kernel(&qscore,"qscore",ptx_qscore) ||
            kernel(&draft,"draft",ptx_draft) ||
            kernel(&attention,"attention",ptx_attention) ||
            kernel(&attnmerge,"attnmerge",ptx_attnmerge) ||
@@ -199,6 +200,13 @@ static int finish(int failed) {
 
 static int run(void *fn,unsigned long *args,unsigned blocks,unsigned threads) {
     return finish(enqueue(fn,args,blocks,threads,WORKER_STREAM));
+}
+
+int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down) {
+    if (!weights || ((unsigned long)weights&3) || !x || !out || !top || (down!=0 && down!=1)) return 1;
+    for (int i=0; i<8; i++) if (top[i]<0 || top[i]>=256) return 1;
+    unsigned long args[]={(unsigned long)weights,(unsigned long)x,(unsigned long)out,(unsigned long)top,down};
+    return run(mtpbank,args,down ? 4096 : 2048,128);
 }
 
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups) {

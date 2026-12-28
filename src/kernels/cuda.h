@@ -4,6 +4,9 @@
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
 int cuda_start(void);
+// Gather eight of 256 BF16 matrices. Gate/up uses [1024,2048] per expert
+// and one input. Down uses [2048,512] and eight inputs at stride 1024.
+int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down);
 // Same buffers as the Chapel cf_qscore export. One warp per pooled key.
 int cuda_qscore(const float *q,const float *keys,float *scores,int groups);
 // Only this control block is mapped into both address spaces. The weights

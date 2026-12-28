@@ -490,32 +490,32 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     return 0;
 }
 
-// The MTP layer stores a single BF16 bank for all experts. Group the
-// eight selected gate/up projections and keep their original router order.
+static int mtp_project(const Tensor *bank,float *x,float *out,const int *top,int down) {
+    if (gpu) return cuda_mtp_bank(bank->data,x,out,top,down);
+    Tensor w=*bank;
+    w.rank=2;
+    w.shape[0]=bank->shape[1];
+    w.shape[1]=bank->shape[2];
+    w.bytes=w.shape[0]*w.shape[1]*2;
+    for (int i=0; i<8; i++) {
+        w.data=bank->data+top[i]*w.bytes;
+        if (project(x+(down ? i*1024 : 0),&w,out+i*w.shape[0])) return 1;
+    }
+    return 0;
+}
+
+// Use two grids for all eight experts. Keep the CPU activation and
+// router-ordered accumulation identical to the separate projections.
 static int mtp_routed(float *scores,float *x,float *out) {
     int top[8];
-    float weight[8], gate[8][1024], y[2048];
-    if (select_experts(0,256,scores,top,weight)!=8) return 1;
-    Tensor first[8];
-    Projection ops[8];
-    for (int i=0; i<8; i++) {
-        first[i]=mtp.gate_up;
-        first[i].data+=top[i]*1024L*2048*2;
-        first[i].shape[0]=1024;
-        first[i].shape[1]=2048;
-        ops[i]=(Projection){x,first+i,gate[i]};
-    }
-    if (q_projections(1,ops,8)) return 1;
+    float weight[8], gate[8*1024], y[8*2048];
+    if (select_experts(0,256,scores,top,weight)!=8 ||
+        mtp_project(&mtp.gate_up,x,gate,top,0)) return 1;
+    for (int i=0; i<8; i++) cf_swiglu(gate+i*1024,gate+i*1024+512,512);
+    if (mtp_project(&mtp.down,gate,y,top,1)) return 1;
     memset(out,0,2048*sizeof(float));
-    for (int i=0; i<8; i++) {
-        cf_swiglu(gate[i],gate[i]+512,512);
-        Tensor down=mtp.down;
-        down.data+=top[i]*2048L*512*2;
-        down.shape[0]=2048;
-        down.shape[1]=512;
-        if (project(gate[i],&down,y)) return 1;
-        for (int j=0; j<2048; j++) out[j]+=weight[i]*y[j];
-    }
+    for (int i=0; i<8; i++)
+        for (int j=0; j<2048; j++) out[j]+=weight[i]*y[i*2048+j];
     return 0;
 }
 
