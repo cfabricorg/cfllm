@@ -260,6 +260,7 @@ static NSArray<NSNumber *> *cachedPrompt;
 static int cachedNext;
 static NSData *cachedOutput;
 static BOOL cachedStop;
+static int replyStart, prepared;
 typedef unsigned char LocalKV[GPT_LAYERS/2][2][LOCAL_SLOTS*512*sizeof(float)];
 static LocalKV promptKV, prefixKV;
 static int prefixLength;
@@ -277,6 +278,26 @@ static void local_snapshot(LocalKV localKV,BOOL restore,int positions) {
     }
 }
 
+// A chat client sends back just the final answer. Its KV must be computed
+// without the intervening private analysis. Reuse the token IDs in place
+// and leave the original prompt snapshot and replay buffer intact.
+int gpt_metal_prepare(void) {
+    if (!replyStart || !cachedOutput) return 0;
+    int remaining=(int)(cachedOutput.length/sizeof(int))-1-replyStart-prepared;
+    if (remaining<=0) return 0;
+    int n=MIN(tileWidth,remaining);
+    if (!prepared) local_snapshot(promptKV,YES,(int)cachedPrompt.count);
+    const int *reply=(const int *)cachedOutput.bytes+replyStart;
+    if (forward(reply+prepared,(int)cachedPrompt.count+prepared,n,0,NULL)) {
+        // The live ring is no longer trustworthy. Fall back to the snapshot.
+        cachedOutput=nil;
+        replyStart=prepared=0;
+        return 0;
+    }
+    prepared+=n;
+    return remaining>n;
+}
+
 static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     int pos=0, next=cachedNext;
     while (pos<tokens.count && pos<cachedPrompt.count &&
@@ -292,12 +313,14 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
         pos=MIN(pos,prefixLength);
         if (prefixLength>LOCAL_SLOTS && prefixLength-pos>LOCAL_SLOTS-128) pos=0;
     }
-    // The live ring ends just before the last returned token. An exact
-    // extension can use it in place. Otherwise restore the prompt snapshot.
+    // The live ring holds either the original decode or as much of the
+    // visible reply as fit in the idle interval. Require an exact match.
     int live=cachedOutput ? (int)(cachedOutput.length/sizeof(int))-1 : 0;
+    if (prepared) live=prepared;
     BOOL extend=live>0 && pos==cachedPrompt.count && pos+live<tokens.count;
     if (extend) {
         const int *prior=cachedOutput.bytes;
+        if (prepared) prior+=replyStart;
         for (int i=0;i<live;i++) {
             if (prior[i]!=tokens[pos+i].intValue) { extend=NO; break; }
         }
@@ -308,6 +331,7 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
     if (pos==tokens.count) return next;
     cachedPrompt=nil;
     cachedOutput=nil;
+    replyStart=prepared=0;
     // Keep one extra ring before the last question. For a single long
     // message, checkpoint the start of its final 128-token chunk.
     if (tokens.count<=128) split=0;
@@ -552,7 +576,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (emit(fd,event,YES)) return 0;
     }
     double first=0;
-    int generated=0, visible=0, phase=direct ? 3 : 0;
+    int generated=0, visible=0, phase=direct ? 3 : 0, finalHeader=0;
     NSMutableData *text=[NSMutableData data];
     BOOL stopped=NO;
     BOOL decoding=!replay || (!cachedStop && replay<limit);
@@ -578,7 +602,10 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         NSData *p=pieces[next];
         if (next==200005) phase=1;
         else if (phase==1) phase=[p isEqual:[@"final" dataUsingEncoding:NSUTF8StringEncoding]] ? 2 : 0;
-        else if (phase==2) phase=next==200008 ? 3 : 0;
+        else if (phase==2) {
+            phase=next==200008 ? 3 : 0;
+            if (phase==3) finalHeader=generated-3;
+        }
         else if (phase==3 && next<199998) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
             [text appendData:p];
@@ -618,6 +645,9 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         completion.length=generated*sizeof(int);
         cachedOutput=completion;
         cachedStop=stopped;
+        // Never overwrite the continuation of an unfinished generation.
+        replyStart=stopped && !direct && visible ? finalHeader : 0;
+        prepared=0;
     }
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
     if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);

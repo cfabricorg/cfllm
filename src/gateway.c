@@ -26,13 +26,15 @@ extern int cf_route(int sequence, int count);
 static Config cfg;
 static int (*metal_chat)(int,const char *,int);
 static int (*metal_warmup)(void);
+static int (*prepare_next)(void);
 
-static int metal_open(void) {
+static int metal_open(int warmup) {
     void *lib=dlopen("build/gptoss.dylib",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend: %s\n",dlerror()); return 1; }
     int (*init)(const char *,int (*)(int,const char *,int),int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_chat");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
+    if (warmup) prepare_next=dlsym(lib,"gpt_metal_prepare");
     if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
@@ -310,6 +312,12 @@ static void *worker(void *gpu) {
         if (client < 0) { sleep(1); continue; }
         serve(client,state);
         close(client);
+        // Only a single-worker backend may prepare its live cache here.
+        // Finish the response first and yield between tiles to queued clients.
+        if (prepare_next) {
+            struct pollfd ready={listener,POLLIN,0};
+            while (poll(&ready,1,0)==0 && prepare_next()) {}
+        }
     }
     return NULL;
 }
@@ -503,7 +511,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Native GPT-OSS requires Metal and one worker\n");
                 return 1;
             }
-            if (metal_open()) return 1;
+            if (metal_open(warmup)) return 1;
             if (run) return metal_chat(-1,argv[3],limit ? limit : 512)!=0;
             if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, %d tokens\n",cfg.context);
         } else if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);

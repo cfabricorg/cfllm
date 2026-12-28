@@ -43,6 +43,13 @@ The option works with native GPT-OSS, Qwen4 and TinyStories servers.
 Proxies and one-shot commands reject it. Wait for the listening message
 or a successful `GET /health` before sending requests.
 
+On GPT-OSS, `--warmup` also uses idle time after a completed reasoning
+reply to prepare the visible answer for the next turn. Clients usually
+omit hidden analysis from chat history, so reusing its KV state would
+change the next answer. The worker checks for incoming requests between
+tiles and verifies the returned token IDs before reusing any prepared
+state. This costs extra GPU work when the client never follows up.
+
 ## GPT-OSS on Metal
 
 From the repository root on Apple silicon, build the server and its Metal

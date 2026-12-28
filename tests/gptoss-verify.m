@@ -37,6 +37,32 @@ static int check_tile(int start) {
     return 0;
 }
 
+// A reply can be partially prepared when another request arrives. Its
+// hidden prefix must never affect the next turn, even after an edit.
+static int check_prepared(void) {
+    int output[]={51,52,53,71,72,73,74,75,76,200002};
+    for (int mode=0;mode<3;mode++) {
+        int cached;
+        cachedPrompt=nil;
+        if (prefill(@[@42,@17],0,&cached)<0 || cached ||
+            forward(output,2,3,0,NULL)) return 1;
+        cachedOutput=[NSData dataWithBytes:output length:sizeof(output)];
+        replyStart=3;
+        if (!gpt_metal_prepare()) return 1;
+        if (mode && gpt_metal_prepare()) return 1;
+        NSArray *turn=@[@42,@17,@71,@72,@73,@74,@75,@(mode==2 ? 99 : 76),@200007,@83];
+        int next=prefill(turn,0,&cached);
+        if (next<0 || cached!=(mode==0 ? 6 : mode==1 ? 8 : 2)) return 1;
+        NSData *expected=[NSData dataWithBytes:logits.contents length:VOCAB*sizeof(float)];
+        cachedPrompt=nil;
+        if (prefill(turn,0,&cached)!=next || cached ||
+            memcmp(expected.bytes,logits.contents,expected.length)) return 1;
+    }
+    cachedPrompt=nil;
+    puts("Partial, complete and edited follow-ups match fresh logits");
+    return 0;
+}
+
 // Reuse a wrapped system prefix after both the question and a generated
 // continuation wrote to the ring. Compare all logits with a fresh prefill.
 static int check_prefix(void) {
@@ -80,7 +106,7 @@ int main(int argc,char **argv) {
         if (gpt_draft(copied,10,predicted,2)!=2 || predicted[0]!=7 || predicted[1]!=9) return 1;
         int edge[]={INT_MAX-3,INT_MAX-2,INT_MAX-1,INT_MAX};
         if (gpt_draft(edge,4,predicted,3)!=0 || gpt_draft(NULL,0,predicted,3)!=0) return 1;
-        if (check_tile(0)) return 1;
+        if (check_tile(0) || check_prepared()) return 1;
         // A follow-up prompt consumes the previous output except its last
         // token directly from KV. Check against a complete fresh prefill.
         int cached, output[3];
