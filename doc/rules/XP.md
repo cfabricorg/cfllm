@@ -76,6 +76,33 @@ to 525 and 598 µs. A busier third run gave 1,112 to 772 µs dense and
 measure kernel time on a shared device. Full requests also pay for
 index selection, projections and the other layers.
 
+## Check both request orders and count page faults
+
+The [paired trials](../thor-kernel-pairs.csv) switched the attention
+and native grouped down kernels together at request entry. A used
+the original PTX from `786b539`. B used `c2ab332` and `e8c487a`.
+Each server loaded both versions with the same compiler, workers and
+weights. Use one client on four workers, the Exuo TOML, all 142,742
+target rows and 32,662 draft rows. All 196 completed greedy Fibonacci
+requests matched the reference text and accepted 40 of 45 proposals
+in seven blocks. Skip the first eight requests per server. Rates are
+medians in tokens/s. Faults count major process faults during requests.
+
+| Run and order | Pairs | Faults A / B | Decode A / B | HTTP A / B | B wins decode / HTTP |
+|---|---:|---:|---:|---:|---:|
+| 1 ABBA | 24 | 515 / 303 | 101.51 / 84.14 | 91.28 / 71.39 | 16 / 15 |
+| 1 BAAB | 24 | 420 / 382 | 68.06 / 50.49 | 52.35 / 43.04 | 12 / 12 |
+| 2 ABBA | 24 | 0 / 0 | 112.70 / 120.26 | 101.77 / 111.23 | 20 / 20 |
+| 2 BAAB | 10 | 0 / 14 | 23.14 / 19.41 | 21.23 / 16.98 | 1 / 1 |
+
+Other inference and training jobs shared the system. The last run
+stopped after request 28 took 27.69 seconds. Keep those complete pairs.
+Across the 82 pairs B won 49 on decode and 48 over HTTP. Median decode
+rose from 90.99 to 93.64 tokens/s while pooled HTTP fell from 34.36
+to 32.65 tokens/s. A fault-free process can still contend for GPU time
+and memory bandwidth. Repeat both orders with an idle device before
+attributing the size of any server gain to these kernels.
+
 ## Queue target rotary work while the CPU updates the attention index
 
 Separate time waiting for the GPU from time the GPU spends idle.
