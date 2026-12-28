@@ -80,7 +80,11 @@ int main(int argc,char **argv) {
     if (q_verify_tile(batch,bad,1,block,taps,result)>=0 ||
         q_verify_tile(batch,bad,Q_TILE+1,block,taps,result)>=0 ||
         q_verify_tile(batch,bad,Q_TILE,block,taps,result)>=0 || !q_same_state(serial,batch)) return 1;
-    for (int rows=Q_TILE; rows>=2; rows--) for (int used=1; used<=rows; used++) {
+    // Grow the worker replay buffer twice, then reuse it with smaller
+    // strides. Check rejection and full acceptance at every width.
+    const int widths[]={2,4,8,7,6,5,3};
+    for (int i=0; i<Q_TILE-1; i++) for (int used=1; used<=widths[i]; used++) {
+        int rows=widths[i];
         int ids[]={791,6864,315,9822,23,123,271,584}, expected[Q_TILE];
         for (int r=0; r<used; r++) {
             int best=q_step_tapped(serial,ids[r],1,scores+r*vocab,ref+r*DFLASH_FEATURES);

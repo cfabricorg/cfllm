@@ -135,6 +135,9 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                float *steps,const CudaOutput *projection,AttentionLaunch *launch);
+// Worker scratch for 1..7 tentative rows per recurrent layer. Borrow until
+// the next verification tile. The host must never dereference the pointer.
+float *cuda_replay_buffer(int count,int depth);
 // Commit a prefix across contiguous DeltaState layers. Stride is in floats.
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth);
 #endif

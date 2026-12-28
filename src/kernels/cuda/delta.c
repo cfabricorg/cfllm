@@ -30,7 +30,12 @@ void delta(const float *packed, float *state, const float *decay, const float *b
         float sum=cf_cuda_warp_sum(a*q0+b*q1+c*q2+d*q3);
         if (!lane) {
             out[t*4096+row]=sum*qs;
-            if (steps && t) steps[(t-1)*STEP_FLOATS+UPDATE_OFFSET+row]=update;
+            if (steps && t) {
+                float *step=steps+(t-1)*STEP_FLOATS;
+                step[UPDATE_OFFSET+row]=update;
+                // The first value row of each head records its shared decay.
+                if (row%128==0) step[DECAY_OFFSET+h]=r;
+            }
         }
         // Verification commits the anchor. Subsequent rows are speculative.
         if (steps ? !t : t+1==count) {

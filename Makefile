@@ -274,7 +274,7 @@ $(BUILD)/embed-ptx: tools/embed-ptx.c $(CF) | $(BUILD)
 $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 	$< $(PTX) > $@.new && mv $@.new $@
 
-$(BUILD)/cuda.o: src/kernels/cuda.c src/kernels/cuda.h $(BUILD)/device.h $(CF)
+$(BUILD)/cuda.o: src/kernels/cuda.c src/kernels/cuda.h src/kernels/cuda/replay.h $(BUILD)/device.h $(CF)
 	$(CF) --grow-buffers -I$(BUILD) -c -o $@ $<
 
 .PHONY: check-qwen4-cuda

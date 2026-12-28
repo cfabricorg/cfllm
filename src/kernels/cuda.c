@@ -1,6 +1,7 @@
 // The NVIDIA driver JITs CFabric-generated PTX on explicit request.
 // Qwen4 also requires access to ordinary mapped files and stack addresses.
 #include "cuda.h"
+#include "cuda/replay.h"
 #include <stddef.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -88,6 +89,7 @@ static int open_device(int host_weights) {
     int device;
     if (check(init(0),"init") || check(device_get(&device,0),"device")) return 1;
     BIND(alloc_device,"cuMemAlloc_v2")
+    BIND(free_device,"cuMemFree_v2")
     if (host_weights) {
         BIND(attribute,"cuDeviceGetAttribute")
         int pageable, tables;
@@ -98,7 +100,6 @@ static int open_device(int host_weights) {
             return 1;
         }
     } else {
-        BIND(free_device,"cuMemFree_v2")
         BIND(upload,"cuMemcpyHtoD_v2")
         BIND(alloc_host,"cuMemHostAlloc")
         BIND(free_host,"cuMemFreeHost")
@@ -577,6 +578,22 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
         enqueue(gate,slots->second,8*n,128,WORKER_STREAM) ||
         (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
     return launch ? 0 : finish(0);
+}
+
+// Reserve before launching the first layer. No record survives replay or
+// rejection, so subsequent requests can reuse the same device allocation.
+float *cuda_replay_buffer(int count,int depth) {
+    static unsigned long buffer;
+    static size_t capacity;
+    if (!scratch || count<1 || count>7 || depth<1 || depth>30) return NULL;
+    size_t bytes=count*depth*STEP_FLOATS*sizeof(float);
+    if (bytes>capacity) {
+        if (capacity && check(free_device(buffer),"free replay buffer")) return NULL;
+        capacity=0;
+        if (check(alloc_device(&buffer,bytes),"allocate replay buffer")) return NULL;
+        capacity=bytes;
+    }
+    return (float *)buffer;
 }
 
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {

@@ -369,17 +369,6 @@ typedef struct {
     float memory[MATRIX_FLOATS];
 } DeltaState;
 
-// Retain the small inputs needed to replay an accepted recurrent update.
-// Replay data for the speculative rows after the committed anchor.
-typedef struct {
-    float step[Q_TILE-1][STEP_FLOATS];
-} DeltaReplay;
-
-typedef struct {
-    DeltaReplay replay[30];
-    float ple[Q_TILE-1][8192];
-} Verification;
-
 typedef struct {
     Tensor qkv,z,a,b,conv,proj;
     float norm[128], dt[32];
@@ -412,7 +401,7 @@ static int prepare_delta(Layer *f,DeltaWeights *p) {
 }
 
 static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
-                            DeltaReplay *record) {
+                            float *record) {
     DeltaWeights temp;
     DeltaWeights *p=f->file ? &temp : recurrent+f->number;
     if ((f->file || !p->ready) && prepare_delta(f,p)) return 1;
@@ -439,16 +428,12 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
             if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,p->norm,
                           state->memory+h*16384,y+h*128,decay,rate);
         }
-        if (record && t) {
-            float *step=record->step[t-1];
-            memcpy(step+DECAY_OFFSET,alpha,32*sizeof(float));
-        }
     }
     if (gpu) {
         CudaOutput projection={p->proj.data,out,2048,4096};
         return cuda_delta(n,qkv_rows,p->conv.data,state->history,state->memory,
                           alphas,betas,gates,p->norm,NULL,
-                          record ? record->step[0] : NULL,&projection,f->attention ? &work->launch : NULL);
+                          record,&projection,f->attention ? &work->launch : NULL);
     }
     return project_tile(n,outputs,&p->proj,out);
 }
@@ -864,7 +849,6 @@ struct QState {
     KV kv[10];
     float ple[9][8192];
     int pos, previous[2];
-    Verification *trial;
     // Built once per request. A cached prompt can have a different suffix.
     int output_rows, pages[248320/VOCAB_PAGE];
 };
@@ -916,7 +900,6 @@ void q_free(QState *s) {
         free_kv(&s->mtp->kv);
         free(s->mtp);
     }
-    free(s->trial);
     free(s);
 }
 
@@ -1444,9 +1427,8 @@ static void residual(int n,CudaMixer *next,float *x,float *out,float *injection)
 }
 
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
-                   int *predictions) {
+                   int *predictions,float *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
-    Verification *trial=predictions ? s->trial : NULL;
     float normalized[Q_TILE*8192];
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
@@ -1470,7 +1452,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
             if (attention(n,&layer,s->kv+i/4,start,input,out)) goto fail;
         } else {
             if (linear_attention(n,&layer,s->delta+linear,input,out,
-                                 trial ? trial->replay+linear : NULL)) goto fail;
+                                 trial ? trial+linear*(n-1)*STEP_FLOATS : NULL)) goto fail;
             linear++;
         }
         // Only the five draft taps need host-visible attention inputs.
@@ -1506,7 +1488,7 @@ fail:
 }
 
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) {
-    return forward(s,ids,n,sample,logits,taps,NULL);
+    return forward(s,ids,n,sample,logits,taps,NULL,NULL);
 }
 
 // The first input is an already emitted anchor. Keep its update in place.
@@ -1515,24 +1497,23 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
     if (rows<2 || rows>Q_TILE) return -1;
     if (!gpu || !s || !ids || !logits || (!taps && !s->mtp) || !result || s->pos>q_context-rows) return -1;
     for (int i=0; i<rows; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
-    if (!s->trial) {
-        s->trial=malloc(sizeof(Verification));
-        if (!s->trial) return -1;
-    }
-    Verification *v=s->trial;
+    // Only the PLE ring needs a host snapshot. The single CUDA worker
+    // produces and consumes the speculative recurrent updates on device.
+    static float saved[Q_TILE-1][8192];
+    float *trial=cuda_replay_buffer(rows-1,30);
+    if (!trial) return -1;
     int start=s->pos, previous=s->previous[0];
     for (int i=1; i<rows; i++)
-        memcpy(v->ple[i-1],s->ple[(start+i)%9],sizeof(v->ple[0]));
-    if (forward(s,ids,rows,1,logits,taps,result)<0) return -1;
+        memcpy(saved[i-1],s->ple[(start+i)%9],sizeof(saved[0]));
+    if (forward(s,ids,rows,1,logits,taps,result,trial)<0) return -1;
     int used=cf_verified_rows(ids+1,result,rows,eos_id,eos_id+2);
     // KV entries past pos are unreachable and overwritten on the next append.
     for (int i=used; i<rows; i++)
-        memcpy(s->ple[(start+i)%9],v->ple[i-1],sizeof(v->ple[0]));
+        memcpy(s->ple[(start+i)%9],saved[i-1],sizeof(saved[0]));
     s->pos=start+used;
     s->previous[0]=ids[used-1];
     s->previous[1]=used>1 ? ids[used-2] : previous;
-    if (used>1 && cuda_replay(s->delta[0].history,v->replay[0].step[0],used-1,
-                              sizeof(DeltaReplay)/sizeof(float),30)) return -1;
+    if (used>1 && cuda_replay(s->delta[0].history,trial,used-1,(rows-1)*STEP_FLOATS,30)) return -1;
     return used;
 }
 
