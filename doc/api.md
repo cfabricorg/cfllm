@@ -7,7 +7,7 @@ model ID and context length.
 
 | Local model ID | `POST /v1/chat/completions` | `POST /v1/completions` |
 |---|---|---|
-| [`gemma4:31b`](getting-started.md#gemma-4-31b) | Text chat with history and streaming | No |
+| [`gemma4:31b`](getting-started.md#gemma-4-31b) | Text chat with history, [tools](#gemma-4-tool-calls) and streaming | No |
 | [`stories260K`](getting-started.md) | One user message | Yes |
 | [`gpt-oss:20b`](gpt-oss.md) | Yes | No |
 | [`qwen4`](qwen4.md) | Yes | Yes |
@@ -69,6 +69,71 @@ curl -sS http://127.0.0.1:8184/v1/chat/completions \
 function such as `{"type":"function","function":{"name":"build_status"}}`.
 The guided decoder emits one call per turn. Qwen4 retains its native
 multiple-call template for ordinary non-strict automatic requests.
+
+### Gemma 4 tool calls
+
+[Start Gemma 4](getting-started.md#serve-gemma-on-cuda) with
+`./cfllm --cuda etc/gemma4.toml`. Here is a complete two-turn example.
+The client checks the call, supplies a fixed test observation and sends
+the full history back to the same endpoint.
+
+```python
+import json
+from urllib.request import Request, urlopen
+
+url = "http://127.0.0.1:8181/v1/chat/completions"
+messages = [{"role": "user", "content": "Use weather to get the current temperature in Paris."}]
+tools = [{"type": "function", "function": {
+    "name": "weather", "description": "Get current weather for a city.",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                   "required": ["city"]}}}]
+
+def chat():
+    body = {"model": "gemma4:31b", "messages": messages, "tools": tools}
+    request = Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urlopen(request) as response:
+        return json.load(response)["choices"][0]["message"]
+
+reply = chat()
+call, = reply["tool_calls"]
+fn = call["function"]
+if fn["name"] != "weather" or json.loads(fn["arguments"]) != {"city": "Paris"}:
+    raise ValueError("Unexpected tool call")
+messages.append(reply)
+messages.append({"role": "tool", "tool_call_id": call["id"], "content": "17 degrees Celsius."})
+print(chat()["content"])
+```
+
+Gemma uses its native tool template. The server validates each complete
+call against the declared parameters before sending it. HTTP returns
+`function.arguments` as a JSON string and sets `finish_reason` to
+`tool_calls`. Streaming clients read complete calls from
+`delta.tool_calls` with a zero-based `index`. Set `parallel_tool_calls`
+to `false` for one call per turn. Return one matching result per call.
+Use `auto` on the follow-up turn to let Gemma answer.
+
+For local scripts, pass the same `messages` and `tools` to the CLI.
+Try the [weather request](../tests/data/gemma4-weather.json) or use
+`--chat -` to read JSON from standard input.
+
+```sh
+./cfllm --cuda -n 64 run gemma4:31b --chat tests/data/gemma4-weather.json
+```
+
+The CLI prints one assistant message with arguments as a JSON object,
+as in Qwen3. Use `--chat-stream -` to keep the checkpoint open, writing one
+full request per line and reading one assistant message per line. The CLI
+accepts up to 65,535 bytes per request and defaults to 128 new tokens in
+chat mode. Set the limit with `-n`. The chat template, tools, history and
+generation must fit the 1,024-position context. Include room for the stop
+token. The CLI rejects incomplete answers.
+
+Use text messages and up to 32 functions. Function names and property names
+accept ASCII letters, digits, underscores, dots and hyphens. Give properties
+explicit JSON types. The supported schema includes nested objects, arrays,
+required fields and enums. Unsupported schema constraints are rejected.
+Keep the same tool definitions when sending history. CFLLM never executes
+a function on the caller's behalf.
 
 ### Reasoning with automatic tools
 
