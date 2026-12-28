@@ -32,7 +32,7 @@ static void *ctx;
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *prefill, *hcdown, *hcmix;
-static void *dense, *experts, *deltaconv, *delta, *replay, *gate, *story;
+static void *dense, *experts, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
 static int check(int rc,const char *op) {
     if (!rc) return 0;
@@ -135,6 +135,7 @@ int cuda_start(void) {
     return kernel(&prefill,"prefill",ptx_prefill) ||
            kernel(&hcdown,"hcdown",ptx_hcdown) ||
            kernel(&dense,"bf16",ptx_bf16) || kernel(&experts,"experts",ptx_experts) ||
+           kernel(&expertmix,"expertmix",ptx_expertmix) ||
            kernel(&deltaconv,"deltaconv",ptx_deltaconv) ||
            kernel(&delta,"delta",ptx_delta) || kernel(&replay,"replay",ptx_replay) ||
            kernel(&gate,"gate",ptx_gate) || kernel(&hcmix,"hcmix",ptx_hcmix);
@@ -236,6 +237,11 @@ int cuda_bf16_four(const void *w,const float *x,float *y,int rows,int cols) {
 }
 
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out) {
+    return cuda_expert_mix(rows,first,down,x,out,NULL);
+}
+
+int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
+                    float *out,const ExpertMix *mix) {
     if (rows<1 || rows>EXPERT_ROWS) return 1;
     float intermediate[EXPERT_ROWS*4096];
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
@@ -244,7 +250,11 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
     unsigned long b[]={(unsigned long)down->weights,(unsigned long)down->scales,
         (unsigned long)down->factors,(unsigned long)fp4,(unsigned long)fp8,
         (unsigned long)intermediate,(unsigned long)out,1};
-    return pair(experts,a,rows*1024,experts,b,rows*4096);
+    if (!mix) return pair(experts,a,rows*1024,experts,b,rows*4096);
+    unsigned long c[]={(unsigned long)out,(unsigned long)mix->weights,(unsigned long)mix->shared,
+                       (unsigned long)mix->gate,(unsigned long)mix->out};
+    if (enqueue(experts,a,rows*1024,128,WORKER_STREAM)) return finish(1);
+    return pair(experts,b,rows*4096,expertmix,c,rows*16);
 }
 
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,

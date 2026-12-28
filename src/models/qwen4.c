@@ -454,7 +454,8 @@ static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *
     return 0;
 }
 
-static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out) {
+static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
+                  const float *shared,const float *gate) {
     PackedBatch first, down;
     float weights[Q_TILE*8], output[Q_TILE*8*2048];
     if (n>EXPERT_ROWS) return 1;
@@ -475,7 +476,10 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
             for (int k=0; k<8; k++) if (experts.bad[k]) return 1;
         }
     }
-    if (gpu && cuda_experts(n,&first,&down,x,output)) return 1;
+    if (gpu) {
+        ExpertMix mix={weights,shared,gate,out};
+        return cuda_expert_mix(n,&first,&down,x,output,&mix);
+    }
     memset(out,0,n*2048*sizeof(float));
     for (int k=0; k<n*8; k++) {
         float *row=out+k/8*2048;
@@ -498,10 +502,12 @@ static int moe(int n, Layer *f, float *x, float *out) {
     if (projections(n,ops,4)) return 1;
     cf_swiglu(a,b,n*512);
     if (project_tile(n,a,&down,y)) return 1;
-    if (routed(n,f,router.shape[0],scores,x,out)) return 1;
+    for (int t=0; t<n; t++) logit[t]=1.0/(1.0+exp(-logit[t]));
+    if (routed(n,f,router.shape[0],scores,x,out,y,logit)) return 1;
+    if (gpu) return 0;
     for (int t=0; t<n; t++) {
         int base=t*2048;
-        float weight=1.0/(1.0+exp(-logit[t]));
+        float weight=logit[t];
         for (int i=0; i<2048; i++) out[base+i]+=weight*y[base+i];
     }
     return 0;

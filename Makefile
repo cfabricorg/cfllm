@@ -147,7 +147,7 @@ $(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c $(BU
 check-qwen4-inference: cfllm
 	./tests/qwen4-http.sh
 
-PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx hcdown.ptx experts.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
+PTX := $(addprefix $(BUILD)/,bf16.ptx prefill.ptx hcdown.ptx experts.ptx expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx)
 $(BUILD)/deltaconv.ptx $(BUILD)/delta.ptx $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@

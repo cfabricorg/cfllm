@@ -149,6 +149,21 @@ static int experts(void) {
         if (cuda_experts(n,&first,&down,inputs,batch) || batch[end]!=123 ||
             memcmp(batch,serial,end*sizeof(float))) return 1;
     }
+    float weights[32], gates[4], out_mix[4*2048+1];
+    for (int i=0; i<32; i++) weights[i]=(i+1)/33.0f;
+    for (int i=0; i<4; i++) gates[i]=(i+1)/7.0f;
+    ExpertMix mix={weights,inputs,gates,out_mix};
+    for (int n=1; n<=4; n++) {
+        out_mix[n*2048]=17;
+        if (cuda_expert_mix(n,&first,&down,inputs,batch,&mix) || out_mix[n*2048]!=17) return 1;
+        for (int i=0; i<n*2048; i++) {
+            int t=i/2048;
+            float expected=0;
+            for (int k=0; k<8; k++) expected+=weights[t*8+k]*serial[(t*8+k)*2048+i%2048];
+            expected+=gates[t]*inputs[i];
+            if (different(out_mix[i],expected)) return 1;
+        }
+    }
     free(s);
     free(w);
     return 0;

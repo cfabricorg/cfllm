@@ -35,6 +35,14 @@ typedef struct {
 } PackedBatch;
 
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
+// Optional mixture borrows [rows,8] router weights, [rows,2048] shared
+// activations and one gate per token until the worker stream finishes.
+typedef struct {
+    const float *weights, *shared, *gate;
+    float *out;
+} ExpertMix;
+int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
+                    float *scratch,const ExpertMix *mix);
 // A non-null [8192,4] BF16 filter convolves packed in place using
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
 // Update 1..4 consecutive rows. Non-null steps commits only row zero and
