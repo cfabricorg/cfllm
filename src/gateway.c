@@ -397,7 +397,7 @@ static void show_usage(void) {
          "cfllm inkling [--cpu|--hip|--cuda] --port PORT MODEL\n"
          "cfllm inspect MODEL\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
-         "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | USER]\n"
+         "cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"

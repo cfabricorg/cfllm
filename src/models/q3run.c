@@ -7,25 +7,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int prompt(QTokens *t,TrainChat *chat,const char *path,char *line) {
-    FILE *f=!strcmp(path,"-") ? stdin : fopen(path,"rb");
-    if (!f) { perror(path); return 1; }
-    long number=0;
-    int bad=training_line(f,line,65536,&number)!=1;
+static int trailing_input(FILE *f) {
     int ch;
-    while ((ch=fgetc(f))!=EOF) if (!strchr(" \t\r\n",ch) || !ch) { bad=1; break; }
-    if (ferror(f)) bad=1;
-    if (f!=stdin) fclose(f);
-    return bad || q3_prompt(t,chat,line);
+    while ((ch=fgetc(f))!=EOF) if (!ch || !strchr(" \t\r\n",ch)) return 1;
+    return ferror(f);
 }
 
-static int message(TrainChat *chat,char *text) {
+static int message(FILE *out,TrainChat *chat,char *text) {
     char *start=strstr(text,"<tool_call>");
     if (!start) {
         if (!text[strspn(text," \r\n\t")] || strstr(text,"</tool_call>")) return 1;
-        fputs("{\"role\":\"assistant\",\"content\":",stdout);
-        json_quote(stdout,text);
-        puts("}");
+        fputs("{\"role\":\"assistant\",\"content\":",out);
+        json_quote(out,text);
+        fputs("}\n",out);
         return 0;
     }
     char *body=start+strlen("<tool_call>");
@@ -50,28 +44,52 @@ static int message(TrainChat *chat,char *text) {
             for (int i=0;i<chat->count;i++)
                 if (chat->items[i].id && !strcmp(chat->items[i].id,id)) used=1;
         } while (used);
-        fputs("{\"role\":\"assistant\",\"content\":",stdout);
-        json_quote(stdout,text);
-        printf(",\"tool_calls\":[{\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":",id);
-        json_quote(stdout,name);
-        fputs(",\"arguments\":",stdout);
-        bad=!json_sorted(stdout,&j,args);
-        puts("}}]}");
+        fputs("{\"role\":\"assistant\",\"content\":",out);
+        json_quote(out,text);
+        fprintf(out,",\"tool_calls\":[{\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":",id);
+        json_quote(out,name);
+        fputs(",\"arguments\":",out);
+        bad=!json_sorted(out,&j,args);
+        fputs("}}]}\n",out);
     }
     free(name);
     json_free(&j);
     return bad;
 }
 
-static int decode(const Q3Model *m,const QTokens *t,int limit,TrainChat *chat,const Q3Adapter *adapter) {
-    Q3State *s=q3_state(m,t->count+limit-1);
+static int reply(TrainChat *chat,char *text) {
+    char *data=NULL;
+    size_t size=0;
+    FILE *out=open_memstream(&data,&size);
+    if (!out) return 1;
+    int bad=message(out,chat,text) || ferror(out);
+    if (fclose(out) || !size || !data) bad=1;
+    if (!bad && fwrite(data,1,size,stdout)!=size) bad=1;
+    free(data);
+    return bad;
+}
+
+typedef struct {
+    Q3State *state;
+    int ids[Q3_CONTEXT],count;
+} Session;
+
+static int decode(Session *session,const Q3Model *m,const QTokens *t,int limit,TrainChat *chat,const Q3Adapter *adapter) {
+    Q3State *s=session->state;
+    // History can be re-rendered after a tool call. Match actual token IDs,
+    // and always run the last prompt position to recover its hidden row.
+    int pos=0;
+    while (pos<session->count && pos<t->count-1 && t->ids[pos]==session->ids[pos]) pos++;
+    if (q3_rewind(s,pos)) return 1;
+    memcpy(session->ids+pos,t->ids+pos,(t->count-pos)*sizeof(int));
+    session->count=t->count;
     float *scores=malloc(sizeof(float)*Q3_VOCAB);
     char *text=NULL;
     size_t size=0;
     FILE *f=chat ? open_memstream(&text,&size) : stdout;
-    int bad=!s || !scores || !f,stop=0;
+    int bad=!scores || !f,stop=0;
     const float *h=NULL;
-    for (int i=0;i<t->count && !bad;) {
+    for (int i=pos;i<t->count && !bad;) {
         int n=t->count-i;
         if (n>Q3_TILE) n=Q3_TILE;
         const float *batch=q3_forward(s,t->ids+i,n);
@@ -85,18 +103,21 @@ static int decode(const Q3Model *m,const QTokens *t,int limit,TrainChat *chat,co
         for (int k=1;k<Q3_VOCAB;k++) if (scores[k]>scores[best]) best=k;
         if (best==151643 || best==151645) { stop=1; break; }
         if (fputs(q_piece(best),f)<0 || (!chat && fflush(f))) { bad=1; break; }
-        if (i+1<limit && !(h=q3_forward(s,&best,1))) bad=1;
+        if (i+1<limit) {
+            h=q3_forward(s,&best,1);
+            if (!h) bad=1;
+            else session->ids[session->count++]=best;
+        }
     }
     if (chat) {
         if (f && fclose(f)) bad=1;
-        if (!bad && (!stop || !text || message(chat,text))) {
+        if (!bad && (!stop || !text || reply(chat,text))) {
             fprintf(stderr,"Incomplete or invalid Qwen3 assistant message\n");
             bad=1;
         }
     } else if (!bad) putchar('\n');
     free(text);
     free(scores);
-    q3_free(s);
     return bad || fflush(stdout) || ferror(stdout);
 }
 
@@ -107,6 +128,7 @@ int q3_run(int argc,char **argv) {
     for (int i=4;i<argc-1;i++) {
         if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
         else if (!strcmp(argv[i],"--chat") && !raw && !json) json=1;
+        else if (!strcmp(argv[i],"--chat-stream") && !raw && !json) json=2;
         else if (i+2<argc && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
         else if (i+2<argc && (!strcmp(argv[i],"-n") || !strcmp(argv[i],"--threads"))) {
             int length=!strcmp(argv[i],"-n");
@@ -120,26 +142,43 @@ int q3_run(int argc,char **argv) {
     if (q3_tokenizer(argv[3])) return 1;
     const char *input=argv[argc-1];
     QTokens t={0};
-    TrainChat chat={0};
-    char line[65536];
-    int bad=q_tokens(&t,Q3_CONTEXT);
-    if (!bad) bad=json ? prompt(&t,&chat,input,line) : raw ? q_text(&t,input) : q3_user(&t,input);
-    if (bad || !t.count || t.count>Q3_CONTEXT-limit+1) {
-        fprintf(stderr,"Invalid Qwen3 prompt or context limit exceeded\n");
-        bad=1;
-    } else {
-        Q3Model m;
-        q_threads(threads);
-        bad=q3_open(&m,argv[3]);
-        Q3Adapter *adapter=path && !bad ? q3_adapter(path,&m,argv[3]) : NULL;
-        if (!bad) bad=(path && !adapter) || decode(&m,&t,limit,json ? &chat : NULL,adapter);
-        free(adapter);
-        q3_close(&m);
+    FILE *in=NULL;
+    if (json) {
+        in=!strcmp(input,"-") ? stdin : fopen(input,"rb");
+        if (!in) { perror(input); return 1; }
     }
+    char line[65536];
+    long number=0;
+    Q3Model m={0};
+    Session session={0};
+    q_threads(threads);
+    int bad=q_tokens(&t,Q3_CONTEXT) || q3_open(&m,argv[3]);
+    Q3Adapter *adapter=path && !bad ? q3_adapter(path,&m,argv[3]) : NULL;
+    if (path && !adapter) bad=1;
+    while (!bad) {
+        TrainChat chat={0};
+        if (json) {
+            int rc=training_line(in,line,sizeof(line),&number);
+            if (!rc && session.state) break;
+            bad=rc!=1 || (json==1 && trailing_input(in)) || q3_prompt(&t,&chat,line);
+        } else bad=raw ? q_text(&t,input) : q3_user(&t,input);
+        if (bad || !t.count || t.count>Q3_CONTEXT-limit+1) {
+            fprintf(stderr,"Invalid Qwen3 prompt or context limit exceeded at request line %ld\n",number);
+            bad=1;
+        } else {
+            if (!session.state) session.state=q3_state(&m,json==2 ? Q3_CONTEXT : t.count+limit-1);
+            bad=!session.state || decode(&session,&m,&t,limit,json ? &chat : NULL,adapter);
+        }
+        train_chat_free(&chat);
+        if (json!=2) break;
+    }
+    if (in && in!=stdin) fclose(in);
+    q3_free(session.state);
+    free(adapter);
+    q3_close(&m);
     q_tokens_free(&t);
-    train_chat_free(&chat);
     return bad;
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | USER]\n");
+    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
     return 1;
 }

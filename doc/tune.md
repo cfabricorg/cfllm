@@ -173,6 +173,16 @@ assistant message with at most one structured call. The caller must
 validate every action, handle tool execution, then append both the
 assistant message and the matching result before the next request.
 
+For a bot, keep a single process open per session with
+`./cfllm run qwen3 "$QWEN3" --threads 12 --chat-stream -`. Send a full
+request on each line and flush stdin. Read one complete assistant JSON
+line before sending the next request. Close stdin at the end. You can
+also pass a JSONL filename. Every line defines its own history. CFLLM
+loads the checkpoint and optional adapter once, reusing KV rows only for
+the exact shared token prefix. The stream reserves address space for
+40,960 positions. Invalid input or an incomplete generation ends the
+process with a nonzero status. No partial reply is emitted for that turn.
+
 ## Tune a Qwen3 output adapter
 
 ```sh
