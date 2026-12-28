@@ -633,8 +633,12 @@ $(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/ke
 $(BUILD)/flashcuda-test: tests/flashcuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/fcuda.h src/kernels/ggml.c src/kernels/ggml.h
 	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c
 
+$(BUILD)/flash-token-test: tests/flash-token.c src/models/flash.c src/models/ftoken.c src/models/gguf.c src/models/formats.c src/kernels/ggml.c src/models/flash.h src/models/ftoken.h src/models/bpe.h | $(BUILD)
+	$(CF) --grow-buffers --link -o $@ $(filter %.c,$^)
+
 .PHONY: check-flash-real
-check-flash-real: cfllm
+check-flash-real: cfllm $(BUILD)/flash-token-test
+	./$(BUILD)/flash-token-test "$(FLASH_GGUF)"
 	sh tests/flash-real.sh
 
 .PHONY: check-flash-cuda
