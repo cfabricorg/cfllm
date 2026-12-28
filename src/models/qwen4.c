@@ -289,20 +289,20 @@ typedef struct {
 } DeltaState;
 
 // Retain the small inputs needed to replay an accepted recurrent update.
-// One 2 MiB scratch matrix serves all 30 layers, regardless of draft width.
+// Only the convolution history needs scratch space between trial rows.
 typedef struct {
     float step[Q_TILE-1][STEP_FLOATS];
 } DeltaReplay;
 
 typedef struct {
     DeltaReplay replay[30];
-    DeltaState scratch;
+    float history[HISTORY_FLOATS];
     float ple[Q_TILE-1][8192];
     int best[Q_TILE];
 } Verification;
 
 static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
-                            DeltaReplay *record, DeltaState *scratch) {
+                            DeltaReplay *record, float *scratch) {
     Tensor qkv,z,a,b,conv,log_a,bias,norm,proj;
     if (bf16(f,LINEAR "in_proj_qkv.weight",&qkv,8192,2048) ||
         bf16(f,LINEAR "in_proj_z.weight",&z,4096,2048) ||
@@ -325,15 +325,13 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
     for (int t=0; t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
         float *alpha=alphas+t*32, *beta=betas+t*32;
-        DeltaState *dst=state;
+        float *history=state->history;
         if (record && t) {
-            dst=scratch;
-            if (t==1) {
-                memcpy(dst->history,state->history,sizeof(dst->history));
-            }
+            history=scratch;
+            if (t==1) memcpy(history,state->history,sizeof(state->history));
             memcpy(record->step[t-1]+RAW_OFFSET,packed,8192*sizeof(float));
         }
-        cf_delta_conv(packed,filter,dst->history);
+        cf_delta_conv(packed,filter,history);
         for (int h=0; h<32; h++) {
             float *q=packed+h/2*128;
             double u=alpha[h]+dt[h];
@@ -349,10 +347,10 @@ static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float 
             float *step=record->step[t-1];
             memcpy(step+KEY_OFFSET,packed+2048,2048*sizeof(float));
             memcpy(step+DECAY_OFFSET,alpha,32*sizeof(float));
-            const float *src=t==1 ? state->memory : dst->memory;
-            if (cuda_delta_into(packed,src,dst->memory,alpha,beta,gate,w,y,step+UPDATE_OFFSET)) return 1;
-        } else if (gpu && cuda_delta(packed,state->memory,alpha,beta,gate,w,y)) return 1;
+        }
     }
+    if (gpu && cuda_delta(n,qkv_rows,state->memory,alphas,betas,gates,w,outputs,
+                          record ? record->step[0] : NULL)) return 1;
     return project_tile(n,outputs,&proj,out);
 }
 
@@ -964,7 +962,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         } else {
             if (linear_attention(n,&layer,s->delta+linear,mix,out,
                                  trial ? trial->replay+linear : NULL,
-                                 trial ? &trial->scratch : NULL)) return -1;
+                                 trial ? trial->history : NULL)) return -1;
             linear++;
         }
         for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
@@ -995,15 +993,13 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
 }
 
 // The first input is an already emitted anchor. Keep its update in place.
-// Later inputs consume scratch state until the target confirms the prefix.
+// Later inputs use register state until the target confirms the prefix.
 int q_verify_four(QState *s,const int *ids,float *logits,float *taps,int *result) {
     if (!gpu || !s || !ids || !logits || !taps || !result || s->pos>q_context-Q_TILE) return -1;
     for (int i=0; i<Q_TILE; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     if (!s->trial) {
         s->trial=malloc(sizeof(Verification));
         if (!s->trial) return -1;
-        // Back the scratch pages before the first GPU write.
-        memset(&s->trial->scratch,0,sizeof(DeltaState));
     }
     Verification *v=s->trial;
     int start=s->pos, previous=s->previous[0];

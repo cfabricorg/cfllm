@@ -1,32 +1,43 @@
 #include "cf_cuda.h"
+#include "replay.h"
 
-// One warp updates one value row of the Gated DeltaNet state.
-// qkv contains 16 query, 16 key and 32 value heads with 128 channels.
-void delta(const float *qkv, float *state, const float *decay, const float *beta, float *out,
-           const float *previous, float *updates) {
+// One warp owns a value row. Each lane keeps four matrix entries live for
+// the whole tile. Retain the single-step accumulation order for replay.
+void delta(const float *packed, float *state, const float *decay, const float *beta,
+           float *out, unsigned count, float *steps) {
     unsigned row=__cf_tid()/32;
     unsigned h=row/128;
     unsigned lane=cf_cuda_lane();
-    unsigned base=(h/2)*128;
-    float qq=0, kk=0, pred=0;
-    for (unsigned i=lane; i<128; i+=32) {
-        float q=qkv[base+i];
-        float k=qkv[base+i+2048];
-        qq+=q*q;
-        kk+=k*k;
-        pred+=previous[row*128+i]*k;
+    float *s=state+row*128+lane;
+    float a=s[0], b=s[32], c=s[64], d=s[96];
+    for (unsigned t=0; t<count; t++) {
+        const float *qkv=packed+t*8192;
+        const float *q=qkv+(h/2)*128+lane;
+        const float *k=q+2048;
+        float q0=q[0], q1=q[32], q2=q[64], q3=q[96];
+        float k0=k[0], k1=k[32], k2=k[64], k3=k[96];
+        float qq=q0*q0+q1*q1+q2*q2+q3*q3;
+        float kk=k0*k0+k1*k1+k2*k2+k3*k3;
+        float pred=a*k0+b*k1+c*k2+d*k3;
+        float ks=cf_cuda_rsqrt(cf_cuda_warp_sum(kk)+1e-6f);
+        float qs=cf_cuda_rsqrt((cf_cuda_warp_sum(qq)+1e-6f)*128.0f);
+        float r=decay[t*32+h];
+        float update=(qkv[4096+row]-r*cf_cuda_warp_sum(pred)*ks)*beta[t*32+h]*ks;
+        a=a*r+update*k0;
+        b=b*r+update*k1;
+        c=c*r+update*k2;
+        d=d*r+update*k3;
+        float sum=cf_cuda_warp_sum(a*q0+b*q1+c*q2+d*q3);
+        if (!lane) {
+            out[t*4096+row]=sum*qs;
+            if (steps && t) steps[(t-1)*STEP_FLOATS+UPDATE_OFFSET+row]=update;
+        }
+        // Verification commits the anchor. Subsequent rows are speculative.
+        if (steps ? !t : t+1==count) {
+            s[0]=a;
+            s[32]=b;
+            s[64]=c;
+            s[96]=d;
+        }
     }
-    float ks=cf_cuda_rsqrt(cf_cuda_warp_sum(kk)+1e-6f);
-    float qs=cf_cuda_rsqrt((cf_cuda_warp_sum(qq)+1e-6f)*128.0f);
-    float update=(qkv[4096+row]-decay[h]*cf_cuda_warp_sum(pred)*ks)*beta[h]*ks;
-    if (updates && !lane) updates[row]=update;
-    float sum=0;
-    for (unsigned i=lane; i<128; i+=32) {
-        unsigned j=row*128+i;
-        float v=previous[j]*decay[h]+update*qkv[base+i+2048];
-        state[j]=v;
-        sum+=v*qkv[base+i];
-    }
-    sum=cf_cuda_warp_sum(sum);
-    if (!lane) out[row]=sum*qs;
 }

@@ -240,18 +240,14 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
     return pair(experts,a,rows*1024,experts,b,rows*4096);
 }
 
-int cuda_delta(float *packed, float *state, float *decay, float *rate,
-               float *z, float *norm, float *out) {
-    return cuda_delta_into(packed,state,state,decay,rate,z,norm,out,NULL);
-}
-
-int cuda_delta_into(const float *packed, const float *previous, float *next,
-                    const float *decay, const float *rate, const float *z,
-                    const float *norm, float *out, float *updates) {
-    unsigned long a[]={(unsigned long)packed,(unsigned long)next,(unsigned long)decay,
-                       (unsigned long)rate,(unsigned long)out,(unsigned long)previous,(unsigned long)updates};
+int cuda_delta(int n, const float *packed, float *state, const float *decay,
+               const float *rate, const float *z, const float *norm, float *out,
+               float *steps) {
+    if (n<1 || n>4) return 1;
+    unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
+                       (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm};
-    return pair(delta,a,1024,z ? gate : NULL,b,8);
+    return pair(delta,a,1024,gate,b,8*n);
 }
 
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth) {

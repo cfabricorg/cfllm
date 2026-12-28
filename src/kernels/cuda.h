@@ -35,14 +35,11 @@ typedef struct {
 } PackedBatch;
 
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
-// previous and next may be identical. A separate destination leaves the
-// input state intact for verification. A null gate skips output gating.
-// Optional updates receives one rank-one coefficient per value row.
-int cuda_delta_into(const float *packed, const float *previous, float *next,
-                    const float *decay, const float *rate, const float *z,
-                    const float *norm, float *out, float *updates);
+// Update 1..4 consecutive rows. Non-null steps commits only row zero and
+// receives update coefficients for the remaining rows in replay.h layout.
+int cuda_delta(int n, const float *packed, float *state, const float *decay,
+               const float *rate, const float *z, const float *norm, float *out,
+               float *steps);
 // Commit a prefix across contiguous DeltaState layers. Stride is in floats.
 int cuda_replay(float *layers,const float *steps,int count,int stride,int depth);
-int cuda_delta(float *packed, float *state, float *decay, float *rate,
-               float *gate, float *norm, float *out);
 #endif

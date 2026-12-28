@@ -148,7 +148,7 @@ static int delta(void) {
     for (int t=0; t<4; t++) {
         for (int i=0; i<8192; i++) packed[i]=((i+13*t)%59-29)*0.03125f;
         for (int i=0; i<4096; i++) gate[i]=((i+7*t)%17-8)*0.125f;
-        if (cuda_delta(packed,state,decay,beta,gate,norm,y)) return 1;
+        if (cuda_delta(1,packed,state,decay,beta,gate,norm,y,NULL)) return 1;
         for (int h=0; h<32; h++) {
             float *q=packed+(h/2)*128;
             cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,norm,
