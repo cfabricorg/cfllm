@@ -468,8 +468,10 @@ The two probability scratch rows are private to the worker.
 
 ### Flash GGUF
 
-One decoder owns a stream, FP16 cache and a bounded argument array until
-the per-token stream fence. `fproject` assigns a warp to each packed row
+Each worker queues up to eight prompt positions using a pinned host
+ring. The stream orders the copies to a single device argument table,
+the kernels and cache writes. Drain before ring reuse, cancellation or
+reading the next token. `fproject` assigns a warp to each packed row
 and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
 `fstore` one lane per cache channel and `fattend` one warp per head.

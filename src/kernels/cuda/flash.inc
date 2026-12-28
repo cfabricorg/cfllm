@@ -1,26 +1,30 @@
 #include "../fcuda.h"
 
-// Each argument record is immutable from launch until this request's
-// stream drains. Host-mapped input and result buffers are one row each.
+// One device argument table, updated in stream order. The pinned ring
+// keeps up to eight prompt positions in flight without a host fence.
+enum { FLASH_QUEUE=8 };
 typedef struct {
-    FAddr args[2048][12];
     float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[6144];
+    FAddr args[2048][12];
 } FlashControl;
 
 struct FlashGpu {
     FlashControl *host,*device;
-    FAddr weights;
+    FAddr weights,params;
+    int (*put)(FAddr,const void *,size_t,void *);
+    struct { int op,blocks,threads; } grid[2048];
     void *fn[FKERNELS];
-    int used,bad,borrowed;
+    int used,bad,borrowed,pending;
     int (*read)(void *,FAddr,size_t);
 };
 
 void fg_close(FlashState *s) {
     struct FlashGpu *g=s->gpu;
     if (!g) return;
-    if (g->used) check(sync_stream(WORKER_STREAM),"drain Flash");
+    if (g->used || g->pending) check(sync_stream(WORKER_STREAM),"drain Flash");
     if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
     if (g->weights && !g->borrowed) check(free_device(g->weights),"free Flash weights");
+    if (g->params) check(free_device(g->params),"free Flash parameters");
     if (g->host) check(free_host(g->host),"free Flash controls");
     free(g);
     s->gpu=NULL;
@@ -43,12 +47,14 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
         g->weights=peer->gpu->weights;
         g->borrowed=1;
         g->read=peer->gpu->read;
+        g->put=peer->gpu->put;
     } else {
         void *lib=dlopen("libcuda.so.1",RTLD_NOW);
         if (!lib) return 1;
+        g->put=dlsym(lib,"cuMemcpyHtoDAsync_v2");
         g->read=dlsym(lib,"cuMemcpyDtoH_v2");
         dlclose(lib);
-        if (!g->read) return 1;
+        if (!g->read || !g->put) return 1;
         if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
             LOAD_KERNEL(g->fn[FQ6],ggq6) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
             LOAD_KERNEL(g->fn[FSQ4],fsq4) || LOAD_KERNEL(g->fn[FSQ5],fsq5) ||
@@ -61,11 +67,12 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
     }
     void *host;
     FAddr a;
-    if (check(alloc_host(&host,sizeof(FlashControl),CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
+    if (check(alloc_host(&host,FLASH_QUEUE*sizeof(FlashControl),CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
     g->host=host;
     if (check(map_host(&a,host,0),"map Flash controls")) return 1;
     g->device=(FlashControl *)a;
-    s->angles=g->device->angle;
+    if (check(alloc_device(&g->params,sizeof(FlashControl)),"Flash parameters")) return 1;
+    s->angles=((FlashControl *)g->params)->angle;
     if (check(alloc_device(&a,bytes),"Flash workspace")) return 1;
     s->w=(FlashWork *)a;
     if (peer) return 0;
@@ -98,17 +105,26 @@ void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int
     if (g->bad) return;
     if (g->used>=2048 || bytes>sizeof(g->host->args[0])) { g->bad=1; return; }
     int i=g->used++;
-    memcpy(g->host->args[i],args,bytes);
-    g->bad=enqueue(g->fn[op],g->device->args[i],blocks,threads,WORKER_STREAM);
+    memcpy(g->host[g->pending].args[i],args,bytes);
+    g->grid[i].op=op;
+    g->grid[i].blocks=blocks;
+    g->grid[i].threads=threads;
 }
 
 void fg_begin(FlashState *s,const float *x) {
     struct FlashGpu *g=s->gpu;
     int n=s->model->shape->width;
-    memcpy(g->host->angle,s->angle,s->model->shape->rot*sizeof(float));
-    memcpy(g->host->input,x,n*sizeof(float));
-    FAddr args[]={(FAddr)s->w->x,(FAddr)g->device->input,n,3,0,0,0};
+    memcpy(g->host[g->pending].angle,s->angle,s->model->shape->rot*sizeof(float));
+    memcpy(g->host[g->pending].input,x,n*sizeof(float));
+    FAddr args[]={(FAddr)s->w->x,(FAddr)((FlashControl *)g->params)->input,n,3,0,0,0};
     fg_launch(s,FVEC,(n+255)/256,256,args,sizeof(args));
+}
+
+int fg_drain(FlashState *s) {
+    struct FlashGpu *g=s->gpu;
+    if (!g || !g->pending) return 0;
+    g->pending=0;
+    return check(sync_stream(WORKER_STREAM),"finish Flash batch");
 }
 
 int fg_finish(FlashState *s,int *best) {
@@ -118,8 +134,16 @@ int fg_finish(FlashState *s,int *best) {
         FAddr args[]={(FAddr)s->w->logits,(FAddr)g->device->winners,vocab};
         fg_launch(s,FPEAKS,HEAD_PARTS/4,128,args,sizeof(args));
     }
-    if (check(sync_stream(WORKER_STREAM),"finish Flash token") || g->bad) return 1;
+    FlashControl *d=(FlashControl *)g->params;
+    FlashControl *h=&g->host[g->pending];
+    size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
+    if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
+    for (int i=0;i<g->used && !g->bad;i++)
+        g->bad=enqueue(g->fn[g->grid[i].op],d->args[i],g->grid[i].blocks,g->grid[i].threads,WORKER_STREAM);
     g->used=0;
+    g->pending++;
+    if (!best && !g->bad && g->pending<FLASH_QUEUE) return 0;
+    if (fg_drain(s) || g->bad) return 1;
     if (best) {
         float *scores=g->host->winners;
         int win=0;

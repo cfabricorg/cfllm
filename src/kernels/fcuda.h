@@ -11,6 +11,7 @@ void fg_close(FlashState *s);
 FAddr fg_weight(FlashState *s,const void *ptr);
 void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes);
 void fg_begin(FlashState *s,const float *x);
+int fg_drain(FlashState *s);
 int fg_finish(FlashState *s,int *best);
 static inline FAddr fg_float(float x) {
     union { float f; unsigned u; } v;

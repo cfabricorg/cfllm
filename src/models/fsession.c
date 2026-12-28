@@ -112,8 +112,8 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     s->pos=q->cached=i;
     for (;i<n;i++) {
         struct pollfd fd={client,0,0};
-        if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return 2;
-        if (advance(q,q->prompt[i],i==n-1)) { s->pos=0; return 1; }
+        if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return fg_drain(s) ? 1 : 2;
+        if (advance(q,q->prompt[i],i==n-1)) { fg_drain(s); s->pos=0; return 1; }
     }
     return 0;
 }
