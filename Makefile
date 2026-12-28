@@ -625,6 +625,13 @@ check-gemma4-cuda: $(BUILD)/g4cuda-test
 $(BUILD)/gemma4-test: tests/gemma4.c $(GEMMA4_SRC) $(GEMMA4_HEADERS) src/models/gguf.c src/models/formats.c | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
+$(BUILD)/g4chat-test: tests/g4chat.c src/models/g4chat.c src/models/g4chat.h src/guide.c src/guide.h $(JSON) $(GEMMA4_SRC) $(GEMMA4_HEADERS) src/models/gguf.c src/models/formats.c | $(BUILD)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+.PHONY: check-gemma4-chat
+check-gemma4-chat: $(BUILD)/g4chat-test
+	./$< "$(GEMMA4)"
+
 .PHONY: check-gemma4-load
 check-gemma4-load: $(BUILD)/gemma4-test
 	./$< "$(GEMMA4)"
