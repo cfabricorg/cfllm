@@ -7,6 +7,7 @@
 #include <string.h>
 
 extern int dflash_host_filters;
+int dflash_same_block(const DFlash *a,const DFlash *b,int rows);
 
 static int compare(DFlash *a,DFlash *b,float *x,float *y) {
     int first[DFLASH_STEPS],second[DFLASH_STEPS],wide_a,wide_b;
@@ -15,9 +16,9 @@ static int compare(DFlash *a,DFlash *b,float *x,float *y) {
         if (dflash_propose(a,NULL,42,n,first,x,&wide_a)) return 1;
         dflash_host_filters=0;
         if (dflash_propose(b,NULL,42,n,second,y,&wide_b)) return 1;
-        if (wide_a!=wide_b || memcmp(first,second,n*sizeof(int)) ||
+        if (!dflash_same_block(a,b,n+1) || wide_a!=wide_b || memcmp(first,second,n*sizeof(int)) ||
             memcmp(x,y,n*q_vocab()*sizeof(float))) {
-            fprintf(stderr,"DFlash2 host and device filters differ for %d proposals\n",n);
+            fprintf(stderr,"DFlash2 host and device blocks differ for %d proposals\n",n);
             return 1;
         }
     }
@@ -30,6 +31,7 @@ int main(int argc,char **argv) {
     float *x=calloc(Q_TILE*q_vocab(),sizeof(float));
     float *y=calloc(Q_TILE*q_vocab(),sizeof(float));
     if (!a || !b || !x || !y) return 1;
+    if (compare(a,b,x,y)) return 1;
     int prefix=DRAFT_WINDOW+64, end=prefix+DRAFT_WINDOW+23, skipped=0;
     for (int i=0; i<end; i+=Q_TILE) {
         int rows=end-i<Q_TILE ? end-i : Q_TILE;
@@ -71,6 +73,6 @@ int main(int argc,char **argv) {
     dflash_free(b);
     free(x);
     free(y);
-    puts("DFlash2 window, ring wrap, prefix clone and all proposal widths match host filters");
+    puts("DFlash2 proposal state, logits, ring wrap and prefix clones match the host path");
     return 0;
 }

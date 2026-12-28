@@ -2,6 +2,7 @@
 // Qwen4 also requires access to ordinary mapped files and stack addresses.
 #include "cuda.h"
 #include "cuda/replay.h"
+#include "draft.h"
 #include <stddef.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -39,7 +40,7 @@ static void *packer, *tiled, *split8;
 static void *tiles[9], *hcres, *hcdown, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
-static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *draftconv, *swiglu;
+static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *draftconv, *draftnorm, *draftrope, *swiglu;
 // Each Qwen4 worker drains its own stream before the next chain
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
@@ -176,6 +177,7 @@ int cuda_start(void) {
            LOAD_KERNEL(swiglu,swiglu) ||
            LOAD_KERNEL(draft,draft) ||
            LOAD_KERNEL(draftconv,draftconv) ||
+           LOAD_KERNEL(draftnorm,draftnorm) || LOAD_KERNEL(draftrope,draftrope) ||
            LOAD_KERNEL(attention,attention) ||
            LOAD_KERNEL(attnmerge,attnmerge) ||
            LOAD_KERNEL(tiles[1],bf16) ||
@@ -409,6 +411,22 @@ static int draft_input(int n,const CudaDraftFilter *f,const float *x,unsigned lo
     return enqueue_projection(n,x,&coeff,args) || enqueue_filter(n,f,x,0,args+5);
 }
 
+typedef struct {
+    unsigned long attention[5], projection[5], filter[5];
+} DraftAttention;
+
+static int enqueue_draft_attention(int n,int pos,const float *queries,const float *keys,
+                                   const float *values,float *out,const CudaOutput *projection,
+                                   const CudaDraftFilter *filter,DraftAttention *args) {
+    if (!out) out=scratch->hidden;
+    unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
+                       (unsigned long)out,pos};
+    memcpy(args->attention,a,sizeof(a));
+    return enqueue(draft,args->attention,n*16,128,WORKER_STREAM) ||
+           (projection && enqueue_projection(n,out,projection,args->projection)) ||
+           (filter && enqueue_filter(n,filter,projection->out,1,args->filter));
+}
+
 int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
                          const float *values,float *out,const CudaOutput *projection,
                          const CudaDraftFilter *filter) {
@@ -417,13 +435,8 @@ int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
         !valid_dense(projection->weights,projection->rows,2048))) return 1;
     if (filter && (!valid_filter(filter) || !projection || projection->rows!=2048 ||
                    projection->out==filter->residual)) return 1;
-    if (!out) out=scratch->hidden;
-    unsigned long a[]={(unsigned long)queries,(unsigned long)keys,(unsigned long)values,
-                       (unsigned long)out,pos};
-    if (enqueue(draft,a,n*16,128,WORKER_STREAM)) return finish(1);
-    unsigned long args[5], tail[5];
-    return finish((projection && enqueue_projection(n,out,projection,args)) ||
-                  (filter && enqueue_filter(n,filter,projection->out,1,tail)));
+    DraftAttention args;
+    return finish(enqueue_draft_attention(n,pos,queries,keys,values,out,projection,filter,&args));
 }
 
 static int valid_group(int n,const float *x,const CudaOutput *ops,int count) {
@@ -470,35 +483,88 @@ static int enqueue_group(int n,const float *x,const CudaOutput *ops,int count,Pr
     return 0;
 }
 
-int cuda_draft_qkv(int n,const float *x,const CudaDraftFilter *filter,const CudaOutput *ops) {
-    if (!scratch || !valid_filter(filter) || !valid_group(n,x,ops,3) || ops[0].cols!=2048 ||
-        ops[0].rows!=256 || ops[1].rows!=256 || ops[2].rows!=2048) return 1;
-    unsigned long args[10];
+typedef struct {
     ProjectionBatch batch;
-    return finish(draft_input(n,filter,x,args) ||
-                  enqueue_group(n,scratch->hidden,ops,3,&batch));
-}
+    unsigned long input[10], activation[3], down[5], output[5];
+} DraftMlp;
 
 // Only draft proposals use the PTX exponential. Target scoring and
 // acceptance keep their original arithmetic, including host expf.
+static int enqueue_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down,
+                             const CudaDraftFilter *filter,DraftMlp *args) {
+    float *a=scratch->work.draft[0], *b=scratch->work.draft[1];
+    CudaOutput ops[]={{gate,a,6144,2048},{up,b,6144,2048}};
+    float *rows=filter ? scratch->hidden : x;
+    CudaOutput projection={down,rows,2048,6144};
+    args->activation[0]=(unsigned long)a;
+    args->activation[1]=(unsigned long)b;
+    args->activation[2]=n*6144;
+    return (filter && draft_input(n,filter,x,args->input)) ||
+           enqueue_group(n,rows,ops,2,&args->batch) ||
+           enqueue(swiglu,args->activation,n*48,128,WORKER_STREAM) ||
+           enqueue_projection(n,a,&projection,args->down) ||
+           (filter && enqueue_filter(n,filter,rows,1,args->output));
+}
+
 int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down,
                    const CudaDraftFilter *filter) {
     if (!scratch || n<1 || n>8 || !x || !valid_dense(gate,6144,2048) ||
         !valid_dense(up,6144,2048) || !valid_dense(down,2048,6144) ||
         (filter && !valid_filter(filter))) return 1;
-    float *a=scratch->work.draft[0], *b=scratch->work.draft[1];
-    CudaOutput ops[]={{gate,a,6144,2048},{up,b,6144,2048}};
-    // The down projection can reuse the filtered input after gate/up.
-    float *rows=filter ? scratch->hidden : x;
-    CudaOutput projection={down,rows,2048,6144};
-    ProjectionBatch batch;
-    unsigned long input[10], output[5];
-    unsigned long args[]={(unsigned long)a,(unsigned long)b,n*6144}, tail[5];
-    return finish((filter && draft_input(n,filter,x,input)) ||
-                  enqueue_group(n,rows,ops,2,&batch) ||
-                  enqueue(swiglu,args,n*48,128,WORKER_STREAM) ||
-                  enqueue_projection(n,a,&projection,tail) ||
-                  (filter && enqueue_filter(n,filter,rows,1,output)));
+    DraftMlp args;
+    return finish(enqueue_draft_mlp(n,x,gate,up,down,filter,&args));
+}
+
+// Descriptor memory is read asynchronously. Give every grid its own
+// argument space through the final wait, even when a later launch fails.
+typedef struct {
+    unsigned long input[3], post[3], filter[10], rope[6];
+    ProjectionBatch qkv;
+    DraftAttention attention;
+    DraftMlp mlp;
+} DraftLaunch;
+
+static int draft_normalize(int n,const CudaDraftFilter *filter,const float *scale,unsigned long *args) {
+    args[0]=(unsigned long)filter->residual;
+    args[1]=(unsigned long)scale;
+    args[2]=(unsigned long)scratch->mixed;
+    return enqueue(draftnorm,args,n,256,WORKER_STREAM);
+}
+
+int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
+                      const float *cosine,const float *sine) {
+    if (!scratch || n<1 || n>8 || pos<0 || !layers || !cosine || !sine) return 1;
+    int slot=pos%DRAFT_CAPACITY;
+    if (slot+n>DRAFT_CAPACITY) return 1;
+    DraftLaunch launch[DRAFT_LAYERS];
+    // Queries are consumed before gate/up reuses this workspace. The
+    // normalized rows can likewise hold the attention output projection.
+    float *q=scratch->work.draft[0], *x=scratch->mixed;
+    for (int i=0; i<DRAFT_LAYERS; i++) {
+        const CudaDraftLayer *l=layers+i;
+        DraftLaunch *a=launch+i;
+        if (!l->keys || !l->values || !l->input || !l->post || !l->qnorm || !l->knorm ||
+            !valid_filter(&l->attention) || !valid_filter(&l->mlp) ||
+            !valid_dense(l->k,256,2048) || !valid_dense(l->v,256,2048) ||
+            !valid_dense(l->q,2048,2048) || !valid_dense(l->o,2048,2048) ||
+            !valid_dense(l->gate,6144,2048) || !valid_dense(l->up,6144,2048) ||
+            !valid_dense(l->down,2048,6144)) return finish(1);
+        float *keys=l->keys+slot*256;
+        CudaOutput ops[]={{l->k,keys,256,2048},{l->v,l->values+slot*256,256,2048},
+                          {l->q,q,2048,2048}};
+        CudaOutput out={l->o,x,2048,2048};
+        unsigned long rope[]={(unsigned long)q,(unsigned long)keys,(unsigned long)l->qnorm,
+                              (unsigned long)l->knorm,(unsigned long)cosine,(unsigned long)sine};
+        memcpy(a->rope,rope,sizeof(rope));
+        if (draft_normalize(n,&l->attention,l->input,a->input) ||
+            draft_input(n,&l->attention,x,a->filter) ||
+            enqueue_group(n,scratch->hidden,ops,3,&a->qkv) ||
+            enqueue(draftrope,a->rope,n*18,64,WORKER_STREAM) ||
+            enqueue_draft_attention(n,pos,q,l->keys,l->values,NULL,&out,&l->attention,&a->attention) ||
+            draft_normalize(n,&l->mlp,l->post,a->post) ||
+            enqueue_draft_mlp(n,x,l->gate,l->up,l->down,&l->mlp,&a->mlp)) return finish(1);
+    }
+    return finish(0);
 }
 
 // The caller has validated every destination before enqueuing any work.

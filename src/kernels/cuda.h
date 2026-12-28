@@ -65,8 +65,16 @@ typedef struct {
     const float *base;
     float *coeff, *residual;
 } CudaDraftFilter;
-// Project three contiguous spans of K, V and Q after the input filter.
-int cuda_draft_qkv(int n,const float *x,const CudaDraftFilter *filter,const CudaOutput *ops);
+enum { DRAFT_LAYERS=5 };
+typedef struct {
+    CudaDraftFilter attention, mlp;
+    const void *k, *v, *q, *o, *gate, *up, *down;
+    const float *input, *post, *qnorm, *knorm;
+    float *keys, *values;
+} CudaDraftLayer;
+// One contiguous KV write per layer. Angles start at pos and span n rows.
+int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
+                      const float *cosine,const float *sine);
 // For draft attention, full attention and DeltaNet, pass NULL for out
 // with a projection to keep the unprojected values in device memory.
 // Causal draft heads [n,16,128], two circular KV heads per position.
