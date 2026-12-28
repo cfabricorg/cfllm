@@ -339,7 +339,133 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
             put(&p,"{");
             mark(&p,-1);
         }
-        c->forced=c->n-start;
+        c->length=c->n-start;
+        memcpy(c->call,c->ids+start,c->length*sizeof(int));
     }
     return p.bad || c->n>=G4_CONTEXT;
+}
+
+// Decode a span between control tokens. Preserve literal spaces and UTF-8,
+// including strings split across arbitrary byte fallback tokens.
+static char *span(G4Chat *c,int start,int end) {
+    char *data=NULL;
+    size_t size=0;
+    FILE *f=open_memstream(&data,&size);
+    if (!f) return NULL;
+    int bad=0;
+    for (int i=start;i<end;i++)
+        if (c->call[i]<107 || g4_write(c->tokenizer,c->call[i],f)) { bad=1; break; }
+    if (fclose(f) || bad || !data || strlen(data)!=size) { free(data); return NULL; }
+    return data;
+}
+
+// Outside Gemma string delimiters only the object keys differ from JSON.
+// The JSON parser checks nesting, numbers, literals and trailing input.
+static int unquoted(FILE *out,const char *s) {
+    while (*s) {
+        size_t n=strspn(s,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-");
+        if (n) {
+            const char *tail=s+n;
+            tail+=strspn(tail," \t\r\n");
+            if (*tail==':') fprintf(out,"\"%.*s\"",(int)n,s);
+            else fwrite(s,1,n,out);
+            s+=n;
+        } else {
+            if (*s=='"' || *s=='\\') return 1;
+            fputc(*s++,out);
+        }
+    }
+    return ferror(out);
+}
+
+static char *arguments(G4Chat *c,G4Function **selected) {
+    char *data=NULL;
+    size_t size=0;
+    FILE *f=open_memstream(&data,&size);
+    if (!f) return NULL;
+    int bad=0,quoted=0;
+    for (int i=1;i<=c->length && !bad;) {
+        int start=i;
+        while (i<c->length && c->call[i]!=G4_QUOTE) i++;
+        char *s=span(c,start,i);
+        if (!s) { bad=1; break; }
+        if (start==1) {
+            char *brace=strchr(s,'{');
+            if (strncmp(s,"call:",5) || !brace || brace<s+5) bad=1;
+            else {
+                *brace=0;
+                G4Function *tool=lookup(c,s+5);
+                *brace='{';
+                if (!tool || (c->named && c->named!=tool)) bad=1;
+                else {
+                    *selected=tool;
+                    bad=unquoted(f,brace);
+                }
+            }
+        } else if (quoted) json_quote(f,s);
+        else bad=unquoted(f,s);
+        free(s);
+        if (i==c->length) break;
+        quoted=!quoted;
+        i++;
+    }
+    if (fclose(f) || bad || quoted || !data) { free(data); return NULL; }
+    Json j;
+    char *args=NULL;
+    if (json_parse(&j,data)) {
+        args=canonical(&j,1);
+        json_free(&j);
+    }
+    free(data);
+    if (!args || !*selected || !guide_accepts((*selected)->args,args)) {
+        free(args);
+        return NULL;
+    }
+    return args;
+}
+
+static char *serialize_call(G4Chat *c,int http,int stream) {
+    G4Function *tool=NULL;
+    char *args=arguments(c,&tool);
+    if (!args) return NULL;
+    char id[32];
+    do { snprintf(id,sizeof(id),"call_%d",++c->serial); } while (used(c,id)>=0);
+    char *data=NULL;
+    size_t size=0;
+    FILE *out=open_memstream(&data,&size);
+    if (out) {
+        fputc('{',out);
+        if (stream) fprintf(out,"\"index\":%d,",c->calls);
+        fprintf(out,"\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":",id);
+        json_quote(out,tool->name);
+        fputs(",\"arguments\":",out);
+        if (http) json_quote(out,args);
+        else fputs(args,out);
+        fputs("}}",out);
+        if (fclose(out)) { free(data); data=NULL; }
+    }
+    free(args);
+    return data;
+}
+
+int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call) {
+    *call=NULL;
+    if (!c->length) {
+        if (token>=107 && token<G4_VOCAB) return 0;
+        if (token!=G4_CALL || c->none || !c->count || c->calls>=G4_TOOLS ||
+            (!c->parallel && c->calls)) return -1;
+    } else if (token==G4_END_CALL) {
+        *call=serialize_call(c,http,stream);
+        if (!*call) return -1;
+        c->length=0;
+        c->calls++;
+        return 1;
+    } else if (token!=G4_QUOTE && (token<107 || token>=G4_VOCAB)) return -1;
+    if (c->length==G4_CONTEXT) return -1;
+    c->call[c->length++]=token;
+    return 1;
+}
+
+int g4_chat_complete(const G4Chat *c) {
+    return !c->length && (!c->required || c->calls);
 }

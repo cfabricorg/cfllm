@@ -35,6 +35,58 @@ static int matches(const G4Tokenizer *t,const char *body,const char *expected) {
     return ok;
 }
 
+static int feed(G4Chat *c,const char *s,int http,int stream,char **call) {
+    int ids[256];
+    int n=g4_text(c->tokenizer,s,strlen(s),ids,256);
+    if (n<1) return -1;
+    for (int i=0;i<n;i++) if (g4_chat_token(c,ids[i],http,stream,call)!=1 || *call) return -1;
+    return 0;
+}
+
+static int output(const G4Tokenizer *t) {
+    G4Chat c={0};
+    char *call=NULL;
+    CHECK(!g4_chat_prompt(&c,t,WEATHER ASK CALL RESULT "]}"));
+    CHECK(g4_chat_token(&c,G4_CALL,0,0,&call)==1 && !call && !g4_chat_complete(&c));
+    CHECK(!feed(&c,"call:weather{city:",0,0,&call));
+    CHECK(g4_chat_token(&c,G4_QUOTE,0,0,&call)==1);
+    CHECK(!feed(&c,"Paris, \"é\"\n<tool_call|>",0,0,&call));
+    CHECK(g4_chat_token(&c,G4_QUOTE,0,0,&call)==1);
+    CHECK(!feed(&c,"}",0,0,&call));
+    CHECK(g4_chat_token(&c,G4_END_CALL,0,0,&call)==1 && call && g4_chat_complete(&c));
+    CHECK(!strcmp(call,"{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"weather\","
+            "\"arguments\":{\"city\":\"Paris, \\\"é\\\"\\u000a<tool_call|>\"}}}"));
+    free(call);
+    CHECK(g4_chat_token(&c,G4_CALL,1,1,&call)==1);
+    CHECK(!feed(&c,"call:weather{city:",1,1,&call));
+    CHECK(g4_chat_token(&c,G4_QUOTE,1,1,&call)==1);
+    CHECK(!feed(&c,"Rome",1,1,&call));
+    CHECK(g4_chat_token(&c,G4_QUOTE,1,1,&call)==1);
+    CHECK(!feed(&c,"}",1,1,&call));
+    CHECK(g4_chat_token(&c,G4_END_CALL,1,1,&call)==1 && call);
+    CHECK(strstr(call,"\"index\":1") && strstr(call,"\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\""));
+    free(call);
+    g4_chat_free(&c);
+    const char *invalid[]={"call:weather{}","call:weather{city:42}","call:wrong{}","call:weather{city:",
+        "call:weather{city:true,city:false}","call:weather{}{}","call:weather{city:\"Paris\"}"};
+    for (int i=0;i<sizeof(invalid)/sizeof(*invalid);i++) {
+        G4Chat bad={0};
+        CHECK(!g4_chat_prompt(&bad,t,WEATHER ASK "]}"));
+        CHECK(g4_chat_token(&bad,G4_CALL,0,0,&call)==1);
+        CHECK(!feed(&bad,invalid[i],0,0,&call));
+        CHECK(g4_chat_token(&bad,G4_END_CALL,0,0,&call)<0 && !call);
+        g4_chat_free(&bad);
+    }
+    G4Chat forced={0};
+    CHECK(!g4_chat_prompt(&forced,t,"{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"ping\"}}],"
+        "\"tool_choice\":\"required\"," ASK "]}"));
+    CHECK(!g4_chat_complete(&forced) && !feed(&forced,"}",0,0,&call));
+    CHECK(g4_chat_token(&forced,G4_END_CALL,0,0,&call)==1 && call && strstr(call,"\"name\":\"ping\""));
+    free(call);
+    g4_chat_free(&forced);
+    return 0;
+}
+
 static int check(const G4Tokenizer *t) {
     CHECK(matches(t,WEATHER ASK "]}",PREFIX "<|channel>thought\n<channel|>"));
     CHECK(matches(t,WEATHER ASK CALL RESULT "]}",PREFIX "<|tool_call>call:weather{city:" QUOTE "Paris" QUOTE
@@ -64,8 +116,8 @@ static int check(const G4Tokenizer *t) {
 int main(int argc,char **argv) {
     G4Model m;
     if (argc!=2 || g4_open(&m,argv[1])) return 1;
-    int bad=check(m.tokenizer);
+    int bad=check(m.tokenizer) || output(m.tokenizer);
     g4_close(&m);
-    if (!bad) puts("Gemma 4 tool declarations, control tokens and tool history passed");
+    if (!bad) puts("Gemma 4 tool declarations, history and validated calls passed");
     return bad;
 }

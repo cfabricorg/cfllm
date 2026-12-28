@@ -18,12 +18,15 @@ typedef struct {
     G4Function tools[G4_TOOLS], *named;
     char *history[G4_HISTORY];
     int count,used,none,required,parallel;
-    int ids[G4_CONTEXT],n,forced;
+    int ids[G4_CONTEXT],n;
+    int call[G4_CONTEXT],length,calls,serial;
 } G4Chat;
 
 // Initialize to zero and free after each request, including rejected prompts.
 int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body);
 void g4_chat_free(G4Chat *c);
-// CLI arguments are objects. HTTP arguments are JSON strings, with indices for SSE.
-char *g4_message(G4Chat *c,const int *tokens,int n,int http,int stream,int *calls);
+// Feed model token IDs. Returns 0 for text, 1 for a tool token (and an
+// owned JSON call on completion), or -1 on invalid output. Never execute it.
+int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call);
+int g4_chat_complete(const G4Chat *c);
 #endif
