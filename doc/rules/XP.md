@@ -288,3 +288,50 @@ and control tokens gives 33.88 completion tok/s. The user received
 measured a different operation. When comparing agents' runs, record
 the checkout, competing GPU workloads, sampling settings, cache hits
 and the numerator and denominator for each reported rate.
+
+## Revisit attention when the compiler changes
+
+The earlier M1 Max experiment shared a weight row across four inputs
+and needed a scatter. The [Chapel matrix kernel](../../src/kernels/gpt_batch.chpl)
+now shares four weight rows across four states and writes token-major
+results directly. For 16 products at one column, the tile loads four
+FP32 activations and four BF16 weights, or 24 logical bytes. Running
+the four-row projection separately for each state would load 48 bytes.
+
+The [Metal path](../../src/kernels/gptoss.metal) applies Q/K/V biases
+in one subsequent dispatch and the output bias and residual in another.
+These passes preserve the order of addition without depending on which
+lane CFabric assigns each store. They reuse the existing output buffers.
+Only active states receive bias and enter attention. An unaligned BF16
+matrix falls back to the original packed vector path.
+
+### Projection time and full prefill
+
+On the M1 Max we alternated the previous and tiled paths for eight pairs
+after one warmup pair. The projection benchmark cycled through the 24
+layers twice per sample and included both bias passes. GPU times below
+are medians and ranges in microseconds per layer for Q/K/V and output
+together. The tile won all eight pairs at each width.
+
+| Live states | Previous | Four-by-four tile |
+|---:|---:|---:|
+| 3 | 455.28 (383.55–591.05) | 330.16 (292.56–423.21) |
+| 4 | 480.30 (401.71–642.59) | 290.31 (240.69–358.68) |
+
+The full decoder processed 12 successive batches starting at position
+zero, with the first three or all four IDs from `[42, 17, 81, 39]` and
+a 2,048-token context. The harness compared every final hidden state
+byte for byte. It excluded prompt caching, tokenization and vocabulary
+selection. Median prefill rates and ranges are in live rows per second.
+
+| Live states | Previous | Four-by-four tile |
+|---:|---:|---:|
+| 3 | 48.20 (42.28–51.35) | 51.73 (47.29–53.53) |
+| 4 | 48.83 (38.20–61.33) | 59.25 (50.36–67.25) |
+
+Seven of eight pairs improved at each width. These short-prompt rates
+do not establish a gain for single-token decode or long contexts.
+Run `make check-gpt-oss-metal` for direct comparison with independent
+projections, including a NaN-filled spare state. Run
+`make check-gpt-oss-verify` to check the resulting state across local
+cache wraparound and draft rejection.
