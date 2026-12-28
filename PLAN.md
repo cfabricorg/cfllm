@@ -43,9 +43,14 @@ CFabric outside the product build. Track assumptions about unstable GPU
 APIs separately. A missed optimization must not reject valid Chapel.
 
 Start the compiler work alongside the gateway. The sibling compiler roadmap
-is in `../cfabric/src/frontend/chapel/PLAN.md`. The current MicroChapel
-translator runs `examples/micro/chapel/sum_sq.chpl` and prints 385. A probe
-with `forall i in 1..4 do writeln(i);` fails on `forall`. No CFLLM release
+is in `../cfabric/src/frontend/chapel/PLAN.md`. CFabric now has a dedicated
+Chapel frontend. Run `./cfabric --parallel=4 --explain-parallel examples/chapel/relu.chpl`
+from that checkout. On Linux ARM64 the borrowed FP32 array procedure ran
+with four active workers and zero mismatches across 1,048,579 elements.
+The compiler also supports local rectangular domains, basic promotion,
+indexed writes, scalar C exports and direct sum reductions. See its
+`docs/chapel.md` for current limits. This proves CPU execution only.
+No CFLLM release
 depends on full Chapel compatibility.
 
 **First comparison.** Compile the same ReLU, dot product, RMSNorm and
@@ -66,7 +71,7 @@ becomes enforceable. A new frontend should never force a model rewrite.
 
 | CFLLM need | What still has to be built or verified | Owner and first proof |
 |---|---|---|
-| Parallel arrays and math | Typed domains, slices, promotion, reductions, task captures and joins in CFabric | Chapel frontend and shared IR. Compare every output, verify actual workers, reject invalid views and inspect SIMD tails. |
+| Parallel arrays and math | General slices, promotion across views, reduction intents, task captures and joins in CFabric | Chapel frontend and shared IR. Compare every output, verify actual workers, reject invalid views and inspect SIMD tails. |
 | Quantized inference | Packed formats, scales, symbolic shape constraints, accumulator precision, fusion and tiles | Tensor library and scheduler. Run a grouped projection with an odd final group without materializing dense weights. |
 | Stateful decoding | Paged KV leases, prefix sharing, speculative rollback, ragged batching and device completion | Runtime. Cancel after submission and verify that no page is reused until its final reader completes. |
 | Heterogeneous hardware | CPU dispatch, resident buffers, device events, tuned kernels and per-device capability checks | Backends. Run the same fixtures on Linux and macOS ARM64/x64 where available, then NVIDIA, AMD and Apple GPU paths. Apply the [build policy](#what-only-cfabric-means) separately to each. |
@@ -273,7 +278,7 @@ Historical context from `kernels/qwen4/exuo/TRIALS.md` illustrates the risk of o
 ### Changes worth making in `../cfabric`
 
 * **First, close build gaps.** Turn the mixed-object, dynamic import and x64 cross-link failures into small linker tests. Add a mode that fails on any external tool invocation. Keep the single-unit build available until native multi-file tests pass.
-* **Build the Chapel numerical subset.** Start with typed ranges and arrays, then add standard parallel loops and reductions. Share scheduling with Fab. Preserve the existing MicroChapel examples.
+* **Extend the Chapel numerical subset.** Add checked array interop, views, task intents and compatibility fixtures. Share scheduling with Fab. Preserve the existing MicroChapel examples.
 * **Track measured code generation.** Compare `src/frontend/fab/fab_synth.c` with the counted-loop recognition in `src/frontend/c/c_synth_par.inc`. Preserve reduction semantics, aliasing and tails. Require vectorized output and throughput near the C case before moving any numerical loop to Fab.
 * **Extend device support from traces.** Start with `include/cf_cuda.h`, `src/gpu/gpu_ptx.inc` and `src/gpu/gpu_runtime.c`. Test multidimensional grids, configurable shared memory, integer warp reductions, asynchronous events and missing FP8/NVFP4 operations against individual ports. Give HIP and Metal equivalent buffer lifetimes and completion semantics. Track strict device binary generation as a separate feasibility project.
 
