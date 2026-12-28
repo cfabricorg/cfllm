@@ -200,6 +200,12 @@ At 524,288 tokens, dense FP8 KV for the ten full-attention layers alone would co
 
 ## Fine-tuning
 
+The [first CPU trainer](tune.md) supports output LoRA on TinyStories,
+assistant text targets, validation loss and deterministic epoch resume.
+Next, share Qwen3 tokenization and tool rendering between training and
+serving. Verify prompt and target IDs at every tool boundary before
+extending training to intermediate layers.
+
 Start with supervised LoRA on the small dense model. `cfllm tune` reads JSONL chat data using the serving tokenizer, masks non-target tokens, freezes base weights and trains selected projections. Implement backward operators for activation gradients through frozen layers, adapter gradients, cross-entropy, gradient accumulation, clipping and AdamW with FP32 state. Limit memory through activation checkpointing. Schedule training in a separate worker with explicit resource reservations.
 
 Check gradients by finite differences on a tiny model, overfit a small fixture, monitor held-out loss and test deterministic resume including optimizer, random state and data position. Export [PEFT-compatible adapter weights and configuration](https://huggingface.co/docs/peft/en/developer_guides/checkpoint) with the base revision. Test loading, batching, unloading and rolling back two adapters without cross-contaminating prefix caches. Add quantized-base LoRA, full-weight training and asynchronous fine-tuning job endpoints in stages as memory and correctness permit.

@@ -1,5 +1,6 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
+#include "train/tune.h"
 #include "timing.h"
 #include "vocab.h"
 #include "models/gptoss.h"
@@ -374,9 +375,11 @@ static void show_usage(void) {
     puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml]\n"
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
          "cfllm inspect MODEL\n"
+         "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
+         "  --adapter FILE           Apply a trained CPU Stories output adapter\n"
          "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
          "  --hybrid                 Serve Stories on both with at least two workers\n"
          "  --warmup                 Run inference before the server starts listening\n"
@@ -407,6 +410,8 @@ static void show_usage(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
+    const char *adapter=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -419,7 +424,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"--warmup") || !strcmp(argv[i],"--no-warmup")) {
+        else if (!strcmp(argv[i],"--adapter")) {
+            if (adapter || !argv[++i]) { fprintf(stderr,"Specify --adapter once with a file\n"); return 1; }
+            adapter=argv[i];
+        } else if (!strcmp(argv[i],"--warmup") || !strcmp(argv[i],"--no-warmup")) {
             if (warmup>=0) { fprintf(stderr,"Specify one warmup override\n"); return 1; }
             warmup=!strcmp(argv[i],"--warmup");
         }
@@ -510,6 +518,7 @@ int main(int argc, char **argv) {
     argc=args;
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
+    if (adapter && inspect) { fprintf(stderr,"--adapter requires generation\n"); return 1; }
     if ((limit && !run) || ((port || workers) && (run || inspect)) || (!run && !inspect && argc > 2)) {
         show_usage();
         return 1;
@@ -570,6 +579,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (device>=0) cfg.device=device;
+    if (adapter && (cfg.count || cfg.gptoss || cfg.snapshot || cfg.device!=DEVICE_CPU)) {
+        fprintf(stderr,"--adapter requires a local CPU Stories profile\n");
+        return 1;
+    }
     if (tensor_cores>=0 && (!cfg.snapshot || inspect || (tensor_cores && cfg.device!=DEVICE_CUDA))) {
         fprintf(stderr,"Tensor Core acceleration requires Qwen4 generation with CUDA\n");
         return 1;
@@ -689,6 +702,7 @@ int main(int argc, char **argv) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
     }
+    if (adapter && load_story_adapter(adapter)) return 1;
     int story_gpu=!cfg.snapshot && !cfg.gptoss && cfg.device!=DEVICE_CPU;
     if (story_gpu) {
         if (stories_enable_cuda()) return 1;

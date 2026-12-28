@@ -22,4 +22,11 @@ int stories_load(const char *weights, const char *tokenizer);
 int stories_enable_cuda(void);
 int stories_begin(Story *s, const char *prompt);
 int stories_next(Story *s, char *piece);
+
+enum { STORY_RANK=8, STORY_PARAMS=(64+512)*STORY_RANK };
+// Model and adapter remain immutable for the lifetime of the workers.
+unsigned long long stories_identity(void);
+void stories_adapter(const float *factors);
+int stories_pair(Story *s,const char *user,const char *answer,int *first);
+void stories_teacher(Story *s,int position,int score);
 #endif

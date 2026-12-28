@@ -74,7 +74,9 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 SERVER := src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
-OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO)
+SERVER += src/train/tune.c
+OBJECTS := $(CUDA) $(QWEN4) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA)
+cfllm: src/train/lora.h src/train/tune.h
 cfllm: src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
 	$(CF) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
@@ -126,7 +128,7 @@ $(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-STORY_INPUTS := src/guide.c $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA)
+STORY_INPUTS := src/guide.c $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA) $(LORA) src/train/lora.h
 $(BUILD)/story-test: tests/stories.c $(STORY_INPUTS) src/models/formats.h src/models/stories.h
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $< $(filter-out %.h,$(STORY_INPUTS))
 
@@ -148,6 +150,7 @@ check-stories-cuda: $(BUILD)/story-test cfllm
 .PHONY: check-local
 check-local: $(BUILD)/story-test cfllm
 	./$<
+	./tests/tune.sh
 	./tests/stories-device.sh
 	./tests/local-http.sh
 

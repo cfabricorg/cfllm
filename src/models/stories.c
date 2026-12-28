@@ -1,4 +1,5 @@
 #include "stories.h"
+#include "../train/lora.h"
 #include "../guide.h"
 #include "formats.h"
 #include "../kernels/cuda.h"
@@ -15,6 +16,7 @@ extern long long cf_stories_step(const float *, float *, float *, float *,
 
 int story_vocab=512;
 static const float *weights;
+static const float *adapter;
 static char vocab[512][8];
 static float scores[512];
 static int words[512];
@@ -102,13 +104,15 @@ static int merged(int left, int right) {
     return *word_slot(pair);
 }
 
-static int encode(int *ids, const char *prompt) {
+static int encode(int *ids, const char *prompt, int initial) {
     int n = 1;
     ids[0] = 1;
     if (!*prompt) return n;
     if (strlen(prompt) > 3584) return -1;
-    ids[n++] = *word_slot(" ");
-    if (!ids[1]) return -1;
+    if (initial) {
+        ids[n++] = *word_slot(" ");
+        if (!ids[1]) return -1;
+    }
     while (*prompt) {
         char word[8];
         int len = 0;
@@ -144,6 +148,38 @@ static int encode(int *ids, const char *prompt) {
         }
     }
     return n;
+}
+
+// Keep the serving prompt intact. Only the initial span gets a dummy space.
+int stories_pair(Story *s,const char *user,const char *answer,int *first) {
+    int ids[3586];
+    int start=encode(s->tokens,user,1);
+    int n=encode(ids,answer,0);
+    if (start<1 || n<2 || start+n-1>512) return -1;
+    memcpy(s->tokens+start,ids+1,(n-1)*sizeof(int));
+    s->tokens[start+n-1]=2;
+    *first=start;
+    return start+n;
+}
+
+void stories_teacher(Story *s,int pos,int score) {
+    cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[pos],pos,score ? 2 : 0,512);
+}
+
+// Local cache identity over the decoded checkpoint and tokenizer.
+unsigned long long stories_identity(void) {
+    const void *parts[]={weights,vocab,scores};
+    size_t sizes[]={sizeof(((StoryPack *)0)->data),sizeof(vocab),sizeof(scores)};
+    unsigned long long h=14695981039346656037ULL;
+    for (int i=0;i<3;i++) {
+        const unsigned char *p=parts[i];
+        for (size_t j=0;j<sizes[i];j++) h=(h^p[j])*1099511628211ULL;
+    }
+    return h;
+}
+
+void stories_adapter(const float *factors) {
+    adapter=factors;
 }
 
 typedef struct { float score; int id; } Candidate;
@@ -231,7 +267,15 @@ static int predict(Story *s, int start, int prompt) {
         for (int i=start; i<prompt-1; i++)
             cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[i],i,0,story_vocab);
         int best=cf_stories_step(weights,s->keys,s->values,s->scratch,
-                                 s->tokens[prompt-1],prompt-1,sample ? 2 : 1,story_vocab);
+                                 s->tokens[prompt-1],prompt-1,sample || adapter ? 2 : 1,story_vocab);
+        if (adapter) {
+            float z[STORY_RANK], *logits=s->scratch+600;
+            cf_lora_add(s->scratch+64,adapter,z,logits,story_vocab,64,STORY_RANK);
+            if (!sample) {
+                best=0;
+                for (int i=1;i<story_vocab;i++) if (logits[i]>logits[best]) best=i;
+            }
+        }
         return sample ? sample_token(s,s->scratch+600) : best;
     }
     if (prompt<=s->ready) return s->tokens[prompt];
@@ -255,7 +299,7 @@ int stories_begin(Story *s, const char *prompt) {
     // A disconnected streaming client may have left a launch in flight.
     if (s->pending && cuda_story_wait()) return -2;
     s->pending=s->ready=0;
-    int count = encode(s->tokens,prompt);
+    int count = encode(s->tokens,prompt,1);
     if (count < 1 || count > 512) return -1;
     if (s->sampling.seed<0) {
         struct timespec now;

@@ -5,6 +5,7 @@
 | I want to… | Guide |
 |---|---|
 | Build CFLLM and try a prompt on CPU | [Getting started with TinyStories](getting-started.md) |
+| Train and reload a CPU output adapter | [Fine-tuning](tune.md) |
 | Run GPT-OSS 20B on a Mac | [GPT-OSS on Apple silicon](gpt-oss.md) |
 | Run Qwen4 on CPU or NVIDIA Jetson AGX Thor | [Qwen4 setup and tuning](qwen4.md) · [Metal index scoring](qwen4.md#index-scoring-on-apple-silicon) |
 | Choose a profile, port, worker count or upstream | [Serving models](serving.md) |
