@@ -12,6 +12,37 @@ Use `--no-tensor-cores` to reproduce the earlier FP32 input measurements.
 The [paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
 explain why the full checkpoint still uses FP32 inputs by default.
 
+## Grouped experts and eight-token projections
+
+CFLLM `28465ba` changes the [NVFP4 loop sizes](rules/XP.md#match-nvfp4-loop-unrolling-to-the-number-of-active-tokens),
+aligns DFlash inputs and [splits wide projections](rules/XP.md#measure-the-distance-between-two-reads-of-a-projection)
+across two groups of four tokens. Both CFLLM builds used the same Exuo profile,
+CFabric `22197a3c0`, full target vocabulary and BF16 Tensor Core settings.
+The four-token prompt `def fibonacci(n):` generated 48 tokens at
+temperature zero. Each pair alternated request order. Each set discarded
+one warmup pair and measured five pairs on loopback.
+
+| Comparison | First server, HTTP tok/s | Second server, HTTP tok/s | Matching text |
+| --- | ---: | ---: | ---: |
+| CFLLM `f8fdd97` vs `28465ba` | 79.22 | 82.81 | 20/20 |
+| CFLLM `28465ba` vs local vLLM | 85.72 | 137.37 | 2/5 |
+
+The [raw samples](qwen4-http-thor.csv) label the four CFLLM sets
+`strips-1` through `strips-4` and the separate reference set
+`strips-vllm`. Server order reversed between CFLLM sets. The new build
+won 19/20 pairs. Median server-side decode rose from 86.21 to 90.93
+tokens/s. Both builds accepted 40 of 45 proposals in seven passes.
+In three warm Nsight Systems runs, median decode time after the first
+head reduction fell from 509.16 to 476.61 ms with 5,754 kernels per
+decode on both builds.
+
+An additional four warm pairs per case used the seven prompt and limit
+combinations in the [verification width test](rules/XP.md#retune-verification-width-when-projection-costs-change).
+All 28 pairs matched text. The new build won 19, including all eight
+Fibonacci pairs. Results varied on other workloads. GCD and quicksort
+each won two of four, and the sea poem averaged 29.68 and 30.24 tokens/s
+because both builds switched to serial decoding.
+
 ## Packed Exuo results
 
 CFLLM `7bf94c5` with CFabric `22197a3c0` ran the shipped profile on
