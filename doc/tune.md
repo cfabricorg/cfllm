@@ -45,7 +45,13 @@ tool conversations before serving it.
   Functions in `tools` must have distinct names. Use a filename or `-`
   for stdin. Example input is `{"messages":[{"role":"user","content":"Write a haiku."}]}`.
   Supplied assistant history is rejected to keep the labels teacher-generated.
-- The command sends only those messages and the tool declarations to
+- To teach a repository convention, pass `--teacher-system FILE`. Use a
+  nonempty file of at most 65,535 bytes. The collector strips trailing
+  line endings and appends the text to any input system message after
+  a blank line. The student data keeps the original messages. The
+  teacher can still repeat its instructions in the answer, so review
+  the labels and keep secrets out of the file.
+- The command sends the resulting messages and tool declarations to
   `http://127.0.0.1:PORT/v1/chat/completions` using the requested model,
   temperature zero, no streaming and a per-request token limit (default
   256). A local gateway may forward data to its configured providers.
