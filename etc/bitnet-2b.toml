@@ -1,0 +1,16 @@
+# The first use downloads the pinned GGUF. HTTP model ID is "flash".
+[flash]
+weights = "bitnet:2b"
+device = "auto"
+context = 4096
+memory_bytes = 32000000000
+thinking = false
+
+[server]
+port = 8192
+workers = 1
+idle_seconds = 300
+max_body_bytes = 16777216
+
+[sampling]
+temperature = 0

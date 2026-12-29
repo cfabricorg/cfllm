@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 SHORTCUTS = {
+    "bitnet:2b": "bitnet-2b.toml", "bonsai:8b": "bonsai-8b.toml",
+    "falcon-e:1b": "falcon-e-1b.toml", "falcon-e:3b": "falcon-e-3b.toml",
     "gemma4:31b": "gemma4.toml", "qwen4": "qwen4-exuo.toml",
     "inkling": "gpu/inkling-native.toml", "stories260K": "gguf.toml",
     "gpt-oss:20b": "gpu/gptoss.toml", "qwen3-8b": "gpu/qwen3.toml",
@@ -174,6 +176,10 @@ class Provider:
                         f"{path} must configure one local inference engine")
                 kind = kinds.pop()
                 upstream = NATIVE[kind]
+                if kind == "flash" and entry["profile"] in SHORTCUTS:
+                    # Each Flash server expects "flash" on the wire. Keep
+                    # individual shortcuts addressable in one provider.
+                    entry = {"name": entry["profile"], **entry}
                 listen = settings["inkling"] if kind == "inkling" else settings.get("server", {})
                 default_port = 8183 if kind in ("flash", "snapshot") else 8181
                 worker_port = number(entry.get("port", listen.get("port", default_port)), 1, 65535)

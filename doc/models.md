@@ -69,16 +69,22 @@ for model in falcon-e:1b falcon-e:3b bitnet:2b bonsai:8b; do
 done
 ```
 
-For a local server, save the following as `bitnet.toml` and run
-`./cfllm -j 2 bitnet.toml`. Each worker has its own cache and scratch
-buffers. Both share the packed weights.
+### Ready-to-run profiles
 
-```toml
-[flash]
-weights = "bitnet:2b"
-device = "cuda"
-context = 4096
-```
+| Shortcut | TOML file | HTTP port |
+|---|---|---:|
+| `bitnet:2b` | [etc/bitnet-2b.toml](../etc/bitnet-2b.toml) | 8192 |
+| `bonsai:8b` | [etc/bonsai-8b.toml](../etc/bonsai-8b.toml) | 8193 |
+| `falcon-e:1b` | [etc/falcon-e-1b.toml](../etc/falcon-e-1b.toml) | 8194 |
+| `falcon-e:3b` | [etc/falcon-e-3b.toml](../etc/falcon-e-3b.toml) | 8195 |
+
+Each profile selects the device automatically and defaults to one worker
+with greedy decoding. Override it with `--cpu` or `--cuda`. For example,
+run `./cfllm --cuda chat etc/bonsai-8b.toml`, or start a two-worker
+server with `./cfllm serve bitnet:2b -j 2`. Workers share packed weights
+and keep separate caches. Use `flash` as the HTTP model ID on each server.
+The [router](router.md) accepts all four shortcuts under a local provider
+and keeps their public names distinct, such as `local::bitnet:2b`.
 
 `make check-lowbit-real` downloads any missing pins (about 4 GB in total)
 and requires CUDA. It checks CPU and CUDA answers, ternary tokenizer IDs,

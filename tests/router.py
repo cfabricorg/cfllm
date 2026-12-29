@@ -1,6 +1,7 @@
 """Loopback integration tests for the catalog, adaptive policy and worker lifecycle."""
 import http.client
 from support import Handler, binary, free_port, mock as mock_server, process, response, story_fixture
+import subprocess
 import json
 import os
 from pathlib import Path
@@ -93,6 +94,16 @@ class Provider(Handler):
                        function=dict(name="weather", arguments="{}"))])
             choice["finish_reason"] = "tool_calls"
         self.send(dict(model=model, choices=[choice]))
+
+
+def lowbit_profiles(tmp):
+    config = tmp/"lowbit.toml"
+    models = ["bitnet:2b", "bonsai:8b", "falcon-e:1b", "falcon-e:3b"]
+    config.write_text('[provider.local]\ntype="cfllm"\nmodels=' + json.dumps(models))
+    result = subprocess.run([binary, "router", "--check", config], text=True,
+                            capture_output=True, check=True, timeout=10)
+    for name in models:
+        assert "local::" + name in result.stdout, result.stdout
 
 
 def discovery(tmp, mock):
@@ -371,6 +382,7 @@ idle_seconds=2
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
+        lowbit_profiles(tmp)
         with mock_server(Provider) as mock:
             mock.calls, mock.names, mock.fail = [], ["coder", "tev1:0.8b", "bad::name"], False
             mock.release = threading.Event()
