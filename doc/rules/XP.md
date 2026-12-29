@@ -7,6 +7,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 
 | Topic | Selected experiments |
 |---|---|
+| Verification timing | [Count target heads and include optional replay](#count-full-vocabulary-heads-when-replay-is-optional) |
 | Sharing loads across tokens | [Scratch addresses](#verify-shared-addresses-in-the-assembled-kernel) · [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
 | Recurrent state | [PLE residual](#test-silu-rounding-after-the-residual-additions) · [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
@@ -19,6 +20,43 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Count full vocabulary heads when replay is optional
+
+On AGX Thor the seven Exuo verification passes now launch just three
+`cf_replay` kernels. Four passes reuse their final DeltaNet state.
+End each block after the target `cf_peaks` and any immediately following
+replay. Identify the target by the preceding 35,686-block projection
+for 142,742 rows. Recompute that grid when the vocabulary or kernel
+changes. Start decode after the prompt peak and charge drafting to the
+next verification block.
+
+Use the [same isolated build](#verify-shared-addresses-in-the-assembled-kernel)
+through `c468dbe` with CFabric `631af4f95`. Run
+`nsys profile --sample=none --cpuctxsw=none --trace=cuda --cuda-flush-interval=1000 ./cfllm -j 1 -p 19816 etc/qwen4-exuo.toml`.
+All 18 greedy 48-token Fibonacci responses matched. The capture contained
+13 complete decode windows with the same 5,295 launches and grids.
+Drop four warmups. The [trace samples](../thor-exuo-budget.csv) include
+the sum of medians at corresponding positions in the last row. These
+independently aggregated columns need not sum to the median span.
+
+| Work per decode | Count | ms |
+|---|---:|---:|
+| Grouped expert gate/up | 280 | 65.06 |
+| Grouped expert down | 280 | 31.33 |
+| Packed QKVZ | 210 | 44.04 |
+| Full target vocabulary | 7 | 23.11 |
+| Host between the wait return and next launch | 640 | 9.19 |
+| Of that host time, PLE after key/value projection | 7 | 4.14 |
+| Of that host time, preparation before grouped experts | 280 | 2.51 |
+| Wait time remaining after the last grid | 640 | 0.60 |
+
+Use the same-thread intervals in `tools/thor-waits.py`. Host preparation
+includes all work in each interval. Do not count those intervals again
+as kernel time. The first and last blocks took 40.82 and 40.24 ms,
+and the five middle blocks took 54.19–55.36 ms each. Compare the number
+of blocks actually removed before crediting a draft improvement. Use
+unprofiled HTTP pairs for throughput.
 
 ## Verify shared addresses in the assembled kernel
 
