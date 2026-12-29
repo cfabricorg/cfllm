@@ -18,6 +18,7 @@ Turn rates are decode tok/s. Follow-up output tok/s divides all tokens on turns 
 | Qwen4 35B A3B (DFlash2) | 88.22 | 32.96 | 32.31 | 34.08 | 31.12 | 77.38 | 28.11 | 4744 | 309/567 | 3/6 |
 | Qwen4 35B A3B (MTP) | 48.54 | 50.42 | 34.05 | 50.70 | 32.31 | 48.51 | 32.00 | 4744 | 644/702 | 3/6 |
 | Qwen4 ExUO (DFlash2) | 94.06 | 91.53 | 58.02 | 89.52 | 77.47 | 81.92 | 52.95 | 4744 | 1658/3162 | 2/6 |
+| Sophon 4B | 41.68 | 44.21 | 34.85 | 37.04 | 29.75 | 30.31 | 16.61 | 3656 | 309/384 | 0/6 |
 
 ## Single prompt without drafting
 

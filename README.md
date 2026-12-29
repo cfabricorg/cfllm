@@ -94,6 +94,7 @@ single-prompt comparison.
 | Qwen4 35B A3B (DFlash2) | 32.96 |
 | Qwen4 35B A3B (MTP) | 48.51 |
 | Qwen4 ExUO (DFlash2) | 81.92 |
+| Sophon 4B | 34.85 |
 <!-- ai-benchmark:end -->
 
 Other workloads have separate results. [Verified edits](doc/coding.md#check-correctness-and-elapsed-time)
