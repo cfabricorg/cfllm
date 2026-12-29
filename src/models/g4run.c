@@ -160,9 +160,10 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
         angles(s->global+512*r,512,s->pos+r,1000000,m->freq);
     }
     int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
-    if (outputs>1 && (sample || !s->gpu)) return 1;
+    float *scores=s->logits;
+    if (outputs>1 && !s->gpu) return 1;
     if (s->gpu) {
-        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? s->logits : NULL,outputs)) return 1;
+        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? &scores : NULL,outputs)) return 1;
     } else {
         float *kv=s->cache;
         for (int i=0;i<G4_LAYERS;i++) {
@@ -186,13 +187,19 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
         }
     }
     if (sample) {
-        // Gemma applies the final soft cap before temperature and top-p.
-        for (int i=0;i<G4_VOCAB;i++) {
-            if (!isfinite(s->logits[i])) return 1;
-            s->logits[i]=30*tanhf(s->logits[i]/30);
+        // Draw from the target distribution, once per emitted token.
+        // On a miss, later rows have the wrong context and must neither
+        // supply tokens nor advance the request's random stream.
+        for (int r=0;r<outputs;r++) {
+            float *row=scores+r*G4_VOCAB;
+            for (int i=0;i<G4_VOCAB;i++) {
+                if (!isfinite(row[i])) return 1;
+                row[i]=30*tanhf(row[i]/30);
+            }
+            best[r]=sample_row(&s->sampling,&s->rng,row,G4_VOCAB,NULL,NULL);
+            if (best[r]<0) return 1;
+            if (r+1<outputs && best[r]!=ids[r+1]) break;
         }
-        *best=sample_row(&s->sampling,&s->rng,s->logits,G4_VOCAB,NULL,NULL);
-        if (*best<0) return 1;
     }
     s->pos+=n;
     // Once local K/V wraps, an earlier prefix may no longer have its
@@ -231,7 +238,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (s->gpu && !quiet)
             fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 single-token decode%s\n",
                     cuda_g4_uses_mma(s->gpu) ? "FP16 Tensor Core / FP32 accumulation" : "FP32",
-                    cuda_g4_uses_mma(s->gpu) ? ", greedy prompt lookup" : "");
+                    cuda_g4_uses_mma(s->gpu) ? ", prompt lookup" : "");
     }
     if (!s->gpu) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
@@ -314,11 +321,12 @@ static int next_token(const G4Model *m,State *s) {
         if (room>G4_TILE) room=G4_TILE;
         if (room>s->remaining) room=s->remaining;
         if (room>s->cap-start) room=s->cap-start;
-        // Never speculate through a random draw. The history ends at
-        // the committed token, even after a partial match or a rewind.
+        int sample=s->sampling.temperature>0 && s->sampling.top_k!=1;
+        if (sample && room>G4_SAMPLE_ROWS) room=G4_SAMPLE_ROWS;
+        // The history ends at the committed token, even after a partial
+        // match. Only enable sampled verification with an assistant.
         if (s->backoff) s->backoff--;
-        else if (room>1 && cuda_g4_uses_mma(s->gpu) &&
-                 (s->sampling.temperature<=0 || s->sampling.top_k==1)) {
+        else if (room>1 && cuda_g4_uses_mma(s->gpu) && (!sample || assistant_path)) {
             int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
             rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
             if (assistant_path && rows<4) {

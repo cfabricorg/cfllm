@@ -50,6 +50,12 @@ try:
     request(chat, dict(body, temperature=3), 400)
     sampled = json.loads(request(chat, dict(body, temperature=0.1, seed=42, top_k=16, top_p=0.95)))
     assert sampled["choices"][0]["message"]["content"].strip() == "4", sampled
+    # Exercise multiple target draws, a partial tile and a rewind.
+    seq = dict(body, messages=[dict(role="user", content="Count from 1 to 25, one number per line.")],
+               max_tokens=11, temperature=0.6, seed=13, top_k=16, top_p=0.9)
+    first = json.loads(request(chat, seq))
+    assert first["usage"]["completion_tokens"] == 11, first
+    assert json.loads(request(chat, seq))["choices"] == first["choices"]
     request("/v1/completions", body, 404)
     reply = json.loads(request(chat, body))
     assert reply["model"] == model["id"]

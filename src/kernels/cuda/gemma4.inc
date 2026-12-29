@@ -20,7 +20,7 @@ typedef struct {
 enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=18*G4_LAYERS+3+G4_GROUPS };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
-    float winners[G4_GROUPS*2*HEAD_ROWS*HEAD_PARTS],logits[G4_VOCAB];
+    float winners[G4_GROUPS*2*HEAD_ROWS*HEAD_PARTS],logits[G4_SAMPLE_ROWS*G4_VOCAB];
 } G4Control;
 
 struct G4Cuda {
@@ -238,9 +238,9 @@ static int g4_winners(const G4Control *host,int *best,int rows) {
 #include "g4assistant.inc"
 
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
-                    const float *global,int *best,float *scores,int outputs) {
+                    const float *global,int *best,float **scores,int outputs) {
     if (best ? (outputs!=1 && outputs!=n) : outputs!=0) return 1;
-    if (scores && outputs!=1) return 1;
+    if (scores && (outputs<1 || outputs>G4_SAMPLE_ROWS)) return 1;
     if (!g || (pos<0 || pos>g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
     if (pos%G4_RING+n>G4_RING) return 1;
     // The host checks both prefix identity and the retained local window before rewinding.
@@ -289,7 +289,7 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
             (!scores && g4_peaks(g,s->logits,outputs));
     }
     if (check(sync_stream(WORKER_STREAM),"synchronize Gemma") || bad) return 1;
-    if (scores) memcpy(scores,g->host->logits,sizeof(g->host->logits));
+    if (scores) *scores=g->host->logits;
     else if (best && g4_winners(g->host,best,outputs)) return 1;
     g->touched=1;
     g->pos+=n;
