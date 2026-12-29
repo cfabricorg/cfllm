@@ -7,6 +7,9 @@ int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int al
 
 // Bounded prompt lookup. history includes the anchor, draft excludes it.
 int gpt_draft(const int *history,int n,int *draft,int capacity);
+
+// A zero window requests a brief return to ordinary generation.
+int cf_g4_window(int width,int rows,int used);
 int cf_g4_rows(const int *ids,int proposals,int room,int vocab);
 
 // Count all committed target IDs, including corrections and bonuses.

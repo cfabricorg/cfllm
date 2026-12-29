@@ -36,6 +36,9 @@ static int check_fallback(void) {
 
 int main(void) {
     if (check_fallback()) return 6;
+    if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
+        cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||
+        cf_g4_window(8,8,1)!=4 || cf_g4_window(4,4,1)!=0) return 7;
     int tile[32];
     for (int i=0;i<32;i++) tile[i]=200+i;
     for (int n=1;n<=32;n++) {

@@ -27,6 +27,24 @@ export proc cf_g4_rows(ids: c_ptrConst(int(32)), proposals: int(32),
     return rows:int(32);
 }
 
+// A complete tile earns four more proposals. Stop growing at one
+// 16-row Tensor Core tile. A miss at the
+// minimum width gives ordinary decoding a turn. A short tile
+// at a stop or ring boundary gives no evidence for a wider draft.
+export proc cf_g4_window(width: int(32), rows: int(32), used: int(32)): int(32) {
+    if rows < 2 || used < 1 || used > rows then return width;
+    if used == rows {
+        if rows < width then return width;
+        return min(16, width:int+4):int(32);
+    }
+    if used <= 2 {
+        if width <= 4 && used == 1 then return 0:int(32);
+        return 4:int(32);
+    }
+    if 2*used < width then return max(4, width:int-4):int(32);
+    return width;
+}
+
 // One zeroed array per generation. Slot one tracks the time for a single
 // prediction. Other slots track excess cost in hundredths of that time
 // for each verification width. Count the correction as useful work.

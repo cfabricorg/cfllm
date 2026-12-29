@@ -372,7 +372,10 @@ static int next_token(const G4Model *m,State *s) {
         s->available=cf_verified_rows(ids+1,s->ready,rows,1,106);
         s->pos=start+s->available;
         s->cursor=0;
-        if (rows>1 && s->available==1 && !mtp) s->backoff=4;
+        if (mtp) {
+            s->draft_width=cf_g4_window(s->draft_width,rows,s->available);
+            if (!s->draft_width) { s->backoff=4; s->draft_width=8; }
+        } else if (rows>1 && s->available==1) s->backoff=4;
     }
     if (s->pending) s->best=s->ready[s->cursor++];
     s->remaining--;
