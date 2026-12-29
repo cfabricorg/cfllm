@@ -175,6 +175,17 @@ static int check_copy(void) {
 }
 
 static int check_prefix(void) {
+    // A wide prompt has the same FP32 tail, attention split and ring
+    // limits as its original 32-row chunks, even after prefix reuse.
+    for (int start=0;start<4096;start++) {
+        for (int remaining=1;remaining<=129;remaining++) {
+            int n=cf_g4_batch(start,remaining,32,1024);
+            if (n<1 || n>64 || n>remaining || start%1024+n>1024 ||
+                n==33 || (n<remaining && n%32 && (start+n)%1024)) return 1;
+        }
+    }
+    if (cf_g4_batch(0,64,32,1024)!=64 || cf_g4_batch(32,34,32,1024)!=34 ||
+        cf_g4_batch(992,64,32,1024)!=32 || cf_g4_batch(64,33,32,1024)!=32) return 1;
     if (cf_g4_prefix(59,70,70,32,2048)!=59 || cf_g4_prefix(69,70,70,32,2048)!=68 ||
         cf_g4_prefix(65,65,70,32,2048)!=64 || cf_g4_prefix(60,70,65,32,2048)!=32 ||
         cf_g4_prefix(2047,2050,2050,32,2048)!=2016) return 1;

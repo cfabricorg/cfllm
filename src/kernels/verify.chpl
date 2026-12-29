@@ -109,6 +109,18 @@ export proc cf_copy_span(stored: c_ptrConst(int(32)), n: int(32),
     return 0:int(32);
 }
 
+// A CUDA batch can join two ordinary prompt tiles. Leave a single
+// trailing position on the FP32 path. Never make an earlier tile
+// use the next global attention split or cross a KV ring boundary.
+export proc cf_g4_batch(pos: int(32), remaining: int(32),
+                        tile: int(32), window: int(32)): int(32) {
+    const room = window - pos%window;
+    const count = min(remaining:int,2*tile:int);
+    if count > room then return min(room,tile):int(32);
+    if count == tile+1 then return tile;
+    return count:int(32);
+}
+
 // A changed suffix and a learned continuation can share a final tile.
 // Keep the usual aligned prefix across a ring wrap, for one-row FP32
 // endings, and when too little space would remain for verification.

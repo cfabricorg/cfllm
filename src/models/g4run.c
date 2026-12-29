@@ -412,9 +412,13 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     }
     s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
+    int wide=cuda_g4_uses_mma(s->gpu) && !s->profile;
     while (s->pos<n) {
         int count=n-s->pos;
-        if (count>G4_TILE) count=G4_TILE;
+        // Reserve room beside the final prompt rows for a learned reply.
+        if (wide && (!joint || count>G4_BATCH))
+            count=cf_g4_batch(s->pos,count,G4_TILE,G4_WINDOW);
+        else if (count>G4_TILE) count=G4_TILE;
         int contiguous=G4_RING-s->pos%G4_RING;
         if (count>contiguous) count=contiguous;
         int last=s->pos+count==n;
