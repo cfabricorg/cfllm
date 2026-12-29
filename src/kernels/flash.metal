@@ -215,3 +215,73 @@ kernel void residual_norm(device float4 *x [[buffer(0)]],device const float4 *de
     float scale=rsqrt(((partial[0]+partial[1])+(partial[2]+partial[3]))/float(cfg[0])+1e-6f);
     for (uint j=local;j<width;j+=128) h[base+j]=(x[base+j]*scale)*weight[j];
 }
+
+// One SIMD group per 256-wide head. Rotate the first 64 elements
+// and cache only K and V in half precision. Q's second half is its gate.
+kernel void prepare_qkv(device float *q [[buffer(0)]],device const float *k [[buffer(1)]],
+    device const float *v [[buffer(2)]],device half *kv [[buffer(3)]],
+    device const float *qn [[buffer(4)]],device const float *kn [[buffer(5)]],
+    device const float *angle [[buffer(6)]],uint tid [[thread_position_in_grid]]) {
+    uint lane=tid%32, row=tid/640, head=tid/32%20;
+    bool query=head<16;
+    uint offset=query ? (row*16+head)*512 : (row*4+head-16)*256;
+    device const float *x=query ? q+offset : k+offset;
+    device const float *weight=query ? qn : kn;
+    float a[8],ss=0;
+    for (uint j=0;j<8;j++) {
+        a[j]=x[lane+j*32];
+        ss+=a[j]*a[j];
+    }
+    float inv=rsqrt(simd_sum(ss)/256.f+1e-6f);
+    for (uint j=0;j<8;j++) a[j]=(a[j]*inv)*weight[lane+j*32];
+    float c=angle[64*row+lane],s=angle[64*row+32+lane],first=a[0];
+    a[0]=c*first-s*a[1];
+    a[1]=c*a[1]+s*first;
+    for (uint j=0;j<8;j++) {
+        uint i=offset+lane+j*32;
+        if (query) q[i]=a[j];
+        else {
+            kv[row*1024+i]=half(a[j]);
+            kv[row*1024+i+1024]=half(v[i]);
+        }
+    }
+}
+
+// Split each causal attention scan across eight SIMD groups, then merge
+// their softmax numerators and denominators at a shared maximum.
+kernel void causal_attention(device const float4 *q [[buffer(0)]],
+    device const half4 *kv [[buffer(1)]],device float4 *out [[buffer(2)]],
+    constant uint &pos [[buffer(3)]],uint head [[threadgroup_position_in_grid]],
+    uint local [[thread_position_in_threadgroup]]) {
+    uint lane=local%32, part=local/32, visible=pos+head/16+1;
+    q+=head*128+lane;
+    float4 qa=q[0],qb=q[32],a=0,b=0;
+    float peak=-FLT_MAX,mass=0;
+    for (uint t=part;t<visible;t+=8) {
+        device const half4 *p=kv+t*512+(head%16/4)*64+lane;
+        float z=simd_sum(dot(qa,float4(p[0]))+dot(qb,float4(p[32])))/16.f;
+        float high=max(z,peak),old=exp(peak-high),scale=exp(z-high);
+        mass=mass*old+scale;
+        a=a*old+scale*float4(p[256]);
+        b=b*old+scale*float4(p[288]);
+        peak=high;
+    }
+    threadgroup float4 sums[512];
+    threadgroup float peaks[8],masses[8];
+    sums[local]=a;
+    sums[local+256]=b;
+    if (!lane) { peaks[part]=peak; masses[part]=mass; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (part) return;
+    float high=peaks[0];
+    for (uint j=1;j<8;j++) high=max(high,peaks[j]);
+    a=0; b=0; mass=0;
+    for (uint j=0;j<8;j++) {
+        float w=exp(peaks[j]-high);
+        a+=sums[j*32+lane]*w;
+        b+=sums[j*32+lane+256]*w;
+        mass+=masses[j]*w;
+    }
+    out[head*64+lane]=(a/mass)/(1.f+exp(-q[64]));
+    out[head*64+lane+32]=(b/mass)/(1.f+exp(-q[96]));
+}

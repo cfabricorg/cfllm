@@ -907,9 +907,7 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
     const FlashShape *p=s->model->shape;
     int d=p->head,h=d*p->heads,k=d*p->kv;
     int step=p->family==FLASH_HYBRID ? 2*d : d;
-    if (s->metal) {
-        if (!s->metal_workspace) s->failed=s->metal->qkv(b,w->h,w->q,w->k,w->v,count);
-    }
+    if (s->metal) s->failed=s->metal->qkv(b,w->h,w->q,w->k,w->v,count);
     else if (b->q.type==FLASH_I2_S) ternary(s,w->h,4,&b->q,w->q,&b->k,w->k,&b->v,w->v);
     else {
         four_project(s,&b->q,w->h,w->q,0);
@@ -945,7 +943,6 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         }
         s->pos=start;
         if (b->attn_sub.data) norm(s,w->a,&b->attn_sub,w->a,4,h);
-        if (s->metal_workspace) return;
         if (s->metal) s->failed=s->linear(b->o.type,b->o.data,NULL,1,b->o.rows,b->o.cols,w->a,w->out,count);
         else four_project(s,&b->o,w->a,w->out,0);
         return;
@@ -1035,26 +1032,23 @@ static void angles_at(const Flash *m,int pos,int j,float *angle) {
     angle[j+p->rot/2]=gain*sin(a);
 }
 
-// Each group ends at the CPU rotary and causal attention boundary.
+// Keep cache layout and rollback decisions on the host. The GPU consumes
+// all layer addresses in one command without a per-layer readback.
 static int metal_layers(FlashState *s,DenseTile *w,const float *angles,int verify,
                         int count,int history_row,long stride) {
     unsigned short *cache=s->w->cache;
-    const FlashLayer *prev=NULL;
-    for (int l=0;l<s->model->shape->layers;l+=4) {
+    FlashMetalState states[32]={0};
+    for (int l=0;l<32;l++) {
         const FlashLayer *b=s->model->layer+l;
-        FlashMetalState states[3]={0};
-        for (int j=0;j<3;j++) {
-            metal_state(s,l+j,cache,verify,count,history_row,states+j);
-            cache+=2*(3*b[j].conv.rows+b[j].decay.cols*128*128);
+        if (b->conv.data) {
+            metal_state(s,l,cache,verify,count,history_row,states+l);
+            cache+=2*(3*b->conv.rows+b->decay.cols*128*128);
+        } else {
+            states[l].kv=cache;
+            cache+=stride;
         }
-        if (s->metal->group(prev,b,states,w->x,w->q,w->k,w->v,w->a,s->pos,count,s->metal_workspace))
-            return 1;
-        prev=b+3;
-        dense_attention(s,w,prev,cache,angles,count);
-        if (s->failed) return 1;
-        cache+=stride;
     }
-    return s->metal->group(prev,NULL,NULL,w->x,NULL,NULL,NULL,w->a,s->pos,count,s->metal_workspace);
+    return s->metal->layers(s->model->layer,states,w->x,angles,s->pos,count,s->metal_workspace);
 }
 
 static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int history_row) {

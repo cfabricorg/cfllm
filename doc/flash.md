@@ -80,10 +80,13 @@ with Q8_0, Q4_K and Q6_K matrices. Tev1 reuses the embedding as its
 output projection. Other layouts fall back to CPU. Pass `--metal` to
 require Metal or `--cpu` to use the reference decoder. The plugin
 reads the packed GGUF directly. Chapel generates the convolution, state
-reductions, recurrent update and SwiGLU. Attention and cache management stay on the
-host. Up to eight prompt positions share a pass over each matrix.
-Each SIMD group shares inputs across four Q8_0 output rows or two
-Q4_K or Q6_K rows. A batch can cross the end of chat history and keep
+reductions, recurrent update and SwiGLU. A shared Metal workspace keeps
+the recurrent state, attention keys and values on the GPU. Each batch
+runs all 32 layers in one command buffer. If the workspace cannot fit
+a single Metal buffer, the decoder stages the state and uses CPU attention.
+Up to eight prompt positions share a pass over each matrix.
+Each SIMD group shares inputs across four Q8_0 rows, two Q6_K rows,
+or four Q4_K rows for prompts and two for single-token decode. A batch can cross the end of chat history and keep
 that intermediate state for the next turn. Verification keeps four
 intermediate states for rollback.
 

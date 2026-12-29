@@ -86,7 +86,7 @@ static int finish(id<MTLCommandBuffer> cmd,id<MTLComputeCommandEncoder> enc) {
 }
 
 typedef id<MTLComputeCommandEncoder> Encoder;
-static Pipeline swiglu,conv,coefficients,normalize,residual;
+static Pipeline swiglu,conv,coefficients,normalize,residual,prepare,attend;
 
 static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
     NSUInteger offset;
@@ -284,48 +284,56 @@ static int add_norm(Encoder enc,Buffer x,Buffer delta,Buffer h,const FlashMatrix
     return 0;
 }
 
-// A submission runs from the preceding CPU attention output through
-// three recurrent layers to the next QKV. Only the last one returns X.
-static int group(const FlashLayer *prev,const FlashLayer *layers,const FlashMetalState *states,
-                 float *x,float *q,float *k,float *v,const float *attn,int pos,int n,void *handle) {
+static int encode_attention(Encoder enc,const FlashLayer *b,Buffer h,Buffer delta,
+                            Buffer banks,unsigned short *kv,Buffer angles,int pos,int n) {
+    NSUInteger offset=(uintptr_t)kv-(uintptr_t)banks.contents;
+    if (offset>banks.length || (pos+n)*4096UL>banks.length-offset) return 1;
+    Buffer query=scratch(@"cfllm.flash.q",n*b->q.rows*4);
+    Buffer key=scratch(@"cfllm.flash.k",n*b->k.rows*4);
+    Buffer value=scratch(@"cfllm.flash.v",n*b->v.rows*4);
+    Buffer a=scratch(@"cfllm.flash.attn",n*4096*4);
+    if (!a || encode_rows(enc,&b->q,h,query,n) || encode_rows(enc,&b->k,h,key,n) ||
+        encode_rows(enc,&b->v,h,value,n)) return 1;
+    [enc setBuffer:query offset:0 atIndex:0];
+    [enc setBuffer:key offset:0 atIndex:1];
+    [enc setBuffer:value offset:0 atIndex:2];
+    [enc setBuffer:banks offset:offset+pos*4096UL atIndex:3];
+    if (bind_weight(enc,&b->qn,4) || bind_weight(enc,&b->kn,5)) return 1;
+    [enc setBuffer:angles offset:0 atIndex:6];
+    launch(enc,prepare,n*20*32);
+    [enc setBuffer:banks offset:offset atIndex:1];
+    [enc setBuffer:a offset:0 atIndex:2];
+    [enc setBytes:&pos length:sizeof(pos) atIndex:3];
+    if (stats) stats->dispatches++;
+    [enc setComputePipelineState:attend];
+    [enc dispatchThreadgroups:MTLSizeMake(n*16,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+    return encode_rows(enc,&b->o,a,delta,n);
+}
+
+static int layers(const FlashLayer *layers,const FlashMetalState *states,float *x,
+                  const float *angles,int pos,int n,void *handle) {
     @autoreleasepool {
-        int d=(prev ? prev : layers)->norm.cols, bytes=n*d*4;
+        int d=layers->norm.cols, bytes=n*d*4;
         Buffer banks=(__bridge Buffer)handle;
         Buffer stream=scratch(@"cfllm.flash.stream",bytes);
         Buffer h=scratch(@"cfllm.flash.norm",bytes);
         Buffer delta=scratch(@"cfllm.flash.result",bytes);
-        if (!banks || !stream || !h || !delta) return 1;
+        Buffer rotary=stage(angles,n*64);
+        if (!banks || !stream || !h || !delta || !rotary) return 1;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         Encoder enc=[cmd computeCommandEncoder];
-        if (!prev) memcpy(stream.contents,x,bytes);
-        else {
-            Buffer a=stage(attn,n*prev->o.cols);
-            if (encode_rows(enc,&prev->o,a,delta,n) ||
-                add_norm(enc,stream,delta,h,&prev->ffn,d,n,1) ||
-                encode_feed(enc,prev,h,delta,n)) return 1;
-        }
-        if (!layers) {
-            if (add_norm(enc,stream,delta,h,NULL,d,n,1) || finish(cmd,enc)) return 1;
-            memcpy(x,stream.contents,bytes);
-            return 0;
-        }
-        for (int i=0;i<3;i++) {
+        memcpy(stream.contents,x,bytes);
+        for (int i=0;i<32;i++) {
             const FlashLayer *b=layers+i;
-            if (add_norm(enc,stream,delta,h,&b->norm,d,n,prev || i) ||
-                encode_recurrent(enc,b,h,delta,banks,states[i].history,states[i].next,pos,n,1) ||
-                add_norm(enc,stream,delta,h,&b->ffn,d,n,1) ||
+            if (add_norm(enc,stream,delta,h,&b->norm,d,n,i!=0)) return 1;
+            if (b->conv.data) {
+                if (encode_recurrent(enc,b,h,delta,banks,states[i].history,states[i].next,pos,n,1)) return 1;
+            } else if (encode_attention(enc,b,h,delta,banks,states[i].kv,rotary,pos,n)) return 1;
+            if (add_norm(enc,stream,delta,h,&b->ffn,d,n,1) ||
                 encode_feed(enc,b,h,delta,n)) return 1;
         }
-        const FlashLayer *b=layers+3;
-        Buffer query=scratch(@"cfllm.flash.q",n*b->q.rows*4);
-        Buffer key=scratch(@"cfllm.flash.k",n*b->k.rows*4);
-        Buffer value=scratch(@"cfllm.flash.v",n*b->v.rows*4);
-        if (add_norm(enc,stream,delta,h,&b->norm,d,n,1) ||
-            encode_rows(enc,&b->q,h,query,n) || encode_rows(enc,&b->k,h,key,n) ||
-            encode_rows(enc,&b->v,h,value,n) || finish(cmd,enc)) return 1;
-        memcpy(q,query.contents,n*b->q.rows*4);
-        memcpy(k,key.contents,n*b->k.rows*4);
-        memcpy(v,value.contents,n*b->v.rows*4);
+        if (add_norm(enc,stream,delta,h,NULL,d,n,1) || finish(cmd,enc)) return 1;
+        memcpy(x,stream.contents,bytes);
         return 0;
     }
 }
@@ -339,7 +347,7 @@ static void close_model(void) {
     size=0;
 }
 
-const FlashMetal *flash_metal_open_v4(const Flash *model) {
+const FlashMetal *flash_metal_open_v5(const Flash *model) {
     // The checked 32-layer layouts have six FP32 tensors per recurrent
     // layer, four per attention layer and one final norm. Every other
     // tensor is a matrix with whole superblocks.
@@ -350,7 +358,7 @@ const FlashMetal *flash_metal_open_v4(const Flash *model) {
             model->info.tensors-(24*6+8*4+1)) return NULL;
     void *map=model->map;
     long bytes=model->size;
-    static FlashMetal api={project,qkv,feed,recurrent,group,workspace,release_workspace,close_model,NULL};
+    static FlashMetal api={project,qkv,feed,recurrent,layers,workspace,release_workspace,close_model,NULL};
     const char *trace=getenv("CFLLM_METAL_TRACE");
     api.profile=trace ? profile : NULL;
     @autoreleasepool {
@@ -385,8 +393,8 @@ const FlashMetal *flash_metal_open_v4(const Flash *model) {
                 packed[type][n]=p;
             }
         }
-        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize,&residual};
-        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta",@"residual_norm"];
+        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize,&residual,&prepare,&attend};
+        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta",@"residual_norm",@"prepare_qkv",@"causal_attention"];
         for (int i=0;i<names.count;i++) {
             id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
             Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
