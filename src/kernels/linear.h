@@ -73,7 +73,7 @@ int cuda_linear_peaks(Address scores,Address winners,int rows,int n);
 enum { DIFF_POINT,DIFF_ATTEND,DIFF_PICK };
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16);
 int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type);
-int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16);
+int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int reuse);
 int cuda_diff_start(LinearDriver *driver,Address scratch);
 int cuda_diff_grid(int op,Address *args,int threads);
 int cuda_diff_wait(void);

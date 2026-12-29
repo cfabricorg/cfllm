@@ -220,7 +220,8 @@ int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy) {
 struct DiffCuda {
     LinearDriver driver;
     Address weights,arena,angles,ids,kv,x,a,q,mix,logits,selected;
-    Address packed,tiles[28*7+1];
+    Address packed,tiles[28*7+1],embed,final;
+    struct { Address norm,qn,kn,ffn; } layer[28];
 };
 
 void diff_cuda_close(DiffCuda *g) {
@@ -242,8 +243,27 @@ int diff_cuda_open(Diffusion *d,int cuda) {
     int pitch=((tile+15)/16)*16;
     int pack_words=cuda==1 ? 3072 : 9*3072;
     long words=cap*(128+2*28*1024)+pitch*(pack_words+2+8192+DIFF_QVOCAB+2);
-    if (drv->alloc(&g->weights,m->size) || drv->alloc(&g->arena,4*words) ||
-        drv->put(g->weights,m->map,m->size) || cuda_diff_start(drv,g->arena)) return 1;
+    FlashMatrix *resident[28*4+2];
+    Address *binding[28*4+2];
+    int keep=0;
+#define KEEP(host,device) resident[keep]=&(host); binding[keep++]=&(device)
+    KEEP(m->embed,g->embed);
+    KEEP(m->final,g->final);
+    for (int l=0;l<28;l++) {
+        KEEP(m->layer[l].norm,g->layer[l].norm);
+        KEEP(m->layer[l].qn,g->layer[l].qn);
+        KEEP(m->layer[l].kn,g->layer[l].kn);
+        KEEP(m->layer[l].ffn,g->layer[l].ffn);
+    }
+#undef KEEP
+    long size=m->size;
+    if (cuda==2) {
+        size=0;
+        for (int i=0;i<keep;i++) size+=(long)resident[i]->stride*resident[i]->rows;
+    }
+    d->device_bytes=4*words+size;
+    if (drv->alloc(&g->weights,size) || drv->alloc(&g->arena,4*words) ||
+        cuda_diff_start(drv,g->arena)) return 1;
     g->angles=g->arena+4L*pitch*pack_words;
     g->ids=g->angles+4L*128*cap;
     g->kv=g->ids+4L*pitch*2;
@@ -254,7 +274,11 @@ int diff_cuda_open(Diffusion *d,int cuda) {
     g->logits=g->q+4L*pitch*6144;
     g->selected=g->logits+4L*pitch*DIFF_QVOCAB;
     if (drv->put(g->angles,d->work,4L*128*cap)) return 1;
-    if (cuda==1) return 0;
+    if (cuda==1) {
+        for (int i=0;i<keep;i++)
+            *binding[i]=g->weights+(resident[i]->data-(const unsigned char *)m->map);
+        return drv->put(g->weights,m->map,m->size);
+    }
     FlashMatrix *matrices[28*7+1];
     int count=0;
     for (int l=0;l<28;l++) {
@@ -270,14 +294,25 @@ int diff_cuda_open(Diffusion *d,int cuda) {
     matrices[count++]=&m->out;
     long bytes=0;
     for (int i=0;i<count;i++) bytes+=2L*matrices[i]->cols*matrices[i]->rows;
+    d->device_bytes+=bytes;
     if (drv->alloc(&g->packed,bytes)) return 1;
     Address dest=g->packed;
     for (int i=0;i<count;i++) {
         FlashMatrix *w=matrices[i];
         g->tiles[i]=dest;
-        Address src=g->weights+(w->data-(const unsigned char *)m->map);
-        if (cuda_diff_pack(src,dest,w->rows,w->cols,w->type)) return 1;
+        // Reuse the future embedding allocation as input staging. Each
+        // upload and pack uses the same stream, including the final head.
+        long length=(long)w->stride*w->rows;
+        if (length>size || drv->put(g->weights,w->data,length) ||
+            cuda_diff_pack(g->weights,dest,w->rows,w->cols,w->type)) return 1;
         dest+=2L*w->cols*w->rows;
+    }
+    dest=g->weights;
+    for (int i=0;i<keep;i++) {
+        long length=(long)resident[i]->stride*resident[i]->rows;
+        *binding[i]=dest;
+        if (drv->put(dest,resident[i]->data,length)) return 1;
+        dest+=length;
     }
     return cuda_diff_wait();
 }
@@ -287,7 +322,12 @@ static Address weight(Diffusion *d,FlashMatrix *w) {
 }
 
 static int product(Diffusion *d,FlashMatrix *w,Address x,Address y,int n,int index) {
-    if (d->gpu->packed) return cuda_diff_project(d->gpu->tiles[index],x,y,w->rows,w->cols,n,w->type==GG_BF16);
+    if (d->gpu->packed) {
+        // Q/K/V and gate/up share the same packed activation. Split sums
+        // only touch the scratch region after the live activation tiles.
+        int slot=index%7,reuse=slot==1 || slot==2 || slot==5;
+        return cuda_diff_project(d->gpu->tiles[index],x,y,w->rows,w->cols,n,w->type==GG_BF16,reuse);
+    }
     return d->gpu->driver.launch(w->type,weight(d,w),0,1,w->rows,w->cols,x,y,n);
 }
 
@@ -306,27 +346,27 @@ int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
     memcpy(indices,d->ids+pos,4*n);
     memcpy(indices+n,d->positions,4*count);
     if (r->put(g->ids,indices,4*(n+count)) ||
-        point(x,weight(d,&m->embed),g->ids,type,0,0,0,n*1024)) return 1;
+        point(x,g->embed,g->ids,type,0,0,0,n*1024)) return 1;
     for (int l=0;l<28;l++) {
         FlashLayer *w=m->layer+l;
         Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
         Address k=keys+4096L*pos;
         Address attention[]={q,keys,values,g->mix,pos+n};
-        if (cuda_diff_norm(x,weight(d,&w->norm),a,n,bf) ||
+        if (cuda_diff_norm(x,g->layer[l].norm,a,n,bf) ||
             product(d,&w->q,a,q,n,l*7+0) || product(d,&w->k,a,k,n,l*7+1) ||
             product(d,&w->v,a,values+4096L*pos,n,l*7+2) ||
-            point(q,weight(d,&w->qn),0,type,3,angle,16,n*16*32) ||
-            point(k,weight(d,&w->kn),0,type,3,angle,8,n*8*32) ||
+            point(q,g->layer[l].qn,0,type,3,angle,16,n*16*32) ||
+            point(k,g->layer[l].kn,0,type,3,angle,8,n*8*32) ||
             cuda_diff_grid(DIFF_ATTEND,attention,n*16*32) ||
             product(d,&w->o,g->mix,a,n,l*7+3) || point(x,a,0,0,1,0,0,n*1024) ||
-            cuda_diff_norm(x,weight(d,&w->ffn),a,n,bf) ||
+            cuda_diff_norm(x,g->layer[l].ffn,a,n,bf) ||
             product(d,&w->gate,a,q,n,l*7+4) || product(d,&w->up,a,up,n,l*7+5) ||
             r->stage(q,up,q,3072,n,2,0) || product(d,&w->down,q,a,n,l*7+6) ||
             point(x,a,0,0,1,0,0,n*1024)) return 1;
     }
     if (!count) return 0;
     if (point(a,x,g->ids+4*n,0,2,0,0,count*1024) ||
-        cuda_diff_norm(a,weight(d,&m->final),q,count,bf) ||
+        cuda_diff_norm(a,g->final,q,count,bf) ||
         product(d,&m->out,q,g->logits,count,196)) return 1;
     if (!greedy) return r->get(d->hidden,q,4096L*count) ||
         r->get(d->logits,g->logits,4L*DIFF_QVOCAB*count);

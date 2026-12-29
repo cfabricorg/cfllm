@@ -29,6 +29,7 @@ typedef struct {
     DiffChoice choices[DIFF_TILE];
     double first;
     int generated,passes;
+    long device_bytes;
 } Diffusion;
 
 static inline unsigned diff_random(unsigned *seed) {

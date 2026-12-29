@@ -1373,7 +1373,7 @@ int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type) {
     return enqueue_values(diff_pack,args,rows*cols/1024,256,NULL);
 }
 
-int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16) {
+int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int reuse) {
     Address pack[]={x,nv_scratch,cols,n,bf16};
     int parts=rows>3072 ? 1 : 8;
     Address partial=nv_scratch+4L*((n+15)/16)*16*3072;
@@ -1383,7 +1383,7 @@ int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n
 #if CFLLM_MMA_SLOTS >= 2
     groups=(tiles+1)/2;
 #endif
-    return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
+    return (!reuse && enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL)) ||
         enqueue_values(diff_project,args,parts*groups*(rows/32),128,NULL) ||
         (parts>1 && enqueue_values(diff_sum,sum,rows*n/128,128,NULL));
 }

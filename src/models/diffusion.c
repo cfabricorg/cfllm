@@ -281,8 +281,9 @@ int diffusion_command(int argc,char **argv) {
         if (!strcmp(s,"--") && i+1==argc-1 && count<3) args[count++]=argv[++i];
         else if (*s!='-' && count<3) args[count++]=s;
         else if (!strcmp(s,"--cpu")) cuda=0;
-        else if (!strcmp(s,"--cuda") && !train) cuda=1;
+        else if (!strcmp(s,"--cuda") && !train) cuda=2;
         else if (!strcmp(s,"--cuda-pack") && !train) cuda=2;
+        else if (!strcmp(s,"--cuda-compact") && !train) cuda=1;
         else if (!strcmp(s,"--raw") && generate) opt.raw=1;
         else if (!strcmp(s,"-q")) quiet=1;
         else if (++i>=argc) return cli_usage("diffusion");
@@ -328,8 +329,9 @@ int diffusion_command(int argc,char **argv) {
     int bad=load(d,args[0],cuda,mode,adapter);
     if (bad) fprintf(stderr,"Cannot load diffusion model %s or adapter\n",args[0]);
     else {
-        if (!quiet) fprintf(stderr,"%s %s block=%d load_ms=%.3f\n",d->blocked ? "BD3LM" : "MDLM",
-            cuda ? "CUDA" : "CPU",d->options.block,1000*(seconds()-start));
+        if (!quiet) fprintf(stderr,"%s %s block=%d device_bytes=%ld load_ms=%.3f\n",
+            d->blocked ? "BD3LM" : "MDLM",cuda==2 ? "CUDA-packed" : cuda ? "CUDA-compact" : "CPU",
+            d->options.block,d->device_bytes,1000*(seconds()-start));
         if (serve) bad=diff_listen(d,port);
         else if (tune || test) bad=diff_tune(d,args[1],tune ? args[2] : NULL,epochs);
         else bad=run(d,args[1],infill,repeat);

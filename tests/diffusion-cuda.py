@@ -1,0 +1,52 @@
+"""Opt-in real checkpoint checks. Uses the pinned Q4 and BF16 snapshots."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+def run(op, model, device, *args, fail=False):
+    p = subprocess.run(["./cfllm", "diffusion", op, model, device, *args],
+                       capture_output=True, timeout=300)
+    assert (p.returncode > 0 if fail else p.returncode == 0), (model, args, p.stderr)
+    return p
+
+
+def check(model, chat):
+    losses = []
+    answers = []
+    for device in ("--cpu", "--cuda-compact", "--cuda"):
+        p = run("eval", model, device, chat)
+        score = re.search(rb"masked=2 correct=\d+ loss=([0-9.]+)", p.stderr)
+        assert score, p.stderr
+        losses.append(float(score[1]))
+        if device != "--cpu":
+            p = run("run", model, device, "What is 2 + 2?", "-n", "16", "--steps", "8")
+            assert b"4" in p.stdout and b"device_bytes=" in p.stderr, p
+            answers.append(p.stdout)
+    assert max(losses)-min(losses) < .003, (model, losses)
+    assert answers[0] == answers[1], answers
+    print(model, "CPU, compact, packed loss", losses, answers[0].strip())
+
+
+with tempfile.TemporaryDirectory() as root:
+    chat = Path(root) / "chat.jsonl"
+    chat.write_text(json.dumps({"messages": [{"role": "user", "content": "A cat "},
+                                             {"role": "assistant", "content": "sat"}]}) + "\n")
+    for model in ("qwen3-diffusion:0.6b", "qwen3-bd3lm:0.6b", "qwen3-mdlm:0.6b"):
+        check(model, chat)
+    q4 = "qwen3-diffusion:0.6b"
+    run("infill", q4, "--cuda", "before<mask>after", fail=True)
+    p = run("infill", "qwen3-mdlm:0.6b", "--cuda", "Once<mask>time", "-n", "5")
+    assert b"generated=5 " in p.stderr and b"<mask>" not in p.stdout
+    adapter = Path(root) / "demo.adapter"
+    run("tune", q4, "--cuda", chat, adapter, "--epochs", "2")
+    run("eval", q4, "--cuda", chat, "--adapter", adapter)
+    # Force an initial partial block, a whole one, a tail and a repeated
+    # pass through the same KV allocation. Compare prompt and output counts.
+    for device in ("--cuda-compact", "--cuda"):
+        p = run("run", q4, device, "Write a C function that returns the larger of two integers. Code only.",
+                "-n", "64", "--steps", "16", "--repeat", "2")
+        assert p.stderr.count(b"prompt=27 generated=64 passes=21 ") == 2, p.stderr
+print("Qwen3 diffusion CUDA checks passed")

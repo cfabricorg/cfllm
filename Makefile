@@ -180,6 +180,11 @@ $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 $(BUILD)/expert-reports-test: tests/expert-reports.c src/expert_reports.c src/expert_reports.h src/experts.h src/output.h src/vocabulary.h $(CF) | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter %.c,$^)
 
+# Opt in to real checkpoint downloads and CUDA hardware checks.
+.PHONY: check-diffusion-cuda
+check-diffusion-cuda: cfllm
+	python3 tests/diffusion-cuda.py
+
 check: $(BUILD)/expert-reports-test $(BUILD)/flash-head-test
 check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test $(BUILD)/flash-token-test
 	./$(BUILD)/lora-test
