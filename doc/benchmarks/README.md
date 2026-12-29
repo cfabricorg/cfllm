@@ -1,0 +1,38 @@
+# CFLLM measurements
+
+Each row covers one [coding conversation](../ai-benchmark-chat.txt). See [how to reproduce it](../ai-benchmark.md).
+The [README](../../README.md#measured-generation-speed) uses the median decode rate of the five follow-ups. The first turn pays for a fresh context.
+
+## Chat by turn
+
+Turn rates are decode tok/s. Follow-up output tok/s divides all tokens on turns 2–6 by their combined wall time, including prompt processing. Cached counts include repeated prefixes across turns. Draft counts show accepted tokens over proposals. Capped counts include all six turns. The [JSONL files](chat) retain every timing and hash.
+
+### NVIDIA Jetson AGX Thor (CUDA)
+
+| Model | Turn 1 | 2 | 3 | 4 | 5 | 6 | Follow-up output tok/s | Cached | Drafts | Capped |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen4 35B A3B (DFlash2) | 88.22 | 32.96 | 32.31 | 34.08 | 31.12 | 77.38 | 28.11 | 4744 | 309/567 | 3/6 |
+| Qwen4 ExUO (DFlash2) | 94.06 | 91.53 | 58.02 | 89.52 | 77.47 | 81.92 | 52.95 | 4744 | 1658/3162 | 2/6 |
+
+## Single prompt without drafting
+
+This separate baseline runs the [first prompt](../ai-benchmark.txt) through `cfllm bench` with a 48-token limit. Cells show median decode tok/s from three matching runs after a warmup. Models without a chat template, including TinyStories, can run here. Hardware files in this directory contain the samples.
+
+| Model | NVIDIA Jetson AGX Thor (CPU) | NVIDIA Jetson AGX Thor (CUDA) |
+|---|---:|---:|
+| BitNet 2B | — | 48.99 |
+| Bonsai 8B | — | 25.66 |
+| CoPaw Flash 9B | — | 18.33 |
+| Falcon-E 1B | — | 82.57 |
+| Falcon-E 3B | — | 48.16 |
+| GLM-4.6V Flash | — | 10.48 |
+| GLM-4.7 Flash | — | 23.77 |
+| GPT-OSS 20B | — | 4.08 |
+| Gemma 4 31B Q4_K | — | 3.48 |
+| Gemma 4 31B Q4_K_M | — | 7.15 |
+| Gemma 4 compact, FFN 16128 | — | 6.47 |
+| Inkling 2 Mini SQ15 | — | 1.33 |
+| Qwen3 8B NVFP4 | — | 18.47 |
+| Qwen4 35B A3B NVFP4 | — | 20.00 |
+| Sophon 4B | — | 31.75 |
+| TinyStories 260K | 8,363.66 | 2,611.55 |

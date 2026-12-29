@@ -22,6 +22,10 @@ PROMPT = (ROOT / "doc/ai-benchmark.txt").read_text().strip()
 START = "<!-- ai-benchmark:start -->"
 END = "<!-- ai-benchmark:end -->"
 REPEAT, LIMIT = 3, 48
+CHAT = (ROOT / "doc/ai-benchmark-chat.txt").read_text().strip()
+CHAT_LIMIT = 512
+if len(CHAT.splitlines()) != 6 or CHAT.splitlines()[0] != PROMPT:
+    sys.exit("expected six coding turns starting with doc/ai-benchmark.txt")
 # The key is stable across machines. Only the local paths vary.
 FILES = {
     "stories260k": "etc/gguf.toml",
@@ -64,6 +68,11 @@ NAMES = {
     "salience-flash": "Salience 1.5 Flash",
     "sophon:32b": "Sophon 32B",
 }
+CHAT_FILES = {**FILES, "qwen4-35b": "etc/qwen4.toml", "qwen4-mtp": "etc/qwen4.toml",
+              "gemma4:31b": "etc/gemma4.toml"}
+CHAT_NAMES = {k: v for k, v in NAMES.items() if k != "stories260k"}
+CHAT_NAMES.update({"qwen4-exuo": "Qwen4 ExUO (DFlash2)", "qwen4-35b": "Qwen4 35B A3B (DFlash2)",
+                   "qwen4-mtp": "Qwen4 35B A3B (MTP)"})
 BACKENDS = ("cpu", "cuda", "hip", "metal")
 
 
@@ -96,31 +105,38 @@ def hardware(backend):
     return ""
 
 
-def available(backend):
+def available(backend, single=False):
     inventory = subprocess.check_output(["./cfllm", "list", "--local", "--json"], cwd=ROOT)
     local = {row["shortcut"] for row in json.loads(inventory)["models"] if row.get("shortcut")}
-    for model in NAMES:
+    files = FILES if single else CHAT_FILES
+    variants = NAMES if single else CHAT_NAMES
+    for model in variants:
         if model == "qwen4-exuo" and backend != "cuda":
             continue
         if backend == "metal" and model != "gpt-oss:20b":
             continue
         if backend == "cpu" and model == "gpt-oss:20b":
             continue
-        if model not in FILES:
+        if model not in files:
             if model in local:
                 yield model
             continue
-        file = ROOT / FILES[model]
+        file = ROOT / files[model]
         if not file.is_file():
             continue
         if file.suffix == ".toml":
             cfg = tomllib.loads(file.read_text())
-            section = next((cfg[k] for k in ("local", "gptoss", "inkling", "qwen3", "snapshot") if k in cfg), {})
+            sections = ("local", "gptoss", "inkling", "qwen3", "snapshot", "gemma4")
+            section = next((cfg[k] for k in sections if k in cfg), {})
             name = section.get("weights", section.get("target"))
             if not name:
                 continue
+            if not single and model in ("qwen4-exuo", "qwen4-35b"):
+                draft = section.get("draft")
+                if not draft or not (file.parent / Path(draft).expanduser()).is_dir():
+                    continue
             path = file.parent / Path(name).expanduser()
-            if not path.exists():
+            if name not in local and not path.exists():
                 continue
         yield model
 
@@ -137,25 +153,86 @@ def command(model, backend):
             "-n", str(LIMIT), *flags, FILES.get(model, model), PROMPT]
 
 
-def result_path(device, backend):
+def chat_command(model, backend):
+    flags = []
+    if model == "qwen4-mtp":
+        flags.append("--mtp")
+    if model == "qwen3-8b" and backend == "cuda":
+        flags.append("--tensor-cores")
+    if model in ("qwen4-35b", "qwen4-mtp") and backend == "cpu":
+        flags.append("--no-expert-mass")
+    return ["./cfllm", "chat", "--json", "--timings", "-n", str(CHAT_LIMIT),
+            "--" + backend, *flags, CHAT_FILES.get(model, model)]
+
+
+def validate_chat(row):
+    model = row["model"]
+    if (model not in CHAT_NAMES or row["prompt_sha256"] != sha256(CHAT.encode()).hexdigest() or
+            row["limit"] != CHAT_LIMIT or len(row["turns"]) != len(CHAT.splitlines())):
+        raise ValueError(f"{model} needs one complete coding conversation")
+    for t in row["turns"]:
+        if (not re.fullmatch(r"[0-9a-f]{64}", t["output_sha256"]) or
+                t["draft"] not in ("mtp", "dflash2", "none", "other") or
+                not all(type(t[k]) is int and t[k] >= 0 for k in
+                        ("generated", "prompt_n", "cached_n", "predicted_n", "proposed", "accepted")) or
+                not 0 < t["predicted_n"] < t["generated"] <= CHAT_LIMIT or
+                not t["prompt_n"] + t["cached_n"] or t["accepted"] > t["proposed"] or
+                not all(type(t[k]) in (float, int) and math.isfinite(t[k]) and t[k] >= 0 for k in
+                        ("predicted_ms", "wall_ms", "prompt_ms", "predicted_per_second")) or
+                not 0 < t["predicted_ms"] <= t["wall_ms"] or
+                not math.isclose(t["predicted_per_second"], t["predicted_n"] * 1000 / t["predicted_ms"],
+                                 rel_tol=1e-4, abs_tol=1e-5)):
+            raise ValueError(f"invalid turn in {model} chat")
+    if model.startswith("qwen4-"):
+        method = "mtp" if model == "qwen4-mtp" else "dflash2"
+        if not any(t["draft"] == method and t["proposed"] for t in row["turns"]):
+            raise ValueError(f"{model} made no {method} proposals")
+    if row["turns"][0]["cached_n"] != 0:
+        raise ValueError("the first turn must start with an empty cache")
+
+
+def chat_record(model, backend, device, revision, date, data):
+    turns = []
+    for line in data.splitlines():
+        reply = json.loads(line)
+        if reply["role"] != "assistant" or not reply["content"].strip():
+            raise ValueError("expected an assistant reply on every turn")
+        turns.append(dict(reply["timings"], output_sha256=sha256(reply["content"].encode()).hexdigest()))
+    row = dict(model=model, backend=backend, hardware=device, date=date, revision=revision,
+               prompt_sha256=sha256(CHAT.encode()).hexdigest(), limit=CHAT_LIMIT, turns=turns)
+    validate(row)
+    return row
+
+
+def speed(row):
+    if "turns" in row:
+        return statistics.median(t["predicted_per_second"] for t in row["turns"][1:])
+    return statistics.median(row["rates"])
+
+
+def result_path(device, backend, chat=False):
     slug = re.sub("[^a-z0-9]+", "-", device.lower()).strip("-")
     if (not slug or device != device.strip() or
             not re.fullmatch(r"[\w .()+,@/-]{1,100}", device)):
         raise ValueError("use a short hardware name without Markdown or private identifiers")
-    return RESULTS / f"{slug}-{backend}.jsonl"
+    return (RESULTS / "chat" if chat else RESULTS) / f"{slug}-{backend}.jsonl"
 
 
 def validate(row):
-    if (row["model"] not in NAMES or row["backend"] not in BACKENDS or
+    if (row["backend"] not in BACKENDS or
             not re.fullmatch(r"[0-9a-f]{12,40}|unknown", row["revision"]) or
-            datetime.strptime(row["date"], "%Y-%m-%d").date().isoformat() != row["date"] or
+            datetime.strptime(row["date"], "%Y-%m-%d").date().isoformat() != row["date"]):
+        raise ValueError("invalid backend, revision or date")
+    result_path(row["hardware"], row["backend"])
+    if "turns" in row:
+        return validate_chat(row)
+    if (row["model"] not in NAMES or
             row["prompt_sha256"] != sha256(PROMPT.encode()).hexdigest() or
             not re.fullmatch(r"[0-9a-f]{64}", row["output_sha256"]) or
             type(row["decode_tokens"]) is not int or not 0 < row["decode_tokens"] < LIMIT or
             not isinstance(row["rates"], list) or len(row["rates"]) != REPEAT or
             not all(type(x) in (float, int) and math.isfinite(x) and x > 0 for x in row["rates"])):
         raise ValueError(f"invalid benchmark record for {row.get('model')}")
-    result_path(row["hardware"], row["backend"])
 
 
 def record(model, backend, device, revision, date, data):
@@ -182,13 +259,14 @@ def key(row):
     return row["hardware"], row["backend"], row["model"]
 
 
-def read_results():
+def read_results(chat=False):
     records = {}
-    for path in sorted(RESULTS.glob("*.jsonl")):
+    folder = RESULTS / "chat" if chat else RESULTS
+    for path in sorted(folder.glob("*.jsonl")):
         for line in path.read_text().splitlines():
             row = json.loads(line)
             validate(row)
-            if result_path(row["hardware"], row["backend"]) != path:
+            if result_path(row["hardware"], row["backend"], "turns" in row) != path:
                 raise ValueError(f"hardware or backend does not match {path}")
             if key(row) in records:
                 raise ValueError(f"duplicate result in {path}")
@@ -196,9 +274,9 @@ def read_results():
     return records
 
 
-def matrix(records):
+def matrix(records, names):
     devices = sorted({k[:2] for k in records})
-    models = sorted({k[2] for k in records}, key=NAMES.get)
+    models = sorted({k[2] for k in records}, key=names.get)
     headers = [f"{name} ({'Metal' if backend == 'metal' else backend.upper()})"
                for name, backend in devices]
     yield "| Model | " + " | ".join(headers) + " |"
@@ -207,23 +285,66 @@ def matrix(records):
         cells = []
         for device, backend in devices:
             row = records.get((device, backend, model))
-            cells.append(f"{statistics.median(row['rates']):,.2f}" if row else "—")
-        yield f"| {NAMES[model]} | " + " | ".join(cells) + " |"
+            cells.append(f"{speed(row):,.2f}" if row else "—")
+        yield f"| {names[model]} | " + " | ".join(cells) + " |"
 
 
 def render(markdown, records):
     if not records:
-        raise ValueError("no measurements in doc/benchmarks")
+        raise ValueError("no measurements in doc/benchmarks/chat")
     if markdown.count(START) != 1 or markdown.count(END) != 1:
         raise ValueError("expected one benchmark table in README.md")
     prefix, rest = markdown.split(START)
     _, suffix = rest.split(END)
-    lines = ["Every model received this prompt from [`doc/ai-benchmark.txt`](doc/ai-benchmark.txt).", "",
-             f"> {PROMPT}", "",
-             "To update the table, follow the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md)",
-             "or run `make update-readme-benchmark`. Numbers are **tok/s**. A dash means unmeasured.", ""]
-    lines.extend(matrix(records))
+    lines = ["Each cell shows **median decode tok/s on turns 2–6** of one `./cfllm chat` session.",
+             "The six prompts in [`doc/ai-benchmark-chat.txt`](doc/ai-benchmark-chat.txt) start with this request.", "",
+             f"> {CHAT.splitlines()[0]}", "",
+             "Follow-ups ask for a streaming fix, a regression test, a new sort key, a review",
+             f"and more tests. Each reply can use up to {CHAT_LIMIT} tokens. A dash means unmeasured.", "",
+             "Run `make update-readme-benchmark` or use the prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md).",
+             "A run updates only this machine’s column and keeps earlier results for skipped or failed models.",
+             "[Detailed results](doc/benchmarks) include every turn, cache hits, draft acceptance and a",
+             "single-prompt comparison.", ""]
+    lines.extend(matrix(records, CHAT_NAMES))
     return prefix + START + "\n" + "\n".join(lines) + "\n" + END + suffix
+
+
+def details(records, singles):
+    lines = ["# CFLLM measurements", "",
+             "Each row covers one [coding conversation](../ai-benchmark-chat.txt). "
+             "See [how to reproduce it](../ai-benchmark.md).",
+             "The [README](../../README.md#measured-generation-speed) uses the median decode rate of "
+             "the five follow-ups. The first turn pays for a fresh context.", "",
+             "## Chat by turn", "",
+             "Turn rates are decode tok/s. Follow-up output tok/s divides all tokens on turns 2–6 by "
+             "their combined wall time, including prompt processing. Cached counts include repeated "
+             "prefixes across turns. Draft counts show accepted tokens over proposals. "
+             "Capped counts include all six turns. The [JSONL files](chat) retain every timing and hash.",
+             ""]
+    for device, backend in sorted({k[:2] for k in records}):
+        rows = [r for k, r in records.items() if k[:2] == (device, backend)]
+        lines.extend([f"### {device} ({backend.upper()})", "",
+                      "| Model | Turn 1 | 2 | 3 | 4 | 5 | 6 | Follow-up output tok/s | Cached | Drafts | Capped |",
+                      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
+        for row in sorted(rows, key=lambda r: CHAT_NAMES[r["model"]]):
+            turns = row["turns"]
+            rates = " | ".join(f"{t['predicted_per_second']:.2f}" for t in turns)
+            follow = turns[1:]
+            total = sum(t["generated"] for t in follow) * 1000 / sum(t["wall_ms"] for t in follow)
+            cached = sum(t["cached_n"] for t in follow)
+            drafts = sum(t["proposed"] for t in follow)
+            accepted = sum(t["accepted"] for t in follow)
+            capped = sum(t["generated"] == CHAT_LIMIT for t in turns)
+            ratio = f"{accepted}/{drafts}" if drafts else "—"
+            lines.append(f"| {CHAT_NAMES[row['model']]} | {rates} | {total:.2f} | {cached} | {ratio} | {capped}/6 |")
+        lines.append("")
+    lines.extend(["## Single prompt without drafting", "",
+                  "This separate baseline runs the [first prompt](../ai-benchmark.txt) through "
+                  f"`cfllm bench` with a {LIMIT}-token limit. Cells show median decode tok/s from three "
+                  "matching runs after a warmup. Models without a chat template, including TinyStories, "
+                  "can run here. Hardware files in this directory contain the samples.", ""])
+    lines.extend(matrix(singles, NAMES))
+    return "\n".join(lines) + "\n"
 
 
 def replace(path, text):
@@ -238,18 +359,33 @@ def replace(path, text):
 
 
 def save(results):
-    records = read_results()
+    singles = read_results()
+    chats = read_results(True)
+    outputs = {}
     for row in results:
         validate(row)
+        device, backend, _ = key(row)
+        chat = "turns" in row
+        path = result_path(device, backend, chat)
+        records = chats if chat else singles
         records[key(row)] = row
-    updated = render(README.read_text(), records)
-    for device, backend in sorted({key(row)[:2] for row in results}):
-        path = result_path(device, backend)
+        outputs[path] = device, backend, records
+    updated = render(README.read_text(), chats)
+    report = details(chats, singles)
+    for path, (device, backend, records) in outputs.items():
         if path.exists() and any(json.loads(line)["hardware"] != device for line in path.read_text().splitlines()):
             raise ValueError(f"hardware name collision in {path}")
         lines = [json.dumps(records[k], ensure_ascii=False) for k in sorted(records) if k[:2] == (device, backend)]
         replace(path, "\n".join(lines) + "\n")
+    replace(RESULTS / "README.md", report)
     replace(README, updated)
+
+
+def check():
+    chats, singles = read_results(True), read_results()
+    if (README.read_text() != render(README.read_text(), chats) or
+            (RESULTS / "README.md").read_text() != details(chats, singles)):
+        raise ValueError("benchmark tables are stale. Run python3 tools/ai-benchmark.py --render")
 
 
 def default_backend():
@@ -265,6 +401,7 @@ def main():
     parser.add_argument("models", nargs="*", help="model IDs from --list, default all locally available")
     parser.add_argument("--hardware", help="public hardware label, e.g. AMD Radeon RX 6800")
     parser.add_argument("--backend", choices=BACKENDS, help="override device detection")
+    parser.add_argument("--single", action="store_true", help="run the separate draft-disabled baseline")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list available local models without downloading")
     mode.add_argument("--check", action="store_true", help="check the committed table offline")
@@ -275,41 +412,49 @@ def main():
             parser.error("offline modes do not run models")
         if args.render:
             save([])
-        elif README.read_text() != render(README.read_text(), read_results()):
-            parser.error("README table is stale. Run tools/ai-benchmark.py --render")
+        else:
+            check()
         return 0
     args.backend = args.backend or default_backend()
-    ready = list(available(args.backend))
+    ready = list(available(args.backend, args.single))
     if args.list:
         for name in ready:
-            print(name, NAMES[name], sep="\t")
+            print(name, (NAMES if args.single else CHAT_NAMES)[name], sep="\t")
         return 0
-    if not ready or set(args.models) - set(ready):
+    names = NAMES if args.single else CHAT_NAMES
+    if set(args.models) - set(names) or not ready:
         parser.error(f"choose a local model for {args.backend} from --list")
     device = args.hardware or hardware(args.backend)
     if not device:
         parser.error("specify the hardware with --hardware")
     result_path(device, args.backend)
+    check()
     revision = query("git", "rev-parse", "--short=12", "HEAD") or "unknown"
     env = {k: v for k, v in os.environ.items() if not k.startswith("CFLLM_")}
-    env.update(CFLLM_NO_DRAFT="1", CFLLM_FLASH_NO_DRAFT="1")
-    if args.backend == "metal":
-        env["CFLLM_GPT_NO_DRAFT"] = "1"
+    if args.single:
+        env.update(CFLLM_NO_DRAFT="1", CFLLM_FLASH_NO_DRAFT="1", CFLLM_GPT_NO_DRAFT="1")
     failed = False
     for model in dict.fromkeys(args.models or ready):
+        if model not in ready:
+            print(f"Skipped {model}. Unavailable for {args.backend} on this machine.", file=sys.stderr)
+            failed = True
+            continue
         print(f"{model} on {device} ({args.backend})", flush=True)
-        run = subprocess.run(command(model, args.backend), cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
+        cmd = command if args.single else chat_command
+        run = subprocess.run(cmd(model, args.backend), input=None if args.single else CHAT + "\n",
+                             cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
         try:
             if run.returncode:
-                raise ValueError(f"bench exited with status {run.returncode}")
+                raise ValueError(f"cfllm exited with status {run.returncode}")
             date = datetime.now(timezone.utc).date().isoformat()
-            row = record(model, args.backend, device, revision, date, run.stdout)
-        except (ValueError, KeyError, TypeError) as error:
+            collect = record if args.single else chat_record
+            row = collect(model, args.backend, device, revision, date, run.stdout)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
             print(f"Skipped {model}. {error}", file=sys.stderr)
             failed = True
             continue
         save([row])
-        print(f"Recorded {statistics.median(row['rates']):.2f} tok/s", flush=True)
+        print(f"Recorded {speed(row):.2f} tok/s", flush=True)
     return int(failed)
 
 

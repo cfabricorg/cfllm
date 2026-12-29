@@ -71,37 +71,24 @@ precedence. For the Radeon plugin, build with `make hip`.
 
 ## Measured generation speed
 
-Each row shows the median decode rate over three matching runs after a
-warmup, with a 48-token limit and drafting disabled. The timer excludes
-model loading, prompt processing and the first token. Tokenizers differ,
-and a fast response can still be wrong. [See the three samples per row](doc/benchmarks).
-
 <!-- ai-benchmark:start -->
-Every model received this prompt from [`doc/ai-benchmark.txt`](doc/ai-benchmark.txt).
+Each cell shows **median decode tok/s on turns 2–6** of one `./cfllm chat` session.
+The six prompts in [`doc/ai-benchmark-chat.txt`](doc/ai-benchmark-chat.txt) start with this request.
 
 > Write a Python function that merges two sorted lists. Include a docstring and two tests. Return code only.
 
-To update the table, follow the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md)
-or run `make update-readme-benchmark`. Numbers are **tok/s**. A dash means unmeasured.
+Follow-ups ask for a streaming fix, a regression test, a new sort key, a review
+and more tests. Each reply can use up to 512 tokens. A dash means unmeasured.
 
-| Model | NVIDIA Jetson AGX Thor (CPU) | NVIDIA Jetson AGX Thor (CUDA) |
-|---|---:|---:|
-| BitNet 2B | — | 48.99 |
-| Bonsai 8B | — | 25.66 |
-| CoPaw Flash 9B | — | 18.33 |
-| Falcon-E 1B | — | 82.57 |
-| Falcon-E 3B | — | 48.16 |
-| GLM-4.6V Flash | — | 10.48 |
-| GLM-4.7 Flash | — | 23.77 |
-| GPT-OSS 20B | — | 4.08 |
-| Gemma 4 31B Q4_K | — | 3.48 |
-| Gemma 4 31B Q4_K_M | — | 7.15 |
-| Gemma 4 compact, FFN 16128 | — | 6.47 |
-| Inkling 2 Mini SQ15 | — | 1.33 |
-| Qwen3 8B NVFP4 | — | 18.47 |
-| Qwen4 35B A3B NVFP4 | — | 20.00 |
-| Sophon 4B | — | 31.75 |
-| TinyStories 260K | 8,363.66 | 2,611.55 |
+Run `make update-readme-benchmark` or use the prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md).
+A run updates only this machine’s column and keeps earlier results for skipped or failed models.
+[Detailed results](doc/benchmarks) include every turn, cache hits, draft acceptance and a
+single-prompt comparison.
+
+| Model | NVIDIA Jetson AGX Thor (CUDA) |
+|---|---:|
+| Qwen4 35B A3B (DFlash2) | 32.96 |
+| Qwen4 ExUO (DFlash2) | 81.92 |
 <!-- ai-benchmark:end -->
 
 Other workloads have separate results. [Verified edits](doc/coding.md#check-correctness-and-elapsed-time)
