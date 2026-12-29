@@ -93,13 +93,21 @@ static struct {
     unsigned rng;
 } decoder;
 
-int q3_enable_gpu(Q3Model *m,int device) {
+int q3_enable_gpu(Q3Model *m,int device,int tensor_cores) {
     m->linear=linear_open(device,0);
     if (!m->linear) return 1;
+    if (tensor_cores && (device!=DEVICE_CUDA || linear_tensor_cores())) {
+        fprintf(stderr,"Cannot enable Qwen3 CUDA Tensor Cores\n");
+        linear_close();
+        m->linear=NULL;
+        return 1;
+    }
+    m->tensor_cores=tensor_cores;
     m->ffn=linear_ffn;
     m->attend=linear_attention(Q3_LAYERS,Q3_KV,Q3_CONTEXT);
-    if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
-                         device==DEVICE_HIP ? "HIP" : "CUDA");
+    if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0%s\n",
+                         device==DEVICE_HIP ? "HIP" : "CUDA",
+                         tensor_cores ? " with split-input Tensor Cores" : "");
     return 0;
 }
 
@@ -129,7 +137,7 @@ static int seed_turn(void *ctx,const QTokens *t,int start,long line,int turn) {
 
 void q3_learn_finish(void) { cf_lookup_finish(&decoder.lookup); }
 
-int q3_start(const char *dir,int device,int threads,const char *path) {
+int q3_start(const char *dir,int device,int threads,const char *path,int tensor_cores) {
     Q3Model *m=&decoder.model;
     if (q3_tokenizer(dir)) return 1;
     if (decoder.examples && q3_dataset(decoder.examples,seed_turn,decoder.memory)) {
@@ -146,7 +154,7 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
         else decoder.adapter=q3_adapter(path,m,dir);
         if (!decoder.adapter && !decoder.qv) return 1;
     }
-    return device>DEVICE_CPU && q3_enable_gpu(m,device);
+    return device>DEVICE_CPU && q3_enable_gpu(m,device,tensor_cores);
 }
 
 static const char *q3_piece(void *unused,int row,size_t *len) {
@@ -340,7 +348,7 @@ static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
 }
 
 int q3_generate(const char *dir,const char *input,int device,int limit,int threads,
-                const char *path,int raw,int json) {
+                const char *path,int raw,int json,int tensor_cores) {
     if (limit<1 || limit>Q3_CONTEXT || threads<1 || threads>16) {
         fprintf(stderr,"Invalid Qwen3 token limit or thread count\n");
         return 1;
@@ -353,7 +361,7 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
     }
     char line[65536];
     long number=0;
-    int bad=q3_start(dir,device,threads,path) || q_tokens(&t,Q3_CONTEXT);
+    int bad=q3_start(dir,device,threads,path,tensor_cores) || q_tokens(&t,Q3_CONTEXT);
     while (!bad) {
         TrainChat chat={0};
         if (json) {
@@ -381,7 +389,7 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
 }
 
 int q3_run(int argc,char **argv) {
-    int limit=128,threads=8,raw=0,json=0,device=-1;
+    int limit=128,threads=8,raw=0,json=0,device=-1,tensor_cores=-1;
     const char *path=NULL,*learn=NULL,*examples=NULL;
     if (argc<5) goto usage;
     for (int i=4;i<argc-1;i++) {
@@ -390,6 +398,8 @@ int q3_run(int argc,char **argv) {
         else if (!learn && !strcmp(argv[i],"--learn")) learn=":memory:";
         else if (!learn && !strcmp(argv[i],"--no-learn")) learn="";
         else if (!learn && !strncmp(argv[i],"--learn=",8) && argv[i][8]) learn=argv[i]+8;
+        else if (tensor_cores<0 && !strcmp(argv[i],"--tensor-cores")) tensor_cores=1;
+        else if (tensor_cores<0 && !strcmp(argv[i],"--no-tensor-cores")) tensor_cores=0;
         else if (device<0 && !strcmp(argv[i],"--cuda")) device=DEVICE_CUDA;
         else if (device<0 && !strcmp(argv[i],"--hip")) device=DEVICE_HIP;
         else if (device<0 && !strcmp(argv[i],"--cpu")) device=DEVICE_CPU;
@@ -407,8 +417,12 @@ int q3_run(int argc,char **argv) {
     }
     if (threads>16 || limit>Q3_CONTEXT) goto usage;
     if (learn && !*learn && examples) goto usage;
+    if (tensor_cores==1 && device!=DEVICE_CUDA) {
+        fprintf(stderr,"Qwen3 Tensor Cores require CUDA\n");
+        return 1;
+    }
     if (q3_learn(learn,examples)) return 1;
-    return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json);
+    return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json,tensor_cores==1);
 usage:
     fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--learn|--no-learn] [--learn-from FILE] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
     return 1;

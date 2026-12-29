@@ -74,6 +74,10 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         }
     }
     if (cfg->profile==PROFILE_QWEN3) {
+        CfPkgTomlValue *tiles=cfpkg_toml_table_get(model,"tensor_cores");
+        if (tiles && tiles->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->tensor_cores=tiles && tiles->as.boolean;
+        keys+=tiles!=NULL;
         if (cfpkg_toml_table_get(model,"learn_from")) {
             if (file_path(model,"learn_from",cfg->learn_from,config)) return 1;
             keys++;

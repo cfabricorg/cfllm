@@ -27,14 +27,15 @@ typedef struct {
     Linear linear; // CPU by default. GPU for inference or frozen features.
     LinearAttention attend;
     LinearFfn ffn;
+    int tensor_cores;
 } Q3Model;
 
 int q3_open(Q3Model *m,const char *dir);
 void q3_close(Q3Model *m);
 int q3_inspect(const char *dir);
 int q3_run(int argc,char **argv);
-int q3_enable_gpu(Q3Model *m,int device);
-int q3_start(const char *dir,int device,int threads,const char *path);
+int q3_enable_gpu(Q3Model *m,int device,int tensor_cores);
+int q3_start(const char *dir,int device,int threads,const char *path,int tensor_cores);
 int q3_learn(const char *setting,const char *examples);
 void q3_learn_finish(void);
 int q3_cached(void);
@@ -42,7 +43,7 @@ int q3_verified(void);
 int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling);
 int q3_next(const char **piece);
 int q3_generate(const char *dir,const char *input,int device,int limit,int threads,
-                const char *path,int raw,int json);
+                const char *path,int raw,int json,int tensor_cores);
 
 enum { Q3_TILE=32 };
 // The last (36-first) blocks, each with Q then V in [A, B] order.

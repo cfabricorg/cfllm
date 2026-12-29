@@ -3,6 +3,8 @@
 weights = "~/tensorrt-edgellm-workspace/qwen3-8b"
 device = "cuda"
 threads = 8
+# Accelerate CUDA tiles with split FP16/BF16 inputs. Results can differ.
+# tensor_cores = true
 # Set to true for text completion without the user chat template.
 raw = false
 # Learn private, target-verified draft continuations in RAM across requests.

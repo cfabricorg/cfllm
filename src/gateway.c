@@ -675,6 +675,7 @@ int main(int argc, char **argv) {
     while (first<argc) {
         if (!strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
             !strcmp(argv[first],"--hip") || !strcmp(argv[first],"-q") ||
+            !strcmp(argv[first],"--tensor-cores") || !strcmp(argv[first],"--no-tensor-cores") ||
             !strcmp(argv[first],"--learn") || !strcmp(argv[first],"--no-learn") ||
             !strncmp(argv[first],"--learn=",8)) first++;
         else if (!strcmp(argv[first],"-n") || !strcmp(argv[first],"--adapter") ||
@@ -907,22 +908,27 @@ int main(int argc, char **argv) {
         if (cfg.profile==PROFILE_QWEN3) {
             if ((device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
                 context || vocab || draft_vocab || effort || reasoning_cap>=0 || mtp>=0 ||
-                dflash>=0 || expert_mass>=0 || tensor_cores>=0 || thinking>=0 || flash_budget) {
+                dflash>=0 || expert_mass>=0 || (inspect && tensor_cores>=0) || thinking>=0 || flash_budget) {
                 fprintf(stderr,"Unsupported option for Qwen3 profile\n");
                 return 1;
             }
             if (inspect) return q3_inspect(cfg.weights);
+            if (tensor_cores==1 && device!=DEVICE_CUDA) {
+                fprintf(stderr,"Qwen3 Tensor Cores require CUDA\n");
+                return 1;
+            }
+            int tiles=device==DEVICE_CUDA && (tensor_cores<0 ? cfg.tensor_cores : tensor_cores);
             if (!examples && cfg.learn_from[0] && (!learn || *learn)) examples=cfg.learn_from;
             if (q3_learn(learn ? learn : cfg.learn,examples)) return 1;
             if (run) return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,
-                                        cfg.threads,adapter,cfg.raw,chat_mode);
+                                        cfg.threads,adapter,cfg.raw,chat_mode,tiles);
             if (workers) cfg.workers=workers;
             if (!cfg.port || cfg.workers!=1) {
                 fprintf(stderr,"Qwen3 requires [server] with one worker\n");
                 return 1;
             }
             if (port) cfg.port=port;
-            if (q3_start(cfg.weights,device,cfg.threads,adapter)) return 1;
+            if (q3_start(cfg.weights,device,cfg.threads,adapter,tiles)) return 1;
             const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
             const char *piece;
             if ((warmup>=0 ? warmup : cfg.warmup) &&

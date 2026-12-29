@@ -368,7 +368,7 @@ int q3_tune(int argc,char **argv) {
         q3_close(&m);
         return rc;
     }
-    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA)) { q3_close(&m); return 1; }
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,0)) { q3_close(&m); return 1; }
     Q3Adapter *a=resume ? q3_adapter(resume,&m,argv[3]) : calloc(1,sizeof(Q3Adapter));
     Samples *train=calloc(1,sizeof(Samples)),*held=calloc(1,sizeof(Samples));
     int bad=1;
@@ -435,7 +435,7 @@ int q3_eval(int argc,char **argv) {
         q3_close(&m);
         return rc;
     }
-    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA)) { q3_close(&m); return 1; }
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,0)) { q3_close(&m); return 1; }
     Q3Adapter *base=calloc(1,sizeof(Q3Adapter));
     Q3Adapter *a=path ? q3_adapter(path,&m,argv[3]) : NULL;
     Samples *d=calloc(1,sizeof(Samples));
