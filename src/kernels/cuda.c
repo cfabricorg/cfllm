@@ -1256,6 +1256,14 @@ int cuda_linear_mapped(void) {
         !attribute(&tables,100,device) && tables;
 }
 
+int cuda_linear_peaks(Address scores,Address winners,int rows,int n) {
+    static void *fn;
+    if (!fn && LOAD_KERNEL(fn,linearpeaks)) return 1;
+    Address args[]={scores,winners,rows,n};
+    int warps=n*((rows+HEAD_SLICE-1)/HEAD_SLICE);
+    return enqueue_values(fn,args,(warps+3)/4,128,NULL);
+}
+
 int cuda_linear_driver(LinearDriver *d) {
     if ((!ctx || !upload) && open_device(0)) return 1;
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);

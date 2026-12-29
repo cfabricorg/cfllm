@@ -51,6 +51,10 @@ int linear_verify_room(int pos,int room);
 // Single-token tied or BF16 head without a logit adapter or schema mask.
 typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);
+// Reduce independent greedy rows without copying the full vocabulary.
+// Returns -1 for fallback (staged weights or HIP), 0 on success or 1 on error.
+int linear_greedy_rows(int type,const void *weights,int rows,int cols,const float *x,int *best,int n);
+int cuda_linear_peaks(Address scores,Address winners,int rows,int n);
 int cuda_linear_driver(LinearDriver *driver);
 int cuda_linear_mapped(void);
 int cuda_linear_tensor(LinearDriver *driver,Address scratch);

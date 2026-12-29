@@ -160,14 +160,46 @@ static int tensor_tiles(Linear project) {
     return 0;
 }
 
+// Straddle a full 32-row output buffer. Alternate between a unique
+// final winner and an exact tie with an earlier slice of the first slab.
+static int greedy_rows(void) {
+    enum { rows=WIDTH+7, cols=128 };
+    static unsigned short weights[rows*cols];
+    static float input[TILE*cols];
+    int ids[TILE+2];
+    for (int i=0;i<TILE;i++) {
+        input[i*cols+i]=1;
+        weights[(rows-1)*cols+i]=0x4000;
+        if (i%2) weights[(i*1024+1)*cols+i]=0x4000;
+    }
+    int widths[]={2,7,17,31,32};
+    for (int j=0;j<5;j++) {
+        int n=widths[j];
+        ids[0]=ids[n+1]=-1;
+        if (linear_greedy_rows(LINEAR_BF16,weights,rows,cols,input,ids+1,n)) return 1;
+        if (ids[0]!=-1 || ids[n+1]!=-1) return 1;
+        for (int i=0;i<n;i++) if (ids[i+1]!=(i%2 ? i*1024+1 : rows-1)) return 1;
+    }
+    input[cols]=NAN;
+    int rejected=linear_greedy_rows(LINEAR_BF16,weights,rows,cols,input,ids,TILE);
+    input[cols]=0;
+    return rejected!=1;
+}
+
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
     if (!project || test(project) || nv_tiles(project)) return 1;
+    if (!strcmp(argv[1],"--cuda")) {
+        if (greedy_rows() || tensor_tiles(project) || greedy_rows()) return 1;
+        state.page=0;
+        state.room=0;
+        int ids[N];
+        if (linear_greedy_rows(LINEAR_BF16,bf,R-1,C,x,ids,N)!=-1) return 1;
+    }
     // Force staging on integrated devices as well as discrete GPUs.
     state.page=0;
     if (stream_rows(project)) return 1;
-    if (!strcmp(argv[1],"--cuda") && tensor_tiles(project)) return 1;
     linear_close();
     printf("BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
     return 0;

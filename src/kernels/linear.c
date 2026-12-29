@@ -36,7 +36,7 @@ static struct {
     Entry table[SLOTS];
     int page;
     unsigned long room;
-    int count;
+    int count,cuda;
     Address slab,x,y,z,kv,packed;
     int cap,stride,layers,valid[64];
     float *tile;
@@ -162,6 +162,27 @@ done:
     return result;
 }
 
+// Each slab may contain only part of the vocabulary. Fold slice maxima
+// in ascending token order so ties always choose the first global ID.
+static int reduce_rows(int start,int rows,int n,int *best,float *high) {
+    int parts=(rows+HEAD_SLICE-1)/HEAD_SLICE,ids=n*parts;
+    if (cuda_linear_peaks(state.y,state.z,rows,n) ||
+        state.driver.get(state.tile,state.z,2*ids*sizeof(float))) return 1;
+    for (int t=0;t<n;t++) {
+        for (int j=t*parts;j<(t+1)*parts;j++) {
+            float score=state.tile[j];
+            if (!isfinite(score) || score>=1e20f) return 1;
+            if ((!start && j==t*parts) || score>high[t]) {
+                int id=(int)state.tile[ids+j];
+                if (id<0 || id>=rows) return 1;
+                high[t]=score;
+                best[t]=start+id;
+            }
+        }
+    }
+    return 0;
+}
+
 static int project_rows(int type,const void *weights,const unsigned char *sc,float factor,
                         int rows,int cols,const float *x,float *out,int n,int *best) {
     if (!weights || !x || (!out && !best) || rows<1 || rows>ROWS || cols<1 || cols>WIDTH ||
@@ -182,9 +203,13 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
     if (state.driver.activate()) goto done;
     Entry *e=resident(weights,sc,bytes,extra);
     if (!e) goto done;
+    // Streaming a large head can require dozens of slabs. Avoid a
+    // separate reduction and host synchronization on every upload.
+    if (!e->host && best && n>1) { bad=-1; goto done; }
     if (state.driver.put(state.x,x,n*cols*sizeof(float))) goto done;
     // Resident matrices do not use the upload slab. A single-token
     // vocabulary projection can use the entire output allocation.
+    float high[TILE];
     int block=TILE*WIDTH/n;
     if (!e->host && block>SLAB/(stride+scale)) block=SLAB/(stride+scale);
     // A slab boundary must not split an MMA block of 32 output rows.
@@ -201,10 +226,12 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
             if (copy_matrix(w,(const unsigned char *)weights+(long)i*stride,
                             sc ? sc+(long)i*scale : NULL,r*stride,r*scale)) goto done;
         }
-        // The entire vocabulary fits in y, even for slabbed weights.
-        Address y=best ? state.y+i*sizeof(float) : state.y;
+        // For one token keep the full vocabulary in y across slabs.
+        Address y=best && n==1 ? state.y+i*sizeof(float) : state.y;
         if (state.driver.launch(type,w,s,factor,r,cols,state.x,y,n)) goto done;
-        if (!best) {
+        if (best && n>1) {
+            if (reduce_rows(i,r,n,best,high)) goto done;
+        } else if (!best) {
             float *dst=r==rows || n==1 ? out+i : state.tile;
             if (state.driver.get(dst,y,n*r*sizeof(float))) goto done;
             if (dst==state.tile) for (int t=0;t<n;t++)
@@ -212,7 +239,7 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
         }
         i+=r;
     }
-    if (best) {
+    if (best && n==1) {
         // The input is dead after the last slab. Reuse its allocation
         // for the slice maxima, with the same layout as the Qwen4 head.
         int parts=(rows+HEAD_SLICE-1)/HEAD_SLICE,ids=HEAD_ROWS*HEAD_PARTS;
@@ -246,6 +273,12 @@ static int project(int type,const void *weights,const unsigned char *sc,float fa
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best) {
     if (!best || !state.driver.peaks || rows>HEAD_PARTS*HEAD_SLICE) return 1;
     return project_rows(type,weights,NULL,1,rows,cols,x,NULL,1,best);
+}
+
+int linear_greedy_rows(int type,const void *weights,int rows,int cols,const float *x,int *best,int n) {
+    if (!state.cuda) return -1;
+    if (!best || n<2 || rows>HEAD_PARTS*HEAD_SLICE) return 1;
+    return project_rows(type,weights,NULL,1,rows,cols,x,NULL,n,best);
 }
 
 // A verification tile must choose the same attention arithmetic as each
@@ -403,6 +436,7 @@ Linear linear_open(int device,int share) {
             return NULL;
         }
     } else if (device!=DEVICE_CUDA || cuda_linear_driver(d)) return NULL;
+    state.cuda=device==DEVICE_CUDA;
     unsigned long size=TILE*WIDTH*sizeof(float);
     state.tile=malloc(size);
     if (!state.tile || d->alloc(&state.slab,SLAB) || d->alloc(&state.x,size) || d->alloc(&state.y,size) ||
