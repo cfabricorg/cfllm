@@ -63,9 +63,9 @@ int main(void) {
                          "lora-project","lora-backward","lora-pullback"};
     printf("kernel rank median_us\n");
     for (int op=0;op<Operations;op++) {
-        int first=op<Project ? 0 : 8;
+        int first=op<Project ? 0 : 4;
         int last=op<Project ? 0 : MaxRank;
-        for (int rank=first;rank<=last;rank+=8) {
+        for (int rank=first;rank<=last;rank+=rank==4 ? 4 : 8) {
             double times[Trials];
             sample(op,rank);
             for (int i=0;i<Trials;i++) {

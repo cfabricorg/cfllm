@@ -89,6 +89,10 @@ proc backwardBlock(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
 export proc cf_lora_backward(x: c_ptrConst(real(32)), weights: c_ptrConst(real(32)),
                              z: c_ptrConst(real(32)), dy: c_ptrConst(real(32)),
                              grad: c_ptr(real(32)), rows: int(32), cols: int(32), r: int(32)) {
+    if r == 4 {
+        backwardBlock(x,weights,z,dy,grad,grad,rows,cols,1.0:real(32),false,4);
+        return;
+    }
     for param block in 1..4 {
         param rankBlock = block*8;
         if r == rankBlock {
@@ -173,6 +177,10 @@ export proc cf_lora_pullback(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
                              dy: c_ptrConst(real(32)), dw: c_ptr(real(32)),
                              dx: c_ptr(real(32)), rows: int(32), cols: int(32),
                              r: int(32), scale: real(32)) {
+    if r == 4 {
+        backwardBlock(x,w,x,dy,dw,dx,rows,cols,scale,true,4);
+        return;
+    }
     for param block in 1..4 {
         param rankBlock = block*8;
         if r == rankBlock {

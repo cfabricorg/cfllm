@@ -138,7 +138,7 @@ static int vocabulary(void) {
 
 int main(void) {
     for (int k=8;k<=32;k+=8) if (wide_rows(k)) return 7;
-    if (wide_rows(33)) return 7;
+    if (wide_rows(4) || wide_rows(33)) return 7;
     if (batch8(1,1) || batch8(3,8) || batch8(31,3) || batch8(32,16)) return 8;
     if (vocabulary()) return 6;
     if (projection()) return 5;

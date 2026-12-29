@@ -160,9 +160,9 @@ generation, scratch resets and warmup are outside the timed interval.
 | RMSNorm | 2,048 FP32 activations with FP32 or packed BF16 weights |
 | Qwen3 attention and gradient | 257 visible tokens, one head of width 128, KV stride 1,024 |
 | DeltaNet | One recurrent 128 × 128 head |
-| LoRA projection and gradients | 2,048 inputs, 4,096 outputs, ranks 8 and 16 |
+| LoRA projection and gradients | 2,048 inputs, 4,096 outputs, ranks 4, 8 and 16 |
 
-The [LoRA kernels](../src/train/lora.chpl) specialize ranks 8, 16, 24
+The [LoRA kernels](../src/train/lora.chpl) specialize ranks 4, 8, 16, 24
 and 32. The backward pass visits each row of B once, updating its gradient
 and accumulating the rank derivatives in stack arrays. Other ranks keep
 the general loop. Run the same benchmark binary on the same core when
