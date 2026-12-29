@@ -112,7 +112,26 @@ with tempfile.TemporaryDirectory() as tmp, mock(Teacher) as http:
                                       *ask("z")["messages"]]})):
         distill(data)
     distill('{"messages":[{"role":"user","content":"ok","content":"not ok"}]}')
+    rules = work/"teacher.txt"
+    option = "--teacher-system"
+    for args in ((option,), (option, "-"), (option, rules), (option, rules, option, rules)):
+        distill(encode(ask("one")), *args)
+    for content in (b"", b"  \n", b"a\0b", b"x"*65536):
+        rules.write_bytes(content)
+        distill(encode(ask("one")), option, rules)
     assert not requests
+    rules.write_text('Use "check-linear-cuda".\nPath is src/kernels.\r\n')
+    extra = rules.read_text().rstrip()
+    chat = dict(messages=[dict(role="system", content="Pick a test."), *ask("two")["messages"]])
+    distill(encode(ask("one"), chat), option, rules, ok=True)
+    for request, original, prefix in zip(requests, [ask("one"), chat], ["", "Pick a test.\n\n"]):
+        assert request["messages"] == [dict(role="system", content=prefix+extra),
+                                       original["messages"][-1]]
+    labels = [json.loads(row) for row in target.read_text().splitlines()]
+    assert len(labels) == len(requests) == 2
+    assert [row["messages"][:-1] for row in labels] == [ask("one")["messages"], chat["messages"]]
+    assert "src/kernels" not in target.read_text()
+    target.unlink()
     for bad in ("cut", "blank", "error", "user", "refusal", "large", "many", "http", "broken", "repeated"):
         distill(encode(ask("valid"), ask(bad)))
         assert not target.exists()
