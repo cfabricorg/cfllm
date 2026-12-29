@@ -1857,7 +1857,8 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
 
 // The first input is an already emitted anchor. Every verification
 // commits at least this row, even on a first-token rejection.
-int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
+static int verify_target(QState *s,const int *ids,int rows,float *logits,float *taps,
+                         int *result,QSelect select_row,void *ctx) {
     if (rows<2 || rows>Q_TILE) return -1;
     // Prompt lookup needs verification without a DFlash feature buffer.
     if (!gpu || !s || !ids || !logits || !result || s->pos>q_context-rows) return -1;
@@ -1876,6 +1877,14 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
     if (rows>4 && !decoder->candidate) decoder->candidate=new_delta();
     DeltaRecord record={trial,rows>4 ? decoder->candidate : NULL};
     if (forward(s,ids,rows,1,logits,taps,result,&record)<0) return -1;
+    if (select_row) {
+        int width=q_output_rows(q_target_vocab(s));
+        for (int i=0;i<rows;i++) {
+            result[i]=select_row(ctx,result[i],logits+i*width);
+            if (result[i]<0) return -1;
+            if (result[i]==eos_id || result[i]==eos_id+2 || i+1==rows || result[i]!=ids[i+1]) break;
+        }
+    }
     int used=cf_verified_rows(ids+1,result,rows,eos_id,eos_id+2);
     // KV entries past pos are unreachable and overwritten on the next append.
     for (int i=used; i<rows; i++)
@@ -1894,6 +1903,14 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
                                     used-committed,rows*STEP_FLOATS,DELTA_LAYERS)) return -1;
     }
     return used;
+}
+
+int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
+    return verify_target(s,ids,rows,logits,taps,result,NULL,NULL);
+}
+
+int q_verify_scored(QState *s,const int *ids,int rows,float *logits,int *result,QSelect select_row,void *ctx) {
+    return verify_target(s,ids,rows,logits,NULL,result,select_row,ctx);
 }
 
 int q_step(QState *s,int token,int sample,float *logits) {

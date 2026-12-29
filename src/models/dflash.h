@@ -38,6 +38,10 @@ int q_projections(int n,Projection *ops,int count);
 // Provide disjoint storage for rows predictions, logits and optional taps.
 // Only the returned prefix of result is usable. Discard state on error.
 int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result);
+// Select from the target logits before committing recurrent state. Stop
+// invoking the selector at the first mismatch, including its correction.
+typedef int (*QSelect)(void *ctx,int best,const float *scores);
+int q_verify_scored(QState *s,const int *ids,int rows,float *logits,int *result,QSelect select_row,void *ctx);
 // Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);
 int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps);

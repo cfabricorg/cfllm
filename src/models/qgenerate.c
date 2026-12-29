@@ -22,9 +22,10 @@ static const char *guided_piece(void *state,int row,size_t *len) {
     return piece;
 }
 
-static int choose(QGeneration *g,int best) {
+static int choose(void *ctx,int best,const float *scores) {
+    QGeneration *g=ctx;
     if (best<0 || (!g->sampling.guide && (!g->sampling.temperature || g->sampling.top_k==1))) return best;
-    int row=sample_row(&g->sampling,&g->rng,g->scores,q_output_rows(q_target_vocab(g->state)),guided_piece,g->state);
+    int row=sample_row(&g->sampling,&g->rng,scores,q_output_rows(q_target_vocab(g->state)),guided_piece,g->state);
     return row<0 ? -1 : q_output_token(q_target_vocab(g->state),row);
 }
 
@@ -70,7 +71,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->batch=speculate && q_on_cuda();
     int width=q_vocab_limit ? q_vocab_limit : q_vocab();
     int lookup=!lookup_disabled && !speculate && q_on_cuda() && limit>2 && q_context-n>=2;
-    cf_lookup_init(&g->lookup,sampling,lookup ? Q_TILE : 0);
+    cf_lookup_init_scored(&g->lookup,sampling,lookup ? Q_TILE : 0);
     g->history=NULL;
     if (g->lookup.width) {
         int size=limit>q_context-n ? q_context : n+limit;
@@ -222,9 +223,12 @@ static int lookup_next(QGeneration *g,int anchor) {
     int start=g->pos-1,room=g->limit-g->generated;
     if (room>q_context-start) room=q_context-start;
     int rows=cf_lookup_plan(d,g->history,g->pos,room,q_vocab(),q_eos(),q_eos()+2);
-    if (rows==1) return q_step(g->state,anchor,1,g->scores);
+    if (rows==1) {
+        int best=q_step(g->state,anchor,1,g->scores);
+        return choose(g,best,g->scores);
+    }
     // The target handles rollback of recurrent state as well as KV.
-    int used=q_verify_tile(g->state,d->ids,rows,g->scores,NULL,d->ready);
+    int used=q_verify_scored(g->state,d->ids,rows,g->scores,d->ready,choose,g);
     if (used<1) return -1;
     if (cf_lookup_commit(d,rows,q_eos(),q_eos()+2)!=used) return -1;
     if (d->trace) fprintf(stderr,"Qwen4 lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
@@ -233,14 +237,18 @@ static int lookup_next(QGeneration *g,int anchor) {
 
 int q_next(QGeneration *g,const char **piece) {
     if (g->pos>q_context || g->generated>=g->limit) return 0;
-    int best=g->next;
-    if (best<0) {
-        int anchor=-best-1;
-        if (g->draft || g->mtp) best=verify_next(g,anchor);
-        else if (g->history) best=lookup_next(g,anchor);
-        else best=q_step(g->state,anchor,1,g->scores);
+    int best=g->next,id;
+    if (best<0 && g->history) {
+        // The entire ready prefix already passed through the sampler.
+        id=lookup_next(g,-best-1);
+    } else {
+        if (best<0) {
+            int anchor=-best-1;
+            if (g->draft || g->mtp) best=verify_next(g,anchor);
+            else best=q_step(g->state,anchor,1,g->scores);
+        }
+        id=choose(g,best,g->scores);
     }
-    int id=choose(g,best);
     if (id<0) return -1;
     if (id==q_eos() || id==q_eos()+2) return 0;
     g->last=seconds();

@@ -64,6 +64,17 @@ static int mtp_verify(void) {
     return 0;
 }
 
+// Deliberately choose a non-argmax token. One selector call corresponds
+// to one RNG draw, including the first correction or the final bonus.
+typedef struct { int calls; float *base; } Picks;
+static int select_test(void *ctx,int best,const float *scores) {
+    Picks *p=ctx;
+    if (scores!=p->base+p->calls*q_vocab()) return -1;
+    p->calls++;
+    int id=(best+7)%q_vocab();
+    return id==q_eos() || id==q_eos()+2 ? 42 : id;
+}
+
 // Force rejection in each of the seven guesses. Reuse the same sequence
 // across rounds so stale KV tails and wrapped PLE slots affect later logits.
 int main(int argc,char **argv) {
@@ -88,8 +99,11 @@ int main(int argc,char **argv) {
     for (int i=0; i<Q_TILE-1; i++) for (int used=1; used<=widths[i]; used++) {
         int rows=widths[i];
         int ids[]={791,6864,315,9822,23,123,271,584}, expected[Q_TILE];
+        int scored=(used<rows && used%2) || (rows==7 && used==rows);
+        Picks serial_picks={0,scores},batch_picks={0,block};
         for (int r=0; r<used; r++) {
             int best=q_step_tapped(serial,ids[r],1,scores+r*vocab,ref+r*DFLASH_FEATURES);
+            if (best>=0 && scored) best=select_test(&serial_picks,best,scores+r*vocab);
             if (best<0 || best==q_eos() || best==q_eos()+2) return 1;
             expected[r]=best;
             if (r+1<used) ids[r+1]=best;
@@ -101,11 +115,12 @@ int main(int argc,char **argv) {
         }
         // Lookup uses the same rollback machinery without DFlash features.
         // Keep the tap comparison for every width and alternate on misses.
-        int lookup=used<rows && used%2;
-        int got=q_verify_tile(batch,ids,rows,block,lookup ? NULL : taps,result);
+        int got=scored ? q_verify_scored(batch,ids,rows,block,result,select_test,&batch_picks)
+                       : q_verify_tile(batch,ids,rows,block,taps,result);
+        if (scored && batch_picks.calls!=used) return 1;
         if (rows<Q_TILE && (block[rows*vocab]!=123 || taps[rows*DFLASH_FEATURES]!=123)) return 1;
         if (got!=used || memcmp(result,expected,used*sizeof(int)) ||
-            (!lookup && memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float))) ||
+            (!scored && memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float))) ||
             memcmp(scores,block,used*vocab*sizeof(float)) ||
             !q_same_state(serial,batch)) {
             fprintf(stderr,"State or prediction mismatch after %d rows (got %d)\n",used,got);
