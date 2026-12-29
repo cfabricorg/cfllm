@@ -9,11 +9,18 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("-p", "--port", type=int, default=8181)
 parser.add_argument("--weather", action="store_true", help="use the single-argument weather fixture")
+parser.add_argument("--prompts", action="store_true", help="print the first two requests for cfllm distill and exit")
 args = parser.parse_args()
 data = Path(__file__).parent / "data"
 fixture = "gemma4-weather.json" if args.weather else "gemma4-forecast.json"
 template = (data / fixture).read_text()
-cities = "Paris Osaka Cairo Vienna Tokyo Milan Boston London Dublin Seoul Miami Denver Athens Seattle Austin"
+cities = "Paris Osaka Cairo Vienna Tokyo Milan Boston London Dublin Seoul Miami Denver Athens Seattle Austin".split()
+
+if args.prompts:
+    for city in cities[:2]:
+        body = json.loads(template.replace("Paris", city))
+        print(json.dumps({"messages": body["messages"], "tools": body["tools"]}))
+    raise SystemExit
 
 
 def request(body=None):
@@ -60,7 +67,7 @@ def check(city, changed=False):
 
 model = request()["data"][0]["id"]
 print(model, fixture)
-results = [check(city) for city in cities.split()]
+results = [check(city) for city in cities]
 # Report the first two examples separately from the other new cities.
 # Keep the more demanding multi-token and multi-argument checks separate.
 check("New York")
