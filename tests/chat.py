@@ -81,4 +81,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (folder/"tokenizer.json").write_text(json.dumps(dict(added_tokens=[
         dict(id=14, content="<custom>", special=True)])))
     assert cli("inspect", folder, "--special").stdout == '14\tspecial\t"<custom>"\n'
-print("Chat history, resets, system prompts, context limits and special tokens passed")
+
+    # JSON works before or after a command. Keep literal prompts intact.
+    assert json.loads(cli("-j", "inspect", model).stdout)["vocab"] == len(words)
+    assert json.loads(cli("inspect", model, "--json").stdout)["format"] == "GGUF"
+    profile.write_text(settings)
+    lines = chat("-j", profile, text="x\nx\n").stdout.splitlines()
+    assert [json.loads(s) for s in lines] == [{"role": "assistant", "content": "xxx"}]*2
+    for prompt in ("x", "-j", "--json"):
+        args = ("-q", "-n", "3", "run", profile, prompt)
+        assert json.loads(cli("--json", *args).stdout) == dict(status=0, output=cli(*args).stdout)
+    assert "Usage:" in json.loads(cli("-j", "help").stdout)["output"]
+print("Chat history, resets, system prompts, context limits, special tokens and JSON output passed")

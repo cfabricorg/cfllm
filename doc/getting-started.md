@@ -49,6 +49,17 @@ counts new tokens. You can replace `etc/gguf.toml` with
 Use `./cfllm -h` for commands and `./cfllm help run` for prompt options.
 Running `./cfllm` alone starts a [forwarding gateway](serving.md#forward-requests).
 
+## JSON output
+
+Place `-j` or `--json` before the command. For example, try
+`./cfllm -j inspect build/models/stories260K.gguf` or
+`./cfllm -j -n 16 run etc/gguf.toml 'Once upon a time'`.
+GGUF inspection returns metadata fields. Text commands return an object
+with the exit `status` and the complete `output` string, including newlines.
+Chat emits one JSON object with `role` and `content` per completed reply.
+Benchmarks already produce JSON Lines. Diagnostics stay on stderr.
+A numeric `-j N` still sets server workers or benchmark clients.
+
 ## Chat in the terminal
 
 Run `./cfllm -n 32 chat etc/gguf.toml` and type `Once upon a time`.

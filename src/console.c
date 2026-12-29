@@ -1,5 +1,6 @@
 // One model per process. Keep only completed user/assistant pairs in memory.
 #include "local.h"
+#include "output.h"
 #include "models/fsession.h"
 #include "json.h"
 #include <stdio.h>
@@ -85,6 +86,13 @@ int console_chat(const Console *c) {
     size_t size=0;
     const char *initial=c->initial;
     if (!system) return 1;
+    FILE *out=NULL;
+    if (cli_json && c->interactive) {
+        // Decoders also stream partial pieces to stdout. Only publish
+        // complete turns to the original descriptor in JSON mode.
+        out=fdopen(dup(1),"w");
+        if (!out || !freopen("/dev/null","w",stdout)) { free(system); return 1; }
+    }
     if (tty) fprintf(stderr,"Type /help for commands or /bye to exit.\n");
     for (;;) {
         const char *user=initial;
@@ -133,6 +141,12 @@ int console_chat(const Console *c) {
             if (!tty || ferror(stdout)) { rc=1; break; }
             continue;
         }
+        if (out) {
+            fputs("{\"role\":\"assistant\",\"content\":",out);
+            quote_output(out,answer,strlen(answer));
+            fputs("}\n",out);
+            if (fflush(out) || ferror(out)) { free(answer); rc=1; break; }
+        }
         if (!c->interactive) { free(answer); break; }
         if (count==capacity) {
             capacity=capacity ? 2*capacity : 8;
@@ -144,6 +158,7 @@ int console_chat(const Console *c) {
         if (!history[count++].user) { rc=1; break; }
     }
     clear(history,count);
+    if (out) fclose(out);
     free(history);
     free(system);
     free(line);

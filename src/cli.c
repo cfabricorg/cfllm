@@ -1,4 +1,6 @@
 #include "cli.h"
+#include "output.h"
+#include "json.h"
 #include "environment.h"
 #include "router.h"
 #include "pull.h"
@@ -159,6 +161,7 @@ static void options(void) {
          "Use etc/gpu/inkling.toml for Strata. Direct SQ15 packs run natively.\n"
          "  --cpu  --cuda  --hip  --metal   Select a local device\n"
          "  --hybrid                        Serve Stories on CPU and CUDA with 2+ workers\n"
+         "  -j  --json                      JSON output (use -j N for workers or clients)\n"
          "  -p PORT  -j WORKERS             Server port and workers (1 to 64, default 4)\n"
          "  --warmup  --no-warmup           Run or skip inference before listening\n"
          "  -n N  -q                        Limit output tokens and silence timing reports\n"
@@ -195,7 +198,7 @@ int cli_help(const char *topic) {
     if (!topic) {
         puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
         for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
-        puts("  -p PORT -j N -n TOKENS -c N -q --system TEXT --cpu --cuda --hip --metal\n"
+        puts("  -p PORT -j N -n TOKENS -c N -q -j --system TEXT --cpu --cuda --hip --metal\n"
              "Run cfllm alone to start a server. See cfllm help COMMAND, options, env or all.");
         environment(1);
         return 0;
@@ -219,7 +222,7 @@ int cli_help(const char *topic) {
     return 0;
 }
 
-int main(int argc,char **argv) {
+static int dispatch(int argc,char **argv) {
     if (argc>1) {
         if (!strcmp(argv[1],"help")) return argc>3 ? 1 : cli_help(argc==3 ? argv[2] : NULL);
         const Command *c=command(argv[1]);
@@ -229,4 +232,49 @@ int main(int argc,char **argv) {
         }
     }
     return inference(argc,argv);
+}
+
+static int json_flag(const char *s) {
+    return !strcmp(s,"-j") || !strcmp(s,"--json");
+}
+
+int main(int argc,char **argv) {
+    // Only scan options, never reinterpret a literal run prompt or the
+    // value of --system as an output flag. Numeric -j keeps its old meaning.
+    int cmd=0;
+    for (int i=1;i<argc;i++) {
+        const char *s=argv[i];
+        if (json_flag(s)) {
+            if (!strcmp(s,"-j") && i+1<argc && argv[i+1][0]>='0' && argv[i+1][0]<='9') { i++; continue; }
+            if (cli_json) { fprintf(stderr,"Specify -j or --json once\n"); return 1; }
+            cli_json=1;
+            memmove(argv+i,argv+i+1,(argc-i)*sizeof(*argv));
+            argc--; i--;
+        } else if (!cmd && (command(s) || !strcmp(s,"help"))) cmd=i;
+        else if (!strcmp(s,"-n") || !strcmp(s,"-p") || !strcmp(s,"-c") || !strcmp(s,"--context") ||
+                 !strcmp(s,"--system") || !strcmp(s,"--adapter") || !strcmp(s,"--vocab") ||
+                 !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||
+                 !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
+                 !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
+        else if (cmd && !strcmp(argv[cmd],"inspect")) continue;
+        else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
+    }
+    if (!cli_json) return dispatch(argc,argv);
+    if (!cmd && !(argc==2 && (!strcmp(argv[1],"-h") || !strcmp(argv[1],"--help")))) {
+        fprintf(stderr,"JSON output requires a command. Use -j N for server workers.\n");
+        return 1;
+    }
+    const char *name=cmd ? argv[cmd] : "help";
+    int help=cmd && cmd+1<argc && (!strcmp(argv[cmd+1],"-h") || !strcmp(argv[cmd+1],"--help"));
+    if (!help && (!strcmp(name,"chat") || !strcmp(name,"bench"))) return dispatch(argc,argv);
+    if (!strcmp(name,"inspect") && argc==3 && gguf_magic(argv[2])) {
+        GgufInfo info;
+        if (gguf_probe(argv[2],&info,0)) return 1;
+        fputs("{\"architecture\":",stdout);
+        json_quote(stdout,info.arch);
+        printf(",\"format\":\"GGUF\",\"version\":%u,\"tensors\":%ld,\"metadata\":%ld,\"vocab\":%ld}\n",
+               info.version,info.tensors,info.keys,info.vocab);
+        return 0;
+    }
+    return json_text(argc,argv,dispatch);
 }
