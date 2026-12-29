@@ -50,6 +50,11 @@ tool conversations before serving it.
   private file only after the whole batch passes validation. A truncated
   answer fails the batch. Increase `-n` and retry. Each training row must
   fit in 65,535 bytes.
+- The collector preserves tool declaration order. It writes the top-level
+  arguments in declared property order when all fields map uniquely
+  and there are at most 32. Extra fields are preserved. This avoids
+  training on alphabetized keys when a student follows the declaration.
+  The trainer reads existing labels in file order.
 - The output has `stop_at_eos = true`. Qwen3 includes the assistant stop
   token in the training targets and omits the template separator after it.
   The separator still appears in history. Existing training files without
@@ -480,6 +485,37 @@ Select `--lora qv` for attention adapters. A fresh run without this flag
 keeps the existing head trainer. Resume and inference detect the saved
 format. The `--chat-stream -` protocol works with either format.
 
+For CUDA, add `--cuda` to both training and evaluation. The following
+example trains two layers with split-input Tensor Cores. Resume with
+the same device and Tensor Core setting. Either CPU or GPU can serve
+the resulting adapter.
+
+```sh
+./cfllm tune qwen3 "$QWEN3" train.jsonl build/qv-cuda.adapter \
+  --lora qv --layers 2 --rank 4 --alpha 8 --accum 2 --threads 8 \
+  --cuda --tensor-cores --eval dev.jsonl
+./cfllm eval qwen3 "$QWEN3" dev.jsonl --adapter build/qv-cuda.adapter --cuda --tensor-cores
+./cfllm --cuda --tensor-cores --adapter build/qv-cuda.adapter --learn-from train.jsonl etc/gpu/qwen3.toml
+```
+
+The GPU runs the matrix projections, including transposed BF16 and
+NVFP4 products for gradients when weights are resident. The backward
+pass uses those same packed matrices without making a transposed copy.
+Staged weights use CPU gradients. Adapted blocks use the same host
+attention, normalization and activation functions on both passes.
+The CPU updates the LoRA factors.
+
+On Thor, one epoch on two 31B teacher forecast calls and evaluation
+on a third took 90.4 seconds on eight CPU threads, 18.9 seconds with
+`--cuda` and 11.2 seconds with `--cuda --tensor-cores`. These runs
+used the options above and the original alphabetized teacher answers.
+With GPU projections, moving the transposed products to CUDA reduced
+the Tensor Core run from 19.8 to 11.2 seconds with an identical checkpoint.
+Recollecting the same examples in declaration order gave 11.0 seconds.
+The base model already chose the correct function and values. Field
+order alone changed the held-out exact-token score from zero to one.
+Always check parsed tool arguments and actual task completion.
+
 | Q/V option | Default | Meaning |
 | --- | ---: | --- |
 | `--layers` | 36 | Number of consecutive blocks at the end of the decoder, from 1 to 36 |
@@ -570,10 +606,10 @@ updates. Add `--cuda --tensor-cores` to use the same split inputs as
 [batched inference](#local-qwen3-8b-inference). Resume with the same
 backend and Tensor Core setting as the original training run. Floating
 point results can vary slightly across backends. You can serve either
-adapter on CPU or GPU. Training query and value projections uses the CPU.
+adapter on CPU or GPU.
 
-For a real-weight check of CPU and CUDA scores and deterministic resume,
-run `python3 tests/q3tune-cuda.py "$QWEN3"`.
+For a real-weight check of CPU and CUDA scores and deterministic resume
+with both adapter types, run `python3 tests/q3tune-cuda.py "$QWEN3"`.
 
 Use `eval` to score a saved adapter against the base on any compatible
 JSONL file, or supply `-` to read stdin. Omit `--adapter` for the base
