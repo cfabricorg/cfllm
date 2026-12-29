@@ -486,7 +486,7 @@ int q_prepare_tiles(void) {
     return cuda_pack(ops,count,&tile_storage);
 }
 
-static int linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
+static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
                             float *record) {
     DeltaWeights temp;
     DeltaWeights *p=f->file ? &temp : recurrent+f->number;
@@ -870,7 +870,7 @@ static int first_layer(TensorFile *file, long vocab, long token) {
            token,(double)mix[0],(double)energy,(double)injection[0]);
     DeltaState *state=calloc(1,sizeof(DeltaState));
     if (!state) return 1;
-    int bad=linear_attention(1,f,state,mix,out,NULL);
+    int bad=qwen_linear_attention(1,f,state,mix,out,NULL);
     free(state);
     if (bad) return 1;
     cf_hc_add(x,out,injection);
@@ -1712,7 +1712,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         if (i%4==3) {
             if (attention(n,&layer,s->kv+i/4,start,input,out)) goto fail;
         } else {
-            if (linear_attention(n,&layer,s->delta+linear,input,out,
+            if (qwen_linear_attention(n,&layer,s->delta+linear,input,out,
                                  trial ? trial+linear*(n-1)*STEP_FLOATS : NULL)) goto fail;
             linear++;
         }
