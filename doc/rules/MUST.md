@@ -1,8 +1,15 @@
 # MUST — CFLLM engineering rules
 
-Use this checklist when changing a kernel, optimizing the compiler or
-refactoring a runtime path. Review the [mistakes to avoid](DONT.md) alongside
-it. Apply the checks that cover the changed behavior.
+Start with the [operation contract](#define-the-operation-first).
+Apply the checks for the path you change, review [mistakes to avoid](DONT.md)
+and [verify the result](#verify-and-commit). Look up [earlier experiments](XP.md)
+before repeating a tradeoff.
+
+| If changing | Check |
+|---|---|
+| Kernel or compiler | [Dependencies](#measure-dependencies-and-waits), [projection layouts](#compare-projection-layouts), [memory traffic](#budget-memory-traffic) and [reuse](#keep-optimization-reusable) |
+| Device placement | [Next consumer](#choose-the-accelerator-for-the-next-consumer), [bindings](#reuse-gpu-buffer-bindings) and [CPU fallback](#keep-gpu-execution-optional) |
+| Cache or decoding | [Ownership](#protect-storage-and-state), [chat context](#budget-the-full-chat-context), [shared KV](#share-keys-and-values-across-query-heads) and [committed output](#measure-speculative-decoding-by-committed-output) |
 
 ## Define the operation first
 
@@ -349,6 +356,8 @@ Commit each completed, tested change promptly with its regression test.
 Keep unrelated work out of the commit. Record the required sibling compiler
 revision when CFLLM starts depending on a new capability.
 
+### Device lifetimes and compiler comparisons
+
 For dependent kernels on one stream, keep intermediate rows resident until
 the first host consumer. Preserve scratch and argument lifetimes through
 completion. Count launches and waits separately. Shared host pointers can
@@ -373,6 +382,8 @@ activation alive through the first host consumer. Drain the stream on a
 validation or allocation failure before that consumer. Test both initial
 mapping and warm reuse, including KV growth. Separately time CPU page
 preparation before launch and during device reads of the mapping.
+
+### End-to-end timing and reuse
 
 Measure the union of running kernels and the gaps between them. Never add
 overlapping host wait time to device time. Report cold and warm requests,

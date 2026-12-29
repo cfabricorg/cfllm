@@ -1,7 +1,10 @@
 # Qwen4 layer costs on Jetson Thor
 
-See [the next round of measurements](thor-reuse.md) for the eight-row
-verifier experiment, CPU work during CUDA launches and warm GPU gaps.
+This study follows the [DFlash2 and MTP comparison](speculation-thor.md).
+Use [layer timings](#where-the-time-goes) to locate a cost, then
+[compare generated instructions](#compare-generated-gpu-instructions).
+The [next experiment](thor-reuse.md) tests eight-row verification and
+overlapping CPU work with CUDA launches.
 
 ## Paired HTTP results
 

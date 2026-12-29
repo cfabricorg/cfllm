@@ -1,16 +1,17 @@
 # Workload-specific Gemma inference
 
-- [Learn verified drafts in memory or across restarts](#learn-draft-continuations-during-inference)
-- [Fine-tune a new GGUF and automatically test each revision](#automate-distillation-and-serving)
-- [Diagnose slow requests](#diagnose-speculation)
+| Goal | Workflow | Check before rollout |
+|---|---|---|
+| Speed up repeated tasks with the same weights | [Learn draft continuations](#learn-draft-continuations-during-inference) → [diagnose speculation](#diagnose-speculation) | Check complete replies on new arguments. Keep replay data private. |
+| Reduce weight traffic | [Collect activity](#collect-calibration-activity) → [build a smaller GGUF](#build-and-run-a-smaller-gguf) → [evaluate](#rebuild-and-evaluate-as-activity-changes) | Grade held-out tasks. [Thor results](#thor-experiment-december-29-2026) show how pruning can break JSON. |
+| Serve a tested candidate | [Route with `auto`](#route-requests-with-the-auto-model) or [automate distillation and serving](#automate-distillation-and-serving) | Keep the parent on its own port and test fallback before switching traffic. |
 
 ## Goal and constraints
 
-Make a faster candidate for a recurring workload while keeping the parent
-checkpoint available. Track end-to-end correctness, time to first token,
-decode tokens per second, memory, bytes read and fallback frequency. A faster
-wrong answer counts as a failure. Keep the original file and profile separate
-and require an explicit choice to route traffic to a new candidate.
+Track correctness, time to first token, decode tokens per second, memory,
+bytes read and fallback frequency. A faster wrong answer fails. Keep
+the original file and profile separate. Route traffic to a candidate
+only after an explicit choice.
 
 For the pinned Gemma 4 31B Q4_K_M, the matrices read by a dense forward pass
 including the tied head total 18,302,570,496 bytes. The entire tensor payload

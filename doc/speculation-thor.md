@@ -1,10 +1,10 @@
 # Qwen4 speculative decoding on Thor
 
-Use **DFlash2 for Exuo** or **MTP for the full checkpoint** as starting
-points for greedy code completion. The full model also has a DFlash2
-checkpoint. Each comparison here keeps the target, vocabulary, eight-expert
-routing and prompt fixed within a pair. The two profiles differ, so these
-runs cannot rank the draft algorithms independently of their targets.
+These early greedy code-completion tests paired Exuo with DFlash2 and
+the full checkpoint with MTP. Both [current four-worker profiles](qwen4.md)
+use DFlash2. Each historical pair held the target, vocabulary, eight-expert
+routing and prompt fixed. The two targets differ, so the results cannot
+rank the draft algorithms independently.
 
 See the [layer profile and compiler comparison](thor-layers.md) for subsequent
 paired runs, GPU waits, disassembly and verification costs.

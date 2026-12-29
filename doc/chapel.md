@@ -1,9 +1,13 @@
 # Chapel models and kernels
 
-Use standard Chapel for model architecture, numerical expressions, training
-and specialized kernels. Keep the tensor library in CFLLM. Teach CFabric the
-Chapel operations and optimizations that other programs can reuse. Check
-portable fixtures with upstream Chapel outside the [product build](PLAN.md#what-only-cfabric-means).
+For code that runs today, see [current evidence](#current-evidence),
+[CPU measurements](#measuring-cpu-kernels) and [CUDA projection tuning](#optional-cuda-projection-tuning).
+The first sections describe the intended model API and scheduling rules.
+
+Keep model operations, training and specialized kernels in CFLLM.
+Put reusable Chapel features and optimizations in [CFabric](cfabric.md).
+Check portable fixtures with upstream Chapel outside the
+[product build](PLAN.md#what-only-cfabric-means).
 
 ## Model notation
 

@@ -1,5 +1,24 @@
 # XP — lessons from inference experiments
 
+For current choices see [optimization decisions](../decisions.md).
+These entries record individual runs, including abandoned changes.
+Compare revisions, weights, flags and workloads before reusing a result.
+Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
+
+| Topic | Selected experiments |
+|---|---|
+| CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
+| Recurrent state | [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
+| DFlash2 proposal cost | [Rescoring](#measure-the-accepted-prefix-when-rescoring-dflash-candidates) · [Shortlists](#count-the-verification-passes-saved-by-a-draft-shortlist) · [Two vocabulary heads](#count-both-vocabulary-heads-in-a-cuda-trace) |
+| Verification and fallback | [First and last tiles](#price-the-first-and-last-verifier-tiles-together) · [Recovery](#check-serial-fallback-on-prompts-that-recover) · [Fallback window](#reprice-the-fallback-window-after-speeding-up-verification) · [Width](#retune-verification-width-when-projection-costs-change) |
+| Attention and expert routing | [Compressed keys](#reuse-a-query-load-across-four-compressed-keys) · [Route selection](#tune-route-selection-and-stripe-iteration-together-on-thor) · [Changed answers](#count-changed-answers-and-extra-tiles-when-cutting-expert-work) · [Vocabulary and reuse](#profile-vocabulary-and-expert-reuse) |
+| Projection layouts | [NVFP4 scales](#decode-both-nvfp4-weights-and-scales-in-registers-on-thor) · [Packed projections](#test-packed-projections-at-every-verification-width) · [Working set](#profile-packed-projections-with-the-real-weight-working-set) · [Chapel conversions](#reuse-packed-conversions-in-chapel-matrix-projections) |
+| Cold starts and concurrency | [Concurrent serving](#measure-packed-projections-at-serving-concurrency) · [Expert reads](#measure-expert-reads-before-and-after-listening) · [Decoder reuse](#reuse-a-cuda-decoder-allocation-on-short-requests) · [Shared context](#share-the-cuda-context-across-concurrent-requests) |
+| Time accounting | [Exuo budget](#check-the-remaining-budget-on-the-full-exuo-server) · [Host and CUDA](#separate-host-work-from-queued-cuda-work) · [Gaps](#budget-device-time-separately-from-the-gaps) · [Visible latency](#measure-visible-latency-with-reasoning-enabled) · [Prefill and decode](#compare-prefill-and-generated-tokens-separately) |
+| Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
+| Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
+| Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
 ## Share FP32 loads at four tokens and measure each launch shape
 
 CFLLM `a882630` reuses each aligned FP32 input pair across two BF16

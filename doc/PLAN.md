@@ -1,84 +1,70 @@
 # CFLLM implementation plan
 
-Build one `cfllm` executable for serving, pulling, running, training and benchmarking.
-Use **C99 for the service, storage and reference implementations, and
-Chapel for model math and kernels**. Compile project sources with CFabric.
-Expose one small C ABI for applications. Keep Python, PyTorch, Triton, Cargo,
-CUDA C++ and separate shader toolchains out of the product build.
+CFLLM already runs, serves, forwards, pulls, benchmarks and trains through
+one executable. For runnable commands see [getting started](getting-started.md),
+[serving](serving.md) and [tests](testing.md). The [source map and results](decisions.md)
+connect current behavior to code, measurements and known costs.
 
-The first useful release puts a stable OpenAI-compatible address in front of existing servers. Replace one model and device at a time behind that address. The first performance target is a real coding session on Jetson AGX Thor, including the first token after editing a long prompt.
-
-**Current CPU baseline.** The [build and test commands](testing.md)
-exercise the C routing policy, C transport, all 15 effort cases, Chapel
-kernels, greedy verification and TinyStories decoding. The local HTTP test
-checks completions, streaming and isolation from other models. The
-[projection comparison](cfab/bench/README.md#shared-vector-lowering-on-thor)
-measures a single CPU kernel. Measure full requests separately.
-
-**Next checks.** Extend the CPU suite with the capacity-one C queue and
-[negative safety cases](safety.md#acceptance-tests). Trace compiler processes
-and pin the toolchain. Keep GPU tests in a separate `make check-cuda` target
-so CPU checks work without a driver. The [delivery order](#delivery-order)
-lists the full acceptance criteria for each milestone.
+This plan sets **acceptance criteria for future work**. A feature can
+work today without meeting every [release gate](#how-to-earn-a-performance-claim).
+The main performance test is a coding session on Jetson AGX Thor, including
+the first visible token after a late edit to a long prompt.
 
 ## What “only CFabric” means
 
-Pin a prebuilt CFabric and matching runtime by digest. Compile every project source, including generators, tests and benchmarks, with that binary. Use Make only to order commands. Permit installed OS libraries, networking libraries and hardware drivers through C interfaces. Record the dependencies and trace child processes in CI. A build that silently delegates compilation fails.
+**Today** the [package](../cfpkg.toml) uses [Make](../Makefile) to order
+the C and Chapel build. The NVIDIA driver compiles embedded PTX.
+`make hip` uses hipcc and `make metal` uses Xcode. Python runs the optional
+[catalog router](serving.md#discover-or-supervise-providers), some tests,
+external engines and hardware experiments.
 
-| Mode | How it works | Availability |
-|---|---|---|
-| Strict, the default | CFabric emits native host code and links it internally. No other compiler runs at build or execution time inside CFLLM. | Start with CPU inference, training and the remote gateway. The remote service's implementation is outside the build. |
-| GPU with vendor compilation, explicit opt-in | CFabric emits PTX, HIP C or Metal Shading Language. The [CUDA driver](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MODULE.html), [HIPRTC](https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_rtc.html) or [Metal](https://developer.apple.com/documentation/metal/mtldevice/makelibrary%28source%3Aoptions%3A%29) compiles it on the machine. | Useful for porting and benchmarking today. These paths **do use another compiler**, even in process. Label results accordingly. |
+**Proposed strict build** — pin a matching CFabric and runtime by digest.
+Compile and link every project source, including generators, tests and
+benchmarks, with CFabric. Allow OS libraries, networking libraries and
+drivers via C interfaces. Record dependencies, trace child processes and
+reject silent compiler delegation. Prove the CPU and gateway builds first.
 
-Strict GPU support requires CFabric to produce directly loadable device binaries and a verified load path without vendor recompilation. Track feasibility separately per vendor, especially Apple. Caching a vendor-compiled artifact does not meet that requirement. In strict mode omit ineligible backends from discovery and explain why an explicit request failed. Never send a local prompt elsewhere as an implicit fallback.
+A strict GPU path would need directly loadable binaries and proof that
+the vendor does not recompile them. Compilation via the
+[CUDA driver](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MODULE.html),
+[HIPRTC](https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_rtc.html)
+or [Metal](https://developer.apple.com/documentation/metal/mtldevice/makelibrary%28source%3Aoptions%3A%29)
+would require explicit opt-in even if the artifacts are cached. Hide
+ineligible backends in strict mode and explain an explicit selection
+failure. Never forward a local prompt as an implicit fallback.
 
 ## Language choices
 
-C schedules requests and owns their deadlines. Chapel describes the model and
-how to compute each operation. C99 owns the storage, worker pools and device
-queues. A request can end while a submitted kernel still has live inputs.
-
-| Responsibility | Target | First proof |
+| Intended owner | Responsibility | Evidence needed |
 |---|---|---|
-| CLI, HTTP API, SSE, routing, deadlines, downloads and job supervision | [C](server.md) | Run two remote pools through the C transport and cancel a stream under load. |
-| Tokenization, chat rendering and model file parsing | [C with checked arithmetic](safety.md) | Validate shard metadata against read-only mappings before creating views. |
-| Model definitions, forward and backward passes, sampling and optimization | [Standard Chapel](chapel.md) | Compare a complete decoder block with a C reference, including its cache updates. |
-| Portable and specialized CPU and GPU kernels | [Chapel](chapel.md#specialized-kernels) | Check tiled and scalar projections on identical layouts, then inspect generated instructions and memory traffic. |
-| Networking primitives, file mapping, C ABI, batches, KV pages, device submission and completion | [C99](runtime.md) | Stream through a C callback and retain a cancelled request’s buffers until the final reader completes. |
-| Compiler and target support | [CFabric](cfabric.md) | Trace mixed links and verify the checks, code generation and execution of each supported path. |
-
-Other languages appear only in historical experiments and compiler comparisons.
+| [C service](server.md) | CLI, HTTP, routing, deadlines, downloads and jobs | Cancel a stream under load across two pools. |
+| [C loaders](safety.md) | Tokenization, templates, files and checked views | Validate shard metadata before publishing views. |
+| [C99 runtime](runtime.md) | ABI, transport, queues, KV pages and device events | Retain submitted buffers until the final reader completes, even after cancellation. |
+| [Chapel](chapel.md) | Model operations, sampling, training and specialized kernels | Match a C reference through a decoder block and its cache updates. Inspect instructions and memory traffic. |
+| [CFabric](cfabric.md) | Frontends, shared optimizations and target support | Trace mixed links and verify generated code on each target. |
 
 ### Chapel pilot and remaining gaps
 
-The [Chapel roadmap](chapel.md) builds on a borrowed-array ReLU, the
-[Qwen4 row kernels](../src/kernels/qwen4.chpl) and a
+Start from the [current evidence](chapel.md#current-evidence),
+[Qwen4 row kernels](../src/kernels/qwen4.chpl) and
 [TinyStories decoder](../src/models/stories.chpl). Replace raw pointer
-contracts at model boundaries with checked borrowed views. Keep one ABI for
-views, a shared worker budget and a C reference for each operation. Share
-[vector lowering](cfabric.md#shared-vector-lowering) across frontends while
-preserving language-specific checks.
+contracts with checked borrowed views and keep one worker budget.
 
-| CFLLM need | What still has to be built or verified | Owner and first proof |
-|---|---|---|
-| Parallel arrays and math | General slices, promotion across views, reduction intents, task captures and joins in CFabric | Chapel frontend and shared IR. Compare every output, verify actual workers, reject invalid views and inspect SIMD tails. |
-| Quantized inference | Packed formats, scales, symbolic shape constraints, accumulator precision, fusion and tiles | Tensor library and scheduler. Run a grouped projection with an odd final group without materializing dense weights. |
-| Stateful decoding | Paged KV leases, prefix sharing, speculative rollback, ragged batching and device completion | Runtime. Cancel after submission and verify that no page is reused until its final reader completes. |
-| Heterogeneous hardware | CPU dispatch, resident buffers, device events, tuned kernels and per-device capability checks | Backends. Run the same fixtures on Linux and macOS ARM64/x64 where available, then NVIDIA, AMD and Apple GPU paths. Apply the [build policy](#what-only-cfabric-means) separately to each. |
-| Multi-device execution | Shard placement, peer transfers, collectives, ordering and failure recovery | Runtime. Compare a two-device sharded projection with a single-device oracle and inject a failed transfer. |
-| Remote inference and reasoning | Provider capabilities, effort mapping, SSE, deadlines, backpressure and routing policy | [Gateway](#serving-and-routing). Test two providers with incompatible effort levels and a disconnect after the first token. HTTP providers cannot participate as Chapel locales. |
-| Model acquisition | Hugging Face revision pinning, resumable downloads, integrity checks, tokenizer and shard validation | [Loader](#from-a-model-id-to-a-token). Interrupt a pull, resume it and reject a corrupt shard before publication. |
-| Fine-tuning | Backward operators, optimizer state, activation checkpointing and adapter isolation | [Training library](#fine-tuning). Check LoRA gradients and resume a checkpoint reproducibly. General automatic differentiation can follow. |
+- Verify slices, promotion, task captures, joins, reduction intents and
+  [SIMD tails](cfabric.md#shared-vector-lowering) against scalar results.
+- Test packed scales, accumulator precision and fusion on an odd final
+  group without expanding dense weights.
+- Compare a sharded projection to a single-device reference. Inject a
+  failed peer transfer and verify ordering and recovery. Remote HTTP
+  providers handle whole requests outside the Chapel locale model.
 
 ### What model authors should write
 
-Use [Chapel procedures](chapel.md#model-notation) for the architecture. A model
-calls named operations such as `linear` and `attention`. A separate implementation
-can tile, fuse or specialize those operations under the [numerical contract](safety.md#numerical-contracts).
-See [target-dependent parallelism](chapel.md#target-dependent-parallelism) for
-different mappings of the same projection to CPU and GPU workers.
+Express `linear` and `attention` as [named Chapel operations](chapel.md#model-notation).
+Keep [tiling and placement](chapel.md#target-dependent-parallelism) separate
+so CPU and GPU schedules can change under one [numerical contract](safety.md#numerical-contracts).
 The [earlier Fab sketches](cfab/README.md#earlier-model-and-projection-sketches)
-preserve the same scheduling problems for comparison.
+illustrate the same problem.
 
 ### Concurrency and failure handling
 
@@ -90,14 +76,16 @@ preserve the same scheduling problems for comparison.
 | CPU | One persistent pool per configured CPU budget. Workers consume disjoint tiles and combine partial reductions at a join. | Nested parallel work shares the pool or runs inline. No per-token thread creation. |
 | GPU | Submission moves a buffer lease into an event. Completion returns it to its owner. | Client disconnect cannot free in-flight storage. Quarantine outstanding leases on device failure until teardown establishes safety. |
 
-Check these rules at the shared runtime boundary and statically in each frontend where possible. Model a buffer as owned, shared-read, exclusive-write or in flight. A submitted operation returns a single-use completion handle. Reject double release, use after submission, escaping a scoped borrow, simultaneous overlapping writes, divergent workgroup barriers and unjoined tasks. For dynamic page IDs the runtime verifies generation and access at submission. C ABI calls need explicit access and completion contracts. Typed Forth's local borrow checker provides useful negative tests, but it does not prove cross-thread or device safety.
+Enforce [access and completion rules](runtime.md#ownership-and-completion)
+at the ABI and check them statically where possible. Use generation checks
+for dynamic page IDs. See [negative cases](safety.md#acceptance-tests)
+and [earlier compiler probes](cfabric.md#earlier-compiler-probes) for limits.
 
-Start with ordinary bounded queues using mutexes and condition variables. Protect predicates with the same mutex, recheck after waking and wake blocked senders and receivers on close. Hold no locks over I/O, device waits or callbacks. Only replace a measured bottleneck with atomics. Document publication and reuse ordering and test on ARM64 and x64. Keep a single-threaded executor for deterministic replay.
-
-See the [runtime ownership rules](runtime.md#ownership-and-completion) and
-[server shutdown sequence](server.md#cancellation-and-shutdown). The [compiler
-roadmap](cfabric.md#earlier-compiler-probes) records the earlier language and
-linker experiments.
+Start with mutexes and condition variables. Protect and recheck predicates
+under the same lock. Wake both ends on close. Hold no locks over I/O,
+callbacks or device waits. Before introducing atomics, measure contention,
+document publication and reuse ordering, and test ARM64 and x64.
+Keep a serial executor for replay and test [shutdown](server.md#cancellation-and-shutdown).
 
 ### Acceptance tests for the language work
 
@@ -133,46 +121,90 @@ See the [build and linker findings](cfabric.md#earlier-compiler-probes) for host
 
 ## Proposed source tree
 
-```text
-include/cfllm.h               opaque handles, options, streaming events, cancellation
-src/{cli,api,net,router}/     request handling, endpoint pools, admission
-src/{hub,formats,text}/       snapshots, safetensors, tokenizers, chat formats
-src/models/{qwen2,qwen4}/     weight names, graph construction, state requirements
-src/{engine,memory,train}/    batches, execution, cache pages, optimizer
-src/backends/                 device discovery, queues, buffers, events
-kernels/ref/                  scalar oracle for every operation
-kernels/cpu/{arm64,x64}/      packed layouts and vectorized kernels
-kernels/{cuda,hip,metal}/     specialized prefill, decode and backward operators
-tools/                        profile generation, import and validation tools
-tests/{abi,models,api,ops}/   small fixtures, differential tests, failure cases
-bench/{traces,kernels,serve}/ replay clients and raw results
-```
+Follow the [current source map](decisions.md#where-to-change-code) when
+editing this checkout. The intended boundaries are a small public C API,
+service and loaders, model and training code, device backends, reference
+kernels, specialized kernels and independent tests.
 
-At the C ABI, use ordinary functions, typed structs and explicit lifetimes. One header owns each interface. Keep backend conditionals in device discovery and registration. Pass fixed-width IDs, sizes, strides and borrowed spans across boundaries. Use checked 64-bit byte arithmetic and explicit alignment. Document where in-place operations are legal. Apply `restrict` only when inputs and outputs cannot overlap.
+Use one header per interface, opaque handles and explicit lifetimes.
+Pass fixed-width IDs, sizes, strides and borrowed spans. Check 64-bit byte
+arithmetic and alignment. Document legal in-place operations and apply
+`restrict` only for disjoint buffers. Isolate backend selection in discovery
+and registration.
 
 ## Serving and routing
 
-1. **Start as a gateway.** Implement `GET /v1/models` and [`POST /v1/chat/completions`](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) with JSON and streaming, request IDs, usage, stop reasons, tool-call deltas, errors and cancellation. Add `POST /v1/completions` and the text and tools subset of `POST /v1/responses` with its own event types. Publish a field-by-field compatibility matrix. Reject unsupported fields explicitly.
-2. **Normalize once.** Keep messages and tools structured until a route is chosen. Register local CPU workers, one worker per GPU and multiple named remote pools. Each entry declares model aliases, actual revision, adapter, capabilities, context, effort mapping, concurrency, timeout and credential reference. A remote entry adds a base URL, upstream model ID, health probe and connection pool. Expose a local-only policy. Allow remote execution only for explicitly configured model pools.
-3. **Resolve reasoning per model.** Preserve omission separately from explicit `none`. Normalize Chat's `reasoning_effort` and Responses' [`reasoning.effort`](https://developers.openai.com/api/docs/guides/reasoning). For the inspected Qwen4 profile map `none` to `off`, preserve `low`, `high` and `xhigh`, and default to `high`. Accept the existing launcher's `chat_template_kwargs` on its compatibility route. Reject conflicts. A request for `medium` needs a model supporting it or a clear 400. Never approximate effort by truncating the answer.
-4. **Filter, then score.** Filter by requested model, tenant policy, adapter, tools, effort, context and live capacity. Estimate finish time from queue delay, network round trip, uncached prompt tokens divided by prefill rate and expected generated tokens divided by decode rate. Maintain rates per model, device and length bucket. Prefer a reusable prefix when that reduces predicted time. Bound queues, enforce fairness and deadlines, and return overload with retry guidance.
-5. **Protect the stream.** Pin the chosen worker for the request. Retry only when the upstream has demonstrably declined the request or the connection failed before submission. Never splice generations. Propagate disconnects, cap slow-client buffers and open a circuit breaker on repeated upstream failures. Test fragmented SSE, split UTF-8, remote 429s, stalled streams, partial tool calls and cancellation during prefill.
+[Local servers and forwarders](serving.md) already have different
+[endpoint coverage](api.md). Native Qwen4 chat defaults to
+[reasoning off](qwen4.md#start-the-server). The following are design goals
+for extending [the server](server.md).
 
-Keep request policy in [C](server.md) and socket I/O in the [C transport](runtime.md#network-io). Use nonblocking sockets with epoll on Linux and kqueue on macOS. CFabric's `src/runtime/http/http_core.c` currently returns a complete string per handler. Reuse its routing ideas where useful, with an incremental response writer for SSE. Bind to loopback by default, support API keys and a TLS termination point, verify [outbound certificates and hostnames](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html), and keep credentials and prompt bodies out of logs.
+1. Publish field-level compatibility for [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/),
+   legacy completions and the text and tools subset of Responses. Preserve
+   request IDs, usage, stop reasons, tool deltas and endpoint-specific
+   stream events. Reject unsupported fields explicitly.
+2. Keep messages structured until routing. Declare each pool's aliases,
+   revision, adapter, context, effort mapping, concurrency, timeout,
+   credentials and health probe. Restrict remote execution to configured
+   pools. Enforce local-only requests under overload.
+3. Distinguish omitted effort from explicit `none`. Normalize Chat's
+   `reasoning_effort` and Responses' [`reasoning.effort`](https://developers.openai.com/api/docs/guides/reasoning).
+   The earlier Thor launcher mapping used `high` by default, `none` as
+   `off` and preserved `low`, `high` and `xhigh`. Check conflicts with
+   `chat_template_kwargs`. Route unsupported levels to a capable provider
+   or return 400. Never approximate reasoning effort by truncating output.
+4. Filter by policy, capabilities and capacity before predicting finish
+   time. Combine queue delay, round trip, uncached prefill and expected
+   decode time using rates by model, device and length. Bound queues,
+   enforce fairness and deadlines, and return retry guidance.
+5. Pin each stream. Retry only after an explicit decline or connection
+   failure before submission. Never splice generations. Propagate
+   disconnects, cap slow readers and isolate repeatedly failing providers.
+
+For [incremental I/O](runtime.md#network-io), evaluate epoll on Linux and
+kqueue on macOS. Keep loopback as the default. Plan API keys and a TLS
+termination point, verify [outbound certificates and hostnames](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html)
+and keep credentials and prompts out of logs.
 
 ## From a model ID to a token
 
-**Acquire.** `cfllm pull owner/model@revision` resolves a commit using the [Hub API](https://huggingface.co/docs/hub/en/api). Reuse [existing snapshots and blobs](https://huggingface.co/docs/huggingface_hub/en/guides/manage-cache) read-only. Download missing configuration, vocabulary, index and referenced shards into a private cache. Support gated downloads, bounded parallelism, resume with revision checks, size and digest verification, atomic publication and offline mode. Strip credentials on cross-origin redirects. Never execute repository code.
+**Available now** — list shortcuts with `./cfllm pull --list`, or supply
+both a repository and a filename with `./cfllm pull OWNER/REPO[@REV] FILE`.
+See [GGUF downloads](getting-started.md#pull-a-gguf-or-use-a-local-file)
+and [supported layouts](getting-started.md#model-files). Qwen4 uses
+[existing snapshots](qwen4.md#check-the-model-files).
 
-**Validate.** Start with a tiny deterministic decoder and [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/main). Support single and sharded [safetensors](https://github.com/safetensors/safetensors#format). Reject duplicate names, missing shards, invalid offsets, overlaps, unsupported quantization and impossible shapes before allocating device memory. Map weights read-only and pack once per device layout. Key derived files by source digest, layout version, precision and target. Test Unicode, special tokens, templates, stop sequences and streaming detokenization against frozen token IDs.
+The general loader and scheduler still need the following checks.
 
-**Prove one forward pass.** Implement embedding lookup, RMSNorm, QKV projection with bias, rotary positions, causal grouped-query attention, residuals, SwiGLU, final normalization and vocabulary projection. Start with FP32 accumulation and greedy selection. Compare each layer and require cached single-token decode to match full recomputation within tolerance. Then add seeded temperature, top-k and top-p sampling, BF16/FP16 storage and packed INT8/INT4 kernels with separate accuracy budgets.
-
-**Plan once.** A model builder resolves names to tensor IDs and emits a flat list of operations, buffer offsets and kernel handles. Compute scratch lifetimes and select variants at load or warm-up. Keep batch counts, token IDs, positions, page indices and active slots in contiguous arrays. Maintain a separate arena for request metadata. No file I/O, JIT compilation, general allocation, string lookup or device-wide synchronization in steady-state decode.
-
-**Schedule.** One worker owns its queues, device context and page allocator. Continuously batch decode steps with token-budgeted chunks of prefill. Reserve memory for weights, scratch, active KV pages, recurrent state, speculative work and headroom before admission. Use immutable, reference-counted prefix pages with copy-on-write tails. Key reuse by isolation domain, model and adapter revisions, token prefix, positions, execution settings and layout. Pair KV pages with matching convolution and recurrent checkpoints. Release buffers after the last device event, including on cancellation.
-
-**Place computation.** Start with whole-model placement per request. Keep weights, KV, sampling and intermediate activations resident on the selected device. On CPUs use a persistent worker pool and partition by output tiles. For models exceeding one device, plan contiguous layer groups across CPU and GPU or multiple GPUs, account for transfer costs and overlap copies. Add tensor parallelism only after measuring interconnect and collective costs. Remote endpoints handle complete requests.
+- **Acquire snapshots.** Resolve revisions via the [Hub API](https://huggingface.co/docs/hub/en/api).
+  Reuse [cached snapshots and blobs](https://huggingface.co/docs/huggingface_hub/en/guides/manage-cache)
+  read-only. For gated or sharded models, bound parallel work, check the
+  revision on resume and verify sizes and digests before atomic publication.
+  Test offline restart. Strip credentials on cross-origin redirects.
+  Never execute repository code.
+- **Validate inputs.** Check single and sharded [SafeTensors](https://github.com/safetensors/safetensors#format)
+  for duplicate names, missing shards, bad ranges, overlaps, shapes and
+  unsupported formats before device allocation. Key packed copies by
+  source digest, layout version, precision and target. Freeze token IDs
+  for Unicode, templates, special tokens, stops and streaming.
+- **Prove the decoder.** Compare a tiny fixture and [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/main)
+  layer by layer, from embedding through RMSNorm, biased QKV, rotary
+  positions, grouped-query attention, residuals, SwiGLU and final logits.
+  Compare cached decode with full recomputation. Start with greedy FP32.
+  Budget error separately for seeded sampling, BF16/FP16 and packed INT8/INT4.
+- **Plan and schedule.** Resolve tensor IDs, scratch lifetimes and kernels
+  at load or warmup. Keep hot batch state contiguous. Avoid file I/O, JIT,
+  allocation, string lookup and device-wide waits during decode. Budget
+  prefill chunks alongside decode. Reserve weights, scratch, KV, recurrent
+  and draft state plus headroom before admission.
+- **Preserve isolation.** Share immutable pages with copy-on-write tails.
+  Key reuse by isolation domain, model and adapter revisions, token prefix,
+  positions, execution settings and layout. Pair KV with convolution and
+  recurrent checkpoints. Release only after the last device event.
+- **Place computation.** Prefer whole-model placement and resident state.
+  Partition CPU work by output tiles. For larger models, measure transfers
+  across contiguous layer groups and overlap copies. Measure interconnect
+  and collectives before adding tensor parallelism.
 
 ## Hardware and kernel roadmap
 
@@ -188,6 +220,9 @@ Use the [Chapel kernel roadmap](chapel.md#specialized-kernels) to implement thes
 
 ### Replacing the Thor stack
 
+This is the original migration checklist. For work since that inventory,
+see [Qwen4 profiles](qwen4.md) and [measured progress on Thor](qwen4-thor.md).
+
 In the original inventory, `../../vllmthor` was absent relative to the CFLLM root. The provisional reference was `../../vllmqwen` at `f289bb3`. Its scripts, checks and traces are migration inputs only. Confirm the intended deployment and record a profile manifest before cutover. The FP8/MTP kernel capture and the NVFP4/DFlash2 serving profile use different weights and execution paths.
 
 1. Inventory each launcher, model ID, API alias, context limit, template, tokenizer, tool parser, quantization and draft. Keep unsupported profiles behind the gateway. Start with the full `run-qwen4-good.sh --original` text profile. Track the default Qwen3.8 launcher and other models separately. Require explicit coverage for vision and other modalities before retiring their routes.
@@ -200,18 +235,18 @@ At 524,288 tokens, dense FP8 KV for the ten full-attention layers alone would co
 
 ## Fine-tuning
 
-The [native CPU trainers](tune.md) support output LoRA on TinyStories
-and the two-shard Qwen3-8B ModelOpt NVFP4 checkpoint. Both accept
-sequential tool exchanges and preserve optimizer state across epoch
-boundaries. Qwen3 uses the same tokenizer and non-thinking formatter in
-training and local inference. Exercise `check-qwen3` and
-`check-qwen3-tune` with `QWEN3_DIR` set to the model directory. The next
-training step is to propagate gradients through frozen blocks to Q/V
-adapters and compare those gradients to a tiny independent reference.
+The [training guide](tune.md) covers TinyStories, Qwen3 output adapters
+and [Qwen3 query and value adapters](tune.md#tune-qwen3-query-and-value-projections).
+Qwen3 training and inference share a tokenizer and non-thinking template.
+With `QWEN3_DIR` set to the local checkpoint, [run the Qwen3 checks](testing.md#qwen3-8b)
+for decoding, finite-difference gradients, loss and resume.
 
-Start with supervised LoRA on the small dense model. `cfllm tune` reads JSONL chat data using the serving tokenizer, masks non-target tokens, freezes base weights and trains selected projections. Implement backward operators for activation gradients through frozen layers, adapter gradients, cross-entropy, gradient accumulation, clipping and AdamW with FP32 state. Limit memory through activation checkpointing. Schedule training in a separate worker with explicit resource reservations.
-
-Check gradients by finite differences on a tiny model, overfit a small fixture, monitor held-out loss and test deterministic resume including optimizer, random state and data position. Export [PEFT-compatible adapter weights and configuration](https://huggingface.co/docs/peft/en/developer_guides/checkpoint) with the base revision. Test loading, batching, unloading and rolling back two adapters without cross-contaminating prefix caches. Add quantized-base LoRA, full-weight training and asynchronous fine-tuning job endpoints in stages as memory and correctness permit.
+Extend deterministic resume coverage to optimizer, random state and
+data position. Test overfitting a fixture and held-out loss. Qualify
+[PEFT export](https://huggingface.co/docs/peft/en/developer_guides/checkpoint)
+with the base revision. Load, batch, unload and roll back two adapters
+without sharing prefix state across them. Budget memory and reserve a
+separate worker before offering full training or asynchronous jobs.
 
 ## How to earn a performance claim
 
@@ -230,14 +265,17 @@ Historical context from `kernels/qwen4/exuo/TRIALS.md` illustrates the risk of o
 
 ## Delivery order
 
-| Milestone | What ships | Exit test |
+These are qualification milestones. A working command alone does not
+establish that a milestone has passed.
+
+| Milestone | Available starting point | Remaining exit test |
 |---|---|---|
-| 0. Reproducible build | Pinned compiler, trace audit, C ABI, C worker pool, Chapel and C projection, safety tests and replay format | Rebuild without host compilers, reproduce the CPU fixtures and mark each platform as emitted, run or benchmarked. |
-| 1. Gateway | `cfllm serve` with two remote pools and the current Thor server behind a model alias | Stream, cancel, handle overload and exercise every effort mapping without leaking a local-only request. |
-| 2. First local model | `pull`, `inspect`, `run` and CPU serving for the tiny fixture and Qwen2.5 | Pull once, restart offline and match token IDs, per-layer reference values and greedy output through the API. |
-| 3. Local performance | Specialized Chapel kernels, persistent pool, continuous batching, paged KV, CPU SIMD, CUDA execution and `cfllm bench` | Run the same model on CPU and GPU, report warm and cold results, and prove steady-state allocation and transfer budgets. |
-| 4. Parallel workstreams | Thor model ports, HIP and Metal qualification, LoRA on the small model | Graduate each independently on real hardware. Validate long edits, device parity and adapter round trips. |
-| 5. Cutover | Profile-by-profile migration, dashboards and rollback | Replay approved traffic, canary each alias, drain old sessions and restore the old route on any failed gate. Retire a launcher only after its full compatibility checklist passes. |
+| 0. Reproducible build | [CPU checks](testing.md) and [projection comparisons](cfab/bench/README.md#shared-vector-lowering-on-thor) | Pin the toolchain, trace compilers, verify ABI, pool and replay. Distinguish emitted, executed and timed targets. |
+| 1. Gateway | [Forwarding profiles](serving.md#forward-requests) | Stream, cancel, handle overload and exercise effort mappings across two pools while enforcing local-only policy. |
+| 2. First local model | [TinyStories](getting-started.md#generate-a-story), `pull`, `inspect`, `run` and `./cfllm PROFILE.toml` | Restart offline and match token IDs, per-layer values and greedy API output for each reference model. |
+| 3. Local performance | [Chapel kernels](chapel.md) and [benchmarks](testing.md#benchmark-generation) | Qualify continuous batching and paged KV. Report cold and warm CPU and GPU runs with allocation and transfer budgets. |
+| 4. Parallel workstreams | [Thor](qwen4-thor.md), [HIP](radeon.md), [Metal](gpt-oss.md) and [LoRA](tune.md) | Qualify each on real hardware. Validate long edits, device parity and adapter round trips. |
+| 5. Cutover | [Thor inventory](#replacing-the-thor-stack) | Replay approved traffic, canary each alias, monitor it, drain old sessions and restore the old route on failure. Retire only after full compatibility checks. |
 
 ### Changes worth making in `../cfabric`
 

@@ -1,8 +1,15 @@
 # Flash models on a 32 GB machine
 
-Build CFLLM with CFabric, then try the pinned GLM-4.7-Flash Q4_K_M.
-Its first use downloads 18.31 GB, verifies SHA-256 and caches the GGUF
-under `build/models`. To start with a smaller file, use `sophon:4b`.
+[Build CFLLM](getting-started.md#build-cfllm) and choose a GGUF.
+The [32 GB estimates](#which-files-to-target) assume one sequence and
+8,192 total tokens. Measure actual memory on your machine, especially
+when increasing [server workers](#server-and-images).
+
+The GLM-4.7-Flash shortcut downloads 18.31 GB on first use, verifies
+SHA-256 and caches the file under `build/models`. Try `sophon:4b` for a
+smaller download. See [implementation coverage](#implementation-and-coverage),
+[matched Thor results](#matched-thor-measurements) and [reproduction commands](#reproduce-the-checks)
+for tested configurations.
 
 ```sh
 make -j4 cfllm

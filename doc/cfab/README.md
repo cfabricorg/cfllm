@@ -1,10 +1,18 @@
 # Fab for inference
 
-Start with the [decoder](../../cfab/examples/decoder.fab). Then read the [portable definition and two kernels for linear](../../cfab/examples/linear.fab) and [depthwise convolution](../../cfab/examples/depthwise.fab).
+**Experimental design, version 0.1.** CFLLM uses [C and Chapel](../PLAN.md#language-choices).
+This archive explores how a model and its kernels could share one
+contract across frontends. It refines the [language comparison](cfllm.md)
+and [syntax proposal](fablang.md).
 
-**Experimental design, version 0.1.** This proposal refines the original [CFLLM rationale](cfllm.md) and [Fab syntax notes](fablang.md). The [current roadmap](../PLAN.md#language-choices) targets Chapel for models and kernels. The files in [cfab/examples](../../cfab/examples/) illustrate proposed Fab syntax. Run `python3 cfab/tests/reference.py -v` from the repository root for executable mathematical checks. See [implementation status](IMPLEMENTATION.md) for the subset supported by the sibling CFabric compiler and [CPU benchmarks](bench/README.md) for measurements.
-
-The [Chapel pilot](../PLAN.md#chapel-pilot-and-remaining-gaps) comes before general Fab task syntax. These examples describe the model and kernel contracts to test across both languages. CFabric should reuse one scheduler for equivalent operations.
+- **Proposed syntax** — read the [decoder](../../cfab/examples/decoder.fab),
+  [linear operation](../../cfab/examples/linear.fab) and [depthwise convolution](../../cfab/examples/depthwise.fab)
+  in [cfab/examples](../../cfab/examples/).
+- **Executable checks** — run `python3 cfab/tests/reference.py -v` from
+  the repository root for the mathematical references.
+- **Compiler support** — check [the implemented subset](IMPLEMENTATION.md)
+  and [CPU benchmark](bench/README.md). The [Chapel pilot](../PLAN.md#chapel-pilot-and-remaining-gaps)
+  takes priority over general Fab task syntax.
 
 ## The decision that keeps the source small
 

@@ -6,6 +6,12 @@ Reject statically invalid uses at compilation. Keep checks for dynamic inputs
 in release builds. Remove a check only when its preconditions hold on every
 path that can reach the access.
 
+For review, check [byte ranges](#byte-ranges) before creating views,
+[ownership](#ownership-and-parallel-access) before sharing them and
+[numerical contracts](#numerical-contracts) before changing arithmetic.
+Pair the [acceptance tests](#acceptance-tests) with the relevant
+[reference checks](testing.md#chapel-and-numerical-references).
+
 ## Byte ranges
 
 Treat request lengths, file offsets, tensor dimensions, strides and allocation

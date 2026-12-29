@@ -1,9 +1,13 @@
 # C99 runtime and hardware interfaces
 
-Keep a small C ABI for applications and for the boundary between the
-[C service](server.md) and [Chapel operations](chapel.md). C99 owns the resources
-whose lifetime depends on the OS or a driver. It also supplies independent
-scalar reference kernels for numerical tests.
+This is a **proposed C ABI and ownership contract**. The current
+[server](server.md#current-implementation) handles a connection per
+worker. For the actual synchronization points in model code see
+[the parallelism audit](parallelism.md).
+
+C99 owns OS and driver resources and provides independent scalar
+references for [Chapel operations](chapel.md). The design below keeps
+storage alive when a client leaves before device work completes.
 
 ## Interface and ownership
 
@@ -22,7 +26,7 @@ unwinding across the ABI.
 
 ## Network I/O
 
-Start with an installed [libevent HTTP server](https://libevent.org/doc/http_8h.html)
+For an event-driven design, evaluate an installed [libevent HTTP server](https://libevent.org/doc/http_8h.html)
 and [libcurl multi](https://curl.se/libcurl/c/libcurl-multi.html) for outbound
 requests. Integrate socket readiness and timers with the same event loop.
 Keep model loading, decoding and device waits off the I/O thread. Bound
@@ -58,7 +62,7 @@ resident memory and device transfer costs on real shards separately.
 
 ## Ownership and completion
 
-One worker owns each device's queue, batch slots, page table and context.
+In this design one worker owns each device's queue, batch slots, page table and context.
 Keep a persistent CPU pool with one shared thread budget. The worker forms
 batches using bounded prefill chunks and active decode slots. The
 [kernel schedule](chapel.md#target-dependent-parallelism) determines how

@@ -1,36 +1,21 @@
 # fablang.md — Designing Fab's Syntax
 
-> This early proposal predates the [revised safety rules](README.md#1-minimal-semantic-core) and the [Chapel roadmap](../chapel.md).
->
-> Companion to [the original language comparison](cfllm.md). That document argues *what* CFabric should be.
-> This one collects everything learned since, and turns it into decisions about
-> *how Fab should look and feel*. Nothing here is implemented. Every claim is
-> either reasoning from `cfllm.md` or from published hardware behaviour, and the
-> hardware sections cite the mechanism rather than a benchmark we ran.
-
----
+This historical proposal follows the [language comparison](cfllm.md).
+It predates the [revised safety rules](README.md#1-minimal-semantic-core)
+and [Chapel roadmap](../chapel.md). Check [compiler support](IMPLEMENTATION.md)
+before trying the syntax. The hardware discussion describes mechanisms.
+For measured results see the [projection experiment](bench/README.md).
 
 ## 0. Purpose and how to use this document
 
-The goal is a language that is:
-
-1. **Idiomatic for tensor/model work** — reads like math, not like plumbing.
-2. **Able to reach peak performance on every target we touch.**
-3. **Extensible to hardware that does not exist yet.**
-4. **Safe by construction**, with safety that costs nothing at runtime.
-5. **Predictable** — the programmer can reason about what the compiler will do.
-
-Those five pull against each other. Most of this document is about the
-specific places they pull, and the specific syntax that resolves each pull.
-Read §2 first (the two-mode split), because most later decisions depend on it.
-Read §11 last (the rules that must never be broken).
-
----
+The design aims to combine mathematical notation, predictable execution,
+safety without runtime overhead and efficient code on existing and future
+hardware. Start with [model and kernel modes](#2-the-central-decision-two-modes-one-language),
+then read the [syntax](#8-proposed-surface-syntax),
+[design rules](#11-rules-that-must-never-be-broken) and
+[open questions](#12-open-questions).
 
 ## 1. What we learned from the landscape
-
-Recorded as *what to take* and *what to leave*, because the temptation is to
-take everything and end up with nothing idiomatic.
 
 ### Julia
 - **Take:** mathematical readability; whole-tensor expressions

@@ -1,9 +1,16 @@
 # Train LoRA adapters
 
-For Qwen3-8B, start with [query and value projections](#tune-qwen3-query-and-value-projections)
-or the [output head](#tune-a-qwen3-output-adapter). Both use the same
-non-thinking chat template for supervised training and local generation.
-For a small end-to-end check, use TinyStories below.
+| Goal | Start here | What changes |
+|---|---|---|
+| Check the training loop on CPU | [TinyStories](#tinystories) | A small adapter and optimizer state |
+| Collect examples from a teacher | [`distill`](#distill-a-chat-teacher-into-a-smaller-model) | Private chat JSONL for review |
+| Reuse completed replies | [`--learn` or `--learn-from FILE`](#learn-from-completed-server-replies) | Verified proposals in one worker. Base weights stay fixed. |
+| Train Qwen3-8B | [Query and value projections](#tune-qwen3-query-and-value-projections) or [output head](#tune-a-qwen3-output-adapter) | A LoRA adapter that can change answers |
+
+For custom data, [merge conversations](#merge-chat-sources), [split related
+rows together](#split-before-tokenization), then [check the tokenizer output](#prepare-qwen3-chat-and-tool-data).
+Qwen3 training and [local inference](#local-qwen3-8b-inference) use the
+same non-thinking template. Set `QWEN3` to your [local checkpoint directory](#inspect-the-qwen3-reference-checkpoint).
 
 ## Distill a chat teacher into a smaller model
 
@@ -34,11 +41,11 @@ that accepts these messages and function arguments. TinyStories is useful
 for speed and training tests. Check a tool-capable student on complete
 tool conversations before serving it.
 
-- Each input line contains one user message with optional system text
-  and at most one function declaration in `tools`. Use a filename or `-`
+- Each input line contains one user message with optional system text.
+  Functions in `tools` must have distinct names. Use a filename or `-`
   for stdin. Example input is `{"messages":[{"role":"user","content":"Write a haiku."}]}`.
   Supplied assistant history is rejected to keep the labels teacher-generated.
-- The command sends only those messages and the tool declaration to
+- The command sends only those messages and the tool declarations to
   `http://127.0.0.1:PORT/v1/chat/completions` using the requested model,
   temperature zero, no streaming and a per-request token limit (default
   256). A local gateway may forward data to its configured providers.
@@ -98,7 +105,7 @@ or `make check-stories-hip` to compare completions with the expected training ta
   examples fail with a line number.
 - `./cfllm prepare stories train.jsonl` shows every prompt and target as
   a text pair without loading weights or checking token length. For chat
-  rows the prompt includes the advertised function name (`F:`), system
+  rows the prompt lists each function name (`F:`), then system
   (`S:`), user (`U:`), assistant (`A:`) and tool (`T:`) lines. It ends at
   the new `A:`. A call target is the assistant text followed on a new line
   by compact JSON with `name` and `arguments`. Only the JSON appears for
@@ -148,6 +155,45 @@ for adapter replay, byte-identical resume and rejection tests. These CPU
 paths use CFabric, C and Chapel. They require no Python training framework,
 GPU, downloaded package at runtime or network service.
 
+## Merge chat sources
+
+```sh
+./cfllm merge source.jsonl verified.jsonl > build/all.tmp && mv build/all.tmp build/all.jsonl
+```
+
+This command uses the Qwen3 conversation reader without loading weights
+or a tokenizer. It reads paths in order, accepts stdin as `-`, strips
+source metadata, fills missing message fields and sorts tool object keys.
+It writes JSONL to stdout and counts to stderr. Keep the temporary file
+until the command succeeds. A later error invalidates earlier output.
+A single selection label can end with a call. Longer exchanges must finish
+with an assistant answer after all observations. Call IDs must be unique
+in a conversation. Required arguments are checked for presence and required
+strings must be nonempty. This is a sequential chat reader with limited
+schema checks. Run `tests/merge.sh` for normalization and rejection tests.
+
+## Split before tokenization
+
+```sh
+./cfllm split build/all.jsonl build/train.jsonl build/dev.jsonl --percent 10 --seed 42
+```
+
+The default split uses ten percent and seed 42. Inputs are complete chat
+rows in the merge format. Both outputs must be new paths. Related rows
+stay together, including transitive links through user text, assistant
+targets, or a command and its tool-selection equivalent. Multi-step
+examples share a key for the ordered function sequence. An individual
+intermediate command can occur on both sides. Matching folds ASCII case
+and whitespace and discards ASCII punctuation other than underscores in
+user text. Non-ASCII bytes are preserved.
+
+The order of group digests determines which groups are held out. Row order
+inside each output stays unchanged. Group sizes may prevent the exact
+requested proportion. A single connected group fails. The JSON summary
+counts groups, conversations and assistant turns. This split measures
+validation loss. Reserve separate fixtures and task families for testing
+transfer to new problems.
+
 ## Prepare Qwen3 chat and tool data
 
 ```sh
@@ -175,9 +221,10 @@ assistant replies, user input, tool outputs and the empty thinking prefix
 are context only. Keep all turns of a row in the same split.
 
 Supported input is text JSONL with an optional initial system message,
-alternating user and assistant messages and at most one advertised function.
-Use object arguments, one call per turn, string content and matching
-`tool_call_id` for replies. A selection example may end at its call.
+alternating user and assistant messages and optional `tools` with
+distinct function names. Each assistant turn can select one function
+with object arguments. Use string content and match the result's
+`tool_call_id` before continuing. A selection example may end at its call.
 Keep lines below 65,536 bytes and each rendered sequence within 40,960
 tokens. The native splitter handles ASCII, Latin letters through U+02AF,
 basic CJK ideographs and selected punctuation and symbol blocks. Other
@@ -186,23 +233,6 @@ entire stream. Use a temporary file before publishing tokenized output.
 
 Use the same JSONL input for [Qwen3 training](#tune-qwen3-query-and-value-projections).
 The trainer prepares the token IDs and loss boundaries internally.
-
-## Merge chat sources
-
-```sh
-./cfllm merge source.jsonl verified.jsonl > build/train.tmp && mv build/train.tmp build/train.jsonl
-```
-
-This command uses the Qwen3 conversation reader without loading weights
-or a tokenizer. It reads paths in order, accepts stdin as `-`, strips
-source metadata, fills missing message fields and sorts tool object keys.
-It writes JSONL to stdout and counts to stderr. Keep the temporary file
-until the command succeeds. A later error invalidates earlier output.
-A single selection label can end with a call. Longer exchanges must finish
-with an assistant answer after all observations. Call IDs must be unique
-in a conversation. Required arguments are checked for presence and required
-strings must be nonempty. This is a sequential chat reader with limited
-schema checks. Run `tests/merge.sh` for normalization and rejection tests.
 
 ## Inspect the Qwen3 reference checkpoint
 
@@ -226,55 +256,7 @@ one `input_ids` array. The chat formatter and non-thinking generation
 prefix are shared with training. The prompt path rejects completed
 assistant answers and calls still awaiting an observation.
 
-## Local Qwen3-8B inference
-
-```sh
-./cfllm run qwen3 "$QWEN3" --threads 12 -n 16 'What is 2+2? Answer with one digit.'
-./cfllm run qwen3 "$QWEN3" --threads 12 -n 96 --chat request.json
-make check-qwen3 QWEN3_DIR="$QWEN3"
-```
-
-The CLI defaults to greedy CPU inference with FP32 activations and KV storage. It
-decodes packed weights on demand. The optional activation and KV
-quantizers are bypassed. Use 1 to 16 lanes (default 8), up to 40,960
-positions and an explicit token budget when possible. Each cached
-position uses 288 KiB. Pass `--cuda` or `--hip` for GPU projections with
-either output or query/value adapters. To serve OpenAI chat requests
-and [tool calls](gpu.md#tool-calls), start `./cfllm etc/gpu/qwen3.toml`.
-The HTTP server uses a single worker and reuses matching KV prefixes.
-
-For batched CUDA inference, add `--tensor-cores` or set
-`tensor_cores = true` in `[qwen3]`. Use `--no-tensor-cores` to override
-the profile. This is opt-in. The kernel splits FP32 activations into
-a leading part and a rounding residual, both FP16 for NVFP4 projections
-and both BF16 for the output head. It accumulates both products in
-FP32. Rounding and summation order can change a close token choice.
-One to three input rows still use the original FP32 path.
-
-```sh
-./cfllm --cuda --tensor-cores --learn etc/gpu/qwen3.toml
-python3 tests/q3learn.py "$QWEN3" --cuda --tensor-cores
-```
-
-By default the last argument is a user message. Use `--raw TEXT` for a
-plain continuation. Use `--chat FILE` for one compact JSON request with
-`messages` and optional `tools`, or `--chat -` for stdin. Chat mode
-requires a complete response including the stop token. It returns an
-assistant message with at most one structured call. The caller must
-validate every action, handle tool execution, then append both the
-assistant message and the matching result before the next request.
-
-For a bot, keep a single process open per session with
-`./cfllm run qwen3 "$QWEN3" --threads 12 --chat-stream -`. Send a full
-request on each line and flush stdin. Read one complete assistant JSON
-line before sending the next request. Close stdin at the end. You can
-also pass a JSONL filename. Every line defines its own history. CFLLM
-loads the checkpoint and optional adapter once, reusing KV rows only for
-the exact shared token prefix. The stream reserves address space for
-40,960 positions. Invalid input or an incomplete generation ends the
-process with a nonzero status. No partial reply is emitted for that turn.
-
-### Learn from completed server replies
+## Learn from completed server replies
 
 A small CPU proposer can remember useful continuations across requests.
 The target model still evaluates every proposed position. A successful
@@ -374,6 +356,54 @@ The one-argument read-only run used nine other cities. Each model has a
 different tokenizer and tool format. Compare rows within a task.
 The speedup depends on a repeated template and correct guesses. For open
 text and new tools, measure cold requests and ordinary decode separately.
+
+## Local Qwen3-8B inference
+
+```sh
+./cfllm run qwen3 "$QWEN3" --threads 12 -n 16 'What is 2+2? Answer with one digit.'
+./cfllm run qwen3 "$QWEN3" --threads 12 -n 96 --chat request.json
+make check-qwen3 QWEN3_DIR="$QWEN3"
+```
+
+The CLI defaults to greedy CPU inference with FP32 activations and KV storage. It
+decodes packed weights on demand. The optional activation and KV
+quantizers are bypassed. Use 1 to 16 lanes (default 8), up to 40,960
+positions and an explicit token budget when possible. Each cached
+position uses 288 KiB. Pass `--cuda` or `--hip` for GPU projections with
+either output or query/value adapters. To serve OpenAI chat requests
+and [tool calls](gpu.md#tool-calls), start `./cfllm etc/gpu/qwen3.toml`.
+The HTTP server uses a single worker and reuses matching KV prefixes.
+
+For batched CUDA inference, add `--tensor-cores` or set
+`tensor_cores = true` in `[qwen3]`. Use `--no-tensor-cores` to override
+the profile. This is opt-in. The kernel splits FP32 activations into
+a leading part and a rounding residual, both FP16 for NVFP4 projections
+and both BF16 for the output head. It accumulates both products in
+FP32. Rounding and summation order can change a close token choice.
+One to three input rows still use the original FP32 path.
+
+```sh
+./cfllm --cuda --tensor-cores --learn etc/gpu/qwen3.toml
+python3 tests/q3learn.py "$QWEN3" --cuda --tensor-cores
+```
+
+By default the last argument is a user message. Use `--raw TEXT` for a
+plain continuation. Use `--chat FILE` for one compact JSON request with
+`messages` and optional `tools`, or `--chat -` for stdin. Chat mode
+requires a complete response including the stop token. It returns an
+assistant message with at most one structured call. The caller must
+validate every action, handle tool execution, then append both the
+assistant message and the matching result before the next request.
+
+For a bot, keep a single process open per session with
+`./cfllm run qwen3 "$QWEN3" --threads 12 --chat-stream -`. Send a full
+request on each line and flush stdin. Read one complete assistant JSON
+line before sending the next request. Close stdin at the end. You can
+also pass a JSONL filename. Every line defines its own history. CFLLM
+loads the checkpoint and optional adapter once, reusing KV rows only for
+the exact shared token prefix. The stream reserves address space for
+40,960 positions. Invalid input or an incomplete generation ends the
+process with a nonzero status. No partial reply is emitted for that turn.
 
 ### Learn verified Qwen3 drafts in memory
 
@@ -672,25 +702,3 @@ live session as well.
   checksum. Resume also checks the training stream and step count. The
   format is for the same build and host ABI. It has no authenticity
   guarantee. Use trusted local files.
-
-## Split before tokenization
-
-```sh
-./cfllm split all.jsonl build/train.jsonl build/dev.jsonl --percent 10 --seed 42
-```
-
-The default split uses ten percent and seed 42. Inputs are complete chat
-rows in the merge format. Both outputs must be new paths. Related rows
-stay together, including transitive links through user text, assistant
-targets, or a command and its tool-selection equivalent. Multi-step
-examples share a key for the ordered function sequence. An individual
-intermediate command can occur on both sides. Matching folds ASCII case
-and whitespace and discards ASCII punctuation other than underscores in
-user text. Non-ASCII bytes are preserved.
-
-The order of group digests determines which groups are held out. Row order
-inside each output stays unchanged. Group sizes may prevent the exact
-requested proportion. A single connected group fails. The JSON summary
-counts groups, conversations and assistant turns. This split measures
-validation loss. Reserve separate fixtures and task families for testing
-transfer to new problems.

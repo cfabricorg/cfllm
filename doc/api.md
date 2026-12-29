@@ -2,8 +2,11 @@
 
 Use an OpenAI-compatible client with the base URL `http://127.0.0.1:PORT/v1`.
 Choose the port for your [server profile](serving.md#local-profiles).
-Call `GET /health` to check readiness and `GET /v1/models` to see the loaded
-model ID and context length.
+Check readiness at `GET /health` on the server root. Use `GET /v1/models`
+for the model ID and context length. The table covers native servers.
+
+[Decisions](#system-one-decisions) · [Streaming](#stream-a-reply) ·
+[Tools](#tool-calls) · [Structured JSON](#structured-json) · [Usage and timing](#usage-and-timing)
 
 | Local model ID | `POST /v1/chat/completions` | `POST /v1/completions` |
 |---|---|---|
@@ -30,19 +33,9 @@ Every native text server accepts this endpoint alongside chat. Use the
 same base URL and model ID as for chat. No decision checkpoint, training
 step, or server flag is required.
 
-| Server profile | Port | Request `model` |
-|---|---:|---|
-| [Native Inkling SQ15](../etc/gpu/inkling-native.toml) | 8181 | `inkling-2-mini-sq-15-abliterated` |
-| [Qwen4 Exuo](../etc/qwen4-exuo.toml) | 9999 | `qwen4` |
-| [Qwen3 NVFP4](../etc/gpu/qwen3.toml) | 8183 | `qwen3-8b` |
-| [Gemma 4](../etc/gemma4.toml) | 8181 | `gemma4:31b` |
-| [GPT-OSS](../etc/gpu/gptoss.toml) | 8184 | `gpt-oss:20b` |
-| [Flash GGUF](../etc/gpu/qwen3-gguf.toml) | 8187 | `flash` |
-| [TinyStories](../etc/gguf.toml) | 8182 | `stories260K` |
-
-Use `-p PORT` when two profiles share a port. Allow time for prompt
-processing, especially for native Inkling. A cold request can take
-several minutes on a busy machine.
+Find the port in the [local](serving.md#local-profiles) or
+[GPU](gpu.md#choose-a-profile) profile table. Allow time for prompt
+processing. A cold Inkling request can take several minutes on a busy machine.
 
 For [Tev1](https://ollama.com/library/tev1), start Ollama on port 11434
 and run the [System One profile](../etc/systemone.toml).

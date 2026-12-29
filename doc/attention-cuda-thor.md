@@ -1,5 +1,11 @@
 # Qwen4 attention and compressed key scoring on Thor
 
+The [kernel measurements](#measurements) isolate attention and key
+scoring. The [HTTP check](#http-check-and-limits) measured a 553-token
+prompt and one output token. One pair slowed down. Review the
+[discarded experiments](#experiments-excluded-from-the-build) before
+changing launch arguments or arithmetic.
+
 One request occupies a worker. Each full attention layer has 16 query
 heads and two KV heads of width 256. Up to eight query rows can share
 one launch. The CPU normalizes the keys and queries, rotates them and

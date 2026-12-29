@@ -1,15 +1,16 @@
 # Getting started
 
-Use TinyStories 260K to try the CLI and the local API on CPU. The model
-download is about 1.2 MB. Once you have the weights you can run it offline.
+[Build CFLLM](#build-cfllm), [generate a story](#generate-a-story), then
+[start the HTTP server](#serve-the-same-model).
+TinyStories 260K runs offline on CPU after a 1.2 MB download.
 
 ## Build CFLLM
 
 Run the commands below from the CFLLM repository root. You need a C99
 compiler and Make to build [CFabric](https://github.com/lasarux/cfabric).
-Use CFabric `88f88be4d` or later for the native Chapel gfx1030 backend. On Apple silicon,
-install the Xcode command line tools. The TinyStories download uses
-`curl` and `sha256sum`.
+Use CFabric `88f88be4d` or later for the native Chapel gfx1030 backend.
+On Apple silicon, install the Xcode command line tools. The TinyStories
+download uses `curl` and `sha256sum`.
 
 If you don't already have CFabric next to this checkout, clone it first.
 
@@ -37,15 +38,16 @@ build the optional Apple Metal libraries using Xcode.
 
 ```sh
 make fetch-gguf
-./cfllm run build/models/stories260K.gguf 'Once upon a time'
-```
-
-You can also pass a profile to `run`. Use `-n` to limit the number of new
-tokens. For example, this command generates the first sentence.
-
-```sh
 ./cfllm -n 11 run etc/gguf.toml 'Once upon a time'
 ```
+
+With the default greedy settings this prints
+`Once upon a time, there was a little girl named Lily.` The `-n` limit
+counts new tokens. You can replace `etc/gguf.toml` with
+`build/models/stories260K.gguf` to load the file directly.
+
+Use `./cfllm -h` for commands and `./cfllm help run` for prompt options.
+Running `./cfllm` alone starts a [forwarding gateway](serving.md#forward-requests).
 
 ## Serve the same model
 
@@ -65,9 +67,7 @@ Set `"stream":true` to receive server-sent events (SSE). TinyStories has
 a 512-token context and accepts one user message for chat. See the
 [API guide](api.md) for a streaming example.
 
-The [GGUF profile](../etc/gguf.toml) runs locally. Running `./cfllm` with
-no profile starts the [forwarding gateway](serving.md#forward-requests)
-instead. Stop the server with Ctrl+C before changing profiles.
+Stop the server with Ctrl+C before changing profiles.
 
 ## Sampling
 
@@ -121,7 +121,8 @@ the first request and repeated requests on your machine.
 
 ## Pull a GGUF or use a local file
 
-`pull` prints a local path. Give it a Hugging Face repository and the exact
+List shortcuts and sizes with `./cfllm pull --list`. To get a local
+path from Hugging Face, give `pull` the repository and the exact
 file to choose a quantization. Append `@REV` to the repository to select
 a commit or tag. The default revision is `main`.
 
@@ -183,7 +184,7 @@ fit in device memory for a one-time upload. If the file or KV allocation
 is too large, [staged CUDA](gpu.md#memory-and-execution) uses GPU projections
 and host attention. Radeon uses this split with `make hip` and `--hip`.
 
-#### Convert a GGUF for the packed CUDA path
+### Convert a GGUF for the packed CUDA path
 
 `quantize` accepts a single GGUF path or model shortcut. It defaults to
 `q4_k`. Use `q6_k` to retain more precision when converting a higher
@@ -219,7 +220,7 @@ channel activity, learn verified drafts in memory, fine-tune a smaller
 GGUF from private replay and route requests between providers with the
 `auto` model.
 
-#### Choose a context size
+### Choose a context size
 
 The default is 8,192 tokens. The model supports up to 262,144 tokens.
 Use `-c` or change `context` under `[gemma4]` in the TOML profile.
@@ -266,7 +267,7 @@ and `seed`. Set `stream` to `true` for [streaming replies](api.md#stream-a-reply
 The output limit defaults to 64 tokens. Use either `max_tokens` or
 `max_completion_tokens` to change it.
 
-#### Speed up Gemma 4 decoding
+### Speed up Gemma 4 decoding
 
 Install [Google's Gemma 4 31B assistant](https://huggingface.co/google/gemma-4-31B-it-assistant)
 once, then start or restart the server. The download is 939 MB. Allow
@@ -319,7 +320,7 @@ messages matched across builds, including the tool arguments.
 Only the copy workload exceeded 50 tok/s. Longer contexts, fewer accepted
 drafts and other GPU activity can lower throughput.
 
-#### Compare Gemma with a local MLX server
+### Compare Gemma with a local MLX server
 
 Use `--openai-model` on **both** machines to measure end-to-end speed.
 This mode divides the server's reported completion tokens by the full
@@ -348,7 +349,7 @@ report `usage.completion_tokens`.
 ./cfllm bench -p 8181 --repeat 3 --cases tests/data/bench-gemma4.jsonl gemma4:31b
 ```
 
-#### Use PMAI with tools
+### Use PMAI with tools
 
 Start the server, then run this command in a second terminal from the
 repository root. Approve the read of `README.md` when PMAI prompts you.
@@ -373,12 +374,13 @@ GPT-OSS, TinyStories and the native and Strata engines for Inkling.
 | Input | Native support |
 |---|---|
 | GGUF | Inspect v2/v3 metadata. Run [Gemma 4 31B on CPU, CUDA or HIP](#gemma-4-31b), GPT-OSS 20B on [Metal](gpt-oss.md) or [CUDA and HIP](gpu.md), or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas). |
-| Dense Qwen GGUF | Use [Flash](flash.md) for supported Qwen2 and Qwen3 layouts. For serving, set the local path in [qwen3-gguf.toml](../etc/gpu/qwen3-gguf.toml). |
+| Flash GGUF | Check the [supported architectures and layouts](flash.md#which-files-to-target) and [GPU profiles](gpu.md#choose-a-profile). Dense Qwen2 and Qwen3 use the [Flash server](flash.md#server-and-images). |
+| Qwen3 NVFP4 | Run the [ModelOpt Qwen3-8B directory](tune.md#local-qwen3-8b-inference) with [qwen3.toml](../etc/gpu/qwen3.toml). |
 | Inkling SQ15 | Use the [native profile](../etc/gpu/inkling-native.toml) with the SC117 pack and adjacent `strata-tokenizer/` directory. |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Run `etc/stories.toml` or pass `build/models/stories260K.bin` directly with `tok512.bin` in the same directory. |
 | Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor, or offload projections to CUDA or HIP. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
 
-Use `./cfllm inspect build/models/stories260K.gguf` to read the model
-metadata. Paths inside profiles resolve relative to the TOML file.
-A leading `~/` uses the current home directory.
+Use `./cfllm inspect build/models/stories260K.gguf` to read model metadata.
+Profile paths resolve relative to the TOML file. A leading `~/` uses
+the current home directory.

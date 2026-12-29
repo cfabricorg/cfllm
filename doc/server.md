@@ -1,12 +1,33 @@
 # C server and request scheduling
 
-The first service milestone is a gateway with two remote pools behind one
-OpenAI-compatible address. C owns the CLI, API semantics, request lifetimes,
-routing, download jobs and training supervision. A [C99 transport](runtime.md#network-io)
-owns sockets, TLS integration and incremental I/O. The same request interface
-will later accept local model workers.
+For commands and supported endpoints, see [serving](serving.md) and
+[the HTTP API](api.md). This page separates the current request path
+from the proposed scheduler.
+
+## Current implementation
+
+The [C gateway](../src/gateway.c) listens on loopback with a fixed set
+of POSIX threads. Each worker handles one connection at a time. The
+[profile](serving.md#local-profiles) selects what happens after parsing.
+
+| Mode | Request path |
+|---|---|
+| Local model | [Local handlers](../src/local.c) dispatch to the model. Cache ownership and batching depend on the backend. See [workers](serving.md#server-workers) and [shared waits](parallelism.md#request-path-and-waits-shared-by-multiple-kernels). |
+| Port pool | The [routing policy](../src/route.c) selects an upstream port. The gateway relays traffic over sockets. A System One request can use the decision bridge. |
+| Named backends | The [provider router](../src/providers.c) uses libcurl and the configured [aliases and fallback rules](gemma-specialization.md#route-requests-with-the-auto-model). |
+
+The optional [catalog router](serving.md#discover-or-supervise-providers)
+starts through [a separate entry point](../src/router.h). It can
+[manage worker processes](../tools/router/workers.py) or attach to servers
+already running. Each native worker process still owns its model.
+
+Use [worker checks](../tests/workers.sh) for concurrency and
+[provider tests](../tests/providers.py) for streaming and fallback.
 
 ## Request path
+
+The remaining sections describe the proposed scheduler, its
+[ownership contract](runtime.md) and acceptance tests.
 
 1. **Admit.** Read bounded request data, validate fields and assign a request ID,
    generation and deadline. Keep messages and tools structured. Apply the
@@ -48,11 +69,3 @@ frontend or separate VM is unnecessary for this first deployment.
 | Model acquisition | Use a separate bounded download pool. Resume an interrupted pull, reject a changed revision or corrupt shard and restart offline. |
 | Local dispatch | Compare one-worker replay with concurrent execution. Cancel during prefill and after submission. Require one terminal outcome and no premature page reuse. |
 | Long-running service | Repeat overload, cancellation and shutdown. Track queued bytes, open files, outstanding jobs, retained memory and time to drain. Set limits before the run. |
-
-## Current implementation
-
-The [C server](../src/gateway.c) starts a fixed number of POSIX threads.
-Each thread serves one connection at a time. In local mode a thread reuses
-its own KV cache and scratch storage. The [routing policy](../src/route.c)
-runs only when the profile selects a remote pool. The [compiler notes](cfabric.md#earlier-compiler-probes)
-record earlier experiments with other languages.

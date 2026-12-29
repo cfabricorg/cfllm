@@ -1,66 +1,85 @@
 # Serving models
 
-Run `./cfllm PROFILE.toml` from the repository root. The server listens
-on `127.0.0.1`. Each local profile runs inference on your machine and
-never forwards a prompt.
+Run `./cfllm PROFILE.toml` from the repository root. CFLLM listens on
+`127.0.0.1`. Use `-p PORT` if another profile already uses the port.
+Paths inside a profile are relative to its directory.
 
 ## Local profiles
 
-| Model | Profile | Default port | Default device |
-|---|---|---:|---|
-| [Gemma 4 31B](getting-started.md#gemma-4-31b) | [etc/gemma4.toml](../etc/gemma4.toml) | 8181 | CUDA |
-| [Gemma 3 text](flash.md) | [etc/gpu/gemma3.toml](../etc/gpu/gemma3.toml) | 8188 | Auto |
-| [Llama 3](flash.md) | [etc/gpu/llama3.toml](../etc/gpu/llama3.toml) | 8189 | Auto |
-| [Qwen3 MoE](flash.md) | [etc/gpu/qwen3-moe.toml](../etc/gpu/qwen3-moe.toml) | 8190 | Auto |
-| [TinyStories 260K](getting-started.md#generate-a-story) | [etc/gguf.toml](../etc/gguf.toml) or [etc/stories.toml](../etc/stories.toml) | 8182 | CPU |
-| [GPT-OSS 20B](gpt-oss.md) | [etc/gptoss.toml](../etc/gptoss.toml) | 8184 | Apple Metal |
-| [Qwen4 Exuo](qwen4.md) | [etc/qwen4-exuo.toml](../etc/qwen4-exuo.toml) | 9999 | CUDA |
-| [Qwen4 full](qwen4.md) | [etc/qwen4.toml](../etc/qwen4.toml) | 9999 | CUDA |
+These profiles run inference on your machine. After [fetching TinyStories](getting-started.md#generate-a-story),
+start `./cfllm -p 9000 etc/gguf.toml`. In another terminal, check readiness
+and get the model ID for your [API client](api.md).
 
-The [GPU profiles](gpu.md) for TinyStories, Qwen4 and GPT-OSS use
-these same ports. They default to CUDA and accept `--hip` for AMD.
-[Native Inkling](../etc/gpu/inkling-native.toml) and
-[Inkling via Strata](../etc/gpu/inkling.toml) both default to 8181.
-The Qwen3 NVFP4 and Gemma 4 GPU profiles listen on 8183 and 8186.
-[Dense Qwen3 GGUF](../etc/gpu/qwen3-gguf.toml) listens on 8187 and
-uses model ID `flash`. All support [tool calls](gpu.md#tool-calls).
+```sh
+curl -sS http://127.0.0.1:9000/health
+curl -sS http://127.0.0.1:9000/v1/models
+```
 
-Use `-p PORT` to change the listening port for one launch. For example,
-after [downloading TinyStories](getting-started.md#generate-a-story),
-run `./cfllm -p 9000 etc/gguf.toml`. Connect your client to
-`http://127.0.0.1:9000/v1` and choose `stories260K`. See the
-[API guide](api.md) for requests and model IDs.
+| Profile | Model ID | Port | Workers | Device | Weights |
+|---|---|---:|---:|---|---|
+| [etc/gguf.toml](../etc/gguf.toml) or [etc/stories.toml](../etc/stories.toml) | `stories260K` | 8182 | 4 | CPU | [TinyStories GGUF or original checkpoint](getting-started.md#model-files) |
+| [etc/gemma4.toml](../etc/gemma4.toml) | `gemma4:31b` | 8181 | 1 | CUDA | [Full GGUF](getting-started.md#gemma-4-31b) |
+| [etc/gemma4-code.toml](../etc/gemma4-code.toml) | `gemma4:31b` | 8182 | 1 | CUDA | [Build the compact candidate first](gemma-specialization.md#build-and-run-a-smaller-gguf) |
+| [etc/glm-flash.toml](../etc/glm-flash.toml) or [etc/sophon-flash.toml](../etc/sophon-flash.toml) | `flash` | 8183 | 1 | CUDA | [Flash GGUF](flash.md) |
+| [etc/gptoss.toml](../etc/gptoss.toml) | `gpt-oss:20b` | 8184 | 1 | Metal | [Link the checkpoint](gpt-oss.md#build-and-link-the-model) |
+| [etc/qwen4-exuo.toml](../etc/qwen4-exuo.toml) or [etc/qwen4.toml](../etc/qwen4.toml) | `qwen4` | 9999 | 4 | CUDA | [Exuo or full snapshots](qwen4.md#check-the-model-files) |
+
+For `etc/gpu/` see the [GPU profile table](gpu.md#choose-a-profile).
+It includes Inkling, Qwen3 and additional Flash models. Check that table
+even when the filename matches a profile above. For example, the GPU
+Gemma profile uses port 8186 and the GPU Qwen4 profile uses one worker.
 
 ## Forward requests
 
-Running `./cfllm` alone loads [etc/cfllm.toml](../etc/cfllm.toml). The
-gateway listens on port 8181 and forwards requests to a separately
-running server on port 8000. Set `upstream_ports` under `[qwen4]` to
-distribute requests across local servers offering the same models and API.
+**Bare `./cfllm` loads `etc/cfllm.toml`** and expects a server on port
+8000. Start the upstream services separately unless you enable supervision.
 
-For Ollama, `./cfllm etc/gptoss-ollama.toml` uses the
-[GPT-OSS proxy profile](../etc/gptoss-ollama.toml). It listens on 8185
-and forwards to Ollama on 11434. Use `./cfllm inspect etc/gptoss-ollama.toml`
-to inspect the [linked GPT-OSS weights](gpt-oss.md#build-and-link-the-model).
+| Profile | Listen port | Destination |
+|---|---:|---|
+| [etc/cfllm.toml](../etc/cfllm.toml) | 8181 | Port 8000. Set `upstream_ports` under `[qwen4]` to balance equivalent servers. |
+| [etc/gptoss-ollama.toml](../etc/gptoss-ollama.toml) | 8185 | Ollama on 11434. `./cfllm inspect etc/gptoss-ollama.toml` checks the linked weights. |
+| [etc/inkling-sq15.toml](../etc/inkling-sq15.toml) | 8181 | A separate Strata server on 8102. |
+| [etc/systemone.toml](../etc/systemone.toml) | 8191 | [Decisions and model discovery](api.md#system-one-decisions) via Ollama on 11434. |
+| [etc/auto.toml](../etc/auto.toml) | 8180 | [Named backends](gemma-specialization.md#route-requests-with-the-auto-model) for chat and decisions. |
+| [etc/router.toml](../etc/router.toml) via [`./cfllm router`](#discover-or-supervise-providers) | 8180 | Local Gemma and Qwen4 profiles plus models discovered from Ollama on 11434. |
 
-For [System One decisions](api.md#system-one-decisions), run
-`./cfllm etc/systemone.toml` on port 8191. This profile relays decision
-requests and model discovery to local Ollama. To share a single API base
-between chat and decisions, run `./cfllm etc/auto.toml` on port 8180.
-Its [named backends](gemma-specialization.md) send automatic decisions to
-Tev1 on Ollama and automatic chat to the configured chat workers. Use
-`model: "full"` or `model: "code"` to send a decision directly to one
-of the same Gemma workers.
+For `etc/auto.toml`, start the `full` and `code` Gemma servers on 8181 and 8182.
+Automatic decisions use Tev1 on Ollama if configured. Select `full` or
+`code` explicitly to send a decision to a Gemma worker.
+
+### Discover or supervise providers
+
+The optional [catalog router](../tools/router/main.py) uses Python 3.11+
+and the same default port as `etc/auto.toml`. Choose one or change the
+port with `-p`. Validate the configuration offline, then choose one launch mode.
+
+```sh
+./cfllm router --check etc/router.toml
+# Attach to existing model servers
+./cfllm router etc/router.toml
+# Or start and stop local model workers on demand
+./cfllm router --supervise etc/router.toml
+```
+
+Use `GET /v1/models` for names such as `local::qwen4`. Choose `auto` for
+task routing or pin a provider and model by name. Check `GET /health`
+for discovery errors and `GET /v1/router/stats` for worker state.
+The sample supervision budget allows one loaded model. Adjust the memory
+estimates for your weights, context and KV cache.
+
+For just one local model, `./cfllm serve stories260K` uses the Python
+shortcut resolver to launch `./cfllm etc/gguf.toml`. The direct profile
+command works without the router.
 
 ## Server workers
 
-A direct GGUF server starts with one worker on port 8187. Flash uses
-model ID `flash` and supports [shared prompt caching and staged GPU
-batching](flash.md#server-and-images). Set `workers` in `[server]` or use
-`-j COUNT` to override the profile for one launch. Both accept 1 through
-64. Each worker handles one request at a time. The flag applies only
-to the server. Gemma 4, local GPT-OSS and Qwen3 NVFP4 require one worker.
-TinyStories hybrid mode needs at least two workers.
+For native inference, a direct [Flash GGUF](flash.md#server-and-images) starts on port 8187
+with one worker. A `[flash]` profile without a server section defaults to
+8183. Each worker handles one connection at a time. Set `workers` under
+`[server]` or pass `-j COUNT` for one launch (1–64).
+
+Gemma 4, local GPT-OSS and Qwen3 NVFP4 require one worker. TinyStories
+hybrid mode needs at least two. Inkling rejects `-j`.
 
 ```sh
 ./cfllm etc/qwen4-exuo.toml
@@ -74,17 +93,16 @@ compares aggregate throughput and checks the text for every prompt.
 
 ## Warm up a local server
 
-Set `warmup = true` in `[server]` to run a short inference before the server
-starts listening. Both Qwen4 profiles enable it. Other profiles default
-to off. The CLI flags `--warmup` and `--no-warmup` override the profile.
-Warmup moves kernel initialization and initial weight reads to
-startup. The first request still has to process its own prompt. Warmup
-discards its output and leaves the conversation cache empty.
+Set `warmup = true` in `[server]` or pass `--warmup` to run a short
+inference before listening. The two four-worker Qwen4 profiles enable
+it by default. Override with `--no-warmup`. Startup pays for kernel
+initialization and initial weight reads. The first client still has to
+process its own prompt. Wait for the listening message or `GET /health`.
 
-The option works with Gemma 4, native GPT-OSS, Qwen4 and TinyStories servers.
-Proxies reject warmup. One-shot commands ignore the server setting
-and reject explicit warmup flags. Wait for the listening message
-or a successful `GET /health` before sending requests.
+Flash, Qwen3 NVFP4, Gemma 4, native GPT-OSS, Qwen4 and TinyStories
+support server warmup. Forwarders and Inkling do not. `run` and `inspect`
+reject explicit warmup flags. [Benchmark warmup](testing.md#benchmark-generation)
+runs a separate trial excluded from the measurements.
 
 See the effects on [Qwen4 expert loading](qwen4.md#workers-and-warmup)
 and [GPT-OSS memory and follow-ups](gpt-oss.md#warmup).

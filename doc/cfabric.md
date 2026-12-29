@@ -1,12 +1,14 @@
 # CFabric compiler roadmap for CFLLM
 
-This is the work CFLLM needs from its sibling compiler. Paths in this
-document are relative to the `../cfabric` checkout beside the CFLLM root.
-Keep model-specific formats, thresholds and routing policies in CFLLM.
+Paths here are relative to the sibling `../cfabric` checkout.
+For today's build use [the build guide](getting-started.md#build-cfllm).
+The sections below propose compiler work and record
+[earlier probes](#earlier-compiler-probes). Keep model formats, tuning
+thresholds and routing policies in CFLLM.
 
 ## Build and linking
 
-Start with the [strict build](PLAN.md#what-only-cfabric-means). Pin the
+For the proposed [strict build](PLAN.md#what-only-cfabric-means), pin the
 compiler and runtime together. Add a compiler mode that refuses delegation
 to external tools. Until then, trace child processes and repeat the build
 with an empty tool search path.

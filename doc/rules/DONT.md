@@ -1,6 +1,9 @@
 # DONT — CFLLM mistakes to avoid
 
-Use these checks during review with the [required practices](MUST.md).
+Review [memory traffic](#memory-and-locality), [numerical behavior](#safety-and-numerical-behavior),
+[refactoring](#architecture-and-refactoring) and [evidence](#evidence)
+alongside the [required practices](MUST.md). The [experiment log](XP.md)
+records the measurements behind these checks.
 
 ## Memory and locality
 
@@ -12,7 +15,6 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't credit a 32-dispatch hot loop with the latency of a single cold
   projection. Keep device setup, single-call latency, amortized time and
   full-model throughput separate.
-
 - Don't copy a mapped shard per request, transpose weights per token or
   expand a packed matrix to feed one dot product. Check whether a view,
   register conversion or bounded tile can feed the consumer directly.
@@ -81,7 +83,6 @@ Use these checks during review with the [required practices](MUST.md).
 - Don't infer a faster decoder from a faster vocabulary kernel. Measure
   full forward passes separately and distinguish rows evaluated from
   tokens accepted by the verifier.
-
 - Don't compare different shapes, precisions, expert counts, cache states
   or sampling settings as if they were the same workload. Include tails,
   small batches and cases that got slower.

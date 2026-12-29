@@ -1,14 +1,14 @@
 # Early language comparison
 
-> Historical design notes. See the [implementation plan](../PLAN.md#language-choices) for current language choices.
-
-I agree that the performance gap belongs in CFabric. If two languages express equivalent operations with equivalent memory and aliasing guarantees, they should ideally generate equivalent machine code.
-
-I'd design CFLLM assuming we can improve **any frontend and backend in CFabric**, giving us complete freedom to choose languages based on expressiveness, readability and correctness.
+This early proposal compared language features for a shared CFabric
+backend. Its premise was that equivalent operations with the same memory
+and aliasing guarantees should generate equivalent machine code.
+The [current design](../PLAN.md#language-choices) uses C and Chapel.
+See the [matched CPU experiments](bench/README.md) for measured results.
 
 ## 1. Best language for each responsibility
 
-| Responsibility | My choice | Alternative | Why |
+| Responsibility | Early preference | Alternative | Why |
 |---|---|---|---|
 | Model architecture | **Fab** | Julia | Readable mathematical expressions |
 | Tensor operations | **Julia-style Fab** | Chapel | Natural multidimensional operations |
@@ -30,11 +30,11 @@ I'd design CFLLM assuming we can improve **any frontend and backend in CFabric**
 | Configuration | **TOML** | JSON | Declarative and human-editable |
 | Hardware interfaces | **C99** | Zig | Minimal ABI boundaries |
 
-I wouldn't actually introduce all these languages. I'd study what makes each one excellent and consolidate those ideas into a smaller set.
+The [shortlist](#8-my-preferred-architecture) combined ideas from these languages.
 
 ## 2. ISPC deserves serious consideration
 
-For CPU kernels, I find ISPC considerably more expressive than ordinary C99.
+ISPC separates lane-local and shared values in a CPU loop.
 
 ```c
 export void saxpy(
@@ -49,15 +49,13 @@ export void saxpy(
 }
 ```
 
-The interesting concepts are:
-
 - `uniform` values shared across lanes.
 - `varying` values independent per lane.
 - `foreach` expressing data parallelism.
 - Explicit reductions.
 - Automatic handling of partially occupied vectors.
 
-These concepts would fit beautifully into Fab.
+A proposed Fab equivalent uses a parallel loop.
 
 ```fab
 saxpy(a: f32, x: []f32, y: mut []f32):
@@ -111,8 +109,6 @@ pipeline model:
     on gpu(2): layers[24..36]
 ```
 
-This is proposed syntax, but I think it's an excellent direction.
-
 ## 4. Ada is worth studying for synchronization
 
 Ada's protected objects are a particularly good idea for preventing concurrency mistakes.
@@ -131,7 +127,7 @@ end Request_Queue;
 
 The implementation can associate operations with conditions that must hold before execution.
 
-I'd borrow this concept for Fab.
+The Fab sketch uses a guarded operation.
 
 ```fab
 protected Queue[T, capacity]:
@@ -144,13 +140,11 @@ protected Queue[T, capacity]:
         return items.remove_first()
 ```
 
-The compiler and runtime would own the synchronization protocol.
-
-This would eliminate considerable manual mutex, condition-variable and error-handling code.
+The compiler and runtime would manage synchronization and error handling.
 
 ## 5. Julia's expressiveness for model definitions
 
-This is roughly how I would want to read a transformer implementation.
+The model can name tensor operations directly.
 
 ```fab
 forward(layer: Transformer, x: Tensor) -> Tensor:
@@ -182,7 +176,7 @@ The mathematical definition remains readable even when its execution becomes ext
 
 ## 6. Zig for low-level systems programming
 
-I would seriously consider Zig over C99 for memory management.
+The Zig sketch makes ownership of a page explicit.
 
 ```zig
 const Page = struct {
@@ -199,7 +193,7 @@ fn allocatePage(pool: *PagePool) !Page {
 }
 ```
 
-Things I particularly like about Zig include:
+These language features motivated the runtime proposal.
 
 - Explicit allocators.
 - Slices.
@@ -210,15 +204,10 @@ Things I particularly like about Zig include:
 - No garbage collector.
 - Relatively little syntactic noise.
 
-For an inference engine handling hundreds of gigabytes of memory, these properties are valuable.
-
 ## 7. Where Typed Forth could shine
 
-I wouldn't write an entire transformer in Forth. Complex tensor expressions quickly become difficult to follow when many intermediate values occupy the stack.
-
-However, Forth could be excellent for composing specialized kernels and compiler transformations.
-
-For example, this conceptual dialect could describe a kernel specialization.
+Stack expressions become hard to follow with many live intermediates.
+The proposal instead uses typed stack effects for kernel specialization.
 
 ```forth
 : q4-decode
@@ -245,11 +234,9 @@ Or a compilation pipeline.
 
 Typed stack effects could validate composition before emitting any machine code.
 
-This could become a powerful internal metaprogramming language for CFabric itself.
-
 ## 8. My preferred architecture
 
-After considering all of these, I would consolidate around **four languages plus C for interoperability**.
+The original shortlist proposed four languages and a C interface.
 
 | Language | Primary responsibility | Inspiration |
 |---|---|---|
@@ -259,35 +246,13 @@ After considering all of these, I would consolidate around **four languages plus
 | **Typed Forth** | Kernel composition and compiler metaprogramming | Forth |
 | **C99** | ABI, reference implementations and external interfaces | C |
 
-I'd incorporate Ada's synchronization concepts into Fab and the runtime.
-
-```text
-cfllm/
-├── api/                V
-├── cli/                V
-├── router/             V
-├── hub/                V
-├── runtime/            Zig
-├── memory/             Zig
-├── tokenizer/          Zig
-├── formats/            Zig
-├── models/             Fab
-├── training/           Fab
-├── kernels/
-│   ├── generic/        Fab
-│   ├── arm64/          Fab
-│   ├── x64/            Fab
-│   ├── cuda/           Fab
-│   ├── hip/            Fab
-│   └── metal/          Fab
-├── optimizers/         Typed Forth
-├── bindings/           C99
-└── tests/
-```
+The design also borrowed Ada's synchronization model for Fab and the
+runtime. See the [source map](../decisions.md#where-to-change-code) for
+the layout that shipped.
 
 ## 9. The bigger opportunity for CFabric
 
-I think the most important architectural decision is introducing a **shared parallel tensor IR** inside CFabric.
+The proposal centered on a **shared parallel tensor IR** inside CFabric.
 
 ```text
  Fab      Zig      V      Typed Forth      C99
@@ -310,9 +275,7 @@ I think the most important architectural decision is introducing a **shared para
      ARM64    x64    NVIDIA   AMD    Apple
 ```
 
-Every frontend should be able to express the same underlying optimizations.
-
-My ultimate goal would be to make the following properties part of the language:
+The proposed IR would expose the same optimizations to each frontend.
 
 - **Parallelism** through explicit independent operations.
 - **Safety** through ownership, borrowing and checked synchronization.
@@ -321,6 +284,5 @@ My ultimate goal would be to make the following properties part of the language:
 - **Readability** through mathematical expressions and named operations.
 - **Predictability** through explicit allocation and execution policies.
 
-**If we are willing to invest in CFabric, I would make Fab the best language for accelerated numerical computing that we can design.** CFLLM would then become its flagship real-world application and benchmark suite.
-
-That's a more ambitious project than building another inference engine, but potentially a much more valuable one.
+The [compiler roadmap](../cfabric.md#shared-vector-lowering) tracks
+the shared optimizations relevant to CFLLM today.

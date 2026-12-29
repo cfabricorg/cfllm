@@ -1,23 +1,28 @@
 # Tests and benchmarks
 
-Run commands from the CFLLM repository root with [CFabric built](getting-started.md#build-cfllm)
-in `../cfabric`. Start with the checks that need no model downloads.
+Run from the repository root with [CFabric built](getting-started.md#build-cfllm)
+in `../cfabric`. Start with `make check`. It builds CFLLM and exercises
+kernels, routing, worker options, context limits, guided output and
+speculative decoding without downloading model weights.
 
-```sh
-make check
-```
+| Available resources | What to run |
+|---|---|
+| CPU and small fixtures | [TinyStories generation, HTTP and file formats](#tinystories) · [Chapel and numerical references](#chapel-and-numerical-references) |
+| Cached model weights | [Gemma 4](#gemma-4-31b) · [GPT-OSS](#gpt-oss) · [Qwen3](#qwen3-8b) · [Qwen4](#qwen4) · [CUDA suite](#cuda-generation-across-local-models) |
+| Running server | [Benchmark requests](#benchmark-generation) · [Tools and JSON](#tool-calls-and-json) · [Conversation latency](#measure-a-conversation) |
 
-This builds the server and checks kernels, routing, worker options,
-context limits, guided output and speculative decoding.
+For a performance claim, [match the workload](PLAN.md#how-to-earn-a-performance-claim)
+and [check what can change the answer](decisions.md#which-optimizations-change-the-answer).
 
 ## Benchmark generation
 
-Run a fresh process for each local trial. To measure a resident server
-instead, pass its loopback port. A missing model ID uses the first entry
-in `/v1/models`. Run the last two examples with the respective servers
-already running.
+`./cfllm bench` starts a fresh process per local trial. To measure a
+resident server, pass `-p PORT`. HTTP mode uses libcurl on loopback and
+defaults to the first model in `/v1/models`. Start the servers separately
+for the last two examples. The first example uses [TinyStories](#tinystories).
 
 ```sh
+./cfllm bench -n 11 --repeat 3 etc/gguf.toml 'Once upon a time'
 ./cfllm bench --compare-draft --repeat 3 -n 40 --cuda --no-think sophon:4b
 ./cfllm bench -p 8181 --repeat 3 --cases tests/data/bench-gemma4.jsonl
 ./cfllm bench -p 19971 -p 19974 --raw -j 4 --warmup --cases tests/data/bench-qwen4.jsonl qwen4
@@ -36,13 +41,16 @@ rounds. For multiple requests the latency and decode metrics use the mean
 within each round. Decode speed excludes the first token and is zero if
 the server provides no timing. Compare `wall_tok_s` in that case.
 
-Server cases are JSON Lines with a `prompt` string or a chat `request`
-object. The runner sets the model, temperature zero and token limit.
+`--cases FILE` accepts up to 256 JSON Lines for HTTP benchmarks. Supply
+a `prompt` string or a chat `request` object per line. The runner sets
+the model, temperature zero and token limit.
 An optional `limit` overrides `-n` for one case. `expect` requires an exact
 answer. `prefix` requires the output to match the beginning of a reference
 text and fill the token budget. Use `--raw` for completion prompts.
-`-j` sets concurrent clients. Without a case file each client sends the
-same prompt. Repeat `-p` to compare servers in alternating order.
+`-j` sets concurrent clients (1–64). Without a case file each client
+sends the same prompt. Repeat `-p` to compare up to eight servers in
+alternating order. See [Gemma chat](../tests/data/bench-gemma4.jsonl)
+and [Qwen4 completions](../tests/data/bench-qwen4.jsonl) for case files.
 
 ## CUDA generation across local models
 
@@ -221,6 +229,10 @@ Other programs such as Ollama do not check this lock, so unload their
 weights before timing.
 
 ## Benchmark GPT-OSS
+
+For a quick answer check on a running server, use
+`python3 tools/bench-gpt-decode.py --check cfllm` on port 8184 or
+`--check ollama` on 11434. Set `--port` for a custom port.
 
 Run `./tools/bench-gpt-oss.sh --only 8184` to check three integer
 sequences and measure warm end-to-end throughput including prefill.

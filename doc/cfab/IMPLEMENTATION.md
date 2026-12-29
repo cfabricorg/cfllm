@@ -1,13 +1,13 @@
 # From indexed sums to scheduled tensors
 
-This [Fab experiment](README.md) provides a comparison for the [Chapel roadmap](../chapel.md).
-The first target is [linear](../../cfab/examples/linear.fab). Its author should write
-the indexed definition once. CFabric should derive both schedules in the
-[executable experiment](../../cfab/bench/linear.fab) and explain its choice.
+The [Fab design](README.md) asks CFabric to derive two schedules from
+one [indexed definition](../../cfab/examples/linear.fab). The
+[executable experiment](../../cfab/bench/linear.fab) and [CPU results](bench/README.md)
+show what was tested. Use the [Chapel guide](../chapel.md) for CFLLM kernels.
 
 ## What runs today
 
-Classic Fab supports this kernel body with signed integer dimensions and
+The tested classic Fab compiler accepted this kernel body with signed integer dimensions and
 raw pointers. The caller must validate lengths, offsets and aliasing.
 
 ```fab

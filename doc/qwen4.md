@@ -1,9 +1,19 @@
 # Qwen4 on CPU and NVIDIA Jetson AGX Thor
 
-The [Exuo](../etc/qwen4-exuo.toml) and [full](../etc/qwen4.toml) profiles
-serve `qwen4` at `http://127.0.0.1:9999/v1`. Both default to CUDA. Use
-`--cpu` for CPU inference. On Apple silicon you can also
-[offload index scoring to Metal](#index-scoring-on-apple-silicon).
+Choose a profile for `qwen4` on `http://127.0.0.1:9999/v1`. All three
+start on CUDA and allow a 131,072-token context. Use `--cpu` for CPU
+inference. Apple silicon can [score the index on Metal](#index-scoring-on-apple-silicon).
+
+| Profile | Workers | Warmup | DFlash2 row budget | Expert routing | Projection inputs |
+|---|---:|---|---:|---|---|
+| [Exuo](../etc/qwen4-exuo.toml) | 4 | On | 32,768 | 82% mass | BF16 Tensor Cores |
+| [Full](../etc/qwen4.toml) | 4 | On | 65,536 | 82% mass | FP32 |
+| [Full GPU reference](../etc/gpu/qwen4.toml) | 1 | Off | Disabled | All eight | FP32 |
+
+[Draft budgets](#limit-dflash2-proposals) affect proposals. The target
+still scores its full vocabulary. **Adaptive routing and BF16 inputs can
+change answers.** Use `--no-expert-mass --no-tensor-cores` for all eight
+experts and FP32 inputs. See [routing and precision](#expert-routing-and-precision).
 
 ## Check the model files
 
@@ -33,12 +43,7 @@ For Exuo on Thor, run the following command.
 ./cfllm etc/qwen4-exuo.toml
 ```
 
-Use `./cfllm etc/qwen4.toml` for the full checkpoint. Both profiles enable
-DFlash2 with a 65,536-row draft budget. **Adaptive expert routing and
-Exuo's Tensor Core mode can change answers.** Use
-`--no-tensor-cores --no-expert-mass` for the original target arithmetic
-and routing. [Learn how these settings work](#expert-routing-and-precision).
-
+For the full checkpoint, run `./cfllm etc/qwen4.toml` instead.
 Send a request from another terminal.
 
 ```sh
@@ -87,10 +92,8 @@ rows and recomputes its last tile using the new request’s first uncached ID.
 
 ## Context size
 
-Both Qwen4 profiles default to 131,072 tokens. Set `context = 131072` in the
-existing `[snapshot]` section. The `-c` or `--context` flag overrides that
-value for either the server or a single `run`. Use a decimal token count up
-to the checkpoint limit of 1,048,576.
+Set `context` under `[snapshot]` or pass `-c` or `--context` for one
+launch. Use a decimal token count up to the checkpoint limit of 1,048,576.
 
 ```sh
 ./cfllm --context 1048576 etc/qwen4-exuo.toml
@@ -119,8 +122,8 @@ for parallel projections and expert evaluation. With CUDA,
 experts. Each decoder starts its CPU helpers on first parallel work.
 Warm routes skip the CPU pool. Set `threads = 1` for one reader.
 
-Both profiles enable [warmup](serving.md#warm-up-a-local-server). On CUDA,
-the calling thread reads the target's routed experts with one temporary
+The four-worker profiles enable [warmup](serving.md#warm-up-a-local-server).
+On CUDA, the calling thread reads the target's routed experts with one temporary
 helper when `threads` exceeds one. The helper exits before the server
 starts listening. This reads about 16 GiB on Exuo. The workers share the same
 read-only mappings. Sparse embedding tables and the MTP expert banks
@@ -132,8 +135,8 @@ minimize latency. Blocking lets the worker sleep, which can reduce throughput.
 
 ## Expert routing and precision
 
-Both shipped profiles set `expert_mass = 82` under `[snapshot]`. The
-router keeps the shortest prefix of four, six or eight experts covering
+With `expert_mass = 82` under `[snapshot]`, the router keeps the
+shortest prefix of four, six or eight experts covering
 at least 82% of the top-eight probability mass, then renormalizes their
 weights. **This can change answers**, including with greedy decoding.
 Use `--expert-mass P` to override the percentage (50 to 99) or
@@ -165,9 +168,9 @@ Both layouts use the same arithmetic and weight allocation.
 
 ## Greedy speculative decoding
 
-Both profiles set `dflash = true` under `[snapshot]`. Pass `--no-dflash`
-for target-only generation. The full checkpoint also supports its built-in
-BF16 prediction layer. Use `--mtp` to switch to it, or replace
+The four-worker profiles set `dflash = true` under `[snapshot]`. Pass
+`--no-dflash` to disable the draft model. The full checkpoint also has
+a built-in BF16 prediction layer. Use `--mtp` to switch to it, or replace
 `dflash = true` with `mtp = true` in the full profile. Exuo has no MTP
 layer. Enable just one method at a time. An explicit enable flag overrides
 the other method in the profile. Both keys default to false when omitted.
@@ -189,8 +192,10 @@ The target decides every token. Sampled requests with multiple candidates
 skip DFlash2 and MTP. CUDA can still [verify prompt matches](gpu.md#automatic-speculative-decoding)
 when at least two more positions fit. The verifier applies the target
 sampler to each live row and restores the cache and recurrent state at
-the first miss. Explicit `--no-dflash` or `--no-mtp` disables the lookup
-fallback.
+the first miss. Explicit `--no-dflash` or `--no-mtp` suppresses lookup
+unless [learning or seed examples](tune.md#learn-from-completed-server-replies)
+are enabled. Set `CFLLM_NO_DRAFT=1` to disable all speculation for a
+target-only comparison.
 
 Packed DFlash2 switches to target-only generation if a window of eight
 CUDA tiles commits at most 11 tokens.
@@ -202,8 +207,8 @@ before choosing a mode for a workload.
 
 ### Limit DFlash2 proposals
 
-The Exuo profile sets `draft_vocab = 32768` under `[snapshot]`. Full Qwen4
-uses 65536. Override either with `--draft-vocab N` (minimum 4,096).
+Set `draft_vocab` under `[snapshot]` or override the profile budget with
+`--draft-vocab N` (minimum 4,096).
 The draft starts with the same page selection rule as
 [`--vocab`](serving.md#limit-the-output-vocabulary). It rebuilds the list
 from the whole prompt on each request, including prefix cache hits.

@@ -1,7 +1,12 @@
 # GPT-OSS 20B on Apple silicon
 
-Run GPT-OSS locally with Metal. The native server uses one worker and
-serves `gpt-oss:20b` at `http://127.0.0.1:8184/v1` by default.
+This guide uses [native Metal](../etc/gptoss.toml) with one worker and
+model ID `gpt-oss:20b` at `http://127.0.0.1:8184/v1`. For CUDA or HIP
+use the [GPU profile](gpu.md#choose-a-profile). To leave inference in
+Ollama, use the [forwarder](serving.md#forward-requests) on 8185.
+
+For slow replies check [reasoning limits](#reasoning-and-output-limits),
+[prompt reuse](#prompt-caching-and-replay) and [measured coding turns](parallelism.md#compare-coding-turns).
 
 ## Build and link the model
 

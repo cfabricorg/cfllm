@@ -1,7 +1,10 @@
 # Qwen4 reuse and CUDA waits on Jetson AGX Thor
 
-The [follow-up measurements](thor-routing.md) cover grouped NVFP4 routes,
-adaptive verification widths and GPU replay with the same code prompt.
+After the [layer profile](thor-layers.md), this study separates
+[work that can start early](#what-can-run-early) from
+[measured stream waits](#where-the-stream-waits). The follow-up
+[expert routing comparison](thor-routing.md) changes verification width
+and tests GPU replay on the same code prompt.
 
 ## Paired HTTP results
 

@@ -1,5 +1,11 @@
 # Qwen4 expert reuse and DFlash verification on Jetson AGX Thor
 
+This follow-up to [the stream timing study](thor-reuse.md) compares
+[grouped expert work and verification](#where-the-savings-came-from)
+and [CUDA replay](#waits-and-replay). The runs used eight experts.
+Check [current routing defaults](qwen4.md#expert-routing-and-precision)
+before comparing a new build with these numbers.
+
 ## Results
 
 A single loopback client sent a four-token prompt, `def fibonacci(n):`, and
@@ -7,9 +13,7 @@ requested 48 tokens at temperature zero. Both builds returned 48 tokens and
 identical text in every completed CFLLM pair. The [raw HTTP samples](thor-routing-samples.csv)
 include round zero for warmup. The table shows medians and ranges over
 five subsequent pairs with alternating request order. Each candidate won
-all five pairs. Timing includes prefill and HTTP delivery. The runs used
-the default eight experts. Clocks and competing system activity were
-uncontrolled.
+all five pairs. Timing includes prefill and HTTP delivery. Clocks and competing system activity were uncontrolled.
 
 | Workload | Baseline | Candidate | Median change |
 |---|---:|---:|---:|

@@ -1,16 +1,22 @@
 # Qwen4 throughput on Jetson AGX Thor
 
-The [native decoder](../src/models/qwen4.c) executes all 40 target layers.
-Its current fast path is one sequence using the Exuo snapshot, coherent
-host mappings, CFabric-generated CUDA kernels and CPU control flow.
-The live vLLM reference uses its own serving stack and DFlash2. CFLLM
-ships both Qwen4 profiles with CUDA, DFlash2, a 65,536-row draft budget
-and 82% expert mass. Pass `--no-dflash` for target-only measurements.
-The greedy DFlash2 path can verify up to eight rows per CUDA pass.
-Exuo also packs mixer and DeltaNet weights for BF16 Tensor Core inference.
-Use `--no-tensor-cores` to reproduce the earlier FP32 input measurements.
-The [paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
-explain why the full checkpoint still uses FP32 inputs by default.
+The [native decoder](../src/models/qwen4.c) runs all 40 target layers
+with coherent host mappings, CFabric-generated CUDA kernels and CPU
+control flow. The vLLM reference uses its own serving stack and DFlash2.
+
+Check [current profile settings](qwen4.md) before repeating an older run.
+The two four-worker profiles now use different DFlash2 budgets and
+projection precision. Greedy verification can process up to eight rows
+per CUDA pass. [Paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
+explain why the full checkpoint retains FP32 inputs. Use `--no-tensor-cores`
+to reproduce Exuo's earlier FP32 measurements.
+
+- For server capacity, compare [concurrent workers](#concurrent-request-workers)
+  and [cold starts](#cold-starts-with-routed-experts).
+- For a single request, separate [prompt latency](#prompt-latency-and-cuda-worker-time)
+  from the [decode budget](#where-the-100-tokenss-budget-goes).
+- For a kernel change, [reproduce the run](#reproduce) and compare
+  [verification costs](#dflash2-verification) with [GPU traces](#what-the-gpu-trace-shows).
 
 ## Concurrent request workers
 

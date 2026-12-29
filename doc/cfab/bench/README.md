@@ -1,10 +1,12 @@
 # CPU projection experiment
 
-[Chapel](../../../cfab/bench/linear.chpl), [C](../../../cfab/bench/direct.c)
-and [Fab](../../../cfab/bench/linear.fab) reach the same speed on this CPU
-when they use the same loop order and CFabric recognizes the inner loop.
-The biggest improvement came from visiting adjacent columns of the weights.
-Vectorizing that loop then cut its time by another factor of roughly three.
+On [one Jetson AGX Thor CPU core](#shared-vector-lowering-on-thor),
+visiting adjacent weight columns produced the largest saving.
+Vectorizing that loop cut time by another factor of roughly three.
+With matched loop order and vectorization, [Chapel](../../../cfab/bench/linear.chpl),
+[C](../../../cfab/bench/direct.c) and [Fab](../../../cfab/bench/linear.fab)
+were within run-to-run variation. This measures a projection. See
+[request benchmarks](../../testing.md#benchmark-generation) for generation.
 
 Run the [harness](../../../cfab/bench/run.sh) from the repository root with
 a CFabric supporting Chapel C pointers, indexed reductions and Fab sums.

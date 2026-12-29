@@ -5,6 +5,16 @@ and CUDA launches, and the CFabric lowering used to build them. A remote
 provider is observable up to the socket boundary. Its scheduler and kernels
 need a provider trace. The Core ML probe is a separate experiment.
 
+| Investigating | Start here |
+|---|---|
+| Client or worker latency | [Measurement method](#how-to-measure) · [Request path](#request-path-and-waits-shared-by-multiple-kernels) · [Coding turns](#compare-coding-turns) |
+| Apple GPU | [Measured priorities](#where-to-look-first) · [GPT-OSS dispatch map](#apple-gpt-oss-dispatch-map) |
+| CUDA and HIP | [Shared projections](#shared-cuda-and-hip-projections) · [Radeon](#radeon-hip-projections) · [Inkling](#inkling-cuda-projections) · [Qwen4](#qwen4-and-cuda) · [Gemma 4](#gemma-4-cuda) · [Flash](#flash-gguf) |
+| CPU and training | [Placement](#cpu-compiler-and-placement) · [Qwen3 reference](#qwen3-cpu-reference) · [Dense rows](#dense-cpu-rows) · [LoRA](#cpu-adapter-training) · [Attention gradients](#backpropagation-for-attention-adapters) |
+
+When changing kernel coverage, run `python3 tests/check-parallelism.py`
+and the relevant [numerical tests](testing.md#chapel-and-numerical-references).
+
 ## CPU adapter training
 
 The host lends disjoint FP32 spans to the synchronous
@@ -16,17 +26,17 @@ Sum FP32 exponentials in FP64, then round the denominator once. A
 151,936-way regression with one peak and all remaining logits at -17
 relative to that peak catches loss of the whole tail in an FP32 sum.
 `cf_lora_backward` accumulates into separate A and B rows in sample order.
+At rank eight, `cf_lora_dz8` reduces each token's logit gradients in
+vocabulary order. Once every rank gradient is ready, `cf_lora_batch8`
+partitions A by column and B by row while preserving sample order.
 Complete the batch and reduce its norm before `cf_adamw` updates parameters
 and FP32 moments independently. No gradient buffer is shared between workers.
 The [scalar check](../tests/lora.c) uses odd dimensions and compares both
 factors with finite differences of an independent double-precision loss.
 
-For Qwen3, score complete target rows independently. Each `cf_lora_dz8`
-call reads one row of logit gradients in vocabulary order. Start
-`cf_lora_batch8` only after every rank gradient is ready. Partition A by
-column and B by row, retaining the optimizer's original sample order.
-Compare one and several lanes, including ranks with fewer columns than
-workers. Training on the same backend should produce identical checkpoints.
+For Qwen3, score complete target rows independently. Compare one and
+several lanes, including ranks with fewer columns than workers. Training
+on the same backend should produce identical checkpoints.
 
 ## Where to look first
 
@@ -307,7 +317,7 @@ ordering alone suffices between dependent kernels on the same stream.
 | `bf16`, `prefill2`, `prefill3`, `prefill`, `prefill5`, `prefill6`, `prefill7`, `prefill8` | One warp per output. Prompt tiles use up to eight rows. Each width uses one grid, including all seven DFlash proposals. Shared inputs can group multiple projection descriptors. | Inspect register count, spills and reuse by width. Separate small projection launch time from large weight bandwidth. |
 | `pack`, `tiled` | At load time each warp packs one 16 by 16 BF16 weight tile. One stream wait publishes all 140 matrices. Each projection warp computes 16 outputs across up to eight tokens with BF16 inputs and FP32 accumulation. The next consumer on the same stream reads the output directly. | Separate the 1,760 MiB checkpoint allocation and startup work from warm decode. Check shifted sources and compare serial and batched logits at every rejection point in the same precision mode. |
 | `split4`, `split8` | For four or eight tokens and 64–12,288 outputs, each warp shares aligned FP32 inputs between two adjacent BF16 channels over four positions. For eight positions a second group revisits the same 128 output rows. | Compare both widths with serial predictions at each possible rejection point. Check alignment and grouped projection boundaries. |
-| `hcdown`, `hcdown8`, `hcmix`, `cf_hc_add`, `cf_gemma_bf16` | Four warps join down and injection terms. With five to eight aligned input rows, each block covers two adjacent channels and up to four tokens. Up projection feeds four-way mixing. CUDA already queues downstream projections on resident mixed rows. On ARM64 CUDA, `hcres` updates four residual streams per row and normalizes them for the next projection. PLE and final output still take host rows. | Compare the eight-lane square reduction and host injection sigmoid with the original CPU operations. Check tap bytes, CPU fallbacks and residual order before removing a fence. |
+| `hcdown`, `hcdown8`, `hctiled`, `hcmix`, `cf_hc_add`, `cf_gemma_bf16` | Four warps join down and injection terms. With five to eight aligned input rows, each block covers two adjacent channels and up to four tokens. On CUDA, `hctiled` fuses the packed up projection and four-way gate reduction. CUDA already queues downstream projections on resident mixed rows. On ARM64 CUDA, `hcres` updates four residual streams per row and normalizes them for the next projection. PLE and final output still take host rows. | Compare the eight-lane square reduction and host injection sigmoid with the original CPU operations. Check tap bytes, CPU fallbacks and residual order before removing a fence. |
 | `deltaconv`, `delta`, `gate` | After the first ARM64 CUDA tile the CPU can compute rate and decay from two 32-row projections while the worker stream produces packed QKV and Z. One decoder joins QKV and Z in 12,288-wide rows. Multiple workers keep two grids. The same stream runs convolution, DeltaNet, gating and output projection. | Keep all launch arguments and buffers live until the stream drains. Check the two small outputs before the wait, then compare gated rows, history and recurrent state byte for byte across layouts. Measure mixing through convolution at both worker counts. |
 | `replay`, `cf_verified_rows` | Compare predictions in order through first mismatch or stop. On full acceptance of a wide tile, exchange the worker’s final DeltaNet state with the request. Otherwise one warp replays each saved value row in order, starting at the anchor if the original state was preserved. Each raw channel writes its final three convolution inputs once. | Track replay bytes per committed token. Exercise buffer growth and reuse with narrower strides, every rejection length, bonus, stop, PLE wrap and the next step. |
 | `qrope` | Each block normalizes a 256-channel target query or key and rotates 32 pairs. The worker queues attention behind it on the same stream. | Compare all four warp segments and the untouched gates with ARM64 at angle ring wrap. |
@@ -577,7 +587,7 @@ It recomputes probabilities on the visible prefix, writes a fresh query
 gradient and accumulates key and value gradients across those queries.
 The two probability scratch rows are private to the worker.
 
-### Flash GGUF
+## Flash GGUF
 
 Each worker queues up to eight prompt positions using a pinned host
 ring. The stream orders the copies to a single device argument table,

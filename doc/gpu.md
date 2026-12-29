@@ -19,6 +19,10 @@ make hip HIP_ARCH=gfx1030
 
 ## Choose a profile
 
+The table covers `etc/gpu/`. For CPU defaults, Metal and four-worker
+Qwen4, see [local profiles](serving.md#local-profiles). For Inkling,
+choose [native inference or a Strata engine](radeon.md).
+
 | Profile | Model ID | Port | Checkpoint and GPU work |
 |---|---|---:|---|
 | [stories.toml](../etc/gpu/stories.toml) | `stories260K` | 8182 | TinyStories 260K FP32 GGUF. Decoder, KV, optional output adapter and greedy selection |
@@ -48,7 +52,7 @@ that order. Use `--cpu`, `--cuda` or `--hip` to select a device explicitly.
 ./cfllm -j 2 ~/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf
 ```
 
-All four Flash profiles use HTTP model ID `flash`. Set `tool_choice` to
+The four Flash profiles in `etc/gpu/` use HTTP model ID `flash`. Set `tool_choice` to
 `auto`, `required`, a named function or `none`. For multiple independent
 calls, set `parallel_tool_calls` to `true` and return one result per call ID.
 
@@ -90,7 +94,7 @@ compare outputs with your own weights and seed.
 | [Flash GGUF](flash.md#implementation-and-coverage) | Four positions on CUDA, CPU and staged GPU, including GLM, Llama, dense and MoE Qwen, Qwen3.5 hybrids with spare memory and staged Gemma 3 |
 | Gemma 4 31B | CPU, staged GPU and full CUDA. Compatible CUDA profiles can also use the Gemma assistant |
 | Qwen3 8B NVFP4 | Up to eight prompt lookup positions on CPU or GPU, including the configured adapter when scoring. Optional learned continuations can use wider batches |
-| Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback unless learning is enabled |
+| Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback unless learning or seed examples are enabled |
 | GPT-OSS 20B | Up to four prompt lookup positions or 32 learned positions on CUDA or HIP using grouped experts. Metal retains its own verifier |
 | Native Inkling SQ15 | Two positions on CUDA for greedy decoding. Each position has its own convolution history and the local attention window stays at 1,024 tokens |
 | TinyStories 260K | Two positions on CUDA for strong matches. Ordinary greedy chunks still overlap host output |

@@ -1,10 +1,16 @@
 # Radeon RX 6800 and NVIDIA CUDA
 
-See [GPU profiles](gpu.md) for all six models. With hipcc installed,
-`make hip HIP_ARCH=gfx1030` also builds the optional HIP plugin.
-Use `make check-linear-hip` for packed projections and
-`make check-stories-hip` for TinyStories generation, HTTP concurrency,
-sampling and output adapters.
+For [GPU profiles](gpu.md#choose-a-profile), build the optional HIP
+plugin with hipcc and `make hip HIP_ARCH=gfx1030`. Test packed projections
+with `make check-linear-hip` and generation, HTTP concurrency, sampling
+and adapters with `make check-stories-hip`. See [Qwen4 on HIP](#qwen4-on-hip)
+for placement and hardware requirements.
+
+| Inkling setup | Where inference runs |
+|---|---|
+| [Native SQ15](../etc/gpu/inkling-native.toml) | In CFLLM on [CUDA](#nvidia-cuda) or [Radeon](#radeon-rx-6800) |
+| [Local Strata](../etc/gpu/inkling.toml) | In a [Strata engine](#optional-comparisons-with-strata) launched locally |
+| [Forwarding](../etc/inkling-sq15.toml) | In a separate Strata server already listening on port 8102 |
 
 ## Standalone Inkling 2 Mini SQ15
 
