@@ -1,8 +1,12 @@
 // Bundle only CFabric's own PTX in the executable. No runtime source lookup.
 #include <stdio.h>
+#include "cf_cuda.h"
 #include <string.h>
 
 int main(int argc,char **argv) {
+#ifdef CF_CUDA_MMA_SLOTS
+    printf("#define CFLLM_MMA_SLOTS %d\n",CF_CUDA_MMA_SLOTS);
+#endif
     for (int i=1; i<argc; i++) {
         const char *path=argv[i];
         const char *name=strrchr(path,'/');

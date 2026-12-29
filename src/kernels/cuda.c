@@ -1210,11 +1210,14 @@ static int tensor_launch(int type,Address w,Address s,float factor,int rows,int 
     unsigned bits;
     if (bf16) factor=1;
     memcpy(&bits,&factor,4);
-    int tiles=(n+15)/16;
+    int tiles=(n+15)/16,groups=tiles;
+#if CFLLM_MMA_SLOTS >= 2
+    groups=(tiles+1)/2;
+#endif
     Address pack[]={x,nv_scratch,cols,n,bf16};
     Address args[]={w,s,bits,rows,cols,nv_scratch,y,n};
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
-        enqueue_values(bf16 ? bf_mma : nv_mma,args,tiles*(rows/32),128,NULL);
+        enqueue_values(bf16 ? bf_mma : nv_mma,args,groups*(rows/32),128,NULL);
 }
 
 int cuda_linear_tensor(LinearDriver *d,Address scratch) {

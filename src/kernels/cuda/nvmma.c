@@ -1,4 +1,4 @@
-// One warp projects 16 activation rows onto eight weight rows. Use
+// One warp projects one or two 16-row tiles onto eight weight rows. Use
 // each weight twice, for the high and residual activation fragments.
 // The two products share an FP32 accumulator.
 #include "cf_cuda.h"
@@ -25,6 +25,9 @@ void nvmma(const unsigned char *w,const unsigned char *scales,float factor,
            unsigned rows,unsigned cols,const unsigned *x,float *out,unsigned n) {
     unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
     unsigned tile=warp/(rows/8);
+#if CF_CUDA_MMA_SLOTS >= 2
+    tile*=2;
+#endif
     unsigned base=warp%(rows/8)*8;
     unsigned row=base+lane/4,i=lane%4;
     x+=tile*8*cols+2*lane;
@@ -32,10 +35,23 @@ void nvmma(const unsigned char *w,const unsigned char *scales,float factor,
     unsigned offset=((n+15)/16)*8*cols;
     n-=16*tile;
     cf_cuda_mma_zero();
+#if CF_CUDA_MMA_SLOTS >= 2
+    cf_cuda_mma_zero_at(1);
+    // Keep both residual sums independent while sharing each decoded weight.
+#define NEXT(J,MMA) do { \
+    if (n>16) { \
+        MMA##_at(1,FRAG(x+8*cols+128*(J)),fragment); \
+        MMA##_at(1,FRAG(x+offset+8*cols+128*(J)),fragment); \
+    } \
+} while(0)
+#else
+#define NEXT(J,MMA)
+#endif
 #define STEP(J,B,MMA) do { \
     unsigned long fragment=(B); \
     MMA(FRAG(x+128*(J)),fragment); \
     MMA(FRAG(x+offset+128*(J)),fragment); \
+    NEXT(J,MMA); \
 } while(0)
 #ifdef NV_BF16
     const unsigned short *head=(const unsigned short *)w+(unsigned long)row*cols+i*16;
@@ -74,4 +90,14 @@ void nvmma(const unsigned char *w,const unsigned char *scales,float factor,
         out[8*rows]=cf_cuda_mma_read(2)*factor;
         out[8*rows+1]=cf_cuda_mma_read(3)*factor;
     }
+#if CF_CUDA_MMA_SLOTS >= 2
+    if (token+16<n) {
+        out[16*rows]=cf_cuda_mma_read_at(1,0)*factor;
+        out[16*rows+1]=cf_cuda_mma_read_at(1,1)*factor;
+    }
+    if (token+24<n) {
+        out[24*rows]=cf_cuda_mma_read_at(1,2)*factor;
+        out[24*rows+1]=cf_cuda_mma_read_at(1,3)*factor;
+    }
+#endif
 }

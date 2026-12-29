@@ -395,8 +395,14 @@ tile width with the FP32 path, including a partial final group.
 With Qwen3 Tensor Cores, `nvpack` separates each activation into a rounded
 value and residual. In `nvmma` or `nvmma110` a warp shares a decoded
 weight fragment across both FP16 contributions. The head uses `bfmma`
-with BF16 pairs. Preserve both FP32 accumulation steps. `linearpeaks`
-assigns one warp per row and vocabulary slice. Check invalid scores,
+with BF16 pairs. Preserve both FP32 accumulation steps. With indexed
+MMA registers, one warp consumes the same weights across two 16-row
+tiles. The packer still writes both padded activation tiles. Compare
+combined projections with separate tiles including the second tile's
+first and last active rows. Preserve the one-tile launch on older
+compilers.
+
+`linearpeaks` assigns one warp per row and vocabulary slice. Check invalid scores,
 ties and the final slice before selecting a token on the host.
 
 For Qwen3 backward passes, `rowgrad` accumulates a transposed BF16 or

@@ -480,8 +480,8 @@ VALUE_PTX := $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 
-$(BUILD)/embed-ptx: tools/embed-ptx.c $(CF) | $(BUILD)
-	$(CF) $(LINK_FLAGS) --link -o $@ $<
+$(BUILD)/embed-ptx: tools/embed-ptx.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include $(LINK_FLAGS) --link -o $@ $<
 
 $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 	$< $(PTX) > $@.new && mv $@.new $@
