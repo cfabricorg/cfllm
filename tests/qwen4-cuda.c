@@ -144,7 +144,7 @@ extern void cf_hc_silu_row(const float *, float *, int, int);
 extern void cf_hc_gate_mix(const float *, const float *, float *, int);
 extern void cf_hc_add(float *,const float *,const float *);
 // Qwen4 BF16 weights may start four bytes into an eight-byte pair.
-// Use exact dyadic inputs and integer weights so the FP32 and Tensor
+// Use exact dyadic inputs and weights so the FP32 and Tensor
 // Core reduction trees must agree, including all partial batches.
 static int tiled_projections(void) {
     static float x[8*8192], mixed[8*2048], scales[8*4], out[8*12352+1], ref[8*12352];
@@ -155,7 +155,11 @@ static int tiled_projections(void) {
     for (int i=0; i<8192*256+12288*2048; i++)
         up[i]=i%3==0 ? 0 : (i*37+i/17)%5<2 ? 0xbf80 : 0x3f80;
     for (int i=0; i<8*8192; i++) x[i]=i%8192 ? (i%13-6)*0.25f : 1;
-    // SiLU(128) rounds to 128. All gates are 0 or +/-128.
+    // Leave column zero at unit magnitude for the QKV comparison.
+    // The remaining columns feed the fractional gate test below.
+    for (int i=0; i<8192*256; i++)
+        if (i%256 && up[i]) up[i]=(up[i]&0x8000)|0x3b00;
+    // SiLU(128) rounds to 128. All gates here are 0 or +/-128.
     down[0]=0x4400;
     CudaMixer m={down,down+256*8192,up,x,mixed,scales};
     CudaPack packing[]={{up,8192,256,&m.tiled_up},{qkv,8192,2048,&m.tiled_qkv},
@@ -198,6 +202,22 @@ static int tiled_projections(void) {
         if (cuda_worker_wait() || bad || out[n*12352]!=123 ||
             memcmp(ref,out,n*12352*sizeof(float))) { bad=1; break; }
         m.async_qkv=0;
+    }
+    // Exercise every K stripe and head with unsaturated, token-dependent
+    // gates. Each low activation is exactly zero or 128, so both paths
+    // must produce the same mixed rows before any QKV rounding.
+    down[0]=0;
+    for (int i=1; i<256; i++) down[i*8192+1+i%8]=0x4400;
+    for (int r=0; r<8; r++)
+        for (int i=0; i<8; i++) x[r*8192+1+i]=r>=i;
+    CudaMixer packed=plain;
+    packed.tiled_up=m.tiled_up;
+    packed.rows=out;
+    for (int n=1; n<=8 && !bad; n++) {
+        memset(out,0xff,n*2048*sizeof(float));
+        out[n*2048]=123;
+        if (cuda_hc_project(n,&plain,NULL,0) || cuda_hc_project(n,&packed,NULL,0) ||
+            out[n*2048]!=123 || memcmp(mixed,out,n*2048*sizeof(float))) bad=1;
     }
     cuda_free_tiles(owner);
     free(base);

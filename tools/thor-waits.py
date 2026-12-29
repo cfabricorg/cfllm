@@ -87,7 +87,7 @@ def report(rows, limit, waits=None, launches=None):
             tag = grid
             if grid == 128 and last in ("cf_hcdown", "cf_hcdown8"):
                 tag = "mixer-up"
-            elif last in ("cf_hcmix", "cf_bf16[16]", "cf_split8[32]") or (
+            elif last in ("cf_hcmix", "cf_hctiled", "cf_bf16[16]", "cf_split8[32]") or (
                     last and last.startswith("cf_prefill") and last.endswith("[16]")):
                 tag = {128: "qkv", 192: "qkvz"}.get(grid, grid)
             elif grid == 64 and last == "cf_tiled[qkv]":

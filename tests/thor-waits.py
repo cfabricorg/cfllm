@@ -30,6 +30,10 @@ for producer in ("cf_hcdown", "cf_hcdown8"):
         tools["report"](trace, 10)
     for label in ("mixer-up", "qkv", "z"):
         assert f"cf_tiled[{label}]" in output.getvalue()
+    fused = [(0, 1, producer, 260), (2, 3, "cf_hctiled", 128), (4, 5, "cf_tiled", 192)]
+    with redirect_stdout(StringIO()) as output:
+        tools["report"](fused, 10)
+    assert "cf_tiled[qkvz]" in output.getvalue()
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
         CREATE TABLE StringIds(id, value);

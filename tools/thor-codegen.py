@@ -57,6 +57,24 @@ __device__ __forceinline__ float *scratch() {
 #define cf_cuda_uint_as_float __uint_as_float
 #define cf_cuda_load_f32x2(x) (*(const unsigned long long *)(x))
 #define cf_cuda_from_bf16(x) __uint_as_float((unsigned)(x) << 16)
+#ifdef HC_TILED
+__device__ __forceinline__ unsigned cf_cuda_pack_bf16(float lo, float hi) {
+    unsigned v;
+    asm("cvt.rn.bf16x2.f32 %0,%1,%2;" : "=r"(v) : "f"(hi), "f"(lo));
+    return v;
+}
+#define cf_cuda_mma_zero() float acc[4]={}
+#define cf_cuda_mma_read(i) acc[i]
+#define cf_cuda_mma_accum_bf16(a,b,c) accumulate(acc,a,b,c)
+__device__ __forceinline__ void accumulate(float *d, unsigned long long a,
+                                          unsigned long long b, unsigned long long c) {
+    asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+        "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+        : "r"((unsigned)a), "r"((unsigned)(a>>32)), "r"((unsigned)b),
+          "r"((unsigned)(b>>32)), "r"((unsigned)c), "r"((unsigned)(c>>32)));
+}
+#endif
 __device__ __forceinline__ float cf_cuda_exp2(float v) {
     float z;
     asm("ex2.approx.f32 %0,%1;" : "=f"(z) : "f"(v));
@@ -96,6 +114,8 @@ CASES = {
     "hcdown8": ("hcdown8", "", HC_DOWN),
     "hcres": ("hcres", "", ["float *", "const float *", "const float *",
                             "const unsigned short *", "float *"]),
+    "hctiled": ("hctiled", "HC_TILED", ["const float *", "const unsigned *",
+                                         "const float *", "float *", "unsigned"]),
     "hcmix": ("hcmix", "", ["const float *", "const float *", "float *"]),
     "experts": ("experts", "", EXPERT),
     "expertdown": ("experts", "EXPERT_DOWN", EXPERT),

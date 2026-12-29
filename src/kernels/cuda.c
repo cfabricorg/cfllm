@@ -41,7 +41,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
-static void *packer, *tiled, *split8, *qrope;
+static void *packer, *tiled, *hctiled, *split8, *qrope;
 static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
 
@@ -96,6 +96,8 @@ static int matching_tiles(void *lib,int device) {
     for (int i=0;i<16;i++) snprintf(actual+i*2,3,"%02x",id[i]);
     return !strcmp(actual,TILE_UUID);
 }
+#else
+enum { use_tile_profile=0 };
 #endif
 
 static float fp8[256];
@@ -391,7 +393,7 @@ int cuda_pack(const CudaPack *ops,int count,void **allocation) {
         size+=words*2;
     }
     if (!packer) {
-        if (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(packer,pack)) return 1;
+        if (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(hctiled,hctiled) || LOAD_KERNEL(packer,pack)) return 1;
 #if defined(CFLLM_TUNED) && defined(CFLLM_PTX_tiled_scalar)
         if (use_tile_profile && LOAD_KERNEL(scalar_tile,tiled_scalar)) use_tile_profile=0;
 #endif
@@ -789,14 +791,22 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
     unsigned long down[]={(unsigned long)mix->down,(unsigned long)mix->inject,
                           (unsigned long)normalized,(unsigned long)low,
                           (unsigned long)mix->scales,n,1};
-    CudaOutput projection={mix->up,scratch->work.hc.gates,8192,256};
+    if (enqueue_hcdown(n,down)) return finish(1);
+    // An explicit matching profile selects the original packed up grid.
+    // The fallback projection reads its slots through the stream wait.
     unsigned long up[5];
-    unsigned long reduce[]={(unsigned long)normalized,(unsigned long)scratch->work.hc.gates,
-                            (unsigned long)rows};
-    if (enqueue_hcdown(n,down) ||
-        (mix->tiled_up ? enqueue_tiled(n,low,mix->tiled_up,projection.out,8192,256) :
-                         enqueue_projection(n,low,&projection,up)) ||
-        enqueue_values(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
+    if (mix->tiled_up && !use_tile_profile) {
+        unsigned long args[]={(unsigned long)low,(unsigned long)mix->tiled_up,
+                              (unsigned long)normalized,(unsigned long)rows,n};
+        if (enqueue_values(hctiled,args,128,128,WORKER_STREAM)) return finish(1);
+    } else {
+        CudaOutput projection={mix->up,scratch->work.hc.gates,8192,256};
+        unsigned long reduce[]={(unsigned long)normalized,(unsigned long)projection.out,
+                                (unsigned long)rows};
+        if ((mix->tiled_up ? enqueue_tiled(n,low,mix->tiled_up,projection.out,8192,256) :
+                             enqueue_projection(n,low,&projection,up)) ||
+            enqueue_values(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
+    }
     // Consume the same packed matrices for every width including
     // one-token decode. The two 32-row projections remain grouped.
     if (mix->tiled_qkv) {
