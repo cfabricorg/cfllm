@@ -179,6 +179,8 @@ and do not describe end-to-end throughput. See the [parallelism audit](paralleli
 ## Reproduce the checks
 
 ```sh
+./tools/fetch-stories.sh
+make fetch-gguf
 make check check-gguf check-flash-cuda
 FLASH_GGUF=$(./cfllm pull glm-4.7-flash) make check-flash-real
 python3 tests/flash-http.py etc/sophon-flash.toml 2
@@ -199,9 +201,25 @@ for the initial two positions and the selected experts at each routed
 layer, plus each position's final logits. The tolerance is 0.001 for
 relative L2 errors and absolute probability errors. Across both GLM
 files the largest residual error was 2.28e-6 or less. Expert ordering
-and greedy IDs matched exactly. An independent implementation has not
-been compared at every layer. Alternative quantizations still need
-end-to-end testing.
+and greedy IDs matched exactly.
+
+A separate llama.cpp CPU run used the same Hub GGUF and the 15-token
+counting prompt. At each position, the three runs scored the same prefix
+and the reference supplied the next input. The table covers the prompt
+and all 13 generated tokens including the prediction of the final stop.
+It compares the entire 154,880-element logit vectors before sampling.
+
+| CFLLM backend | Matching top IDs | Median relative L2 | Maximum relative L2 |
+|---|---:|---:|---:|
+| CPU | 28/28 | 0.00900 | 0.16299 |
+| CUDA | 28/28 | 0.00889 | 0.16328 |
+
+Both CFLLM backends use FP32 dot products on unpacked weight values.
+Numerical agreement with a different inference engine is weaker than
+between the two CFLLM backends. Close rankings can change on other
+prompts. The independent runner was compared at the output, with
+intermediate activations compared only between CFLLM backends.
+Alternative quantizations still need end-to-end testing.
 
 On Linux, `--fill` pads the GLM prompt up to the context limit minus
 the generation budget. Use a fresh scope per trial to record cgroup
