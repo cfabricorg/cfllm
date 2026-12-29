@@ -14,8 +14,10 @@
 
 LOCAL float fp4_value(unsigned code) {
     unsigned mag=code&7;
-    float value=mag<4 ? 0.5f*mag : mag<6 ? mag-2 : 2*mag-8;
-    return code&8 ? -value : value;
+    // E2M1 has one subnormal magnitude, 0.5. Form the FP32 sign,
+    // biased exponent and high mantissa bit directly for both nibbles.
+    unsigned bits=(mag+252-(mag==1))<<22;
+    return cf_cuda_uint_as_float(((code&8)<<28)|(mag ? bits : 0));
 }
 
 GRID void linear(const unsigned char *w,const unsigned char *scales,float factor,
