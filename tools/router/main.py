@@ -14,15 +14,10 @@ import uuid
 
 from catalog import Catalog, NETWORK_ERRORS, number, profile_path, read_json, require, table
 from decision import score
+from grading import unique
 from learning import Lesson
 from policy import History, Policy, Refused
 from workers import Busy, Workers
-
-
-def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs), "duplicate JSON field")
-    return obj
 
 
 def valid(route, body, result):
