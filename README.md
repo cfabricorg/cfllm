@@ -23,15 +23,18 @@ make fetch-gguf
 ## Pull and inspect a model
 
 ```sh
+./cfllm list --local
+./cfllm list --available
 ./cfllm pull --list
 ./cfllm pull sophon:4b
 ./cfllm inspect sophon:4b
 ./cfllm inspect --special sophon:4b
 ```
 
-`pull --list` shows shortcut names, download sizes and cached paths
-offline. `pull` prints the local file name. `inspect` shows the model
-layout and memory estimate. Add `--special` to see tokenizer control IDs.
+`list --local` finds installed models and profiles. `list --available`
+shows downloads you can add. `pull --list` lists shortcut names, file
+sizes and sources offline. `pull` prints the local file name. `inspect`
+shows the layout and memory estimate. Add `--special` for tokenizer control IDs.
 
 | Shortcut | Download | Try it for |
 |---|---:|---|
