@@ -20,6 +20,7 @@ void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width) {
     memset(d,0,sizeof(*d));
     if (width<2 || sampling->guide || !cf_draft_enabled()) return;
     d->width=width>CF_LOOKUP_ROWS ? CF_LOOKUP_ROWS : width;
+    d->sampled=sampling->temperature && sampling->top_k!=1;
     d->trace=cf_draft_trace();
 }
 
@@ -33,7 +34,9 @@ void cf_memory_close(CfMemory *m) { free(m); }
 
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
     d->memory=NULL;
-    if (!m || !d->width || !ids || prompt<1) return;
+    // A sampler can verify prompt guesses without contributing random
+    // alternatives to the deterministic cross-request learner.
+    if (!m || !d->width || d->sampled || !ids || prompt<1) return;
     d->memory=m;
     CfExample *e=&m->pending;
     e->n=e->prompt=prompt<CF_PREFIX ? prompt : CF_PREFIX;

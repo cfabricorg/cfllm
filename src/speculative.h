@@ -8,7 +8,7 @@ enum { CF_LOOKUP_ROWS=8 };
 typedef struct CfMemory CfMemory;
 typedef struct {
     CfMemory *memory;
-    int width,trace,delay,available,cursor,learned;
+    int width,trace,delay,available,cursor,learned,sampled;
     int ids[CF_LOOKUP_ROWS],ready[CF_LOOKUP_ROWS];
 } CfLookup;
 

@@ -80,6 +80,9 @@ static int check_learning(CfMemory *m) {
     cf_lookup_init(&d,&s,8);
     cf_lookup_begin(&d,m,ids,8);
     if (d.memory || cf_lookup_plan(&d,ids,9,8,32,-1,-1)!=1) return 1;
+    cf_lookup_init_scored(&d,&s,8);
+    cf_lookup_begin(&d,m,ids,8);
+    if (d.memory || d.width!=8) return 1;
     return 0;
 }
 
