@@ -15,6 +15,41 @@ static int different(float x,float ref) {
     return !(fabs(x-ref)<=0.00005*(1.0+fabs(ref)));
 }
 
+// The nine history rows wrap independently of the verification tile.
+// Exercise the interval guard, the exp fallback and cancellation together.
+static int ple_rows(void) {
+    enum { W=8192, N=8*W };
+    static float x[N+1], input[N], current[N+1], ref[N+1], filter[4*W];
+    static float history[9*W+1], ring[9*W+1];
+    if (!cuda_ple(0,0,x,input,current,history,filter) ||
+        !cuda_ple(9,0,x,input,current,history,filter) ||
+        !cuda_ple(2,9,x,input,current,history,filter)) return 1;
+    for (int i=0; i<4*W; i++) filter[i]=(i%17-8)*0.03125f;
+    for (int n=1; n<=8; n++) for (int start=0; start<9; start++) {
+        for (int i=0; i<9*W+1; i++) history[i]=ring[i]=(i%31-15)*0.03125f;
+        x[N]=ref[N]=current[N]=123;
+        for (int j=0; j<N; j++) {
+            int r=j/W, i=j%W;
+            int k=(start+r)%9;
+            float v=(j%43-21)*(j%3 ? 0.015625f : 0.25f);
+            current[j]=v;
+            float z=v*filter[4*i+3];
+            z+=ring[k*W+i]*filter[4*i];
+            z+=ring[(k+3)%9*W+i]*filter[4*i+1];
+            z+=ring[(k+6)%9*W+i]*filter[4*i+2];
+            if (r<n) ring[k*W+i]=v;
+            double y=z/(1+exp(-z));
+            input[j]=j%5 ? (j%7-3)*0.03125f : 0;
+            x[j]=j%5 ? (j%23-11)*0.125f : -y;
+            ref[j]=r<n ? x[j]+(input[j]+y) : x[j];
+        }
+        if (cuda_ple(n,start,x,input,current,history,filter) ||
+            memcmp(x,ref,sizeof(x)) || memcmp(history,ring,sizeof(ring)) ||
+            current[N]!=123) return 1;
+    }
+    return 0;
+}
+
 static int dense(void) {
     static float inputs[8*8192+1], shifted[8*8192+1];
     float *x=inputs+(((unsigned long)inputs&7)!=0);
@@ -932,6 +967,7 @@ int main(int argc,char **argv) {
     if (draft_attention()) { puts("CUDA draft attention mismatch"); return 1; }
     if (dense()) { puts("CUDA BF16 mismatch"); return 1; }
     if (split_projection()) { puts("CUDA split output projection mismatch"); return 1; }
+    if (ple_rows()) { puts("CUDA PLE ring or residual mismatch"); return 1; }
     if (hc_down()) { puts("CUDA down and injection mismatch"); return 1; }
     if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
     if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }

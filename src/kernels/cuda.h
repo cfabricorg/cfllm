@@ -141,6 +141,10 @@ typedef struct {
     int join_qkvz;
 } CudaMixer;
 float *cuda_mixed_rows(void);
+// Apply the causal PLE convolution to n rows of 8192 channels. Consume
+// current as scratch and update streams and the nine history rows in place.
+int cuda_ple(int n,int start,float *streams,const float *input,float *current,
+             float *history,const float *filter);
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // A non-null launch queues attention or DeltaNet through projection.
 // Its slots and all GPU inputs/outputs must live to the next synchronous

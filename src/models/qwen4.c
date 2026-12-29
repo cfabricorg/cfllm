@@ -1654,6 +1654,10 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
     }
     Projection ops[]={{input,&p->key,keys},{input,&p->value,values}};
     if (q_projections(n,ops,2)) return 1;
+    // The next mixer has not used its normalized rows yet. Keep gated
+    // values there and replace each consumed key row with its normalized input.
+    float *tile=gpu && n>1 ? l->normalized : NULL;
+    int start=s->pos%9;
     for (int r=0; r<n; r++) {
         int slot=s->pos%9;
         // Dilation three selects the same history rows for every channel.
@@ -1670,8 +1674,11 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
             double d=cf_dot(a,b,2048)/sqrt(2048.0);
             double mag=sqrt(fmax(fabs(d),1e-6));
             float gate=1.0/(1+exp(d<0 ? mag : -mag));
-            for (int i=0; i<2048; i++) a[i]=gate*v[i];
-            cf_gemma_bf16(a,(const unsigned short *)p->cn.data+h,b,2048,1e-6f);
+            float *gated=tile ? tile+r*8192+h : a;
+            float *current=tile ? keys+r*8192+h : b;
+            for (int i=0; i<2048; i++) gated[i]=gate*v[i];
+            cf_gemma_bf16(gated,(const unsigned short *)p->cn.data+h,current,2048,1e-6f);
+            if (tile) continue;
             // The normalized key has already contributed to the gate.
             // Reuse its input row until all four history taps are read.
             float *dots=keys+r*8192+h;
@@ -1681,6 +1688,7 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
         }
         s->pos++;
     }
+    if (tile) return cuda_ple(n,start,streams,tile,keys,s->ple[0],p->filter);
     return 0;
 }
 

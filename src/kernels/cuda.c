@@ -43,7 +43,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 static int (*error_name)(int,const char **);
 static void *qroute;
 static void *packer, *tiled, *hctiled, *split4, *split8, *qrope;
-static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
+static void *ple, *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *draftconv, *draftnorm, *draftrope, *swiglu;
@@ -285,6 +285,7 @@ int cuda_start(void) {
            LOAD_KERNEL(tiles[8],prefill8) ||
            LOAD_KERNEL(split4,split4) ||
            LOAD_KERNEL(split8,split8) ||
+           LOAD_KERNEL(ple,ple) ||
            LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
            LOAD_KERNEL(hcdown8,hcdown8) ||
@@ -923,6 +924,28 @@ int cuda_route_project(int n,const CudaMixer *mix,const float *x,const void *rou
     if (!valid_group(n,x,ops,4)) return 1;
     if (!mix) return route_group(n,x,ops,percent,r);
     return hc_project(n,mix,ops,4,percent,r);
+}
+
+int cuda_ple(int n,int start,float *streams,const float *input,float *current,
+             float *history,const float *filter) {
+    if (n<1 || n>8 || start<0 || start>=9 || !streams || !input || !current ||
+        !history || !filter) return 1;
+    // Only ambiguous lanes retain the convolution result for host exp().
+    // One bit per channel keeps the common path off the CPU.
+    unsigned retry[8*256];
+    unsigned long args[]={(unsigned long)streams,(unsigned long)input,(unsigned long)current,
+                          (unsigned long)history,(unsigned long)filter,(unsigned long)retry,start,n};
+    if (run(ple,args,64,128)) return 1;
+    for (int j=0; j<n*256; j++) {
+        unsigned mask=retry[j];
+        while (mask) {
+            int i=j*32+__builtin_ctz(mask);
+            double z=current[i];
+            streams[i]=(double)streams[i]+((double)input[i]+z/(1.0+exp(-z)));
+            mask&=mask-1;
+        }
+    }
+    return 0;
 }
 
 int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
