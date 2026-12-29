@@ -78,7 +78,8 @@ static int g4_setup(G4Cuda *g) {
     size_t cache=0;
     for (int i=0;i<G4_LAYERS;i++) cache+=2*g4_span(m->layers+i,g->cap);
     int parts=(g->cap+G4_WINDOW-1)/G4_WINDOW;
-    size_t scratch=parts==1 ? 0 : G4_TILE*G4_HEADS*parts*514;
+    // A single decode row uses up to 256 shorter spans.
+    size_t scratch=(G4_TILE*parts<256 ? 256 : G4_TILE*parts)*G4_HEADS*514;
     size_t bytes=sizeof(G4Work)+(cache+scratch)*sizeof(float);
     int rc=alloc_device(&address,bytes);
     if (rc==2) return CUDA_NEEDS_STAGING; // CUDA_ERROR_OUT_OF_MEMORY
@@ -152,16 +153,25 @@ static int g4_norm(G4Cuda *g,int n,const float *x,const float *w,float *out,int 
     return g4_grid(g,g->norm,n,256,args,sizeof(args));
 }
 
+// Single-token decode has only 32 query heads. Split longer sequences
+// across more blocks, then merge partial softmax sums in FP32.
+static int g4_parts(int width,int end,int n) {
+    if (width==256 && end>G4_WINDOW) end=G4_WINDOW;
+    int chunk=n==1 ? 128 : G4_WINDOW;
+    int parts=(end+chunk-1)/chunk;
+    return parts>256 ? 256 : parts;
+}
+
 static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) {
     G4Work *s=g->work;
     int slot=g4_slot(b,g->pos);
     float *k=keys+slot*b->kv,*v=values+slot*b->kv;
-    int parts=b->width==256 ? 1 : (g->pos+n+G4_WINDOW-1)/G4_WINDOW;
+    int parts=g4_parts(b->width,g->pos+n,n);
     const float *angle=b->width==256 ? s->local : s->global;
     unsigned long rope[]={(unsigned long)s->q,(unsigned long)k,(unsigned long)v,
         g4_weight(g,b->qnorm),g4_weight(g,b->knorm),(unsigned long)angle,b->width,b->kv};
     unsigned long attn[]={(unsigned long)s->q,(unsigned long)keys,(unsigned long)values,
-        (unsigned long)(parts>1 ? g->partial : s->a),g->pos,b->width,b->kv,parts};
+        (unsigned long)(parts>1 ? g->partial : s->a),g->pos,b->width,n,parts};
     unsigned long merge[]={(unsigned long)g->partial,0,(unsigned long)s->a,
                            parts,n*G4_HEADS,b->width,b->width};
     unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*G4_FF};

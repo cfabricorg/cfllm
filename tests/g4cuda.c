@@ -11,7 +11,7 @@ typedef struct {
     unsigned char weights[8*G4_FF/256*210];
     float x[G4_TILE*G4_FF], y[G4_TILE*G4_FF+1], w[G4_D], scale;
     float q[3*32*512], k[G4_RING*4096], v[G4_RING*4096];
-    float partial[3*32*4*514];
+    float partial[32*32*514];
     float angle[3*512], qn[512], kn[512];
 } Data;
 static Data *cpu,*gpu;
@@ -124,8 +124,8 @@ static int dense_rows(void *norm,void *act) {
     return 0;
 }
 
-static int heads(void *rope,void *attend,void *merge,int width,int pos) {
-    int n=3,kv=width==256 ? 4096 : 2048;
+static int heads(void *rope,void *attend,void *merge,int width,int pos,int n) {
+    int kv=width==256 ? 4096 : 2048;
     int cap=width==256 ? G4_RING : 4096;
     int slot=pos%cap;
     float ones[512],ref[512],scores[4096];
@@ -166,8 +166,8 @@ static int heads(void *rope,void *attend,void *merge,int width,int pos) {
             for (int j=0;j<width;j++) if (compare(cpu->q[p+j],ref[j],p+j)) return 1;
         }
     }
-    int parts=width==256 ? 1 : (pos+n+1023)/1024;
-    RUN(attend,n*32*parts,256,ADDR(q),ADDR(k),ADDR(v),parts>1 ? ADDR(partial) : ADDR(y),pos,width,kv,parts);
+    int parts=g4_parts(width,pos+n,n);
+    RUN(attend,n*32*parts,256,ADDR(q),ADDR(k),ADDR(v),parts>1 ? ADDR(partial) : ADDR(y),pos,width,n,parts);
     if (parts>1) RUN(merge,n*32*width/128,128,ADDR(partial),0,ADDR(y),parts,n*32,width,width);
     for (int i=0;i<n*32;i++) {
         int offset=(i%32)/(32/(kv/width))*width;
@@ -202,9 +202,11 @@ int main(void) {
         if (bad) puts("Packed CUDA projection failed");
         else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
         else for (int w=256;w<=512 && !bad;w*=2)
-            bad=heads(rope,attend,merge,w,0) || heads(rope,attend,merge,w,G4_WINDOW-3) ||
-                heads(rope,attend,merge,w,G4_WINDOW-1) || heads(rope,attend,merge,w,G4_RING+7) ||
-                heads(rope,attend,merge,w,w==256 ? G4_CONTEXT-3 : 4096-3);
+            bad=heads(rope,attend,merge,w,0,3) || heads(rope,attend,merge,w,G4_WINDOW-3,3) ||
+                heads(rope,attend,merge,w,G4_WINDOW-1,3) || heads(rope,attend,merge,w,G4_RING+7,3) ||
+                heads(rope,attend,merge,w,w==256 ? G4_CONTEXT-3 : 4096-3,3) ||
+                heads(rope,attend,merge,w,128,1) || heads(rope,attend,merge,w,G4_RING+1,1) ||
+                heads(rope,attend,merge,w,w==256 ? G4_CONTEXT-1 : 4096-1,1);
     }
     if (check(free_host(host),"free test storage") || bad) return 1;
     puts("Gemma 4 CUDA projections, normalization, GeGLU, rotary and causal attention passed");
