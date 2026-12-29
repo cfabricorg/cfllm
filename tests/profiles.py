@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # the Strata launcher. Each provider chooses its own key_env at runtime.
     help_text = invoke("-h", ok=True)
     assert help_text == invoke("--help", ok=True)
+    index_names = set(re.findall(r"\b[A-Z][A-Z_0-9]+\b", help_text))
     documented = set(re.findall(r"^    ([A-Z][A-Z_0-9]+)(?=[ =])", help_text, re.M))
     variables = {"PATH"}
     sources = [p for p in (root/"src").rglob("*")
@@ -33,6 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
         variables.update(re.findall(r'"(CFLLM_[A-Z0-9_]+)"', text))
         variables.update(re.findall(r'(?:\bgetenv|os\.environ\.get)\s*\(\s*"([A-Z][A-Z0-9_]*)"', text))
     assert not variables - documented, sorted(variables - documented)
+    assert not variables - index_names, sorted(variables - index_names)
     assert "key_env" in help_text
     assert "CFLLM_G4_LEARN=:memory:" in help_text and "CFLLM_G4_LEARN=FILE" in help_text
 

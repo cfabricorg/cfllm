@@ -428,6 +428,6 @@ int q3_run(int argc,char **argv) {
     if (q3_learn(learn,examples)) return 1;
     return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json,tensor_cores==1);
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--learn|--no-learn] [--learn-from FILE] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
+    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--tensor-cores|--no-tensor-cores] [--learn|--no-learn] [--learn-from FILE] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
     return 1;
 }

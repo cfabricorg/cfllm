@@ -408,7 +408,7 @@ done:
     if (bad) fprintf(stderr,"Qwen3 tuning failed\n");
     return bad;
 usage:
-    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
+    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda [--tensor-cores]] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
                    "  [--lora head|qv]  CUDA supports head only. Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
     return 1;
 }
@@ -470,6 +470,6 @@ done:
     q3_close(&m);
     return bad;
 usage:
-    fprintf(stderr,"cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda]\n");
+    fprintf(stderr,"cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]\n");
     return 1;
 }
