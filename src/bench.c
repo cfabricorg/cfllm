@@ -240,7 +240,7 @@ static double report(Result *r,int round,int index,int port,const char *mode) {
            round,index,port,mode,s->generated,r->prompt,r->wall,s->generated/r->wall,
            t->prompt_ms,t->prompt_n,t->predicted_n,t->predicted_per_second,
            overall,s->load_s,s->estimate,r->hash,s->proposed,s->accepted);
-    for (int i=1;i<=32;i++) {
+    for (int i=1;i<=BENCH_ROWS;i++) {
         Verification *v=s->widths+i;
         if (v->calls) printf(",\"width_%d\":{\"calls\":%d,\"useful\":%d,\"accepted\":%d,\"rejected\":%d,"
                              "\"skipped\":%d,\"us\":%.1f}",i,v->calls,v->useful,v->useful-v->calls,

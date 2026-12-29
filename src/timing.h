@@ -27,12 +27,13 @@ typedef struct {
     int calls,useful,skipped;
     double us;
 } Verification;
+enum { BENCH_ROWS=64 };
 typedef struct {
     GenerationTiming timing;
     int generated,proposed,accepted;
     double load_s;
     long estimate;
-    Verification widths[33];
+    Verification widths[BENCH_ROWS+1];
 } BenchStats;
 extern BenchStats *bench_stats;
 
@@ -40,7 +41,7 @@ static inline void bench_verify(BenchStats *s,int offered,int rows,int used,doub
     if (!s || rows<1 || used<1) return;
     s->proposed+=rows-1;
     s->accepted+=used-1;
-    if (rows>32) return;
+    if (rows>BENCH_ROWS) return;
     Verification *v=s->widths+rows;
     v->calls++;
     v->useful+=used;

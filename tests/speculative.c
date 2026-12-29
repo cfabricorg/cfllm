@@ -14,6 +14,9 @@ static int timing(void) {
     // Prefill also verified the stop. There is no separate token rate.
     bench_verified(16,0,8,9,1,2,2);
     if (stats.generated!=8 || t->predicted_n || t->predicted_ms || t->predicted_per_second) return 1;
+    bench_verify(&stats,63,64,61,17);
+    if (stats.proposed!=63 || stats.accepted!=60 || stats.widths[64].calls!=1 ||
+        stats.widths[64].useful!=61 || stats.widths[64].skipped || stats.widths[64].us!=17) return 1;
     bench_tokens(12,9,1,2,3);
     bench_stats=NULL;
     return t->predicted_n!=8 || t->predicted_per_second!=8;
