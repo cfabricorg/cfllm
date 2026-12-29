@@ -427,8 +427,10 @@ static int number(const char *s,int min,int max,int *value) {
     return 0;
 }
 
+enum { VOCABULARY, TIMELINE, USAGE };
+
 int inspect_experts(int argc,char **argv) {
-    int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,timeline=0;
+    int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,view=VOCABULARY;
     int generate=-1,phase=-1,mass=-1;
     const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL,*input=NULL;
@@ -436,7 +438,8 @@ int inspect_experts(int argc,char **argv) {
         const char *s=argv[i];
         if (!strcmp(s,"--experts")) continue;
         if (!strcmp(s,"--expert-vocab")) sample=1;
-        else if (!strcmp(s,"--expert-trace") || !strcmp(s,"--trace")) timeline=1;
+        else if ((!strcmp(s,"--expert-trace") || !strcmp(s,"--trace")) && !view) view=TIMELINE;
+        else if ((!strcmp(s,"--expert-usage") || !strcmp(s,"--usage")) && !view) view=USAGE;
         else if (!strcmp(s,"--drop-experts") && !drop && i+1<argc) drop=argv[++i];
         else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
@@ -470,13 +473,15 @@ int inspect_experts(int argc,char **argv) {
     }
     if (!source || (input && (prompt || file))) goto usage;
     if (phase==PHASE_DECODE && generate<1) goto usage;
-    if (minimum>=0 && (!minimum || !spec || (!file && !prompt && !input) || top || drop || timeline || limit>=0)) goto usage;
+    if (minimum>=0 && (!spec || (!file && !prompt && !input) || top || drop || view || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
         fprintf(stderr,"No supported routed experts in %s\n",source);
         return 1;
     }
-    if ((layer>=0 && !model.width[layer]) || (layer>=0 && expert>=model.width[layer])) {
+    int width=0;
+    for (int l=0;l<LAYERS;l++) if ((layer<0 || l==layer) && model.width[l]>width) width=model.width[l];
+    if (!width || expert>=width) {
         fprintf(stderr,"No such routed layer or expert\n"); return 1;
     }
     if (policy(&model,drop,top)) return 1;
@@ -485,7 +490,7 @@ int inspect_experts(int argc,char **argv) {
     trace.phase=phase<0 ? PHASE_ALL : phase;
     trace.mass=mass>=0 ? mass : trace.generate ? model.cfg.expert_mass : 0;
     if (expert_policy.top) model.k=expert_policy.top;
-    if (!input && !prompt && !file && (sample || timeline || expert>=0 || spec || top || drop ||
+    if (!input && !prompt && !file && (sample || view || expert>=0 || spec || top || drop ||
                                       trace.generate || phase>=0 || mass>=0))
         prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
     if (!input && !prompt && !file) return report(&model,layer,expert,0,0);
@@ -498,10 +503,14 @@ int inspect_experts(int argc,char **argv) {
     expert_probe=observe;
     int bad=(!input && (!prompt || !*prompt)) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
         probe(&model,prompt,input,device) || expert_window(&trace);
-    ExpertFilter filter={layer,expert,limit<0 ? 0 : limit};
-    if (!bad && timeline) bad=expert_timeline(&trace,&filter);
-    else if (!bad) bad=minimum>0 ? suggest(&model,layer,expert,minimum) :
-        report(&model,layer,expert,limit>=0 ? limit : cli_json ? 0 : 6,1);
+    if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==USAGE ? 10 : 6;
+    ExpertFilter filter={layer,expert,limit};
+    if (!bad) {
+        if (view==TIMELINE) bad=expert_timeline(&trace,&filter);
+        else if (view==USAGE) bad=expert_usage(&trace,&filter);
+        else if (minimum>0) bad=suggest(&model,layer,expert,minimum);
+        else bad=report(&model,layer,expert,limit,1);
+    }
     expert_probe=NULL;
     free(trace.routes);
     free(text);

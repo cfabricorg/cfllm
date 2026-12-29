@@ -21,6 +21,8 @@ int main(void) {
     for (int i=0;i<8;i++) expert_record(&log,i%4,i<4 ? 1 : 3,tokens[i%4],ids[i],weights,2);
     ExpertFilter all={-1,-1,0},focus={1,2,1};
     if (expert_window(&log) || expert_timeline(&log,&all) || expert_timeline(&log,&focus)) return 1;
+    expert_policy.drop[1][4]=1;
+    if (expert_usage(&log,&all) || expert_usage(&log,&focus)) return 1;
     log.phase=PHASE_DECODE;
     if (expert_window(&log) || expert_timeline(&log,&all)) return 1;
     int duplicate[]={2,2};

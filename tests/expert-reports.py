@@ -13,6 +13,21 @@ for r in full["routes"]:
     assert abs(sum(e["weight"] for e in r["experts"])-1) < 1e-6
     assert r["selected"] == (r["token"] != 2)
 assert focus["matched"] == 3 and focus["routes"] == full["routes"][2:3]
+usage, one = next(reports), next(reports)
+layer = usage["layers"][0]
+assert layer["active"] == [0,1,2] and layer["unobserved"] == [3] and layer["masked"] == [4]
+assert layer["decisions"] == 4 and [e["expert"] for e in layer["experts"]] == [0,2,1]
+assert one["layers"][0]["experts"] == layer["experts"][1:2]
+for layer in usage["layers"]:
+    assert abs(sum(e["share"] for e in layer["experts"])-1)<1e-6
+    for e in layer["experts"]:
+        routes = [r for r in full["routes"] if r["layer"] == layer["layer"]
+                  and e["expert"] in [v["id"] for v in r["experts"]]]
+        assert e["hits"] == len(routes) == e["prompt_hits"]+e["decode_hits"]
+        assert e["first"] == sum(r["experts"][0]["id"]==e["expert"] for r in routes)
+        assert e["coverage"] == len(routes)/layer["decisions"]
+        assert e["selected"] == sum(r["selected"] for r in routes) == e["hits"]-e["discarded"]
+        assert e["special"] == sum(r["group"]=="special" for r in routes)
 decode = next(reports)
 assert decode["routes"] == full["routes"][4:]
 assert decode["generated_tokens"] == decode["prompt_tokens"] == 2

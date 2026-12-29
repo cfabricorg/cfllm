@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert inspect(path) == dict(top_k=2, layers=expected)
     assert inspect("--layer", "3", path)["layers"] == expected[1:]
     for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1"),
+                  ("--usage", "--trace"), ("--expert", "6"),
                   ("--phase", "decode"), ("--phase", "invalid"), ("--generate", "8192"),
                   ("-n", "0"), ("--generate", "2", "-n", "2"), ("--expert-mass", "80"),
                   ("--suggest-drop", "1"), ("--suggest-drop", "1", "--vocab", "han"),

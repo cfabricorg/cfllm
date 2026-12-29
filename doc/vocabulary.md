@@ -243,3 +243,30 @@ hits and leaves the continuation unconstrained. Qwen4 generation honors
 the profile's adaptive expert mass. Use `--no-expert-mass` for fixed width
 or `--expert-mass 82` for an explicit percentage. Prompt-only probes still
 default to full width.
+
+## Rank usage and check coverage
+
+```sh
+./cfllm inspect --expert-usage etc/qwen4.toml --file sample.txt --layer 1 -n 32
+./cfllm -j inspect --experts --usage etc/qwen4.toml --prompt 'Hello мир' --vocab 'latin' -n 8
+```
+
+Each layer lists **active** experts, **unobserved** experts available to
+the router, and **masked** experts disabled with `--drop-experts`. These
+lists cover the entire layer for the selected phase. Ranked rows sort by
+hits, then by routing weight. Text shows the top ten active experts per
+layer. Use JSON or `--limit 0` for all of them. `--expert N` shows that
+expert even when it had no hits.
+
+| Column | Meaning |
+|---|---|
+| Prompt, Decode | Hits on prompt and generated pieces within the selected phase |
+| First | Times this expert ranked first in the router's choices |
+| Kept, Ctrl | Hits retained by `--vocab` and the subset on protected tokens |
+| Cover | Fraction of decisions that included this expert |
+| Share | Fraction of the routed weight assigned to it across all decisions |
+
+JSON uses fractions for coverage and share. An expert with high coverage
+and low share is frequently selected with small weights. Neither measure
+establishes how much it affects output quality. Treat the unobserved list
+as a reason to test more prompts before dropping experts.

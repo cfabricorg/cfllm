@@ -1,6 +1,7 @@
 // One entry is one real router decision. A tiled decoder can visit
 // several positions in one layer before advancing to the next layer.
 #include "expert_reports.h"
+#include "experts.h"
 #include "output.h"
 #include <math.h>
 #include <stdlib.h>
@@ -120,5 +121,107 @@ int expert_timeline(ExpertLog *log,const ExpertFilter *f) {
     }
     if (cli_json) puts("]}");
     else printf("Showing %d of %d routes at %d input positions\n",shown,matched,log->positions);
+    return ferror(stdout);
+}
+
+typedef struct {
+    int id,hits,prompt,first,kept,controls;
+    double mass;
+} Usage;
+
+static int busiest(const void *a,const void *b) {
+    const Usage *x=a,*y=b;
+    if (x->hits!=y->hits) return y->hits-x->hits;
+    if (x->mass!=y->mass) return x->mass>y->mass ? -1 : 1;
+    return x->id-y->id;
+}
+
+// Membership lists cover the whole layer even if only one ranked row
+// is requested. Keep ID order for compact, copyable text ranges.
+static void membership(const char *label,const int *ids,int count) {
+    if (cli_json) {
+        printf("\"%s\":[",label);
+        for (int i=0;i<count;i++) printf("%s%d",i ? "," : "",ids[i]);
+        fputs("],",stdout);
+    } else {
+        printf("  %-12s %3d  ",label,count);
+        int col=20;
+        for (int i=0;i<count;i++) {
+            int start=ids[i];
+            if (i) { putchar(','); col++; }
+            if (col>88) { printf("\n%20s",""); col=20; }
+            col+=printf("%d",start);
+            while (i+1<count && ids[i+1]==ids[i]+1) i++;
+            if (start!=ids[i]) col+=printf("-%d",ids[i]);
+        }
+        putchar('\n');
+    }
+}
+
+static void usage_layer(const ExpertLog *log,const ExpertFilter *f,int layer,int decisions,Usage *rows) {
+    int active[EXPERT_WIDTH],unseen[EXPERT_WIDTH],masked[EXPERT_WIDTH];
+    int width=log->width[layer],a=0,u=0,m=0;
+    for (int i=0;i<width;i++) {
+        rows[i].id=i;
+        if (expert_policy.drop[layer][i]) masked[m++]=i;
+        else if (rows[i].hits) active[a++]=i;
+        else unseen[u++]=i;
+    }
+    if (cli_json) printf("{\"layer\":%d,\"width\":%d,\"decisions\":%d,",layer,width,decisions);
+    else printf("\nLayer %d   %d decisions   %d experts\n",layer,decisions,width);
+    membership("active",active,a);
+    membership("unobserved",unseen,u);
+    membership("masked",masked,m);
+    if (cli_json) fputs("\"experts\":[",stdout);
+    else puts("   ID    HITS  PROMPT  DECODE   FIRST    KEPT   CTRL   COVER%   SHARE%");
+    qsort(rows,width,sizeof(Usage),busiest);
+    int shown=0;
+    for (int i=0;i<width && (!f->limit || shown<f->limit);i++) {
+        const Usage *r=rows+i;
+        if (f->expert>=0 ? f->expert!=r->id : !r->hits) continue;
+        double coverage=decisions ? (double)r->hits/decisions : 0;
+        double share=decisions ? r->mass/decisions : 0;
+        int decode=r->hits-r->prompt;
+        if (cli_json) {
+            printf("%s{\"expert\":%d,\"hits\":%d,\"prompt_hits\":%d,\"decode_hits\":%d,\"first\":%d,"
+                   "\"selected\":%d,\"discarded\":%d,\"special\":%d,\"coverage\":%.9g,\"share\":%.9g}",
+                   shown ? "," : "",r->id,r->hits,r->prompt,decode,r->first,r->kept,r->hits-r->kept,
+                   r->controls,coverage,share);
+        } else printf("%5d %7d %7d %7d %7d %7d %6d %8.2f %8.2f\n",r->id,r->hits,r->prompt,
+                      decode,r->first,r->kept,r->controls,100*coverage,100*share);
+        shown++;
+    }
+    if (cli_json) fputs("]}",stdout);
+}
+
+int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
+    int decisions[EXPERT_LAYERS]={0};
+    Usage *stats=calloc(EXPERT_LAYERS*EXPERT_WIDTH,sizeof(Usage));
+    if (!stats) return 1;
+    for (int i=0;i<log->count;i++) {
+        const ExpertRoute *r=log->routes+i;
+        const Word *w=log->vocab->words+log->tokens[r->position];
+        decisions[r->layer]++;
+        for (int j=0;j<r->count;j++) {
+            Usage *u=stats+r->layer*EXPERT_WIDTH+r->ids[j];
+            u->hits++;
+            u->prompt+=r->position<log->prompt;
+            u->first+=j==0;
+            u->kept+=w->selected;
+            u->controls+=w->kind!=NULL;
+            u->mass+=r->weights[j];
+        }
+    }
+    expert_header(log);
+    if (cli_json) fputs("\"layers\":[",stdout);
+    int shown=0;
+    for (int l=0;l<EXPERT_LAYERS;l++) {
+        if (!log->width[l] || (f->layer>=0 && f->layer!=l) || f->expert>=log->width[l]) continue;
+        if (cli_json && shown) putchar(',');
+        usage_layer(log,f,l,decisions[l],stats+l*EXPERT_WIDTH);
+        shown++;
+    }
+    free(stats);
+    if (cli_json) puts("]}");
     return ferror(stdout);
 }

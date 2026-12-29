@@ -124,6 +124,7 @@ static const Command commands[]={
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
         "  cfllm inspect --expert-trace MODEL --prompt TEXT   Ranked routes by position\n"
+        "  cfllm inspect --expert-usage MODEL --file PATH    Active, unseen and disabled experts\n"
         "  Add --generate N or -n N for greedy decoding, --phase all|prompt|decode to filter.\n"
         "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
         "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
@@ -310,7 +311,7 @@ int main(int argc,char **argv) {
     }
     if (cmd==1 && !strcmp(argv[1],"inspect")) {
         for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert-vocab") ||
-                                   !strcmp(argv[i],"--expert-trace"))
+                                   !strcmp(argv[i],"--expert-trace") || !strcmp(argv[i],"--expert-usage"))
             return inspect_experts(argc,argv);
         for (int i=2;i<argc;i++)
             if (!strcmp(argv[i],"--special") || !strcmp(argv[i],"--special-tokens") ||

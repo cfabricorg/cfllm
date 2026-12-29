@@ -25,4 +25,5 @@ void expert_record(ExpertLog *log,int position,int layer,int token,const int *id
 int expert_window(ExpertLog *log);
 void expert_header(const ExpertLog *log);
 int expert_timeline(ExpertLog *log,const ExpertFilter *filter);
+int expert_usage(const ExpertLog *log,const ExpertFilter *filter);
 #endif
