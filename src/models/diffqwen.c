@@ -16,18 +16,27 @@ typedef struct { const FlashMatrix *w; const float *x; float *y; int n; } Projec
 static void band(void *arg,int lane,int lanes) {
     Project *p=arg;
     const FlashMatrix *w=p->w;
-    int rows=w->rows,cols=w->cols,lo=rows*lane/lanes,hi=rows*(lane+1)/lanes;
-    if (w->type==GG_F32) {
-        cf_diff_project((const float *)w->data+lo*cols,p->x,p->y+lo,hi-lo,cols,rows,p->n);
-        return;
-    }
-    float temp[3072];
-    for (int j=lo;j<hi;j++) {
-        const unsigned char *src=w->data+(long)j*w->stride;
-        if (w->type==GG_BF16 || p->n>1) {
-            if (w->type!=GG_BF16 || !gg_f16_expand(src,temp,cols,1)) gg_unpack(src,w->type,temp,cols);
-            cf_diff_project(temp,p->x,p->y+j,1,cols,rows,p->n);
-        } else p->y[j]=gg_dot(src,w->type,p->x,cols);
+    int rows=w->rows,cols=w->cols;
+    int lo=rows/4*lane/lanes*4,hi=lane+1==lanes ? rows : rows/4*(lane+1)/lanes*4;
+    float temp[4*3072];
+    for (int j=lo;j<hi;) {
+        int size=hi-j<4 ? hi-j : 4;
+        const float *weight=(const float *)w->data;
+        if (w->type==GG_F32) weight+=j*cols;
+        else {
+            const unsigned char *src=w->data+(long)j*w->stride;
+            if (p->n==1 && w->type!=GG_BF16) {
+                p->y[j++]=gg_dot(src,w->type,p->x,cols);
+                continue;
+            }
+            if (w->type!=GG_BF16 || !gg_f16_expand(src,temp,cols*size,1))
+                gg_unpack(src,w->type,temp,cols*size);
+            weight=temp;
+        }
+        int start=gg_neon_project4(weight,p->x,p->y+j,size,cols,rows,p->n) ? p->n/4*4 : 0;
+        if (start<p->n)
+            cf_diff_project(weight,p->x+start*cols,p->y+start*rows+j,size,cols,rows,p->n-start);
+        j+=size;
     }
 }
 

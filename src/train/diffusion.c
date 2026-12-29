@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 void cf_diff_norm(const float *,float *,int,int);
-void cf_diff_grad(const float *,const float *,const float *,float *,float *,int,int,int,int);
+void cf_diff_grad(const float *,const float *,const float *,float *,float *,int,int,int,int,int);
 
 enum { MAX_LAYERS=12, MAX_WIDTH=384, MAX_WEIGHTS=6+MAX_LAYERS*5 };
 typedef struct {
@@ -259,9 +259,7 @@ void tiny_predict(TinyDenoiser *m,const int *ids,int n,float t,float *hidden) {
 typedef struct { Weight *w; float *x,*dy,*dw,*dx; int n; } Gradient;
 static void gradient(void *arg,int lane,int lanes) {
     Gradient *j=arg;
-    int cols=j->w->cols,start=cols*lane/lanes,end=cols*(lane+1)/lanes;
-    cf_diff_grad(data(j->w)+start,j->x+start,j->dy,j->dw+start,j->dx+start,
-                 j->w->rows,cols,end-start,j->n);
+    cf_diff_grad(data(j->w),j->x,j->dy,j->dw,j->dx,j->w->rows,j->w->cols,j->n,lane,lanes);
 }
 
 static void backward(TinyDenoiser *m,Weight *w,float *x,float *dy,float *dx,int n) {

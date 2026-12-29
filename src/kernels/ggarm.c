@@ -110,3 +110,36 @@ void gg_ternary(const unsigned char *data,const signed char *q,float *out,const 
         for (int t=0;t<count;t++) out[t*rows+i]=sum[t]*scale[t];
     }
 }
+
+// Reuse four weight rows across four tokens and each activation across
+// four outputs. The caller handles the last rows and tokens with Chapel.
+int gg_neon_project4(const float *w,const float *x,float *y,int rows,int cols,int stride,int n) {
+#ifdef CFLLM_NEON
+    if (rows<4 || n<4) return 0;
+    for (int j=0;j+4<=rows;j+=4,w+=4*cols) for (int t=0;t+4<=n;t+=4) {
+        float32x4_t a[4]={0},b[4]={0},c[4]={0},d[4]={0};
+        const float *p=x+t*cols;
+        for (int i=0;i+4<=cols;i+=4) {
+            float32x4_t u=vld1q_f32(w+i),v=vld1q_f32(w+i+cols);
+            float32x4_t z=vld1q_f32(w+i+2*cols),r=vld1q_f32(w+i+3*cols);
+            for (int k=0;k<4;k++) {
+                float32x4_t value=vld1q_f32(p+i+k*cols);
+                a[k]=vfmaq_f32(a[k],value,u);
+                b[k]=vfmaq_f32(b[k],value,v);
+                c[k]=vfmaq_f32(c[k],value,z);
+                d[k]=vfmaq_f32(d[k],value,r);
+            }
+        }
+        for (int k=0;k<4;k++) {
+            float *out=y+(t+k)*stride+j;
+            vst1q_f32(out,vpaddq_f32(vpaddq_f32(a[k],b[k]),vpaddq_f32(c[k],d[k])));
+            for (int i=cols/4*4;i<cols;i++)
+                for (int l=0;l<4;l++) out[l]+=p[k*cols+i]*w[l*cols+i];
+        }
+    }
+    return 1;
+#else
+    (void)w; (void)x; (void)y; (void)rows; (void)cols; (void)stride; (void)n;
+    return 0;
+#endif
+}

@@ -108,5 +108,12 @@ with tempfile.TemporaryDirectory() as root:
     run("run", model, "x", "--adapter", adapter, "-n", 3)
     adapter.write_bytes(adapter.read_bytes()[:-4])
     run("eval", model, chat, "--adapter", adapter, fail=True)
+    # Exercise multiple heads, a partial token tile, uneven row bands and
+    # both parallel gradient reductions. Thread counts preserve every bit.
+    text.write_text("Test the derivative with an uneven window. " * 3)
+    parallel = ["--dim", 128, "--layers", 2, "--batch", 2, "--steps", 2, "-n", 13]
+    for threads in (1, 3):
+        run("train", text, base / str(threads), *parallel, "--threads", threads)
+    assert (base / "1").read_bytes() == (base / "3").read_bytes()
     serve(model)
 print("Diffusion training, sampling, adapters and HTTP passed")

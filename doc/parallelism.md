@@ -710,9 +710,9 @@ bidirectional softmax. `vpost` normalizes one merged patch per warp.
 Each worker owns one canvas. A block reads a frozen prefix and all live
 positions in that block. Only finalized blocks enter the prefix. Full
 attention recomputes every position on each pass. The CPU pool splits
-FP32 output rows in `cf_diff_project`, reusing each weight across four
-tokens before a scalar tail. `cf_diff_norm` normalizes independent rows.
-`cf_diff_grad` assigns disjoint input columns of both gradient matrices
+FP32 output rows in `cf_diff_project`, using 4 by 4 NEON tiles on Arm.
+Chapel SIMD reductions handle portable projections and tails. `cf_diff_norm` normalizes independent rows.
+`cf_diff_grad` assigns disjoint rows of both gradient matrices
 to lanes. Each lane accumulates examples in order.
 
 Qwen3 CUDA uses `diffpoint` for lookups, gathers, residuals and per-head

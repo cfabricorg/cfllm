@@ -9,46 +9,33 @@ export proc cf_diff_project(w: c_ptrConst(real(32)), x: c_ptrConst(real(32)),
                             stride: int(32), n: int(32)) {
     for j in 0..<rows {
         const base = j*cols;
-        var t = 0;
-        while t+4 <= n {
-            const start = t*cols;
-            var a: real(32);
-            var b: real(32);
-            var c: real(32);
-            var d: real(32);
-            for i in 0..<cols {
-                const v = w[base+i];
-                a += v*x[start+i];
-                b += v*x[start+cols+i];
-                c += v*x[start+2*cols+i];
-                d += v*x[start+3*cols+i];
-            }
-            y[t*stride+j] = a;
-            y[(t+1)*stride+j] = b;
-            y[(t+2)*stride+j] = c;
-            y[(t+3)*stride+j] = d;
-            t += 4;
-        }
-        for r in t..<n {
+        for r in 0..<n {
             const start = r*cols;
             y[r*stride+j] = + reduce [i in 0..<cols] x[start+i]*w[base+i];
         }
     }
 }
 
-// Lanes own columns of both dW and dX. Accumulate through residual
-// branches and across all examples before the caller applies AdamW.
+// Each lane owns complete rows in dW and dX. Keep the two reduction
+// orders stable across thread counts, including residual accumulations.
 export proc cf_diff_grad(w: c_ptrConst(real(32)), x: c_ptrConst(real(32)),
                          dy: c_ptrConst(real(32)), dw: c_ptr(real(32)),
                          dx: c_ptr(real(32)), rows: int(32), cols: int(32),
-                         width: int(32), n: int(32)) {
-    for j in 0..<rows {
+                         n: int(32), lane: int(32), lanes: int(32)) {
+    for j in rows*lane/lanes..<rows*(lane+1)/lanes {
         const base = j*cols;
         for t in 0..<n {
             const g = dy[t*rows+j];
             const start = t*cols;
-            foreach i in 0..<width do dw[base+i] += g*x[start+i];
-            foreach i in 0..<width do dx[start+i] += g*w[base+i];
+            foreach i in 0..<cols do dw[base+i] += g*x[start+i];
+        }
+    }
+    for t in n*lane/lanes..<n*(lane+1)/lanes {
+        const start = t*cols;
+        for j in 0..<rows {
+            const g = dy[t*rows+j];
+            const base = j*cols;
+            foreach i in 0..<cols do dx[start+i] += g*w[base+i];
         }
     }
 }
