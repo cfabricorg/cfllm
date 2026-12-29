@@ -1354,7 +1354,7 @@ int cuda_linear_driver(LinearDriver *d) {
 static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm;
 int cuda_diff_start(LinearDriver *driver,Address scratch) {
     return cuda_linear_tensor(driver,scratch) || LOAD_KERNEL(diff_mma,diffmma) ||
-        LOAD_KERNEL(diff_grid[DIFF_SUM],diffsum) || LOAD_KERNEL(diff_grid[DIFF_ADD],diffadd) ||
+        LOAD_KERNEL(diff_grid[DIFF_QKV],diffqkv) || LOAD_KERNEL(diff_grid[DIFF_ADD],diffadd) ||
         LOAD_KERNEL(diff_grid[DIFF_GLU],diffglu) || LOAD_KERNEL(diff_norm,diffnorm) ||
         LOAD_KERNEL(diff_pack,diffpack) || LOAD_KERNEL(diff_project,diffproject) ||
         LOAD_KERNEL(diff_grid[DIFF_POINT],diffpoint) || LOAD_KERNEL(diff_grid[DIFF_ATTEND],diffattend) ||

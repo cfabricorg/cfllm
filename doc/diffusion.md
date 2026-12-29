@@ -4,6 +4,9 @@ Start with the BF16 block model for chat or the small character model for
 a CPU demonstration. Build with `make -j5 cfllm` from the repository root.
 The native paths use the existing CFabric build, CPU pool and CUDA driver.
 The CUDA driver JIT compiles the embedded PTX.
+The packed Q/K/V reduction uses multiple outputs from one Chapel `forall`
+loop, introduced in CFabric `cf920eeff`. The tested sibling revision is
+`6df3009b7`.
 
 ```sh
 ./cfllm pull qwen3-bd3lm:0.6b
@@ -239,13 +242,17 @@ These engines support local single-prompt generation only.
 
 ```sh
 make check
+make check-diffusion-kernels
 make check-diffusion-cuda
 python3 -B tests/diffusion-reference.py --cuda
 python3 tests/diffusion-cuda.py --causal /path/to/Qwen3-0.6B
 python3 tests/diffusion-backends.py --gemma /path/to/gemma --nemotron /path/to/nemotron
 ```
 
-The default suite needs no model download for diffusion. The CUDA target
-fetches the three Qwen diffusion snapshots if missing. The reference
+The default suite needs no model download for diffusion.
+`check-diffusion-kernels` checks the CUDA projections, Chapel reductions
+and attention against scalar references without a checkpoint.
+`check-diffusion-cuda` includes those checks and fetches the three Qwen
+diffusion snapshots if missing. The reference
 test compares native losses and all updated tensors against autograd and
 can run without `--cuda` for just the CPU checks.

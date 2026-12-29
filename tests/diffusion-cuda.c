@@ -60,15 +60,19 @@ static float dot(int t,int r) {
     return z;
 }
 
-static int verify(LinearDriver *d,Address p,Address out,int op,int first,int width,int n) {
-    int count=width*n;
-    Address args[]={p+4L*8*n*first,out+4,count};
+static int verify(LinearDriver *d,Address p,Address out,int op,int n) {
+    int size=n*1024,count=op==DIFF_QKV ? 4*size : op==DIFF_GLU ? 3*size : size;
+    Address q=out+4,args[]={p,q,count};
+    Address qkv[]={p,q,q+4L*size,q+8L*size,q+12L*size,size};
     for (int i=0;i<count+2;i++) y[i]=3.25f;
-    if (d->put(out,y,4L*(count+2)) || cuda_diff_grid(op,args,count) ||
+    if (d->put(out,y,4L*(count+2)) ||
+        (op==DIFF_QKV ? cuda_diff_grid(op,qkv,size) : cuda_diff_grid(op,args,count)) ||
         d->get(y,out,4L*(count+2))) return 1;
     if (y[0]!=3.25f || y[count+1]!=3.25f) return 1;
     for (int i=0;i<count;i++) {
-        int t=i/width,r=first+i%width;
+        int first=op==DIFF_QKV && i>=2*size ? i/size*1024 : 0;
+        int width=op==DIFF_QKV ? (first ? 1024 : 2048) : count/n;
+        int t=(i-first*n)/width,r=first+i%width;
         float z=dot(t,r);
         if (op==DIFF_ADD) z+=3.25f;
         if (op==DIFF_GLU) z=z/(1+expf(-z))*dot(t,r+width);
@@ -94,13 +98,11 @@ static int exercise(LinearDriver *d,Address arena) {
     for (int i=0;i<7;i++) {
         int n=lengths[i];
         if (cuda_diff_project(packed,input,partial,4096,COLS,n,1,8) ||
-            verify(d,partial,out,DIFF_SUM,0,2048,n) ||
-            verify(d,partial,out,DIFF_SUM,2048,1024,n) ||
-            verify(d,partial,out,DIFF_SUM,3072,1024,n) ||
+            verify(d,partial,out,DIFF_QKV,n) ||
             cuda_diff_project(packed,input,partial,6144,COLS,n,1,8) ||
-            verify(d,partial,out,DIFF_GLU,0,3072,n) ||
+            verify(d,partial,out,DIFF_GLU,n) ||
             cuda_diff_project(packed,input,partial,1024,COLS,n,1,8) ||
-            verify(d,partial,out,DIFF_ADD,0,1024,n)) return 1;
+            verify(d,partial,out,DIFF_ADD,n)) return 1;
         // The vocabulary projection writes unsplit logits. Include both
         // row groups of the last warp and the last partial token tile.
         if (cuda_diff_project(packed,input,out,ROWS,COLS,n,1,1) ||

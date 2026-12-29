@@ -745,8 +745,9 @@ and adjacent warps read the same partition. The single-slot path covers
 Q/K/V share a launch, as do gate/up. Each matrix owns eight consecutive
 FP32 planes of its original token stride. They borrow the unused logits
 buffer on the same stream until the final projection. The Chapel CUDA
-loops assign one element per thread. `diffsum` combines Q/K/V partials
-in a fixed tree directly into the query or KV destination. `diffadd`
+loops use a fixed tree per element. `diffqkv` splits the query output
+into two equal spans and writes one element of each span and each KV
+cache directly from a single thread. `diffadd`
 includes the residual update for output and down projections. `diffglu`
 reduces both gate and up before writing their SwiGLU product. The
 vocabulary projection has enough independent rows for one partition.

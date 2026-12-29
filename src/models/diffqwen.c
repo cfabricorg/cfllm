@@ -343,12 +343,9 @@ static int qkv(Diffusion *d,int l,Address k,Address v,int n) {
     FlashLayer *w=d->model.layer+l;
     if (!g->packed) return compact(d,&w->q,g->a,g->q,n) ||
         compact(d,&w->k,g->a,k,n) || compact(d,&w->v,g->a,v,n);
-    Address p=g->logits;
-    long plane=4L*n*1024;
-    return cuda_diff_project(g->tiles[7*l],g->a,p,4096,1024,n,w->q.type==GG_BF16,8) ||
-        reduce_planes(DIFF_SUM,p,g->q,n*2048) ||
-        reduce_planes(DIFF_SUM,p+16*plane,k,n*1024) ||
-        reduce_planes(DIFF_SUM,p+24*plane,v,n*1024);
+    Address args[]={g->logits,g->q,g->q+4L*n*1024,k,v,n*1024};
+    return cuda_diff_project(g->tiles[7*l],g->a,g->logits,4096,1024,n,w->q.type==GG_BF16,8) ||
+        cuda_diff_grid(DIFF_QKV,args,n*1024);
 }
 
 static int residual(Diffusion *d,FlashMatrix *w,int index,Address x,int n) {

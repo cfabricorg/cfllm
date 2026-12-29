@@ -486,7 +486,7 @@ $(BUILD)/nvmma.ptx $(BUILD)/nvmma110.ptx $(BUILD)/bfmma.ptx: src/kernels/cuda/nv
 $(BUILD)/linear.ptx $(NV_PTX): src/kernels/cuda/nvfp4.h
 $(NV_PTX): src/kernels/cuda/nvfp4.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(findstring nvone,$@),-DNV_SINGLE) $(if $(findstring 110.ptx,$@),-DNV_NATIVE --gpu-sm=110a) $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvfp4 src/kernels/cuda/nvfp4.c -o $@
-DIFF_REDUCE_PTX := $(addprefix $(BUILD)/,diffsum.ptx diffadd.ptx diffglu.ptx)
+DIFF_REDUCE_PTX := $(addprefix $(BUILD)/,diffqkv.ptx diffadd.ptx diffglu.ptx)
 DIFF_PTX := $(DIFF_REDUCE_PTX) $(addprefix $(BUILD)/,diffpoint.ptx diffattend.ptx diffpick.ptx diffmma.ptx diffpack.ptx diffproject.ptx diffnorm.ptx)
 PTX += $(DIFF_PTX)
 $(BUILD)/diffpack.ptx $(BUILD)/diffpoint.ptx: src/kernels/cuda/ggvalue.h src/kernels/ggml.h
