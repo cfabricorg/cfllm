@@ -43,7 +43,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 static int (*error_name)(int,const char **);
 static void *qroute;
 static void *packer, *tiled, *hctiled, *split4, *split8, *qrope;
-static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcmix;
+static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *draftconv, *draftnorm, *draftrope, *swiglu;
@@ -288,6 +288,7 @@ int cuda_start(void) {
            LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
            LOAD_KERNEL(hcdown8,hcdown8) ||
+           LOAD_KERNEL(hcfull,hcfull) ||
            LOAD_KERNEL(experts,experts) ||
            LOAD_KERNEL(expertdown,expertdown) ||
            grouped_kernels() ||
@@ -756,7 +757,10 @@ int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
 }
 
 static int enqueue_hcdown(int n,unsigned long *args) {
-    if (n>4 && !(args[2]&7)) return enqueue_values(hcdown8,args,260,128,WORKER_STREAM);
+    if (n>4 && !(args[2]&7)) {
+        if (n==8) return enqueue_values(hcfull,args,130,128,WORKER_STREAM);
+        return enqueue_values(hcdown8,args,260,128,WORKER_STREAM);
+    }
     return enqueue(hcdown,args,n>4 ? 520 : 260,128,WORKER_STREAM);
 }
 

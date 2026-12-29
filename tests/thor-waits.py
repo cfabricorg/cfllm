@@ -31,15 +31,16 @@ for kernel, grid, small in (("cf_split4", 2336, 16), ("cf_split8", 4672, 64)):
         tools["report"](trace, 10)
     assert "cf_tiled[qkvz]" in output.getvalue()
 # The mixer up projection and QKV can both use a 128-block packed grid.
-for producer in ("cf_hcdown", "cf_hcdown8"):
-    trace = [(0, 1, producer, 260), (2, 3, "cf_tiled", 128),
+for producer in ("cf_hcdown", "cf_hcdown8", "cf_hcfull"):
+    blocks = 130 if producer == "cf_hcfull" else 260
+    trace = [(0, 1, producer, blocks), (2, 3, "cf_tiled", 128),
              (4, 5, "cf_hcmix", 128), (6, 7, "cf_split8", 32),
              (8, 9, "cf_tiled", 128), (10, 11, "cf_tiled", 64)]
     with redirect_stdout(StringIO()) as output:
         tools["report"](trace, 10)
     for label in ("mixer-up", "qkv", "z"):
         assert f"cf_tiled[{label}]" in output.getvalue()
-    fused = [(0, 1, producer, 260), (2, 3, "cf_hctiled", 128), (4, 5, "cf_tiled", 192)]
+    fused = [(0, 1, producer, blocks), (2, 3, "cf_hctiled", 128), (4, 5, "cf_tiled", 192)]
     with redirect_stdout(StringIO()) as output:
         tools["report"](fused, 10)
     assert "cf_tiled[qkvz]" in output.getvalue()

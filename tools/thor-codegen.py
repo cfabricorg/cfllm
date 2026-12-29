@@ -113,6 +113,7 @@ CASES = {
     "split8": ("split8", "", DENSE),
     "hcdown": ("hcdown", "", HC_DOWN),
     "hcdown8": ("hcdown8", "", HC_DOWN),
+    "hcfull": ("hcdown8", "HC_FULL", HC_DOWN),
     "hcres": ("hcres", "", ["float *", "const float *", "const float *",
                             "const unsigned short *", "float *"]),
     "hctiled": ("hctiled", "HC_TILED", ["const float *", "const unsigned *",
