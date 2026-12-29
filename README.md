@@ -85,18 +85,18 @@ A run updates only this machine’s column and keeps earlier results for skipped
 [Detailed results](doc/benchmarks) include every turn, cache hits, draft acceptance and a
 single-prompt comparison.
 
-| Model | NVIDIA Jetson AGX Thor (CUDA) |
-|---|---:|
-| BitNet 2B | 50.04 |
-| Bonsai 8B | 28.15 |
-| Falcon-E 1B | 79.21 |
-| Falcon-E 3B | 43.40 |
-| Gemma 4 31B Q4_K_M | 14.61 |
-| Qwen3 8B NVFP4 | 16.29 |
-| Qwen4 35B A3B (DFlash2) | 32.96 |
-| Qwen4 35B A3B (MTP) | 48.51 |
-| Qwen4 ExUO (DFlash2) | 81.92 |
-| Sophon 4B | 34.85 |
+| Model | NVIDIA Jetson AGX Thor (CPU) | NVIDIA Jetson AGX Thor (CUDA) |
+|---|---:|---:|
+| BitNet 2B | — | 50.04 |
+| Bonsai 8B | — | 28.15 |
+| Falcon-E 1B | 4.69 | 79.21 |
+| Falcon-E 3B | — | 43.40 |
+| Gemma 4 31B Q4_K_M | — | 14.61 |
+| Qwen3 8B NVFP4 | — | 16.29 |
+| Qwen4 35B A3B (DFlash2) | — | 32.96 |
+| Qwen4 35B A3B (MTP) | — | 48.51 |
+| Qwen4 ExUO (DFlash2) | — | 81.92 |
+| Sophon 4B | — | 34.85 |
 <!-- ai-benchmark:end -->
 
 Other workloads have separate results. [Verified edits](doc/coding.md#check-correctness-and-elapsed-time)

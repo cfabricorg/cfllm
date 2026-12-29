@@ -7,6 +7,12 @@ The [README](../../README.md#measured-generation-speed) uses the median decode r
 
 Turn rates are decode tok/s. Follow-up output tok/s divides all tokens on turns 2–6 by their combined wall time, including prompt processing. Cached counts include repeated prefixes across turns. Draft counts show accepted tokens over proposals. Capped counts include all six turns. The [JSONL files](chat) retain every timing and hash.
 
+### NVIDIA Jetson AGX Thor (CPU)
+
+| Model | Turn 1 | 2 | 3 | 4 | 5 | 6 | Follow-up output tok/s | Cached | Drafts | Capped |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Falcon-E 1B | 5.94 | 5.92 | 6.84 | 4.25 | 4.69 | 4.36 | 3.55 | 6863 | 1209/1368 | 6/6 |
+
 ### NVIDIA Jetson AGX Thor (CUDA)
 
 | Model | Turn 1 | 2 | 3 | 4 | 5 | 6 | Follow-up output tok/s | Cached | Drafts | Capped |
