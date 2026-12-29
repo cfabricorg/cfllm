@@ -26,7 +26,7 @@ typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
     int assistant,draft_width,trace,lookup;
-    int ready[G4_TILE],cursor,available,remaining,backoff;
+    int ready[G4_BATCH],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
     G4Cuda *gpu;
@@ -402,7 +402,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         g4_learn_draft(s->learn,s->prompt,n+1,3)==3) {
         reuse=n;
         s->best=first;
-    } else if (joint) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_RING);
+    } else if (joint) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_WINDOW);
     else reuse-=reuse%G4_TILE;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
@@ -427,19 +427,21 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     int wide=cuda_g4_uses_mma(s->gpu) && !s->profile;
     while (s->pos<n) {
         int count=n-s->pos;
-        // Reserve room beside the final prompt rows for a learned reply.
-        if (wide && (!joint || count>G4_BATCH))
+        // Preserve the usual FP32 tail when there is one. Otherwise
+        // fit as much of the changed prompt as possible in this batch.
+        if (wide && (!joint || count>G4_BATCH || n%G4_TILE==1 ||
+                     s->pos/G4_WINDOW!=(n-1)/G4_WINDOW))
             count=cf_g4_batch(s->pos,count,G4_TILE,G4_WINDOW);
-        else if (count>G4_TILE) count=G4_TILE;
+        else if (!wide && count>G4_TILE) count=G4_TILE;
         int contiguous=G4_RING-s->pos%G4_RING;
         if (count>contiguous) count=contiguous;
         int last=s->pos+count==n;
         int predict=last && limit>0;
-        // A final prompt tile can also verify up to 31 learned tokens.
+        // A final prompt batch can also verify the start of a long call.
         // Keep single-row FP32 prompts, sampling and calibration unchanged.
         int extra=0;
         if (joint && last && count>1) {
-            int room=G4_TILE-1;
+            int room=G4_BATCH-count;
             if (room>contiguous-count) room=contiguous-count;
             if (room>limit-1) room=limit-1;
             if (room>s->cap-n) room=s->cap-n;
@@ -518,7 +520,10 @@ static int next_token(const G4Model *m,State *s) {
         double before=s->trace ? seconds() : 0;
         int rows=1,mtp=0,learned=0;
         int room=G4_RING-start%G4_RING;
-        if (room>G4_TILE) room=G4_TILE;
+        int wide=!output_allowed && s->lookup && s->learn && !s->profile && cuda_g4_uses_mma(s->gpu) &&
+                 !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1);
+        int batch=wide ? G4_BATCH : G4_TILE;
+        if (room>batch) room=batch;
         if (room>s->remaining) room=s->remaining;
         if (room>s->cap-start) room=s->cap-start;
         int sample=output_allowed || (s->sampling.temperature>0 && s->sampling.top_k!=1);
@@ -534,6 +539,7 @@ static int next_token(const G4Model *m,State *s) {
                 if (n>=3 || n==room-1) { rows=n+1; learned=1; }
             }
             if (!learned) {
+                if (room>G4_TILE) room=G4_TILE;
                 int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
                 if (guesses==1 && room>2 && !cuda_g4_uses_mma(s->gpu)) guesses=0;
                 rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);

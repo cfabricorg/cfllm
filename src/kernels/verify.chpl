@@ -11,7 +11,7 @@ export proc cf_verified_rows(draft: c_ptrConst(int(32)), target: c_ptrConst(int(
     return rows;
 }
 
-// A Gemma tile consumes one verified anchor and up to 31 proposals.
+// A Gemma verification batch consumes one anchor and up to 63 proposals.
 // Stay inside both the output budget and the contiguous KV ring segment.
 // Stop before any drafted end marker. The target will still score it.
 export proc cf_g4_rows(ids: c_ptrConst(int(32)), proposals: int(32),
@@ -197,6 +197,6 @@ export proc cf_g4_prefix(same: int(32), previous: int(32), prompt: int(32),
     // If a former one-row ending became part of the new prompt, run
     // that position again using the new prompt's multi-row arithmetic.
     if keep == previous && previous%tile == 1 then keep -= 1;
-    if prompt-keep > tile-3 || keep/ring != (prompt-1)/ring then return aligned:int(32);
+    if prompt-keep > 2*tile-3 || keep/ring != (prompt-1)/ring then return aligned:int(32);
     return keep:int(32);
 }
