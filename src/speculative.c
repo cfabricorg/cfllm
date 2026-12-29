@@ -61,6 +61,7 @@ void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
         m->dirty=0;
     }
     d->memory=m;
+    d->prompt=prompt;
     if (!m->online) return;
     CfExample *e=&m->pending;
     e->n=e->prompt=prompt<CF_PREFIX ? prompt : CF_PREFIX;
@@ -241,13 +242,20 @@ static int learned_draft(CfLookup *d,const int *history,int n,int room) {
 
 int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int stop,int alt) {
     d->learned=0;
-    if (d->delay) { d->delay--; return 1; }
+    int delayed=d->delay>0;
+    if (delayed) d->delay--;
     if (room>d->width) room=d->width;
     if (room<2 || n<4 || !history || d->cursor<d->available) return 1;
     d->ids[0]=history[n-1];
-    int guesses=d->memory ? learned_draft(d,history,n,room) : 0;
+    int guesses=d->memory && !delayed ? learned_draft(d,history,n,room) : 0;
     if (guesses) d->learned=1;
-    else {
+    // A verified edit can invalidate a long draft in its first few
+    // positions. Rejoin unchanged source without waiting out that delay.
+    // Four-row Flash windows can retain just the suffix of the prompt.
+    if (!guesses && d->memory && d->width>=8)
+        guesses=cf_source_draft(history,d->prompt,n,d->ids+1,room-1);
+    if (!guesses) {
+        if (delayed) return 1;
         // The proposer signals weak suffix matches by returning a single ID.
         // Ask at full width before trimming a confident run to the final slots.
         int width=d->prompt_width;

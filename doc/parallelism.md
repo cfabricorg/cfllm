@@ -525,6 +525,9 @@ before an end marker. With Tensor Core support, verification can pack
 as few as two inputs. Check end markers and ring boundaries across
 the scalar and Tensor Core paths.
 
+`cf_source_draft` looks for four emitted tokens in the current prompt.
+It copies only the continuation shared by the matching locations into
+a private draft. Target verification decides which tokens to emit.
 `cf_code_spans` keeps tokenized identifiers, paths and numbers together
 when matching tool arguments. `cf_copy_spans` finds bounded prompt
 edits in private CPU scratch. A

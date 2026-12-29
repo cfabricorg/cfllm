@@ -306,6 +306,43 @@ static int check_fields(void) {
     return 0;
 }
 
+static int check_source(void) {
+    // All copies of an anchor must agree. Keep the three common IDs,
+    // never either conflicting suffix or an ID beyond the prompt.
+    int ids[]={10,11,12,13,14,15,16,19,10,11,12,13,14,15,16,17,10,11,12,13};
+    int out[8]={0};
+    if (cf_source_draft(ids,16,20,out,8)!=3 || memcmp(out,ids+4,3*sizeof(int)) || out[3] ||
+        cf_source_draft(ids,16,20,out,2) || cf_source_draft(ids,16,19,out,8) ||
+        cf_source_draft(ids,12,20,out,8)) return 1;
+    ids[6]=77;
+    if (cf_source_draft(ids,16,20,out,8)) return 1;
+    ids[3]=78;
+    if (cf_source_draft(ids,16,20,out,8)!=4 || memcmp(out,ids+12,4*sizeof(int)) ||
+        cf_source_draft(ids,16,20,out,3)!=3) return 1;
+    int far[5010]={0};
+    memcpy(far,ids+8,8*sizeof(int));
+    memcpy(far+5000,ids+8,4*sizeof(int));
+    if (cf_source_draft(far,5000,5004,out,4)!=4 || memcmp(out,ids+12,4*sizeof(int))) return 1;
+    for (int i=0;i<17;i++) memcpy(far+8*i,ids+8,8*sizeof(int));
+    if (cf_source_draft(far,5000,5004,out,4)) return 1;
+    // A previous wrong proposal normally suppresses speculation. Once
+    // we rejoin the source, verify it and emit the target's correction.
+    CfLookup d;
+    Sampling s={0};
+    CfMemory *m=cf_memory_open(0);
+    if (!m) return 1;
+    cf_lookup_init(&d,&s,32);
+    cf_lookup_begin(&d,m,ids,16);
+    d.delay=8;
+    int rows=cf_lookup_plan(&d,ids,20,8,128,-1,-1);
+    cf_memory_close(m);
+    if (rows!=5 || d.learned || memcmp(d.ids,ids+11,5*sizeof(int))) return 1;
+    d.ready[0]=14;
+    d.ready[1]=99;
+    return cf_lookup_commit(&d,rows,-1,-1)!=2 || cf_lookup_take(&d)!=14 ||
+           cf_lookup_take(&d)!=99 || cf_lookup_take(&d)!=-1;
+}
+
 static int check_prefix(void) {
     // A wide prompt has the same FP32 tail, attention split and ring
     // limits as its original 32-row chunks, even after prefix reuse.
@@ -379,7 +416,7 @@ int main(void) {
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);
-    if (check_fallback() || check_prefix()) return 6;
+    if (check_fallback() || check_prefix() || check_source()) return 6;
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||
         cf_g4_window(8,8,1)!=4 || cf_g4_window(4,4,1)!=0) return 7;

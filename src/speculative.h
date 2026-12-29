@@ -6,7 +6,7 @@
 // Each request owns its guesses and target predictions. Backends own KV
 // storage and must rewind to start + committed before another target call.
 // Prompt-only matches can be weak. Allow a full tile only for
-// continuations supported by the learned history.
+// learned continuations or an unambiguous source span.
 enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128, CF_TOOL_EDITS=3 };
 typedef struct {
     // A longer call is consumed in independently verified tiles.
@@ -38,7 +38,7 @@ static inline int cf_code_part(const char *p) {
 typedef struct CfMemory CfMemory;
 typedef struct {
     CfMemory *memory;
-    int width,prompt_width,trace,delay,available,cursor,learned,sampled;
+    int width,prompt_width,prompt,trace,delay,available,cursor,learned,sampled;
     int ids[CF_LEARN_ROWS],ready[CF_LEARN_ROWS];
     CfToolDraft copy;
 } CfLookup;
@@ -58,6 +58,7 @@ void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated);
 void cf_memory_close(CfMemory *m);
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt);
 // Up to capacity edits, four integers per edit (old and new start and length).
+int cf_source_draft(const int *ids,int prompt,int n,int *draft,int room);
 int cf_code_spans(const int *stored,const int *left,int n,const int *live,const int *right,int m,
                   int *spans,int capacity);
 int cf_copy_spans(const int *stored,int n,const int *live,int m,int *spans,int capacity);

@@ -73,6 +73,39 @@ export proc cf_draft_delay(cost: c_ptr(int(32)), rows: int(32),
     return 0:int(32);
 }
 
+// A file rewrite often resumes verbatim after a short insertion. Look
+// only in the current prompt. All occurrences of the four emitted IDs
+// must agree on the proposed continuation. Keep the comparison bounded
+// on repetitive input and never read beyond the source into the answer.
+export proc cf_source_draft(ids: c_ptrConst(int(32)), prompt: int(32), n: int(32),
+                            draft: c_ptr(int(32)), room: int(32)): int(32) {
+    param anchor = 4;
+    if prompt < anchor+3 || n-prompt < anchor || room < 3 then return 0:int(32);
+    var refEnd = 0;
+    var seen = 0;
+    var length = room:int;
+    var pos = prompt:int;
+    while pos >= anchor {
+        if ids[pos-1] == ids[n-1] && ids[pos-2] == ids[n-2] &&
+           ids[pos-3] == ids[n-3] && ids[pos-4] == ids[n-4] {
+            if seen >= 16 then return 0:int(32);
+            length = min(length,prompt:int-pos);
+            if seen == 0 then refEnd = pos;
+            else {
+                var j = 0;
+                while j < length && ids[pos+j] == ids[refEnd+j] do j += 1;
+                length = j;
+            }
+            if length < 3 then return 0:int(32);
+            seen += 1;
+        }
+        pos -= 1;
+    }
+    if seen == 0 then return 0:int(32);
+    for i in 0..<length do draft[i] = ids[refEnd+i];
+    return length:int(32);
+}
+
 // Tokenizers split paths, line numbers and identifiers into several
 // pieces. Part 1 continues a word, part 2 starts one after a space.
 // Compare entire words so common digits and subwords stay attached.

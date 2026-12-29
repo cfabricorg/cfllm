@@ -541,7 +541,9 @@ static int next_token(const G4Model *m,State *s) {
             }
             if (!learned) {
                 if (room>G4_TILE) room=G4_TILE;
-                int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
+                int guesses=s->learn && !sample ?
+                    cf_source_draft(s->prompt,s->count,start+1,ids+1,room-1) : 0;
+                if (!guesses) guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
                 if (guesses==1 && room>2 && !cuda_g4_uses_mma(s->gpu)) guesses=0;
                 rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
             }
