@@ -210,8 +210,9 @@ before switching a server. To try the copy in the bundled server profile,
 set `weights = "../build/models/gemma4-31b-q4_k.gguf"` under `[gemma4]`.
 
 See [workload-specific inference](gemma-specialization.md) to record
-channel activity, build a smaller experimental GGUF and route requests
-between providers with the `auto` model.
+channel activity, learn verified drafts in memory, fine-tune a smaller
+GGUF from private replay and route requests between providers with the
+`auto` model.
 
 #### Choose a context size
 

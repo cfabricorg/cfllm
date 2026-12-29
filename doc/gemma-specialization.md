@@ -1,5 +1,9 @@
 # Workload-specific Gemma inference
 
+- [Learn verified drafts in memory or across restarts](#learn-draft-continuations-during-inference)
+- [Fine-tune a new GGUF and automatically test each revision](#automate-distillation-and-serving)
+- [Diagnose slow requests](#diagnose-speculation)
+
 ## Goal and constraints
 
 Make a faster candidate for a recurring workload while keeping the parent
@@ -32,7 +36,8 @@ a smaller backend for some requests can address that gap.
    individual channels and re-encoding down rows. Preserve attention and the
    vocabulary, since a rare identifier can be essential in a tool argument.
    Evaluate multiple widths, including an unpruned control. This is a
-   data-dependent pruning heuristic. It does not fine-tune surviving weights.
+   data-dependent pruning heuristic. The optional distillation stage below
+   then fits the surviving post-FFN normalization weights.
 5. Serve separate candidates on separate ports. Give callers stable aliases
    and an explicit parent route. Select eligible providers before streaming,
    record latency and errors, and fail over only before delivering output.
@@ -305,3 +310,146 @@ Each proposal is checked by the active target on the usual CUDA Tensor Core
 path. A miss emits the target correction. New contexts fall back to prompt
 lookup, the installed assistant or ordinary decoding. Batched and single-row
 arithmetic differ, so a change of verification width can affect close calls.
+
+### Adjust assistant rankings during a request
+
+```sh
+CFLLM_G4_ADAPT=1 CFLLM_G4_TRACE=1 ./cfllm --mtp etc/gemma4.toml
+```
+
+This separate experiment works with the CUDA assistant on greedy requests.
+It can run alone or alongside `CFLLM_G4_LEARN`. Only the first rejected
+assistant prediction has a valid target correction. If both tokens won
+their respective 512-token GPU reduction slices and their scores differ by
+at most three logits, the adapter learns a pairwise correction on the
+assistant's normalized 1,024-dimensional feature vector. It keeps up to
+64 corrections in memory and expires them on exit. Treat those features
+and token pairs as private too.
+
+Only reuse a correction when both candidates recur, the original winner
+is one of them and feature cosine similarity reaches 0.9. The change is
+weighted by similarity to the fourth power and capped at two logits per
+candidate. This changes only proposals. With tracing enabled, `updated`
+counts new corrections. `gained` and `lost` compare the adapted and original
+guesses at the same verified positions. A local win can still leave the
+number of target passes unchanged. The feature transfer and ranking cost
+extra time, so benchmark the adapter separately.
+
+## Automate distillation and serving
+
+The following example starts a private learning parent on port 8181. It
+**records ordered tokens on disk**. Use trusted traffic and an independent
+check file. The supplied checks are a small smoke test. Both ports should
+be free. If you already run a collecting parent, omit `--parent-port` and
+point `--profile` and `--distill` at its snapshots.
+
+```sh
+python3 tools/gemma-evolve.py --watch --assistant --context 8192 \
+  --parent-port 8181 --serve-port 8182 --directory build/personal \
+  --profile build/personal/parent.stats --distill build/personal/parent.replay \
+  --width 16128 --every 8192 --checks tests/data/gemma4-heldout.jsonl
+```
+
+Send requests to port 8181 or start `./cfllm etc/auto.toml` in another
+terminal for routing. The parent learns verified drafts immediately.
+The worker checks for new data every 30 seconds. Once the activity
+threshold is met, it needs a changed replay with at least two distinct
+prompt prefixes. It freezes both files, checks they belong to the same
+parent and builds from that parent. The report includes both snapshot
+digests, the example count and the distinct prompt count. The original
+GGUF is read-only.
+
+During a build, two short-context CUDA workers process the same recorded
+tokens, including prompt context, in 32-row tiles. At each layer compare
+the normalized feed-forward contribution before the residual add. For each
+dimension, the compact contribution is `y` and the parent contribution is
+`t`. Fit a fractional change `d` to the compact RMSNorm weight by minimizing
+`sum((t - (1+d)*y)^2) + ridge*d^2`. The ridge is one quarter of mean
+per-dimension energy in that layer, with a small floor. Limit each change
+to ±10%. Reserve every fifth distinct prompt starting with the first for
+validation. Repetitions stay together. Write a layer only if its rounded
+FP32 weights reduce validation error at fixed inputs. The 60 layers have
+322,560 such weights in total. Attention, embeddings, tokenizer and
+quantized matrix weights stay fixed during this fit.
+
+The internal validation compares branch outputs at the original layer
+inputs. Changes in early layers can affect later layers, so the worker
+also runs the independent end-to-end checks and speed gate described
+above. Evaluation disables learning, profiling and assistant adaptation.
+Only a passing revision can replace the selected specialist. When
+`--distill` is active, each serving specialist starts with an empty
+in-memory draft learner. It never writes to the parent's training data.
+The parent stays available if a build fails or a candidate fails checks.
+Stop the worker to stop its managed servers. Restart with the same options
+and directory to resume. Keep disk space for each retained GGUF. At width
+16,128 each revision takes about 15.17 GB. The worker leaves old versions
+and reports in place and defers builds under disk pressure.
+
+To create one file without starting the watcher, collect both snapshots
+on the same server and use a new destination.
+
+```sh
+mkdir -p -m 700 build/personal
+CFLLM_G4_PROFILE=build/personal/parent.stats CFLLM_G4_LEARN=build/personal/parent.replay \
+  ./cfllm etc/gemma4.toml
+# In another terminal, after collecting several distinct requests
+./cfllm compact gemma4:31b build/personal/parent.stats build/personal/trial.gguf \
+  16128 channels --distill build/personal/parent.replay
+python3 tools/gemma-evolve.py --candidate build/personal/trial.gguf --assistant \
+  --checks tests/data/gemma4-heldout.jsonl --repeat 3
+```
+
+### What changed on Thor
+
+With the original activity profile and the ordinary 16,128-channel
+candidate, the server trace showed the following target pass counts.
+The repeat column uses the online continuation learner after one exposure
+to each case in `tools/bench-gemma4.py`. Each repeated message digest
+matched that model's initial response.
+
+| Request | Parent with assistant | Compact with assistant | Compact repeat with learned drafts |
+|---|---:|---:|---:|
+| Insertion sort | 6 | 9 | 2 |
+| Weather tool | 3 | 3 | 1 |
+| Rain explanation | 9 | 14 | 1 |
+| Verbatim checklist | 6 | 6 | 5 |
+
+On insertion sort the parent accepted 41 of 50 proposals and the compact
+model accepted 38 of 65. The compact repeat accepted 45 of 45. On a
+separate Paris-to-Madrid tool request, the target rejected the learned
+city and supplied the correct one. Run `python3 tests/gemma-learn.py`
+with the local CUDA checkpoint to test corrections and a server restart.
+
+In a separate six-request test without replay, the online assistant
+adapter saved one pass on repeated insertion sort, from nine to eight.
+The repeated rain explanation still took fourteen. Rewording the code
+request and changing rain to snow gave no pass reduction. Keep this
+adapter optional until measurements support it for your workload.
+
+One actual rebuild used the 210-row activity profile above and 712 replay
+tokens from seven benchmark requests. There were four distinct prompts.
+With 560 training tokens and 152 validation tokens, 42 of 60 layers passed
+the internal gate. Total squared error at frozen inputs fell from
+5,100,678 to 4,920,394 (3.53%). The new GGUF passed the four independent
+smoke cases twice, with a 1.198× median paired end-to-end speedup over
+the parent. The earlier pruned candidate had a similar result. These
+tests establish neither a general accuracy gain nor a speed gain from
+fine-tuning alone. GPU contention varied sharply during the run.
+
+For the fitted GGUF, I enabled both in-memory options and ran the four
+benchmark requests twice at a 4,096-token context. The first cycle used
+an empty online history. These prompts occurred in the fitting replay,
+so the table measures reuse on familiar inputs. The rates exclude prompt
+processing and the first generated token.
+
+| Request | First cycle, tok/s | Exact repeat, tok/s | Target passes, first → repeat |
+|---|---:|---:|---:|
+| Insertion sort | 4.56 | 50.96 | 8 → 2 |
+| Weather tool | 6.28 | 21.31 | 3 → 1 |
+| Rain explanation | 4.64 | 57.23 | 11 → 1 |
+| Verbatim checklist | 35.24 | 32.44 | 6 → 5 |
+
+All four repeat digests matched their first cycle. The fitted rain reply
+differed from the parent's. Even the repeat with fewer passes can take
+longer when the time per pass changes. Compare rates over multiple runs
+under representative load before choosing a serving policy.
