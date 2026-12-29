@@ -554,7 +554,12 @@ each warp shares the activation registers between two groups of eight
 channels. A 128-thread block reserves 14 KiB for seven private four-float
 fragments per lane. One more fragment stays in registers. Compare all
 64 channels at 33–64 rows against two short grids, including every tail
-width and both weight formats.
+width and both weight formats. For combined prompt and learned reply
+batches, `g4call4` and `g4call6` handle 65–96 rows. A 64-thread block
+uses 11 KiB of shared memory for eleven private fragments per lane.
+Check every width against three short grids. The output head scores
+only the final 64 rows at most. Keep the final prompt prediction in
+FP32 and discard every draft row after the first mismatch.
 
 For feature fitting, `cf_fit_prefix` matches whole prompt tiles between
 adjacent examples. The replay stays inside the live KV window. Both

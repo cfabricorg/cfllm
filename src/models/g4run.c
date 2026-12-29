@@ -38,10 +38,10 @@ typedef struct {
     Linear linear;
     unsigned long mirror[G4_LAYERS];
     float *cache;
-    float x[G4_BATCH*G4_D],h[G4_TILE*G4_D];
+    float x[G4_WIDE*G4_D],h[G4_TILE*G4_D];
     float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
     float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF];
-    float local[G4_BATCH*256],global[G4_BATCH*512],ones[512];
+    float local[G4_WIDE*256],global[G4_WIDE*512],ones[512];
     float *scores,logits[G4_VOCAB];
 } State;
 
@@ -198,7 +198,7 @@ static int draw_target(State *s,float *row) {
 }
 
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
-    if (n<1 || n>s->cap-s->pos || n>G4_BATCH ||
+    if (n<1 || n>s->cap-s->pos || n>G4_WIDE ||
         (n>G4_TILE && (!cuda_g4_uses_mma(s->gpu) || s->profile))) return 1;
     const G4Matrix *w=&m->embed;
     if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
@@ -441,7 +441,8 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         // Keep single-row FP32 prompts, sampling and calibration unchanged.
         int extra=0;
         if (joint && last && count>1) {
-            int room=G4_BATCH-count;
+            int room=G4_WIDE-count;
+            if (room>=G4_BATCH) room=G4_BATCH-1;
             if (room>contiguous-count) room=contiguous-count;
             if (room>limit-1) room=limit-1;
             if (room>s->cap-n) room=s->cap-n;

@@ -362,9 +362,10 @@ checks agreement and re-encodes each replacement. A proposal can span
 up to 128 tool tokens, verified in successive batches. The caller stays
 responsible for executing tools.
 
-For greedy CUDA Tensor Core requests, the last prompt tile can check
-3–31 learned tokens alongside as many as 32 new prompt rows. An earlier
-prompt batch can cover up to 64 rows. The worker reuses the matching
+For greedy CUDA Tensor Core requests, the last batch can hold up to
+96 rows, with up to 64 changed prompt tokens and 3–63 learned tokens.
+An earlier prompt batch or a later verification batch can cover up to
+64 rows. The worker reuses the matching
 KV prefix up to the changed argument, retaining at least two prompt
 rows for batched arithmetic. A ring wrap can shorten reuse. Look for
 `Gemma prefill source=learned` in the trace.

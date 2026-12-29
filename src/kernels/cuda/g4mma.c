@@ -10,6 +10,25 @@
 #define FRAG(p,i) LOAD(p,(i)*128), LOAD(p,(i)*128+64)
 
 #ifdef GG_LONG
+#ifdef GG_CALL
+// Two warps per block leave room for five or six live A tiles.
+#define THREADS 64
+#define FRAGMENTS 11
+#define MORE(i) do { \
+    unsigned long lo4=LOAD(x+32*cols,(i)*128),hi4=LOAD(x+32*cols,(i)*128+64); \
+    cf_cuda_mma_f16(acc8,lo4,hi4,first); \
+    cf_cuda_mma_f16(acc9,lo4,hi4,second); \
+    if (n>80) { \
+        unsigned long lo5=LOAD(x+40*cols,(i)*128),hi5=LOAD(x+40*cols,(i)*128+64); \
+        cf_cuda_mma_f16(acc10,lo5,hi5,first); \
+        cf_cuda_mma_f16(acc11,lo5,hi5,second); \
+    } \
+} while (0)
+#else
+#define THREADS 128
+#define FRAGMENTS 7
+#define MORE(i)
+#endif
 #define CHANNELS 16
 #define SECOND(x) x
 // Two B fragments consume the same A registers. The last A tile is
@@ -28,6 +47,7 @@
     cf_cuda_mma_f16(acc5,lo1,hi1,second); \
     cf_cuda_mma_f16(acc6,lo2,hi2,second); \
     if (n>48) cf_cuda_mma_f16(acc7,lo3,hi3,second); \
+    MORE(i); \
 } while (0)
 #define LAST_TILE (x+(n>48 ? 24*cols : 0))
 #else
@@ -45,12 +65,15 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
     unsigned base=warp*CHANNELS, row=base+lane/4, i=lane%4*2;
     x+=2*lane;
 #ifdef GG_LONG
-    // At most 128 threads. One register accumulator and seven disjoint
-    // fragments per lane in 14 KiB of block scratch. No cross-lane reads.
-    float *acc=(float *)SHARED_FLOATS(7*128*4)+cf_cuda_thread()*4;
-#define ACC(j) float *acc##j=acc+((j)-1)*128*4; \
+    // Keep the first accumulator in registers. Disjoint per-lane
+    // fragments occupy 14 KiB for four tiles or 11 KiB for six.
+    float *acc=(float *)SHARED_FLOATS(FRAGMENTS*THREADS*4)+cf_cuda_thread()*4;
+#define ACC(j) float *acc##j=acc+((j)-1)*THREADS*4; \
     acc##j[0]=0; acc##j[1]=0; acc##j[2]=0; acc##j[3]=0
     ACC(2); ACC(3); ACC(4); ACC(5); ACC(6); ACC(7);
+#ifdef GG_CALL
+    ACC(8); ACC(9); ACC(10); ACC(11);
+#endif
 #else
     float acc[4];
 #endif
@@ -145,10 +168,18 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
 #ifdef GG_LONG
     STORE(32,acc2)
     STORE(48,acc3)
+#ifdef GG_CALL
+    STORE(64,acc8)
+    STORE(80,acc10)
+#endif
     out+=8;
     STORE(0,acc4)
     STORE(16,acc5)
     STORE(32,acc6)
     STORE(48,acc7)
+#ifdef GG_CALL
+    STORE(64,acc9)
+    STORE(80,acc11)
+#endif
 #endif
 }

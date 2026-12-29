@@ -4,18 +4,18 @@
 #include "../../models/g4assistant.h"
 
 typedef struct {
-    float x[G4_BATCH*G4_D],h[G4_BATCH*G4_D];
+    float x[G4_WIDE*G4_D],h[G4_WIDE*G4_D];
     // The output head runs after all layers on this stream. Reuse its
     // storage for wider prompt projections without allocating more VRAM.
     union {
         struct {
-            float q[G4_BATCH*G4_HEADS*512],a[G4_BATCH*G4_HEADS*512];
-            float gate[G4_BATCH*G4_FF],up[G4_BATCH*G4_FF];
+            float q[G4_WIDE*G4_HEADS*512],a[G4_WIDE*G4_HEADS*512];
+            float gate[G4_WIDE*G4_FF],up[G4_WIDE*G4_FF];
         };
         float logits[G4_BATCH*G4_VOCAB];
     };
-    float local[G4_BATCH*256],global[G4_BATCH*512];
-    unsigned packed[G4_BATCH*G4_FF/2];
+    float local[G4_WIDE*256],global[G4_WIDE*512];
+    unsigned packed[G4_WIDE*G4_FF/2];
     float cache[];
 } G4Work;
 
@@ -45,7 +45,7 @@ struct G4Cuda {
     float *key[2],*value[2];
     float *partial;
     int pos,cap,used,touched;
-    void *pack,*mma4,*mma6,*long4,*long6;
+    void *pack,*mma4,*mma6,*long4,*long6,*call4,*call6;
     void *q4,*q6,*mv4,*mv6,*norm,*rope,*attend,*merge,*act,*top;
 };
 
@@ -173,6 +173,10 @@ static int g4_project(G4Cuda *g,const G4Matrix *w,const void *x,float *y,int n) 
         return g4_grid(g,w->type==GG_Q4_K ? g->mv4 : g->mv6,(w->rows+3)/4,128,args,sizeof(args));
     }
     if (x==g->work->packed) {
+        if (n>G4_BATCH) {
+            void *fn=w->type==GG_Q4_K ? g->call4 : g->call6;
+            return g4_grid(g,fn,w->rows/32,64,args,sizeof(args));
+        }
         void *fn=n>G4_TILE ? (w->type==GG_Q4_K ? g->long4 : g->long6) :
                              (w->type==GG_Q4_K ? g->mma4 : g->mma6);
         // Each wide warp reuses one activation fragment for 16 channels.
@@ -216,7 +220,7 @@ static int g4_energy(G4Cuda *g,const G4Layer *b,int n) {
 }
 
 // Only split global attention needs partial softmax storage. Reuse
-// the same 32 rows for the second half of a wide batch at long context.
+// the same 32 rows for each group of a wide batch at long context.
 static int g4_attention(G4Cuda *g,float *keys,float *values,int n,int width,int parts) {
     for (int first=0;first<n;) {
         int count=n-first;
@@ -297,10 +301,13 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     int mixed=outputs>1 && outputs<n;
     if (mixed && scores) return 1;
     if (scores && (outputs<1 || outputs>G4_SAMPLE_ROWS)) return 1;
-    if (!g || pos<0 || pos>g->pos || n<1 || n>G4_BATCH || n>g->cap-pos ||
+    if (!g || pos<0 || pos>g->pos || n<1 || n>G4_WIDE || n>g->cap-pos ||
         outputs>G4_BATCH || !x || !local || !global) return 1;
     if (n>G4_TILE) {
         if (!g->pack || g->energy) return 1;
+        if (n>G4_BATCH && (g->mapped_features ||
+            (!g->call4 && LOAD_KERNEL(g->call4,g4call4)) ||
+            (!g->call6 && LOAD_KERNEL(g->call6,g4call6)))) return 1;
         if ((!g->long4 && LOAD_KERNEL(g->long4,g4long4)) ||
             (!g->long6 && LOAD_KERNEL(g->long6,g4long6))) return 1;
     }

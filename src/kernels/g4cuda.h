@@ -9,7 +9,7 @@
 // draft inputs to the last prompt tile. For sampling, scores
 // receives one or n rows valid until the next forward call. Sample only
 // the accepted prefix and the first correction.
-enum { G4_SAMPLE_ROWS=8, G4_BATCH=2*G4_TILE };
+enum { G4_SAMPLE_ROWS=8, G4_BATCH=2*G4_TILE, G4_WIDE=3*G4_TILE };
 typedef struct G4Cuda G4Cuda;
 int cuda_g4_open(const G4Model *m,int cap,int tensor_cores,G4Cuda **result);
 int cuda_g4_uses_mma(const G4Cuda *g);

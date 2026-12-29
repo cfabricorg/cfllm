@@ -9,9 +9,9 @@ typedef struct {
     unsigned long args[8];
     G4Control control;
     float logits[G4_BATCH*G4_VOCAB];
-    unsigned packed[2*G4_TILE*G4_FF/2];
+    unsigned packed[G4_WIDE*G4_FF/2];
     unsigned char weights[64*G4_FF/256*210];
-    float x[2*G4_TILE*G4_FF], y[2*G4_TILE*G4_FF+1], w[G4_D], scale;
+    float x[G4_WIDE*G4_FF], y[G4_WIDE*G4_FF+1], w[G4_D], scale;
     float q[3*32*512], k[G4_RING*4096], v[G4_RING*4096];
     float partial[32*32*514];
     float angle[3*512], qn[512], kn[512];
@@ -56,7 +56,7 @@ static int separate_memory(void *fn) {
     return bad;
 }
 
-static int projection(void *fn,void *mv,void *pack,void *mma,void *wide,int type,int cols) {
+static int projection(void *fn,void *mv,void *pack,void *mma,void *wide,void *call,int type,int cols) {
     int rows=8, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
     for (int i=0;i<64*stride;i++) cpu->weights[i]=i*79+i/11;
     for (int i=0;i<64*stride;i+=bytes) {
@@ -64,20 +64,24 @@ static int projection(void *fn,void *mv,void *pack,void *mma,void *wide,int type
         if (type==GG_Q4_K) { p[1]=0x08; p[3]=0x10; }
         else p[209]=0x84;
     }
-    for (int i=0;i<2*G4_TILE*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
-    // Every extra row must match a pair of existing projection launches,
-    // including the partial fourth fragment. Check the first unused word.
+    for (int i=0;i<G4_WIDE*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
+    // Every extra row must match separate 32-row projection launches,
+    // including the partial final fragment. Check the first unused word.
     if (wide) {
-        float ref[64*2*G4_TILE];
-        RUN(pack,4*(cols/16),128,ADDR(x),ADDR(packed),cols,2*G4_TILE);
-        for (int t=0;t<2*G4_TILE;t+=G4_TILE) {
+        float ref[64*G4_WIDE];
+        RUN(pack,6*(cols/16),128,ADDR(x),ADDR(packed),cols,G4_WIDE);
+        for (int t=0;t<G4_WIDE;t+=G4_TILE) {
             RUN(mma,2,128,ADDR(weights),ADDR(packed)+t*cols*2,ADDR(y),64,cols,G4_TILE);
             memcpy(ref+t*64,cpu->y,G4_TILE*64*sizeof(float));
         }
-        for (int n=G4_TILE+1;n<=2*G4_TILE;n++) {
+        for (int n=G4_TILE+1;n<=G4_WIDE;n++) {
             memset(cpu->y,0xff,n*64*sizeof(float));
             cpu->y[n*64]=73;
-            RUN(wide,1,128,ADDR(weights),ADDR(packed),ADDR(y),64,cols,n);
+            if (n>G4_BATCH) {
+                RUN(call,2,64,ADDR(weights),ADDR(packed),ADDR(y),64,cols,n);
+            } else {
+                RUN(wide,1,128,ADDR(weights),ADDR(packed),ADDR(y),64,cols,n);
+            }
             if (memcmp(ref,cpu->y,n*64*sizeof(float)) || cpu->y[n*64]!=73) {
                 fprintf(stderr,"Wide MMA mismatch for type %d cols=%d n=%d\n",type,cols,n);
                 return 1;
@@ -284,11 +288,12 @@ int main(void) {
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
         LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) || LOAD_KERNEL(merge,fmerge) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
-    void *pack=NULL,*mma4=NULL,*mma6=NULL,*long4=NULL,*long6=NULL;
+    void *pack=NULL,*mma4=NULL,*mma6=NULL,*long4=NULL,*long6=NULL,*call4=NULL,*call6=NULL;
     int dev,major;
     if (device_get(&dev,0) || attribute(&major,75,dev)) return 1;
     if (major>=8 && (LOAD_KERNEL(pack,g4pack) || LOAD_KERNEL(mma4,g4mma4) || LOAD_KERNEL(mma6,g4mma6) ||
-                     LOAD_KERNEL(long4,g4long4) || LOAD_KERNEL(long6,g4long6))) return 1;
+                     LOAD_KERNEL(long4,g4long4) || LOAD_KERNEL(long6,g4long6) ||
+                     LOAD_KERNEL(call4,g4call4) || LOAD_KERNEL(call6,g4call6))) return 1;
     cpu=host;
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
@@ -296,8 +301,8 @@ int main(void) {
         bad=activity() || assistant_input(join) || vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
         int widths[]={256,7*256,13*256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<sizeof(widths)/sizeof(widths[0]) && !bad;i++)
-            bad=projection(q4,mv4,pack,mma4,long4,GG_Q4_K,widths[i]) ||
-                projection(q6,mv6,pack,mma6,long6,GG_Q6_K,widths[i]);
+            bad=projection(q4,mv4,pack,mma4,long4,call4,GG_Q4_K,widths[i]) ||
+                projection(q6,mv6,pack,mma6,long6,call6,GG_Q6_K,widths[i]);
         if (bad) puts("Packed CUDA projection failed");
         else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
         else for (int w=256;w<=512 && !bad;w*=2)
