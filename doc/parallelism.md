@@ -304,6 +304,13 @@ The CPU consumes router scores, DeltaNet coefficients, attention rows
 and final logits after the corresponding projection completes. Keep PLE,
 the first tile and KV growth outside deferred expert work.
 
+For the native Qwen4 CUDA server, the startup thread finishes optional
+warmup and transfers its decoder and device scratch to one serving
+thread. That thread activates the shared context and uses its own stream.
+The startup thread then sleeps in `pthread_join` for the server lifetime.
+There are still exactly `-j` serving threads and workspaces. Run
+`make check-qwen4-tiles` to exercise this handoff with a dirty decoder.
+
 The upload has a context-wide fence. In steady state `finish` drains
 the worker stream, including work enqueued before `run` or `pair`.
 Stack arguments and output arrays can be read by device work until that

@@ -26,6 +26,11 @@ context, the packed weight allocation and [validated expert views](rules/XP.md#p
 The `-j` option overrides `workers` in the TOML `[server]` section.
 Use `-j 1` for single-worker traces and for comparisons with older builds.
 
+Since `f25a6ae`, every native CUDA request runs on a serving thread,
+including with `-j 1`. The [same-core comparison](rules/XP.md#compare-the-startup-thread-with-a-serving-thread-on-the-same-core)
+explains why the startup thread passes its warmed decoder to a worker.
+The server leaves CPU placement to the OS.
+
 Start these servers in separate terminals. The last command runs the
 [concurrent benchmark](testing.md#benchmark-generation) from a third terminal.
 

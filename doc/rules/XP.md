@@ -13,7 +13,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Verification and fallback | [First and last tiles](#price-the-first-and-last-verifier-tiles-together) · [Recovery](#check-serial-fallback-on-prompts-that-recover) · [Fallback window](#reprice-the-fallback-window-after-speeding-up-verification) · [Width](#retune-verification-width-when-projection-costs-change) |
 | Attention and expert routing | [Group order](#measure-expert-ordering-through-the-final-mix) · [Compressed keys](#reuse-a-query-load-across-four-compressed-keys) · [Route selection](#tune-route-selection-and-stripe-iteration-together-on-thor) · [Changed answers](#count-changed-answers-and-extra-tiles-when-cutting-expert-work) · [Vocabulary and reuse](#profile-vocabulary-and-expert-reuse) |
 | Projection layouts | [NVFP4 scales](#decode-both-nvfp4-weights-and-scales-in-registers-on-thor) · [Packed projections](#test-packed-projections-at-every-verification-width) · [Working set](#profile-packed-projections-with-the-real-weight-working-set) · [Chapel conversions](#reuse-packed-conversions-in-chapel-matrix-projections) |
-| Cold starts and concurrency | [Concurrent serving](#measure-packed-projections-at-serving-concurrency) · [Expert reads](#measure-expert-reads-before-and-after-listening) · [Decoder reuse](#reuse-a-cuda-decoder-allocation-on-short-requests) · [Shared context](#share-the-cuda-context-across-concurrent-requests) |
+| Cold starts and concurrency | [Startup thread](#compare-the-startup-thread-with-a-serving-thread-on-the-same-core) · [Concurrent serving](#measure-packed-projections-at-serving-concurrency) · [Expert reads](#measure-expert-reads-before-and-after-listening) · [Decoder reuse](#reuse-a-cuda-decoder-allocation-on-short-requests) · [Shared context](#share-the-cuda-context-across-concurrent-requests) |
 | Time accounting | [Exuo budget](#check-the-remaining-budget-on-the-full-exuo-server) · [Host and CUDA](#separate-host-work-from-queued-cuda-work) · [Gaps](#budget-device-time-separately-from-the-gaps) · [Visible latency](#measure-visible-latency-with-reasoning-enabled) · [Prefill and decode](#compare-prefill-and-generated-tokens-separately) |
 | Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
@@ -436,6 +436,63 @@ original took a median 119.33 ms, uniform branches 120.46 ms and
 warp ballots 118.76 ms. Loading weights early with uniform branches
 took 138.59 ms. The GPU was shared. Keep the original kernel until the
 smaller instruction count yields a repeatable runtime improvement.
+
+## Compare the startup thread with a serving thread on the same core
+
+With serial HTTP requests on Thor, one out of every four greedy completions
+was often slow. Identify the serving thread before attributing the delay
+to the GPU. Use a single client and compare adjacent requests in one
+process. Record the thread ID and CPU at both ends of each request.
+
+In the [thread trace](../thor-worker-cpu.csv) use the Exuo TOML with two
+workers, the prompt `def fibonacci(n):` and 48 greedy output tokens. After
+eight warmups, restrict both workers to CPU 6 for this diagnostic. Every
+request started and ended on that CPU. Each pair used the same target,
+draft and CUDA context. The serving thread beat the startup thread in
+31 of 32 pairs across two runs. Other GPU jobs affected both runs.
+
+| Run | Startup median, tok/s | Serving median, tok/s | Median paired gain, tok/s |
+| --- | ---: | ---: | ---: |
+| 1 | 123.09 | 138.63 | 12.52 |
+| 2 | 109.86 | 128.54 | 19.54 |
+
+A nonblocking CUDA stream alone won 8 of 20 pairs. On the startup
+thread, independently switching between the original and a second CPU
+decoder or CUDA allocation gave four medians within 1.6 tokens/s.
+These controls do not establish which part of thread setup caused the
+difference. Keep CPU affinity unchanged in production.
+
+CFLLM `f25a6ae` hands the startup workspace to a serving thread after
+optional warmup. Each serving thread activates the primary context and
+uses its own per-thread stream. The decoder, spare recurrent state and
+CUDA scratch travel together. No second workspace or request-time lock
+is needed for the transfer. With four workers and ordinary scheduling,
+the four medians were between 139.26 and 140.19 tokens/s in the last
+48-request trace above, again excluding eight warmups.
+
+For the [server runs](../thor-worker-handoff.csv), build CFLLM `2fa945b`
+with and without the handoff. Use `./cfllm -j 4 etc/qwen4-exuo.toml`
+or `-j 1` with the same prompt and client. Drop the first eight requests
+of each process. The changed server matched all 48 responses in each
+configuration, with median decode rates of 140.26 and 142.70 tokens/s,
+respectively. It also matched all 24 outputs in two rounds of the
+[four-client benchmark](../qwen4-thor.md#concurrent-request-workers).
+
+In the original four-worker run (`oldstart`), CUDA reported an illegal
+address during synchronization on request 44. The table retains all 43
+completed requests. A repeat (`oldstart2`) matched all 48 responses under
+heavier GPU load. The cause remains unknown. Comparing requests
+9 through 43 of that run and `newstart`, the fourth slowest decode rose
+from 121.66 to 138.75 tokens/s. The median changed from 139.98 to 140.38.
+Dividing the 1,680 tokens by total decode time gives 135.76 and 140.28
+tokens/s. These are separate runs with variable GPU load. Use the
+same-core pairs above to isolate the worker difference.
+
+The original single-worker runs (`oldone` and `oldone2`) overlapped
+other GPU jobs and had decode medians of 84.99 and 24.73 tokens/s.
+Neither run provides a comparable baseline for the 142.70 result.
+For a cold workspace, repeat with `--no-warmup`. All 20 responses in
+that four-worker check matched the greedy reference.
 
 ## Balance the kernel comparison across HTTP workers
 
