@@ -32,6 +32,7 @@ typedef struct {
     G4Cuda *gpu;
     G4Profile *profile;
     G4Learn *learn;
+    CfToolDraft copy;
     G4Adapter *adapter;
     int emitted,learn_delay;
     Linear linear;
@@ -348,6 +349,27 @@ static void release(State *s) {
     free(s);
 }
 
+// In a quoted Gemma argument a word does not include the space that
+// often precedes it in a sentence. Only the template supplies control IDs.
+static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity) {
+    char text[8*G4_PIECE];
+    int used=0;
+    for (int i=0;i<n;i++) {
+        if (ids[i]<107 || used>sizeof(text)-G4_PIECE) return 0;
+        int len=g4_piece(tokenizer,ids[i],text+used);
+        if (len<=0) return 0;
+        used+=len;
+    }
+    int skip=text[0]==' ';
+    return g4_text(tokenizer,text+skip,used-skip,out,capacity);
+}
+
+static int learned_draft(State *s,int n,int room) {
+    int count=cf_tool_extend(&s->copy,s->prompt,n,s->prompt+n,room);
+    if (count) return cf_g4_rows(s->prompt+n-1,count,room+1,G4_VOCAB)-1;
+    return g4_learn_draft(s->learn,s->prompt,n,room);
+}
+
 static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached) {
     // Reuse complete identical tiles for ordinary prompt processing.
     // On an exact repeat, leave two prompt rows for a learned tile.
@@ -371,6 +393,11 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     s->remaining=limit;
     s->emitted=s->learn_delay=0;
     if (s->trace) fprintf(stderr,"Gemma decode begin\n");
+    s->copy.count=0;
+    if (joint) {
+        CfToolFormat tool={G4_CALL,G4_END_CALL,literal,m->tokenizer};
+        cf_tool_copy(&s->copy,g4_learn_examples(s->learn),ids,n,&tool,s->trace);
+    }
     s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
     while (s->pos<n) {
@@ -389,7 +416,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
             if (room>limit-1) room=limit-1;
             if (room>s->cap-n) room=s->cap-n;
             if (room>=3) {
-                int draft=g4_learn_draft(s->learn,s->prompt,n,room);
+                int draft=learned_draft(s,n,room);
                 if (draft>=3) extra=draft;
             }
         }
@@ -474,7 +501,7 @@ static int next_token(const G4Model *m,State *s) {
             if (!cuda_g4_uses_mma(s->gpu) && room>4) room=4;
             if (s->learn_delay) s->learn_delay--;
             else if (s->learn) {
-                int n=g4_learn_draft(s->learn,s->prompt,start+1,room-1);
+                int n=learned_draft(s,start+1,room-1);
                 if (n>=3 || n==room-1) { rows=n+1; learned=1; }
             }
             if (!learned) {

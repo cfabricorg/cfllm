@@ -57,6 +57,8 @@ void g4_learn_close(G4Learn *l) {
     free(l);
 }
 
+const G4Replay *g4_learn_examples(const G4Learn *l) { return &l->history.replay; }
+
 int g4_learn_save(G4Learn *l,const int *ids,int prompt,int generated) {
     if (!l || prompt<1 || generated<1) return 0;
     cf_continuations_save(&l->history,ids,prompt,generated);

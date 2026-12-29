@@ -10,6 +10,7 @@ typedef CfReplay G4Replay;
 typedef struct G4Learn G4Learn;
 G4Learn *g4_learn_open(const G4Model *m,const char *path);
 void g4_learn_close(G4Learn *l);
+const G4Replay *g4_learn_examples(const G4Learn *l);
 int g4_learn_save(G4Learn *l,const int *ids,int prompt,int generated);
 // ids includes the committed anchor. Append at most room guesses.
 int g4_learn_draft(const G4Learn *l,int *ids,int n,int room);
