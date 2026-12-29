@@ -583,7 +583,7 @@ static void show_usage(void) {
          "  --learn                  Learn verified draft continuations in memory\n"
          "                           Also on Flash, GPT-OSS GPU and Qwen4 CUDA servers\n"
          "                           Qwen4 requires MTP and DFlash2 off\n"
-         "  --learn-from FILE        Qwen3, seed verified drafts from read-only chat JSONL\n"
+         "  --learn-from FILE        Gemma 4 or Qwen3, seed verified drafts from chat JSONL\n"
          "  --learn=FILE             Gemma only, save private prompt, reply and tool IDs\n"
          "  --no-learn               Disable replay, overriding TOML and CFLLM_G4_LEARN\n"
          "\n"
