@@ -842,6 +842,16 @@ The expected result is a visible `4` followed by a clean stop.
 
 ### Measuring Metal synchronization
 
+Run either short-reply check on a Mac with the shared Metal workspace.
+Each 24-token request should use three prompt submissions and one step
+to detect the end of the reply. Each submission waits once. The check
+reports dispatches and host synchronization counters for that last step.
+
+```sh
+python3 tools/bench-tev1.py --check-sync
+python3 tools/bench-tev1.py --check-sync etc/ornith.toml
+```
+
 Run a single worker with `CFLLM_METAL_TRACE=1` to print one stderr
 line per prompt batch, single step or speculative verification. For example,
 
