@@ -507,6 +507,12 @@ The optimizations behind the "after" column, in order:
 - Weight rows are prefetched 48 rows ahead in the projection loop,
   and RMS norm, rotary embedding and gated SiLU run over the lane
   pool instead of one thread.
+- CFabric now emits 256-bit FP32 vectors (`VEC_F32x8`, AVX2/FMA) for
+  native x86-64 builds (CFabric `7389ba0d7`), so the remaining Chapel
+  kernels (norms, rotary, reductions) run at ymm width instead of
+  SSE width. On Sophon-4B this measured +2% prefill and flat decode
+  (the hot projections are the host-compiled kernels above), but it
+  lifts every Chapel-compiled CPU path without hand-written code.
 
 Measured and rejected (see [XP](rules/XP.md)): a VNNI integer dot
 path (won hot-cache microbenchmarks, lost 2.2× in situ when streaming

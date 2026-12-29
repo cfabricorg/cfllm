@@ -3510,3 +3510,32 @@ AVX-512 dot1/dot4 for decode also measured parity with AVX2 on this
 CPU (Zen 4 double-pumps 512-bit ops), so the AVX2 forms remain the
 default there; AVX-512 pays only where register count matters
 (dot8, and CFabric's 256-bit vector preference is unaffected).
+
+## Widen vectors in the synth and the emitter together
+
+CFabric's vectorizer hardcoded 128-bit widths in three places that
+must agree: the synth type selection (`VEC_F32x4`, lanes=4), template
+byte offsets (`u * 16`, `chunks * 16`, stride constants), and the
+allocator's spill-slot width (2 units). Widening only one produces
+silent wrong results rather than errors: offsets that assume 16-byte
+vectors overrun into the next chunk, and a 256-bit value stored
+through a 16-byte spill slot loses its upper half.
+
+CFabric `7389ba0d7` adds `VEC_F32x8` end to end, gated to hosted
+x86-64 builds that requested host features (`CF_X64_CPU` set, AVX
+probed on the host, no GPU/Verilog compile), so other backends never
+see the kind. Template offsets derive from `cf_vec_bytes(kind)`.
+The packed-weights dot form stays at 128 bits because its widening
+op produces `VEC_F32x4` values by construction; the template now
+selects an effective kind/lane count instead of assuming the array
+kind everywhere. Two encoding bugs were caught by testing against
+baseline outputs: `vextractf128` puts the ymm source in the reg field
+and the xmm destination in r/m (reversing them extracts the wrong
+half), and its vvvv field must be 1111. With L=0 the instruction is
+also #UD, which presented as SIGILL in the first widened CFLLM build.
+
+Measured on Sophon-4B (7950X3D): prefill 51.4 -> 52.5 tok/s and
+decode flat, because the hot projections are host-compiled kernels;
+Chapel objects gained 242 ymm operands in qwen4.o. The widening
+matters for Chapel-heavy CPU paths (Gemma4/Qwen4 norms and
+reductions), not for the Flash projections.
