@@ -31,6 +31,8 @@ typedef struct {
 // Check the model once per prompt before using flash_prompt4.
 int flash_can_tile(const FlashState *s);
 int flash_prompt4(FlashState *s,const int *tokens);
+int flash_can_verify(const FlashState *s);
+int flash_verify4(FlashState *s,const int *tokens,int *best);
 int flash_step(FlashState *s,int token,int *best);
 void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count);
 #endif

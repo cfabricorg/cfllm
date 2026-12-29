@@ -87,6 +87,32 @@ static int tile_parity(FlashState *parent) {
     if (serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
         batch.gpu->read(y,(FAddr)batch.w->logits,row) || memcmp(x,y,row)) goto done;
     puts("GLM tiled and serial CUDA caches and next logits match exactly");
+    if (flash_can_verify(&batch)) {
+        // Force two consecutive verification tiles, then reject rows
+        // and overwrite the speculative tail with a different token.
+        batch.pos=serial.pos=8;
+        int prediction[4];
+        for (int i=8;i<16;i+=4) {
+            if (flash_verify4(&batch,input+i,prediction)) goto done;
+            for (int j=0;j<4;j++) {
+                if (flash_step(&serial,input[i+j],&a) || a!=prediction[j] ||
+                    serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
+                    batch.gpu->read(y,(FAddr)(batch.partial+j*m->shape->vocab),row) ||
+                    memcmp(x,y,row)) goto done;
+            }
+        }
+        // Hold one history fixed and recompute the other from the anchor.
+        batch.pos=13;
+        serial.pos=12;
+        if (flash_step(&serial,input[12],NULL)) goto done;
+        for (int i=13;i<17;i++) {
+            if (flash_step(&serial,input[16-i],&a) ||
+                flash_step(&batch,input[16-i],&b) || a!=b) goto done;
+        }
+        if (serial.gpu->read(x,(FAddr)serial.w->cache,cache) ||
+            batch.gpu->read(y,(FAddr)batch.w->cache,cache) || memcmp(x,y,cache)) goto done;
+        puts("GLM four-row verification logits, replay and rollback match serial CUDA");
+    }
     bad=0;
 done:
     fg_close(&batch);

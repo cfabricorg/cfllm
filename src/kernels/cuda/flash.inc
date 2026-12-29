@@ -4,7 +4,7 @@
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
-enum { FLASH_QUEUE=8, FLASH_PLANS=12, FLASH_LAUNCHES=96*24+8 };
+enum { FLASH_QUEUE=8, FLASH_PLANS=15, FLASH_LAUNCHES=96*24+8 };
 typedef struct {
     float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[8192];
     FAddr args[FLASH_LAUNCHES][12];
@@ -165,6 +165,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
         const FlashShape *p=s->model->shape;
         s->parts=p->family==FLASH_GLM ? (fg_schedule(p,s->cap)==2 ? 32 : 16) : s->cap<128 ? 32 : s->cap<512 ? 64 : 128;
         extra=4L*p->heads*s->parts*(2+(p->family==FLASH_GLM ? 512 : p->head));
+        if (p->family==FLASH_GLM && extra<16L*p->vocab) extra=16L*p->vocab;
     }
     if (check(alloc_device(&a,bytes+extra),"Flash workspace")) return 1;
     s->w=(FlashWork *)a;
@@ -265,17 +266,18 @@ int fg_finish(FlashState *s,int *best) {
     struct FlashGpu *g=s->gpu;
     int vocab=best ? s->model->shape->vocab : 0;
     int sample=best && s->sampling;
+    int rows=s->tile ? 4 : 1;
     if (best && !sample) {
-        FAddr args[]={(FAddr)s->w->logits,(FAddr)g->device->winners,vocab};
-        fg_launch(s,FPEAKS,HEAD_PARTS/4,128,args,sizeof(args));
+        FAddr args[]={(FAddr)(s->tile ? s->partial : s->w->logits),(FAddr)g->device->winners,vocab};
+        fg_launch(s,FPEAKS,rows*HEAD_PARTS/4,128,args,sizeof(args));
     }
     FlashControl *d=(FlashControl *)g->params;
     FlashControl *h=&g->host[g->pending];
     size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
     if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
     // Separate short, split and paired attention graphs for each request mode.
-    int mode=s->tile ? 3 : sample ? 2 : best ? 1 : 0;
-    g->bad=fg_submit(g,d,&g->plan[mode+4*fg_schedule(s->model->shape,s->pos)]);
+    int mode=s->tile ? (best ? 4 : 3) : sample ? 2 : best ? 1 : 0;
+    g->bad=fg_submit(g,d,&g->plan[mode+5*fg_schedule(s->model->shape,s->pos)]);
     if (sample && !g->bad)
         g->bad=check(g->get(fg_scores(s),(FAddr)s->w->logits,vocab*sizeof(float),WORKER_STREAM),"Flash sampling");
     g->used=0;
@@ -284,14 +286,14 @@ int fg_finish(FlashState *s,int *best) {
     // consumes four positions from a long prompt.
     if (!best && !g->bad && g->pending<(s->tile ? FLASH_QUEUE/4 : FLASH_QUEUE)) return 0;
     if (fg_drain(s) || g->bad) return 1;
-    if (best && !sample) {
-        float *scores=g->host->winners;
+    if (best && !sample) for (int r=0;r<rows;r++) {
+        float *scores=g->host->winners+r*HEAD_PARTS;
         int win=0;
         for (int i=0;i*HEAD_SLICE<vocab;i++) {
             if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
             if (scores[i]>scores[win]) win=i;
         }
-        *best=(int)scores[HEAD_ROWS*HEAD_PARTS+win];
+        best[r]=(int)scores[HEAD_ROWS*HEAD_PARTS+win];
     }
     return 0;
 }

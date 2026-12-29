@@ -525,7 +525,11 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
     add(s,w->x,w->out,4*2048);
 }
 
-int flash_prompt4(FlashState *s,const int *tokens) {
+int flash_can_verify(const FlashState *s) {
+    return !s->sampling && s->cap>8 && four_matrix(&s->model->out) && flash_can_tile(s);
+}
+
+static int tile4(FlashState *s,const int *tokens,int *best) {
     const Flash *m=s->model;
     FlashTile *w=(FlashTile *)s->w;
     float input[4*2048];
@@ -548,10 +552,29 @@ int flash_prompt4(FlashState *s,const int *tokens) {
         four_attention(s,w,b,s->w->cache+(long)l*s->cap*576);
         four_feed(s,w,b);
     }
+    if (best) {
+        // Attention has consumed its partials. Reuse that allocation for
+        // four complete vocabulary rows until the peak reduction finishes.
+        norm(s,w->x,&m->final,w->h,4,2048);
+        four_project(s,&m->out,w->h,s->partial,0);
+    }
     s->pos+=4;
-    int bad=fg_finish(s,NULL);
+    int bad=fg_finish(s,best);
     s->tile=0;
     return bad;
+}
+
+int flash_prompt4(FlashState *s,const int *tokens) {
+    return tile4(s,tokens,NULL);
+}
+
+// The caller checks flash_can_verify once per request. Never capture
+// a mixed attention schedule in a graph for a uniform four-row tile.
+int flash_verify4(FlashState *s,const int *tokens,int *best) {
+    const FlashShape *p=s->model->shape;
+    if (!best || s->sampling || s->cap<=8 ||
+        fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4)) return 1;
+    return tile4(s,tokens,best);
 }
 
 static int choose(FlashState *s,int *best) {
