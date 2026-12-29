@@ -222,6 +222,11 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
                 e->estimate,budget,m->size,cache,workers);
         goto fail;
     }
+    if (e->cuda) {
+        int stage=fg_needs_staging(m->size,cache+sizeof(FlashWork),workers);
+        if (stage<0) goto fail;
+        if (stage) { e->cuda=0; e->backend="staged CUDA"; }
+    }
     if (!e->cuda && (device==DEVICE_HIP || device==DEVICE_CUDA)) {
         e->linear=linear_open(device,0);
         if (!e->linear) goto fail;

@@ -90,8 +90,21 @@ static void fg_prefault(const Flash *m) {
     for (int i=0;i<started;i++) pthread_join(workers[i],NULL);
 }
 
+// Reserve room for every worker before uploading a discrete GPU copy.
+// Coherent devices can use the read-only checkpoint mapping directly.
+int fg_needs_staging(long weights,long work,int workers) {
+    if (open_device(0)) return -1;
+    int device,pageable=0,tables=0;
+    size_t available,total;
+    if (device_get(&device,0) || ink_memory(&available,&total)) return -1;
+    if (!attribute(&pageable,88,device) && pageable && !attribute(&tables,100,device) && tables)
+        weights=0;
+    // Allow room for split attention, launch controls and kernel modules.
+    return weights+(work+16L*1024*1024)*workers+64L*1024*1024>available;
+}
+
 int fg_open(FlashState *s,long bytes,FlashState *peer) {
-    if (!peer && open_device(0)) return 1;
+    if (!peer && (!ctx || !upload) && open_device(0)) return 1;
     struct FlashGpu *g=calloc(1,sizeof(struct FlashGpu));
     if (!g) return 1;
     s->gpu=g;

@@ -1044,7 +1044,7 @@ static int linear_peaks(Address scores,Address winners,int rows) {
 }
 
 int cuda_linear_driver(LinearDriver *d) {
-    if (open_device(0)) return 1;
+    if ((!ctx || !upload) && open_device(0)) return 1;
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
     int (*info)(size_t *,size_t *);
     BIND(info,"cuMemGetInfo_v2")

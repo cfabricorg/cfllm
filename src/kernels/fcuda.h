@@ -9,6 +9,7 @@ static inline int fg_window(const FlashShape *p) {
     return p && p->family==FLASH_GLM ? 8 : 32;
 }
 int fg_vision(const FlashVision *v,const float *pixels,const float *angles,float *out);
+int fg_needs_staging(long weights,long work,int workers);
 int fg_open(FlashState *s,long bytes,FlashState *peer);
 int fg_bind(void);
 float *fg_scores(FlashState *s);
