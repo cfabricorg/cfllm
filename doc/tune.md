@@ -267,7 +267,7 @@ process with a nonzero status. No partial reply is emitted for that turn.
 Set `learn = true` in `[qwen3]` for the same behavior. Learning defaults
 to off. `--no-learn` overrides TOML. Both the CLI stream and the single
 HTTP worker can learn repeated continuations, including tool call syntax.
-Each new process starts empty. File replay and `CFLLM_G4_LEARN` apply
+A process starts empty unless seeded. Binary replay and `CFLLM_G4_LEARN` apply
 only to [Gemma](gemma-specialization.md#learn-draft-continuations-during-inference).
 
 The worker remembers up to 64 completed greedy responses. Each record
@@ -290,6 +290,41 @@ CPU run on Thor, the four requests after the initial Paris example took
 requests for new cities took 32.5 and 15.7 seconds respectively. All five
 outputs matched byte for byte. These are elapsed times on a shared host
 for a repetitive tool task. A new task may have no useful drafts.
+
+### Start with reviewed teacher examples
+
+Use the [distillation](#distill-a-chat-teacher-into-a-smaller-model)
+training split to propose drafts on the very first request. Keep the
+development split separate. You can stop the teacher before starting
+the student.
+
+```sh
+./cfllm --cpu --learn-from build/student/train.jsonl run qwen3 "$QWEN3" --chat-stream -
+# Or combine seed examples with live learning in one HTTP worker
+./cfllm --learn-from build/student/train.jsonl --learn etc/gpu/qwen3.toml
+```
+
+Set `learn_from = "../../build/student/train.jsonl"` in the existing
+`[qwen3]` table of `etc/gpu/qwen3.toml` for the same import. Relative
+TOML paths start at the profile directory. A CLI filename takes priority.
+`--no-learn` skips both the configured import and live learning.
+
+The worker reads training JSONL once at startup and tokenizes each
+assistant turn with Qwen3's own chat template. It retains the last 64
+turns in the same bounded memory described above. Import alone keeps this
+memory fixed. With `learn = true` or `--learn`, successful live replies
+gradually replace the imported examples. Neither mode writes the file.
+The student checks every guess with its own weights and any loaded LoRA
+adapter. Only `tune` changes the adapter.
+
+In a Thor CPU run with eight threads, seeding Qwen3-8B with nine Gemma 4
+31B weather examples reduced the elapsed time for three held-out requests
+from 75.5 to 37.0 seconds including startup. The generated tool calls for
+Paris, Osaka and Cairo were byte-identical to the unseeded run. This small
+test measures shared tool syntax. The same three calls were already
+correct before training a four-epoch output adapter and stayed correct
+after training. `tests/q3learn.py` also checks that a Lisbon example
+leaves the first live Paris request correct.
 
 ## Tune Qwen3 query and value projections
 
@@ -434,6 +469,11 @@ live session as well.
   order with 32 target tokens per step, including the final partial batch,
   learning rate 0.001, betas 0.9 and 0.999, epsilon 1e-8, weight decay
   0.01 and mean gradient clipping at norm one.
+  Workers score independent target rows in parallel. The rank-eight
+  Chapel kernels split gradient accumulation by parameter range and
+  preserve token order within each range. AdamW updates disjoint ranges
+  after computing one clipping factor for the batch. Increasing
+  `--threads` also speeds up repeated epochs on cached features.
 - `--eval` supplies separate conversations. The user owns the split.
   `--resume` adds epochs. Use a fresh output filename every time.
   The private `CFQ3OUT1` file holds parameters, FP32 moments and counters.
