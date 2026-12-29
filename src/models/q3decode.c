@@ -104,11 +104,15 @@ static int unpack(const Job *p,int i,int start,int width,float *row) {
         unsigned group=*sc++;
         if (group>126) return 1;
         const float *table=p->lookup+16*group;
-        for (int k=0;k<16;k+=2) {
-            unsigned v=*src++;
-            row[j+k]=table[v&15];
-            row[j+k+1]=table[v>>4];
+        // Index eight independent pairs so CFabric can schedule their
+        // loads together without a loop-carried source increment.
+        const unsigned char *v=src;
+        float *d=row+j;
+        for (int k=0;k<8;k++) {
+            d[2*k]=table[v[k]&15];
+            d[2*k+1]=table[v[k]>>4];
         }
+        src+=8;
     }
     return 0;
 }
