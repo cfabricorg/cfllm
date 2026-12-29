@@ -41,12 +41,32 @@ GRID void linear(const unsigned char *w,const unsigned char *scales,float factor
 } while (0)
     if (type==LINEAR_BF16) {
         const unsigned short *p=(const unsigned short *)w+(unsigned long)row*cols;
-        for (unsigned j=lane;j<cols;j+=32) {
-            float weight=cf_cuda_from_bf16(p[j]);
-#define ONE(v) (weight*(v)[j])
-            ACCUMULATE(ONE);
+        // Preserve the per-lane FMA order while overlapping weight
+        // loads. A one-row tail needs no tests inside the hot loop.
+#define ONE(v) (weight*(v)[index])
+#define STRIPE(step) do { \
+    unsigned index=j+(step); \
+    float weight=cf_cuda_from_bf16(p[index]); \
+    ACCUMULATE(ONE); \
+} while (0)
+#ifndef CFLLM_HIP_KERNELS
+#define SINGLE(step) a+=cf_cuda_from_bf16(p[j+(step)])*x[j+(step)]
+#define STRIPES(op) \
+    op(0); op(32); op(64); op(96); op(128); op(160); op(192); op(224); \
+    op(256); op(288); op(320); op(352); op(384); op(416); op(448); op(480)
+        if (!(cols%512)) {
+            if (count==1) {
+                for (unsigned j=lane;j<cols;j+=512) { STRIPES(SINGLE); }
+            } else {
+                for (unsigned j=lane;j<cols;j+=512) { STRIPES(STRIPE); }
+            }
+        } else
+#undef STRIPES
+#undef SINGLE
+#endif
+        for (unsigned j=lane;j<cols;j+=32) STRIPE(0);
+#undef STRIPE
 #undef ONE
-        }
     } else if (type==LINEAR_NVFP4) {
         w+=row*(cols/2);
         scales+=row*(cols/16);
