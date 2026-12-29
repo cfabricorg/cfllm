@@ -91,6 +91,7 @@ single-prompt comparison.
 | Bonsai 8B | 28.15 |
 | Falcon-E 1B | 79.21 |
 | Falcon-E 3B | 43.40 |
+| Qwen3 8B NVFP4 | 16.29 |
 | Qwen4 35B A3B (DFlash2) | 32.96 |
 | Qwen4 35B A3B (MTP) | 48.51 |
 | Qwen4 ExUO (DFlash2) | 81.92 |
