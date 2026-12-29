@@ -90,7 +90,7 @@ static int projection(void *fn,void *mv,void *pack,void *mma,int type,int cols) 
         if (!mma) continue;
         int tiles=(n+15)/16;
         RUN(pack,tiles*(cols/16),128,ADDR(x),ADDR(packed),cols,n);
-        RUN(mma,1,tiles*32,ADDR(weights),ADDR(packed),ADDR(y),rows,cols,n);
+        RUN(mma,1,32,ADDR(weights),ADDR(packed),ADDR(y),rows,cols,n);
         for (int i=0;i<n*rows;i++) {
             if (!(fabs(cpu->y[i]-ref[i])<=0.003*(1+fabs(ref[i])))) {
                 fprintf(stderr,"MMA %d cols=%d n=%d at %d: %.9g != %.9g\n",type,cols,n,i,cpu->y[i],ref[i]);
@@ -98,6 +98,18 @@ static int projection(void *fn,void *mv,void *pack,void *mma,int type,int cols) 
             }
         }
         if (cpu->y[n*rows]!=73) return 1;
+        if (n==32) {
+            // The second accumulator must round just like the first.
+            float full[32*8];
+            memcpy(full,cpu->y,sizeof(full));
+            for (int t=0;t<32;t+=16) {
+                RUN(mma,1,32,ADDR(weights),ADDR(packed)+t*cols*2,ADDR(y),rows,cols,16);
+                if (memcmp(full+t*rows,cpu->y,16*rows*sizeof(float))) {
+                    fprintf(stderr,"MMA halves differ for type %d cols=%d at %d\n",type,cols,t);
+                    return 1;
+                }
+            }
+        }
     }
     return 0;
 }

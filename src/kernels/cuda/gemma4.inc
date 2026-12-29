@@ -142,7 +142,7 @@ static int g4_project(G4Cuda *g,const G4Matrix *w,const float *x,float *y,int n)
         args[1]=(unsigned long)g->work->packed;
         unsigned long pack[]={(unsigned long)x,args[1],w->cols,n};
         return g4_grid(g,g->pack,tiles*(w->cols/16),128,pack,sizeof(pack)) ||
-               g4_grid(g,w->type==GG_Q4_K ? g->mma4 : g->mma6,tiles*(w->rows/32),128,args,sizeof(args));
+               g4_grid(g,w->type==GG_Q4_K ? g->mma4 : g->mma6,w->rows/32,128,args,sizeof(args));
     }
     int warps=w->rows*((n+3)/4);
     return g4_grid(g,w->type==GG_Q4_K ? g->q4 : g->q6,(warps+3)/4,128,args,sizeof(args));

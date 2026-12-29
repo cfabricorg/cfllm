@@ -1,18 +1,24 @@
 #include "cf_cuda.h"
 
-// One warp computes 16 prompt positions by 8 output channels. Decode
-// each nibble directly into the B fragment, keeping FP32 accumulators.
+// One warp owns eight output channels for the entire prompt tile.
+// Reuse each decoded B fragment across up to two 16-token A tiles.
+// Each A tile occupies 16*cols half values packed two per word.
 #define CODE(x) (cf_cuda_uint_as_float(0x4b000000u|(x))-8388608.0f)
 #define PAIR(a,b) ((unsigned long)(a)|((unsigned long)(b)<<32))
-#define MMA(i,lo,hi) cf_cuda_mma_accum_f16(PAIR(x[(i)*128],x[(i)*128+32]), \
-    PAIR(x[(i)*128+64],x[(i)*128+96]),PAIR(lo,hi))
+#define FRAG(p,i) PAIR((p)[(i)*128],(p)[(i)*128+32]), PAIR((p)[(i)*128+64],(p)[(i)*128+96])
+#define MMA(i,lo,hi) do { \
+    unsigned long bpair=PAIR(lo,hi); \
+    cf_cuda_mma_accum_f16(FRAG(x,i),bpair); \
+    if (n>16) cf_cuda_mma_f16(acc,FRAG(x+8*cols,i),bpair); \
+} while (0)
 #define U16(p) (*(const unsigned short *)(p))
 
 void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,unsigned cols,unsigned n) {
     unsigned warp=__cf_tid()/32,lane=cf_cuda_lane();
-    unsigned base=(warp%(rows/8))*8, token=warp/(rows/8)*16;
-    unsigned row=base+lane/4, i=lane%4*2;
-    x+=token*cols/2+lane;
+    unsigned base=warp*8, row=base+lane/4, i=lane%4*2;
+    x+=lane;
+    float acc[4];
+    acc[0]=0; acc[1]=0; acc[2]=0; acc[3]=0;
     cf_cuda_mma_zero();
 #ifdef GG_Q6
     w+=row*(cols/256*210);
@@ -62,8 +68,10 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
         w+=144;
     }
 #endif
-    token+=lane/4;
+    unsigned token=lane/4;
     out+=token*rows+base+i;
     if (token<n) { out[0]=cf_cuda_mma_read(0); out[1]=cf_cuda_mma_read(1); }
     if (token+8<n) { out[8*rows]=cf_cuda_mma_read(2); out[8*rows+1]=cf_cuda_mma_read(3); }
+    if (token+16<n) { out[16*rows]=acc[0]; out[16*rows+1]=acc[1]; }
+    if (token+24<n) { out[24*rows]=acc[2]; out[24*rows+1]=acc[3]; }
 }
