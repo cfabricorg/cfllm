@@ -27,9 +27,8 @@ void cf_continuations_fit(CfContinuations *l) {
     }
 }
 
-void cf_continuations_save(CfContinuations *l,const int *ids,int prompt,int generated) {
-    if (!l || prompt<1 || generated<1) return;
-    CfReplay *r=&l->replay;
+void cf_replay_append(CfReplay *r,const int *ids,int prompt,int generated) {
+    if (!r || !ids || prompt<1 || generated<1) return;
     CfExample *e=r->examples+r->next;
     memset(e,0,sizeof(*e));
     e->prompt=prompt<CF_PREFIX ? prompt : CF_PREFIX;
@@ -37,6 +36,11 @@ void cf_continuations_save(CfContinuations *l,const int *ids,int prompt,int gene
     memcpy(e->ids,ids+(prompt-e->prompt),e->n*sizeof(int));
     r->next=(r->next+1)%CF_EXAMPLES;
     if (r->count<CF_EXAMPLES) r->count++;
+}
+
+void cf_continuations_save(CfContinuations *l,const int *ids,int prompt,int generated) {
+    if (!l) return;
+    cf_replay_append(&l->replay,ids,prompt,generated);
     cf_continuations_fit(l);
 }
 

@@ -114,6 +114,14 @@ static int check_seed(void) {
             d.ids[expected-1]!=longer[8+expected-1]) return 1;
         if (cf_lookup_plan(&d,longer,9,2,256,-1,-1)!=2) return 1;
     }
+    // Import more than one window without an intervening prediction.
+    // The old answer must be gone even though its suffix is identical.
+    ids[9]=29;
+    for (int i=0;i<CF_EXAMPLES;i++) cf_memory_seed(m,ids,8,4);
+    CfLookup d;
+    cf_lookup_init(&d,&s,8);
+    cf_lookup_begin(&d,m,ids,8);
+    if (cf_lookup_plan(&d,ids,9,8,32,-1,-1)!=4 || !d.learned || d.ids[1]!=29) return 1;
     cf_memory_close(m);
     return 0;
 }

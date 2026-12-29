@@ -28,7 +28,7 @@ void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width) {
 struct CfMemory {
     CfContinuations model;
     CfExample pending;
-    int online;
+    int online,dirty;
 };
 
 CfMemory *cf_memory_open(int online) {
@@ -38,7 +38,8 @@ CfMemory *cf_memory_open(int online) {
 }
 
 void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated) {
-    cf_continuations_save(&m->model,ids,prompt,generated);
+    cf_replay_append(&m->model.replay,ids,prompt,generated);
+    m->dirty=1;
 }
 
 void cf_memory_close(CfMemory *m) { free(m); }
@@ -49,6 +50,12 @@ void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
     // A sampler can verify prompt guesses without contributing random
     // alternatives to the deterministic cross-request learner.
     if (!m || !d->width || d->sampled || !ids || prompt<1) return;
+    // A training file may be much longer than the replay window. Build
+    // the suffix index only for records that survive until a lookup.
+    if (m->dirty) {
+        cf_continuations_fit(&m->model);
+        m->dirty=0;
+    }
     d->memory=m;
     if (!m->online) return;
     CfExample *e=&m->pending;

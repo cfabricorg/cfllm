@@ -19,6 +19,9 @@ typedef struct CfContinuations {
     int head[CF_BUCKETS],link[CF_EXAMPLES*CF_SEQUENCE];
 } CfContinuations;
 
+// Bulk import may append many turns and fit once on the final window.
+void cf_replay_append(CfReplay *r,const int *ids,int prompt,int generated);
+
 // Initialize to zero. Rebuild the index after loading an existing replay.
 void cf_continuations_fit(CfContinuations *l);
 void cf_continuations_save(CfContinuations *l,const int *ids,int prompt,int generated);
