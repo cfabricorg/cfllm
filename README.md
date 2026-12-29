@@ -91,6 +91,7 @@ single-prompt comparison.
 | Bonsai 8B | — | 28.15 |
 | Falcon-E 1B | 25.73 | 79.21 |
 | Falcon-E 3B | — | 43.40 |
+| GPT-OSS 20B | — | 8.68 |
 | Gemma 4 31B Q4_K_M | — | 14.61 |
 | Qwen3 8B NVFP4 | — | 16.29 |
 | Qwen4 35B A3B (DFlash2) | — | 32.96 |
