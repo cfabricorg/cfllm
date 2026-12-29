@@ -181,8 +181,60 @@ done:
     return bad;
 }
 
+// A small residual width keeps the fixture cheap. Retain the full 48
+// delta heads, 16,384 fused QKV/gate rows, and interleaved attention gate.
+// Share immutable random coefficients between the synthetic projections.
+static FlashMatrix view(float *data,int cols,int rows) {
+    FlashMatrix m={(const unsigned char *)data,0,cols,rows,1,4*cols};
+    return m;
+}
+
+static int fused_parity(void) {
+    Flash m={0};
+    FlashShape shape={"qwen35","Fused Qwen3.5","qwen35",FLASH_HYBRID,
+                      4,128,256,24,4,256,64,8192,8191,1e7f,1e-6f,0};
+    m.shape=&shape;
+    int size=16384*128;
+    m.size=(size+512)*sizeof(float);
+    float *data=malloc(m.size);
+    if (!data) return 1;
+    m.map=data;
+    unsigned seed=17;
+    for (int i=0;i<size;i++) {
+        seed=1664525u*seed+1013904223u;
+        data[i]=((int)(seed>>24)-128)/4096.f;
+    }
+    float *norm=data+size;
+    for (int i=0;i<512;i++) norm[i]=i<256 ? 1.f : -1.f;
+    m.embed=m.out=view(data,128,8192);
+    m.final=view(norm,128,1);
+    for (int i=0;i<4;i++) {
+        FlashLayer *b=m.layer+i;
+        b->norm=b->ffn=m.final;
+        b->gate=b->up=view(data,128,256);
+        b->down=view(data,256,128);
+        b->o=view(data,6144,128);
+        if (i<3) {
+            b->q=view(data,128,16384);
+            b->beta=view(data,128,96);
+            b->conv=view(data,4,10240);
+            b->dt=view(data,48,1);
+            b->decay=view(norm+256,48,1);
+            b->qn=m.final;
+        } else {
+            b->q=view(data,128,12288);
+            b->k=b->v=view(data,128,1024);
+            b->qn=b->kn=view(norm,256,1);
+        }
+    }
+    int bad=dense_parity(&m);
+    free(data);
+    return bad;
+}
+
 int main(int argc,char **argv) {
     Flash m;
+    if (argc==2 && !strcmp(argv[1],"--fused")) return fused_parity();
     if (argc!=2 || flash_open(&m,argv[1])) return 1;
     int bad=1;
     FlashState cpu={0},gpu={0};

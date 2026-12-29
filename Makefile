@@ -723,8 +723,9 @@ check-flash-real: cfllm $(BUILD)/flash-token-test $(BUILD)/flash-parity-test
 	sh tests/flash-real.sh
 
 .PHONY: check-flash-cuda
-check-flash-cuda: $(BUILD)/flashcuda-test
+check-flash-cuda: $(BUILD)/flashcuda-test $(BUILD)/flash-parity-test
 	./$<
+	./$(BUILD)/flash-parity-test --fused
 
 .PHONY: check-gemma4-cuda
 check-gemma4-cuda: $(BUILD)/g4cuda-test
