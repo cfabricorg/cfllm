@@ -18,6 +18,10 @@ typedef struct {
     char *name;
 } TrainChat;
 
+// Value-token indices in declaration order, 0 to keep the original
+// order, or -1 on allocation failure.
+enum { TrainFields=32 };
+int train_argument_order(Json *j,size_t args,size_t props,size_t *fields);
 int chat_prompt(TrainChat *chat,const char *line);
 int train_chat(TrainChat *chat,const char *line);
 void train_chat_free(TrainChat *chat);

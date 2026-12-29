@@ -21,6 +21,26 @@ static int single(Json *j,size_t obj,const char *key,size_t *first) {
     return (array && !json_is(j,array,'[')) || (*first && json_next(j,array,*first));
 }
 
+// Do not drop undeclared fields or repeat a value from a duplicate
+// property. Large calls and partial matches retain their original order.
+int train_argument_order(Json *j,size_t args,size_t props,size_t *fields) {
+    if (!json_is(j,args,'{')) return 0;
+    if (!json_is(j,props,'{')) return 0;
+    size_t count=0,n=0;
+    for (size_t i=args+1;i<j->tokens[args].next;i=j->tokens[i+1].next) count++;
+    if (count<2 || count>TrainFields) return 0;
+    for (size_t i=props+1;i<j->tokens[props].next;i=j->tokens[i+1].next) {
+        char *key=json_string(j,i);
+        if (!key) return -1;
+        size_t value=json_get(j,args,key);
+        free(key);
+        if (!value) continue;
+        for (size_t k=0;k<n;k++) if (fields[k]==value) return 0;
+        fields[n++]=value;
+    }
+    return n==count ? (int)n : 0;
+}
+
 static int arguments(Json *j,size_t tool,size_t args) {
     if (!json_is(j,args,'{')) return 1;
     size_t schema=json_get(j,json_get(j,tool,"function"),"parameters");

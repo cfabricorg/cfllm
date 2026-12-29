@@ -178,20 +178,10 @@ static int generation(QTokens *t) {
 // declaration. Only reorder a seed draft when every argument maps
 // exactly once. Keep training labels and chat history in file order.
 static int draft_arguments(FILE *f,Json *j,size_t args,size_t props) {
-    if (!json_is(j,props,'{')) return dump(f,j,args);
-    size_t fields[32],count=0,n=0;
-    for (size_t i=args+1;i<j->tokens[args].next;i=j->tokens[i+1].next) count++;
-    if (count<2 || count>32) return dump(f,j,args);
-    for (size_t i=props+1;i<j->tokens[props].next;i=j->tokens[i+1].next) {
-        char *key=json_string(j,i);
-        if (!key) return 1;
-        size_t value=json_get(j,args,key);
-        free(key);
-        if (!value) continue;
-        for (size_t k=0;k<n;k++) if (fields[k]==value) return dump(f,j,args);
-        fields[n++]=value;
-    }
-    if (n!=count) return dump(f,j,args);
+    size_t fields[TrainFields];
+    int n=train_argument_order(j,args,props,fields);
+    if (n<0) return 1;
+    if (!n) return dump(f,j,args);
     fputc('{',f);
     for (size_t i=0;i<n;i++) {
         if (i) fputs(", ",f);
