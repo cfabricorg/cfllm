@@ -62,7 +62,7 @@ static int g4_upload(unsigned long dst,const unsigned char *src,size_t bytes) {
     return check(sync_stream(NULL),"finish Gemma weight upload");
 }
 
-static int g4_setup(G4Cuda *g) {
+static int g4_setup(G4Cuda *g,int tensor_cores) {
     if (open_device(0) || LOAD_KERNEL(g->q4,ggq4) || LOAD_KERNEL(g->q6,ggq6) ||
         LOAD_KERNEL(g->mv4,fsq4) || LOAD_KERNEL(g->mv6,fsq6) ||
         LOAD_KERNEL(g->norm,g4norm) || LOAD_KERNEL(g->rope,g4rope) ||
@@ -92,7 +92,7 @@ static int g4_setup(G4Cuda *g) {
     int device,pageable=0,tables=0;
     if (check(device_get(&device,0),"Gemma device")) return 1;
     int major=0;
-    if (!attribute(&major,75,device) && major>=8 &&
+    if (tensor_cores && !attribute(&major,75,device) && major>=8 &&
         (LOAD_KERNEL(g->pack,g4pack) || LOAD_KERNEL(g->mma4,g4mma4) ||
          LOAD_KERNEL(g->mma6,g4mma6))) return 1;
     if (!attribute(&pageable,88,device) && pageable &&
@@ -104,7 +104,11 @@ static int g4_setup(G4Cuda *g) {
     return g4_upload(address,m->mapping,m->size);
 }
 
-int cuda_g4_open(const G4Model *m,int cap,G4Cuda **result) {
+int cuda_g4_uses_mma(const G4Cuda *g) {
+    return g && g->pack!=NULL;
+}
+
+int cuda_g4_open(const G4Model *m,int cap,int tensor_cores,G4Cuda **result) {
     *result=NULL;
     if (!m || !m->mapping || cap<1 || cap>G4_CONTEXT) return 1;
     if (cuda_staged()) return CUDA_NEEDS_STAGING;
@@ -112,7 +116,7 @@ int cuda_g4_open(const G4Model *m,int cap,G4Cuda **result) {
     if (!g) return 1;
     g->m=m;
     g->cap=cap;
-    int rc=g4_setup(g);
+    int rc=g4_setup(g,tensor_cores);
     if (rc) { cuda_g4_close(g); return rc; }
     *result=g;
     return 0;

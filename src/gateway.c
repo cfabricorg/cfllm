@@ -809,8 +809,13 @@ int main(int argc, char **argv) {
             }
             if (context) cfg.context=context;
             if (!cfg.context) cfg.context=G4_DEFAULT;
+            if (tensor_cores==1 && device!=DEVICE_CUDA) {
+                fprintf(stderr,"Gemma Tensor Cores require --cuda\n");
+                return 1;
+            }
+            g4_set_tensor_cores(tensor_cores);
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort ||
-                reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0 ||
+                reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 ||
                 thinking>=0 || flash_budget) {
                 fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q, -c and -n for text generation\n");
                 return 1;

@@ -191,15 +191,26 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
     return 0;
 }
 
+static int tensor_cores=-1;
+
+void g4_set_tensor_cores(int enabled) { tensor_cores=enabled; }
+
 static int prepare(const G4Model *m,State *s,int cap,int device) {
     s->cap=cap;
     s->prompt=malloc(cap*sizeof(int));
     if (!s->prompt) return 1;
     if (device==DEVICE_CUDA) {
-        int rc=m->staged ? CUDA_NEEDS_STAGING : cuda_g4_open(m,s->cap,&s->gpu);
+        int rc=m->staged ? CUDA_NEEDS_STAGING : cuda_g4_open(m,s->cap,tensor_cores,&s->gpu);
         if (rc==CUDA_NEEDS_STAGING) {
             if (!quiet) fprintf(stderr,"Gemma 4 CUDA: staged GGUF projections, CPU attention\n");
         } else if (rc) return 1;
+        if (tensor_cores==1 && !cuda_g4_uses_mma(s->gpu)) {
+            fprintf(stderr,"Gemma Tensor Cores require full Q4_K/Q6_K CUDA on SM 80 or newer\n");
+            return 1;
+        }
+        if (s->gpu && !quiet)
+            fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 decode\n",
+                    cuda_g4_uses_mma(s->gpu) ? "FP16 Tensor Core / FP32 accumulation" : "FP32");
     }
     if (!s->gpu) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
