@@ -7,7 +7,7 @@ import threading
 import time
 
 from catalog import flag, identifier, require, table
-from similarity import Estimate, describe, estimate
+from similarity import Estimate, describe
 
 
 class Refused(Exception):
@@ -213,7 +213,7 @@ class Policy:
         if learned and not (private or self.local_only):
             pattern = describe(task, body)
             candidates = {m.name for m in pool} | self.students
-            estimates = estimate(pattern, candidates, self.dataset.records())
+            estimates = self.dataset.predict(pattern, candidates)
         delays = [estimates[m.name].latency_ms for m in pool if m.name in estimates and estimates[m.name].latency_ms]
         # An unmeasured model should not inherit the speed of a fast but
         # incorrect peer and silently displace the measured reference.

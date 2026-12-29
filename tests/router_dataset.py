@@ -23,7 +23,7 @@ def storage(folder):
     assert not active.exists() and not pending.exists()
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda i: data.record(pattern, model, .2, request_id=f"{i:032x}"), range(12)))
-    assert not data.records() and data.stats()["pending"] == 12
+    assert not data.predict(pattern, {model}) and data.stats()["pending"] == 12
     assert pending.stat().st_mode & 0o777 == 0o600
     assert data.rate("0"*32, .8)
     rows = [json.loads(line) for line in pending.read_text().splitlines()]
@@ -33,9 +33,9 @@ def storage(folder):
     pending.write_text(json.dumps(selected))
     other = Dataset(config, folder)
     assert other.approve() == 1 and not other.approve()
-    assert data.records() == [selected] and not pending.read_bytes()
+    assert data.predict(pattern, {model})[model].quality == .8 and not pending.read_bytes()
     active.write_text("invalid\n")
-    assert data.records() == [selected] and data.stats()["error"]
+    assert data.predict(pattern, {model})[model].quality == .8 and data.stats()["error"]
     try:
         Dataset(config, folder)
     except ValueError as e:
@@ -43,7 +43,7 @@ def storage(folder):
     else:
         raise AssertionError("accepted malformed data")
     active.unlink()
-    assert data.records() == [] and not data.stats()["error"]
+    assert not data.predict(pattern, {model}) and not data.stats()["error"]
     data = Dataset(dict(path="routes.jsonl", max_rows=2), folder)
     active.write_text(json.dumps(dict(model=model, task="chat", tags=["python"], score=1)))
     data.record(pattern, model, 1)
@@ -52,7 +52,7 @@ def storage(folder):
     data = Dataset(dict(path="routes.jsonl", mode="read_only"), folder)
     before = active.read_bytes()
     data.record(pattern, model, 3)
-    assert not data.rate(data.records()[-1]["id"], 0) and before == active.read_bytes()
+    assert not data.rate(data.active.rows[-1]["id"], 0) and before == active.read_bytes()
 
 
 def neighbors():
@@ -77,6 +77,14 @@ def neighbors():
     assert not estimate(profile("Fix my Python code", tools=[{}]), {a,b}, cases)
     assert estimate(profile("custom phrase"), {a,b}, [dict(task="chat", model=b, tags=["size:short"],
                                                           score=1)])[b].quality == 1
+    # Routine timing measurements must not evict the last explicit rating.
+    query = profile("Fix my Python error")
+    timing = dict(task="chat", model=a, tags=sorted(query.tags), signature=query.signature, latency_ms=20)
+    rows = [dict(timing, score=0)] + [timing] * 100
+    assert estimate(query, {a}, rows)[a].quality == 0
+    rows.extend([dict(task="chat", model=a, tags=["lang:python"], score=0),
+                 dict(task="chat", model=a, tags=["lang:python","intent:debug"], score=1)])
+    assert estimate(query, {a}, rows)[a].quality == 1
     assert Estimate(3,0,5).rank(0,0,1) > Estimate().rank(0,0,1)
     assert Estimate(2,1,5).rank(0,0,1) < Estimate(1,None,10).rank(0,0,1)
 

@@ -12,6 +12,7 @@ import uuid
 
 from catalog import identifier, number, require, table
 from grading import unique
+from similarity import Index
 
 
 def validate(row):
@@ -132,6 +133,7 @@ class Dataset:
             require(path.suffix == ".jsonl", "expected a .jsonl routing dataset")
             return Records(path.parent.resolve() / path.name, self.limit)
 
+        self.index = Index()
         self.active = file(config["path"])
         self.pending = None
         if self.mode == "review":
@@ -154,7 +156,7 @@ class Dataset:
         finally:
             os.close(fd)
 
-    def records(self):
+    def predict(self, pattern, models):
         with self.lock:
             try:
                 self.active.refresh()
@@ -162,7 +164,8 @@ class Dataset:
             except (OSError, ValueError) as e:
                 # The last complete snapshot remains usable during a bad edit.
                 self.error = str(e)
-            return self.active.rows.copy()
+            self.index.update(self.active.rows)
+            return self.index.lookup(pattern, models)
 
     def record(self, pattern, model, elapsed, *, request_id=None, outcome="ok", agreement=None, against=None):
         if self.mode == "read_only" or pattern is None:

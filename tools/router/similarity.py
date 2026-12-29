@@ -90,23 +90,15 @@ def features(tags):
     return {t for t in tags if t.startswith(("lang:", "intent:", "toolset:"))}
 
 
-def similarity(pattern, row, terms, signature):
-    if "signature" not in row:
-        # A reviewed rule applies only if all of its tags are present.
-        return 2 if pattern.tags.issuperset(row["tags"]) else 0
-    tags = set(row["tags"])
+def affinity(pattern, terms, tags):
     if tags.symmetric_difference(pattern.tags).intersection(("tools", "json", "multimodal")):
-        return 0
+        return None
     other = features(tags)
     if {t for t in terms if t.startswith("lang:")} != {t for t in other if t.startswith("lang:")}:
-        return 0
-    distance = (signature ^ int(row["signature"], 16)).bit_count()
-    lexical = max(0, 1 - distance / 32)
+        return None
     semantic = len(terms & other) / len(terms | other) if terms or other else 0
-    if semantic < .5 and (not signature or lexical < .55):
-        return 0
     shape = len(tags & pattern.tags) / len(tags | pattern.tags)
-    return .2 * shape + .8 * max(lexical, semantic * .8 + lexical * .2)
+    return semantic, shape
 
 
 @dataclass(frozen=True)
@@ -130,39 +122,105 @@ class Estimate:
         return tier, delay * (1 + 4 * (1 - grade) if grade is not None else 1)
 
 
-def estimate(pattern, models, rows):
-    terms = features(pattern.tags)
-    signature = int(pattern.signature, 16)
-    groups = defaultdict(list)
-    for i, row in enumerate(rows):
-        if row["task"] != pattern.task or row["model"] not in models:
-            continue
-        closeness = similarity(pattern, row, terms, signature)
-        if closeness >= .55:
-            groups[row["model"]].append((closeness, i, row))
-    result = {}
-    for model, matches in groups.items():
-        neighbors = heapq.nlargest(24, matches)
-        # Match scores and timing separately. A slow answer can still be correct.
-        quality = votes = delay = times = 0
+def evidence(row):
+    if "score" in row:
+        return row["score"]
+    if row.get("outcome", "ok") != "ok":
+        return 0
+    return row.get("agreement")
+
+
+class Neighbors:
+    """Bound time and quality samples separately for repeated requests."""
+    def __init__(self):
+        self.times = []
+        self.labels = []
+
+    def add(self, closeness, i, row):
+        item = (closeness, i, row)
+        if row.get("latency_ms") and row.get("outcome", "ok") == "ok":
+            heapq.heappush(self.times, item)
+            if len(self.times) > 24:
+                heapq.heappop(self.times)
+        if evidence(row) is not None:
+            heapq.heappush(self.labels, item)
+            if len(self.labels) > 24:
+                heapq.heappop(self.labels)
+
+    def estimate(self):
+        delay = times = quality = votes = 0
         rated = False
-        for distance, _, row in neighbors:
+        for distance, _, row in self.times:
+            delay += row["latency_ms"] * distance ** 4
+            times += distance ** 4
+        # The most specific manually authored tag rules take precedence.
+        strongest = max((d for d, _, _ in self.labels), default=0)
+        for distance, _, row in self.labels:
+            if strongest > 1 and distance < strongest:
+                continue
             weight = distance ** 4
-            if row.get("latency_ms") and row.get("outcome", "ok") == "ok":
-                delay += row["latency_ms"] * weight
-                times += weight
             if "score" in row:
-                grade = row["score"]
                 weight *= 4
                 rated = True
-            elif row.get("outcome", "ok") != "ok":
-                grade = 0
-            elif "agreement" in row:
-                grade = row["agreement"]
-            else:
-                continue
-            quality += grade * weight
+            quality += evidence(row) * weight
             votes += weight
-        result[model] = Estimate(len(neighbors), quality / votes if votes else None,
-                                 delay / times if times else None, rated)
-    return result
+        matches = len({i for _, i, _ in self.times + self.labels})
+        return Estimate(matches, quality / votes if votes else None,
+                        delay / times if times else None, rated)
+
+
+class Index:
+    """Group by task and tags once, then compare distinct request signatures."""
+    def __init__(self):
+        self.rows = None
+        self.count = 0
+        self.groups = {}
+
+    def update(self, rows):
+        # Records replaces its list on edits, approval, feedback and deletion.
+        if rows is not self.rows:
+            self.rows = rows
+            self.groups.clear()
+            self.count = 0
+        for i in range(self.count, len(rows)):
+            row = rows[i]
+            key = row["model"], int(row["signature"], 16) if "signature" in row else None
+            group = self.groups.setdefault(row["task"], {}).setdefault(frozenset(row["tags"]), {})
+            # Keep recent scores even after many subsequent unrated calls.
+            sample = group.setdefault(key, Neighbors())
+            sample.add(1, i, row)
+        self.count = len(rows)
+
+    def lookup(self, pattern, models):
+        terms = features(pattern.tags)
+        signature = int(pattern.signature, 16)
+        found = defaultdict(Neighbors)
+        for tags, group in self.groups.get(pattern.task, {}).items():
+            similarity = affinity(pattern, terms, tags)
+            for (model, prior), sample in group.items():
+                if model not in models:
+                    continue
+                if prior is None:
+                    if not pattern.tags.issuperset(tags):
+                        continue
+                    closeness = 1 + len(tags)
+                else:
+                    if not similarity:
+                        continue
+                    semantic, shape = similarity
+                    lexical = max(0, 1 - (signature ^ prior).bit_count() / 32)
+                    if semantic < .5 and (not signature or lexical < .55):
+                        continue
+                    closeness = .2 * shape + .8 * max(lexical, semantic * .8 + lexical * .2)
+                    if closeness < .55:
+                        continue
+                distinct = {i: row for _, i, row in sample.times + sample.labels}
+                for i, row in distinct.items():
+                    found[model].add(closeness, i, row)
+        return {model: samples.estimate() for model, samples in found.items()}
+
+
+def estimate(pattern, models, rows):
+    index = Index()
+    index.update(rows)
+    return index.lookup(pattern, models)
