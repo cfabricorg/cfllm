@@ -1,5 +1,44 @@
 # XP — lessons from inference experiments
 
+## Balance the kernel comparison across HTTP workers
+
+With four workers and serial clients, repeating ABBA can assign each
+worker the same variant every time. Log a worker ID for each request.
+Alternate ABBA and BAAB within the same process, then check the counts
+for each worker. For a kernel-only comparison, use one worker first.
+
+The [unmodified Exuo server](../thor-worker-cycle.csv) at four workers
+handled 20 greedy 48-token completions of `def fibonacci(n):`. All text
+matched. After eight warmups the median was 128.73 decode tok/s and
+118.37 HTTP tok/s. Requests 8, 12 and 16 had a median of 114.20 decode
+tok/s against 129.07 for the other nine. None had a major page fault.
+A fixed ABBA sequence would put all three slow positions on A. This
+pattern alone cannot establish why those positions were slower.
+
+## Price the first and last verifier tiles together
+
+The [one-worker Thor trace](../thor-decode-budget.csv) uses the same
+prompt and the full 142,742-row target. Use zero-based requests 2–7
+after two warmups. Another GPU job overlapped request 8 onward. Keep
+all 11 complete windows in the CSV. Split each at the seven replay
+kernels, including inter-block gaps in the following block. Each window
+has 5,859 kernels after the prompt peak reduction. The host, wait tail
+and post-launch columns cover only matched same-thread relaunch gaps.
+
+The median span was 360.19 ms, with 328.10 ms executing kernels and
+31.79 ms between them. The 47 decode tokens have 313.33 ms at 150 tok/s.
+Host wait tails accounted for 0.60 ms. Expert gate/up took 65.17 ms,
+expert down 31.63 ms, joined QKVZ 44.11 ms and the target head 23.56 ms.
+These medians are independent.
+
+Each completion accepted 40 of 45 proposals. The first and last
+verifier tiles had four rows each and the middle five had eight.
+Four-row blocks took a median 41.53 ms and eight-row blocks 55.77 ms.
+If a better draft can replace two short blocks with one full block,
+that suggests about 27 ms of savings. This is a budget estimate.
+Widening a tile alone cannot fix an incorrect proposal. Check first
+mismatch positions across prompts before changing the draft policy.
+
 ## Pair mixer channels only when both token groups are active
 
 On Thor, CFLLM `851f850` halves the grid from 520 to 260 blocks for
