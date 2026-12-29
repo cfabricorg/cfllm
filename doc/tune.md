@@ -1,4 +1,4 @@
-# Train LoRA adapters on the CPU
+# Train LoRA adapters
 
 For Qwen3-8B, start with [query and value projections](#tune-qwen3-query-and-value-projections)
 or the [output head](#tune-a-qwen3-output-adapter). Both use the same
@@ -353,12 +353,22 @@ These checks use local weights and require no Python training framework.
 make check-qwen3-tune QWEN3_DIR="$QWEN3"
 ```
 
-This CPU trainer freezes the entire decoder. It learns a rank-eight
+The output adapter trainer freezes the entire decoder. It learns a rank-eight
 FP32 update B(Ax) on the separate output head. It leaves attention and
 MLP projections frozen. Use it for small supervised experiments. Start
 with one verified conversation, then compare against a separate set of
 development tasks. Token loss, exact greedy turns and actual completion of
 multi-step tasks answer different questions.
+
+CPU is the default. Add `--cuda` to `tune qwen3` or `eval qwen3` for
+the output adapter to run the frozen projections, feed-forward layers
+and supported attention on the GPU. The CPU still computes the LoRA
+updates. Use the same backend when resuming an interrupted run. Floating
+point results can vary slightly across backends. You can serve either
+adapter on CPU or GPU. Training query and value projections uses the CPU.
+
+For a real-weight check of CPU and CUDA scores and deterministic resume,
+run `python3 tests/q3tune-cuda.py "$QWEN3"`.
 
 Use `eval` to score a saved adapter against the base on any compatible
 JSONL file, or supply `-` to read stdin. Omit `--adapter` for the base
@@ -371,7 +381,11 @@ this score even when the command matches. Check actual tool use in a
 live session as well.
 
 - Each assistant turn reuses only the common token prefix of the last KV
-  cache. The normalized hidden row at position i predicts token i+1.
+  cache. Short examples share a tile of up to 32 decoder rows. Attention
+  and rotary positions rewind at each branch so a turn cannot attend to
+  the discarded suffix of a previous example. This reduces repeated
+  weight reads without changing the order of supervised tokens.
+  The normalized hidden row at position i predicts token i+1.
   Only target rows are retained. The complete vocabulary contributes to
   cross-entropy, including the end-of-turn and, by default, the following
   newline. Distilled rows stop at the end-of-turn token.
