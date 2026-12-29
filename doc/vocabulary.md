@@ -395,6 +395,35 @@ marker filter. Protect the routes your application needs in the
 [pruning experiment](expert-pruning.md). Shared marker hits alone cannot
 establish an expert's sole function.
 
+## Trace a Qwen4 conversation
+
+```sh
+request=tests/data/qwen4-tool-history.json
+./cfllm inspect --experts etc/qwen4.toml --chat "$request" --tool-calls --layer 1
+./cfllm -j inspect --expert-report etc/qwen4.toml --chat "$request" --tool-calls --layer 1
+./cfllm inspect --expert-trace etc/qwen4.toml --chat "$request" -n 32 --phase decode --layer 1
+```
+
+`--chat FILE` renders a [chat request](../tests/data/qwen4-tool-history.json)
+with Qwen4's native template, including system instructions, tool definitions
+and conversation history. Use `--chat -` for standard input. Supply a
+conversation ending with a user message or tool result. The probe supports
+the native `auto` and `none` tool choices. Use `-n` to request greedy
+generation. The probe runs locally without executing any function.
+
+| Filter | Positions included |
+|---|---|
+| No filter | All tokens, including tool definitions and results |
+| `--cap tools` | Tool control IDs, including the example in the system prefix |
+| `--tool-calls` | Each assistant call from its opening marker to its closing marker, including name and arguments |
+
+The call filter skips the example in the system prefix. It includes a
+partial call if generation stops before the closing marker. Combine with
+`--phase prompt` for previous calls or `--phase decode` for new ones.
+JSON includes `prefix_tokens` and, with the filter, `tool_positions`.
+To find experts that also handle plain text, compare the same layer
+with a second conversation without tools.
+
 ## Disable Qwen4 capabilities during inference
 
 ```sh

@@ -16,7 +16,7 @@ typedef struct {
     int k,positions,visits[EXPERT_CONTEXT],tokens[EXPERT_CONTEXT];
     int prompt,generate,phase,mass;
     const char *capability;
-    int markers,synthetic,brief;
+    int focused,synthetic,brief,chat,prefix,calls;
     ExpertRoute *routes;
     int count,capacity,bad;
 } ExpertLog;

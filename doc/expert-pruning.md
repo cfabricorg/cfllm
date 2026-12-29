@@ -81,9 +81,21 @@ remains unrestricted. Han characters occur in several languages. Use
 as evidence about the sample. An expert can serve many languages and tasks.
 
 Special tokens always count as kept. The extra probe feeds the exact IDs
-as one synthetic sequence. For real chat coverage, also probe the IDs of
-representative formatted conversations with the actual role and tool
-markers. Qwen4 text probes add no chat template.
+as one synthetic sequence. Qwen4 text probes add no chat template. To
+protect actual conversations, save one chat request per `keep-*.chat`
+file. For example, run this optional step before building the shortlist.
+
+```bash
+cp tests/data/qwen4-tool-history.json "$work/keep-weather.chat"
+for file in "$work"/keep-*.chat; do
+  ./cfllm -j inspect --expert-usage "$model" --no-expert-mass \
+    --chat "$file" -n 16 > "$file.json"
+done
+```
+
+Use the whole conversation for protection. To see which experts process
+the function name and arguments, use the
+[tool call filter](vocabulary.md#trace-a-qwen4-conversation) separately.
 
 ## 3. Shortlist candidates
 
@@ -110,6 +122,8 @@ def usage(path):
 wanted = set(usage(work / "keep-controls.json"))
 for path in work.glob("keep-*.txt"):
     wanted.update(usage(path.with_suffix(".json")))
+for path in work.glob("keep-*.chat"):
+    wanted.update(usage(Path(str(path) + ".json")))
 other = [usage(path.with_suffix(".json")) for path in work.glob("other-*.txt")]
 if len(other) < 2 or not any(work.glob("keep-*.txt")):
     raise SystemExit("Need keep examples and at least two other examples")
@@ -140,8 +154,9 @@ id=${candidate#*:}
   --file "$work/other-1.txt" -n 16 --layer "$layer" --expert "$id" --limit 5
 ```
 
-In one full Qwen4 run, `0:68` had five hits in each other example and
-none in the keep probes. One hit was on the generated piece `来了`.
+In one full Qwen4 run with the two text examples and control probe,
+`0:68` had five hits in each other example and none in the keep probes.
+One hit was on the generated piece `来了`.
 Expert 79 ran alongside 68 on all five hits in the first example. That
 pair count shows co-activation. Only testing a removal can tell you
 whether other experts compensate. Treat these IDs as examples.

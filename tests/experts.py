@@ -24,7 +24,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert inspect(path) == dict(top_k=2, layers=expected)
     assert inspect("--layer", "3", path)["layers"] == expected[1:]
     for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1"),
-                  ("--usage", "--trace"), ("--expert", "6"),
+                  ("--usage", "--trace"), ("--expert", "6"), ("--tool-calls",),
+                  ("--chat", "-", "--cap", "tools", "--tool-calls"), ("--chat", "-", "--ids", "1"),
+                  ("--chat", "-", "--file", "-"), ("--chat", "-"),
                   ("--min-hits", "1"), ("--pairs", "--min-hits", "0"), ("--pairs", "--sort", "bad"),
                   ("--phase", "decode"), ("--phase", "invalid"), ("--generate", "8192"),
                   ("-n", "0"), ("--generate", "2", "-n", "2"), ("--expert-mass", "80"),
@@ -49,6 +51,20 @@ with tempfile.TemporaryDirectory() as tmp:
     cli("inspect", "--experts", folder, ok=False)
 
 if len(sys.argv)>1:
+    request = "tests/data/qwen4-tool-history.json"
+    args = ["--expert-trace", sys.argv[1], "--cuda", "--chat", request, "--layer", "1"]
+    calls = inspect(*args, "--tool-calls")
+    assert calls["chat_template"] == "qwen4"
+    assert len(calls["routes"]) == calls["tool_positions"] > 2
+    assert calls["prefix_tokens"] < calls["routes"][0]["position"]
+    body = "".join(r["text"] for r in calls["routes"])
+    assert body.startswith("<tool_call>") and body.endswith("</tool_call>")
+    assert "<function=weather>" in body and "Paris" in body and "17 C" not in body
+    assert body.count("<tool_call>") == 1
+    whole = inspect(*args)
+    assert sum(r["text"] == "<tool_call>" for r in whole["routes"]) == 2
+    start = calls["routes"][0]["position"]
+    assert whole["routes"][start:start+calls["tool_positions"]] == calls["routes"]
     tools = json.loads(cli("inspect", "--cap", "tools", "-j", sys.argv[1]).stdout)["capabilities"][0]
     auto = inspect("--cap", "tools", sys.argv[1], "--cuda", "--layer", "0")
     assert auto["synthetic"] and auto["marker_positions"] == tools["markers"] > 0

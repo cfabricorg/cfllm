@@ -12,6 +12,7 @@
 #include "models/fsession.h"
 #include "models/gptrun.h"
 #include "models/inkling.h"
+#include "models/qchat.h"
 #include "models/qtoken.h"
 #include "models/qwen4.h"
 #include "models/safetensors.h"
@@ -173,7 +174,14 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
         QTokens t={0};
         QState *s=q_new();
         float *logits=malloc(q_vocab()*sizeof(float));
-        int bad=!s || !logits || (!n && (q_tokens(&t,CONTEXT) || q_text(&t,prompt)));
+        int bad=!s || !logits || (!n && q_tokens(&t,CONTEXT));
+        if (!bad && trace.chat) {
+            QChat chat={0};
+            const char *error=q_chat(&chat,&t,prompt);
+            if (error) { fprintf(stderr,"%s\n",error); bad=1; }
+            trace.prefix=chat.prefix;
+            json_free(&chat.json);
+        } else if (!bad && !n) bad=q_text(&t,prompt);
         trace.prompt=n ? n : t.count;
         int next=bad || trace.prompt>CONTEXT-generate ? -1 :
             q_prefill(s,n ? ids : t.ids,trace.prompt,logits);
@@ -214,14 +222,25 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
     return bad;
 }
 
-// Keep the full causal context for inference, then restrict each report
-// to positions that actually carried a matching control token.
-static void marker_window(int cap) {
+// Keep the full causal context for inference. The Qwen4 system prefix
+// contains a sample function call which is not an assistant action.
+static void capability_window(int cap) {
+    unsigned char keep[CONTEXT]={0};
+    int calling=0;
+    for (int p=0;p<trace.positions;p++) {
+        int id=trace.tokens[p];
+        if (trace.calls) {
+            if (p<trace.prefix) continue;
+            if (id==q_control(Q_CALL)) calling=1;
+            keep[p]=calling;
+            if (id==q_control(Q_CALL_END)) calling=0;
+        } else keep[p]=capability_marker(trace.vocab->words+id)==cap;
+    }
     int n=0;
     for (int i=0;i<trace.count;i++) {
         ExpertRoute *r=trace.routes+i;
-        if (capability_marker(trace.vocab->words+trace.tokens[r->position])!=cap) continue;
-        if (!r->visit) trace.markers++;
+        if (!keep[r->position]) continue;
+        if (!r->visit) trace.focused++;
         trace.routes[n++]=*r;
     }
     trace.count=n;
@@ -481,6 +500,11 @@ int inspect_experts(int argc,char **argv) {
         else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
         else if (!strcmp(s,"--file") && !file && !prompt && i+1<argc) file=argv[++i];
+        else if (!strcmp(s,"--chat") && !file && !prompt && i+1<argc) {
+            trace.chat=1;
+            file=argv[++i];
+        }
+        else if (!strcmp(s,"--tool-calls") && !trace.calls) trace.calls=1;
         else if (!strcmp(s,"--ids") && !input && i+1<argc) input=argv[++i];
         else if (!strcmp(s,"--vocab") && !spec && i+1<argc) spec=argv[++i];
         else if (!strcmp(s,"--phase") && phase<0 && i+1<argc) {
@@ -518,12 +542,17 @@ int inspect_experts(int argc,char **argv) {
     }
     if (!source || (input && (prompt || file))) goto usage;
     if (cap && minimum>=0) goto usage;
+    if (trace.calls && (!trace.chat || cap || minimum>=0)) goto usage;
     if (phase==PHASE_DECODE && generate<1) goto usage;
     if (view!=PAIRS && view!=TRANSITIONS && view!=EXPERT_REPORT && (min_hits>=0 || sort>=0)) goto usage;
     if (minimum>=0 && (!spec || (!file && !prompt && !input) || top || drop || view || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
         fprintf(stderr,"No supported routed experts in %s\n",source);
+        return 1;
+    }
+    if (trace.chat && !model.snapshot) {
+        fprintf(stderr,"Chat routing probes require a Qwen4 snapshot\n");
         return 1;
     }
     int width=0;
@@ -537,8 +566,8 @@ int inspect_experts(int argc,char **argv) {
     trace.phase=phase<0 ? PHASE_ALL : phase;
     trace.mass=mass>=0 ? mass : trace.generate ? model.cfg.expert_mass : 0;
     if (expert_policy.top) model.k=expert_policy.top;
-    if (cap) {
-        trace.capability=capability_name(cap);
+    if (cap || trace.calls) {
+        trace.capability=capability_name(trace.calls ? CAP_TOOLS : cap);
         if (!view && !sample) {
             view=USAGE;
             trace.brief=1;
@@ -559,7 +588,7 @@ int inspect_experts(int argc,char **argv) {
     int bad=(file && !text) || (prompt && !*prompt) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
         (disabled && trace.generate && vocabulary_filter_caps(source,NULL,1,disabled)) ||
         probe(&model,prompt,input,device) || expert_window(&trace);
-    if (!bad && cap) marker_window(cap);
+    if (!bad && trace.capability) capability_window(cap);
     if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==VOCABULARY ? 6 : trace.brief ? 8 : 10;
     ExpertFilter filter={layer,expert,limit,min_hits<0 ? 1 : min_hits,sort<0 ? BY_HITS : sort};
     if (!bad) {

@@ -147,6 +147,7 @@ static const Command commands[]={
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
         "  cfllm inspect --experts --cap tools MODEL   Route special markers or filter --ids by capability\n"
+        "  cfllm inspect --experts MODEL --chat FILE [--tool-calls]   Qwen4 conversation or call spans\n"
         "  cfllm -j inspect --expert-report MODEL --prompt TEXT -n 16   All four views in one pass\n"
         "  cfllm inspect --expert-trace MODEL --prompt TEXT   Ranked routes by position\n"
         "  cfllm inspect --expert-usage MODEL --file PATH    Active, unseen and disabled experts\n"
@@ -336,7 +337,7 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||
                  !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
                  !strcmp(s,"--expert-top") || !strcmp(s,"--drop-experts") || !strcmp(s,"--drop-caps") ||
-                 !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
+                 !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--chat") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
         else if (cmd && !strcmp(argv[cmd],"inspect")) continue;
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
     }

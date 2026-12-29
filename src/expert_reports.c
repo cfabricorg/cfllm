@@ -84,13 +84,19 @@ void expert_header(const ExpertLog *log) {
         else putchar((i-log->prompt)%8==7 || i==log->positions-1 ? '\n' : ' ');
     }
     if (cli_json) fputs("],",stdout);
+    if (log->chat) {
+        if (cli_json) printf("\"chat_template\":\"qwen4\",\"prefix_tokens\":%d,",log->prefix);
+        else printf("Qwen4 chat   %d prompt tokens   %d system prefix tokens\n",log->prompt,log->prefix);
+    }
     if (log->capability) {
-        if (cli_json) printf("\"capability\":\"%s\",\"marker_positions\":%d,\"synthetic\":%s,",
-                             log->capability,log->markers,log->synthetic ? "true" : "false");
+        if (cli_json) printf("\"capability\":\"%s\",\"%s\":%d,\"synthetic\":%s,",
+                             log->capability,log->calls ? "tool_positions" : "marker_positions",
+                             log->focused,log->synthetic ? "true" : "false");
+        else if (log->calls) printf("Tool calls   %d positions including arguments\n",log->focused);
         else {
-            printf("%s   %d marker positions   %s\n",log->capability,log->markers,
+            printf("%s   %d marker positions   %s\n",log->capability,log->focused,
                    log->synthetic ? "synthetic control sequence" : "filtered in context");
-            if (!log->markers) puts("No matching control IDs in this phase. Use --ids for exact markers.");
+            if (!log->focused) puts("No matching control IDs in this phase. Use --ids for exact markers.");
         }
     }
 }
