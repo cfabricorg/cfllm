@@ -56,5 +56,7 @@ void g4_set_assistant(const char *path,int required);
 int g4_run(const char *path,const char *prompt,int limit,int device,int cap);
 // One server worker reuses the weights and workspace across independent prompts.
 int g4_start(const char *path,int device,int cap);
+// Score single-letter responses A..Z. Return input tokens or a negative error.
+int g4_decision(const char *prompt,int choices,float *logits);
 int g4_begin(const char *json,int limit);
 #endif

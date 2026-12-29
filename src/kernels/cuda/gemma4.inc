@@ -318,6 +318,12 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     return 0;
 }
 
+int cuda_g4_hidden(G4Cuda *g,int n,float *x) {
+    if (!g || n<1 || n>G4_TILE || !x) return 1;
+    return check(g4_download(x,(unsigned long)(g->work->x+(n-1)*G4_D),G4_D*sizeof(float)),
+                 "read Gemma final row");
+}
+
 const float *cuda_g4_features(G4Cuda *g,int pos,int n,const float *x,const float *local,
                               const float *global) {
     if (!g) return NULL;

@@ -162,11 +162,16 @@ static int layer(State *s,const G4Layer *b,float *keys,float *values,int n,int i
     return 0;
 }
 
-static int embedding(const G4Matrix *w,int id,float *x) {
+static int read_row(const G4Matrix *w,int id,float *x) {
     if (id<0 || id>=G4_VOCAB) return 1;
     const unsigned char *src=w->data+(long)id*w->stride;
     if (w->type==GG_F32) memcpy(x,src,G4_D*sizeof(float));
     else if (gg_unpack(src,w->type,x,G4_D)) return 1;
+    return 0;
+}
+
+static int embedding(const G4Matrix *w,int id,float *x) {
+    if (read_row(w,id,x)) return 1;
     float scale=sqrtf(G4_D);
     for (int i=0;i<G4_D;i++) x[i]*=scale;
     return 0;
@@ -356,7 +361,13 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         int contiguous=G4_RING-s->pos%G4_RING;
         if (count>contiguous) count=contiguous;
         int last=s->pos+count==n;
-        if (forward(m,s,ids+s->pos,count,last ? &s->best : NULL,last)) return 1;
+        int predict=last && limit>0;
+        if (forward(m,s,ids+s->pos,count,predict ? &s->best : NULL,predict)) return 1;
+        // A zero limit leaves the normalized final state for selected logits.
+        if (last && !limit && s->gpu) {
+            if (cuda_g4_hidden(s->gpu,count,s->x)) return 1;
+            normalize(s->x,m->norm,s->h,1);
+        }
     }
     memcpy(s->prompt,ids,n*sizeof(int));
     s->count=n;
@@ -498,6 +509,29 @@ int g4_start(const char *path,int device,int cap) {
     if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d tokens\n",
                         worker->gpu ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",cap);
     return 0;
+}
+
+int g4_decision(const char *prompt,int choices,float *logits) {
+    if (!worker || choices<2 || choices>26) return -1;
+    int *ids=malloc(G4_CONTEXT*sizeof(int));
+    if (!ids) return -2;
+    int n=g4_prompt(model.tokenizer,prompt,ids);
+    if (n<1 || n>worker->cap) n=-1;
+    else if (prefill(&model,worker,ids,n,0,NULL)) n=-2;
+    free(ids);
+    if (n<0) return n;
+    // The tied head needs only these rows. Skip the full vocabulary
+    // projection, sampling and draft verification for classification.
+    float row[G4_D];
+    for (int i=0;i<choices;i++) {
+        char code='A'+i;
+        int id;
+        if (g4_text(model.tokenizer,&code,1,&id,1)!=1 || read_row(&model.embed,id,row)) return -2;
+        float score=cf_dot(worker->h,row,G4_D);
+        if (!isfinite(score)) return -2;
+        logits[i]=30*tanhf(score/30);
+    }
+    return n;
 }
 
 int g4_begin_chat(G4Chat *chat,const char *json,int limit) {

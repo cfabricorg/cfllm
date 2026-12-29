@@ -14,6 +14,8 @@ int cuda_g4_open(const G4Model *m,int cap,int tensor_cores,G4Cuda **result);
 int cuda_g4_uses_mma(const G4Cuda *g);
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best,float **scores,int outputs);
+// Read the last residual row after a forward pass of n tokens.
+int cuda_g4_hidden(G4Cuda *g,int n,float *x);
 // Dedicated distillation workers expose normalized FFN branch outputs
 // [layer][n][G4_D] in host memory until the next pass.
 const float *cuda_g4_features(G4Cuda *g,int pos,int n,const float *x,const float *local,
