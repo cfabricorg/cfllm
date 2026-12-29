@@ -8,10 +8,10 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Topic | Selected experiments |
 |---|---|
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
-| Recurrent state | [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
+| Recurrent state | [PLE residual](#test-silu-rounding-after-the-residual-additions) · [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
 | DFlash2 proposal cost | [Rescoring](#measure-the-accepted-prefix-when-rescoring-dflash-candidates) · [Shortlists](#count-the-verification-passes-saved-by-a-draft-shortlist) · [Two vocabulary heads](#count-both-vocabulary-heads-in-a-cuda-trace) |
 | Verification and fallback | [First and last tiles](#price-the-first-and-last-verifier-tiles-together) · [Recovery](#check-serial-fallback-on-prompts-that-recover) · [Fallback window](#reprice-the-fallback-window-after-speeding-up-verification) · [Width](#retune-verification-width-when-projection-costs-change) |
-| Attention and expert routing | [Compressed keys](#reuse-a-query-load-across-four-compressed-keys) · [Route selection](#tune-route-selection-and-stripe-iteration-together-on-thor) · [Changed answers](#count-changed-answers-and-extra-tiles-when-cutting-expert-work) · [Vocabulary and reuse](#profile-vocabulary-and-expert-reuse) |
+| Attention and expert routing | [Group order](#measure-expert-ordering-through-the-final-mix) · [Compressed keys](#reuse-a-query-load-across-four-compressed-keys) · [Route selection](#tune-route-selection-and-stripe-iteration-together-on-thor) · [Changed answers](#count-changed-answers-and-extra-tiles-when-cutting-expert-work) · [Vocabulary and reuse](#profile-vocabulary-and-expert-reuse) |
 | Projection layouts | [NVFP4 scales](#decode-both-nvfp4-weights-and-scales-in-registers-on-thor) · [Packed projections](#test-packed-projections-at-every-verification-width) · [Working set](#profile-packed-projections-with-the-real-weight-working-set) · [Chapel conversions](#reuse-packed-conversions-in-chapel-matrix-projections) |
 | Cold starts and concurrency | [Concurrent serving](#measure-packed-projections-at-serving-concurrency) · [Expert reads](#measure-expert-reads-before-and-after-listening) · [Decoder reuse](#reuse-a-cuda-decoder-allocation-on-short-requests) · [Shared context](#share-the-cuda-context-across-concurrent-requests) |
 | Time accounting | [Exuo budget](#check-the-remaining-budget-on-the-full-exuo-server) · [Host and CUDA](#separate-host-work-from-queued-cuda-work) · [Gaps](#budget-device-time-separately-from-the-gaps) · [Visible latency](#measure-visible-latency-with-reasoning-enabled) · [Prefill and decode](#compare-prefill-and-generated-tokens-separately) |
@@ -137,6 +137,68 @@ but B won only 20 pairs. The median paired difference was +0.03 tokens/s.
 A single-worker repeat under heavy GPU contention won 10/24 pairs.
 All 152 completions matched. The kernel savings are measurable, while
 a consistent end-to-end gain still needs an isolated GPU run.
+
+## Test SiLU rounding after the residual additions
+
+The PLE convolution produces small FP32 values on the Exuo checkpoint.
+CFLLM `7511450` evaluates SiLU through degree eight in FP64 for
+`|z| <= 1/8`. Include both residual additions before testing the error
+interval. If its endpoints round to different FP32 values, or the input
+is outside that range, use the original double exponential. Rounding
+SiLU alone can lose low bits that survive cancellation in the final sum.
+
+On Thor, run `make -s bench-ple` with CFabric `157319ae7`. Each trial
+checks the complete arrays byte for byte and alternates evaluation order.
+The [raw timings](../thor-ple.csv) include four warmups per shape. Across
+the next 32 pairs of eight rows (65,536 channels), the CPU medians were
+
+| Inputs | Original, µs | Guarded, µs | Guarded wins |
+| --- | ---: | ---: | ---: |
+| Within 1/8 | 646.31 | 412.85 | 32/32 |
+| Magnitudes from 0.25 to 2.25 | 645.17 | 608.16 | 32/32 |
+| Residual cancels SiLU | 645.20 | 931.32 | 0/32 |
+
+Check the fallback rate again for each checkpoint. With four concurrent
+clients running the 12 worker benchmark prompts twice, 15,620,208 of
+15,679,488 updates after warmup skipped the exponential. Every FP32
+result agreed with the original and all 24 greedy completions matched.
+
+For the server comparison use `etc/qwen4-exuo.toml`, one client and 48
+greedy tokens after `def fibonacci(n):`. Switch the update at request
+boundaries in ABBA BAAB order. Under Nsight Systems with one worker, sum
+the seven gaps from the end of the PLE split projection to the start of
+the next mixer. After two warmups per variant, the median fell from
+9.11 to 6.95 ms in 14 complete pairs, with 13 wins. These intervals also
+include normalization, dispatch and scheduling delays.
+
+The [unprofiled runs](../thor-ple-pairs.csv) matched all 192 responses.
+Drop eight warmups per run. Other GPU jobs overlapped the first two
+four-worker runs. On the quieter third run median decode went from
+138.97 to 138.68 tokens/s with 9/20 paired wins. With one worker it
+went from 122.86 to 122.31 with 10/20 wins. The CPU saving alone
+does not establish an end-to-end throughput gain.
+
+## Measure expert ordering through the final mix
+
+On the same prompt, compare the interval from the end of the preceding
+projection to the end of `cf_expertmix`. Include the grouping work and
+both NVFP4 projections. Rotate six variants forward and backward on one
+worker. All 60 responses agreed. Use complete decodes two through nine
+per variant, take the median at each of 280 positions and sum those
+medians. Each decode had 7,796 expert groups.
+
+| Group order | Total span, ms |
+| --- | ---: |
+| First occurrence | 106.59 |
+| Ascending expert ID | 107.28 |
+| Largest groups first | 106.70 |
+| Smallest groups first | 108.86 |
+| Descending expert ID | 107.88 |
+| Move overflow toward the first group | 106.45 |
+
+Keep first occurrence order. The small gain from moving overflow groups
+did not carry through to median decode time, which rose from 353.00 to
+354.89 ms.
 
 ## Separate the PLE convolution from the ring update
 
