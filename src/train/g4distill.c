@@ -4,18 +4,44 @@
 #include "../kernels/g4cuda.h"
 #include "../speculative.h"
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     G4Moment stats[2][G4_LAYERS];
     float x[G4_BATCH*G4_D],local[G4_BATCH*256],global[G4_BATCH*512];
-    int tokens[2];
+    int tokens[2],capacity;
+    float *prefix;
+    int reuse[G4_EXAMPLES+1];
 } Fit;
 
+// Both models retain the whole sequence in KV. Keep the matching
+// normalized features on the host as [layer][teacher/student][row][D].
+// Reapply them in token order to the current example's own split.
+static void plan(Fit *fit,const G4Replay *replay) {
+    for (int i=1;i<replay->count;i++) {
+        const G4Example *a=replay->examples+i-1,*b=a+1;
+        int n=cf_fit_prefix(a->ids,a->prompt,b->ids,b->prompt,G4_TILE);
+        fit->reuse[i]=n;
+        if (n>fit->capacity) fit->capacity=n;
+    }
+    if (!fit->capacity) return;
+    fit->prefix=malloc(2*G4_LAYERS*fit->capacity*G4_D*sizeof(float));
+    if (!fit->prefix) memset(fit->reuse,0,sizeof(fit->reuse));
+}
+
 static int observe(Fit *fit,G4Cuda *teacher,G4Cuda *student,const G4Model *parent,
-                   const G4Example *e,int split) {
+                   const G4Example *e,int split,int i) {
+    int reuse=fit->reuse[i],keep=fit->reuse[i+1],stride=fit->capacity*G4_D;
+    if (reuse) {
+        for (int l=0;l<G4_LAYERS;l++) {
+            const float *t=fit->prefix+2*l*stride;
+            if (g4_fit_observe(&fit->stats[split][l],t,t+stride,reuse)) return 1;
+        }
+        fit->tokens[split]+=reuse;
+    }
     // Embeddings and rotary frequencies are copied verbatim by compact.
     int wide=cuda_g4_uses_mma(teacher) && cuda_g4_uses_mma(student);
-    for (int pos=0;pos<e->n;) {
+    for (int pos=reuse;pos<e->n;) {
         int n=e->n-pos;
         if (wide) n=cf_g4_batch(pos,n,G4_TILE,G4_WINDOW);
         else if (n>G4_TILE) n=G4_TILE;
@@ -25,6 +51,12 @@ static int observe(Fit *fit,G4Cuda *teacher,G4Cuda *student,const G4Model *paren
         if (!t || !y) return 1;
         for (int l=0;l<G4_LAYERS;l++) {
             int offset=l*n*G4_D;
+            if (keep>pos) {
+                int rows=n<keep-pos ? n : keep-pos;
+                float *dst=fit->prefix+2*l*stride+pos*G4_D;
+                memcpy(dst,t+offset,rows*G4_D*sizeof(float));
+                memcpy(dst+stride,y+offset,rows*G4_D*sizeof(float));
+            }
             if (g4_fit_observe(&fit->stats[split][l],t+offset,y+offset,n)) return 1;
         }
         fit->tokens[split]+=n;
@@ -64,11 +96,13 @@ int g4_distill(FILE *out,const G4Model *parent,const G4Model *child,const G4Repl
     int bad=!fit || cuda_g4_open(parent,G4_SEQUENCE,1,&teacher) ||
             cuda_g4_open(child,G4_SEQUENCE,1,&student);
     if (bad) fprintf(stderr,"Distillation needs memory for two full CUDA models and short KV caches\n");
+    if (!bad) plan(fit,replay);
     for (int i=0;!bad && i<replay->count;i++)
-        bad=observe(fit,teacher,student,parent,replay->examples+i,validation[i]);
+        bad=observe(fit,teacher,student,parent,replay->examples+i,validation[i],i);
     cuda_g4_close(teacher);
     cuda_g4_close(student);
     if (!bad) bad=update(out,child,fit);
+    if (fit) free(fit->prefix);
     free(fit);
     return bad;
 }

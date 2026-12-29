@@ -250,6 +250,15 @@ static int check_prefix(void) {
                 n==33 || (n<remaining && n%32 && (start+n)%1024)) return 1;
         }
     }
+    int prior[128]={0},current[128]={0};
+    for (int i=0;i<128;i++) {
+        current[i]=1;
+        if (cf_fit_prefix(prior,128,current,128,32)!=i/32*32 ||
+            cf_fit_prefix(prior,i,current,128,32)!=i/32*32) return 1;
+        current[i]=0;
+    }
+    if (cf_fit_prefix(prior,128,current,128,32)!=128 ||
+        cf_fit_prefix(prior,128,current,31,32)) return 1;
     if (cf_g4_batch(0,64,32,1024)!=64 || cf_g4_batch(32,34,32,1024)!=34 ||
         cf_g4_batch(992,64,32,1024)!=32 || cf_g4_batch(64,33,32,1024)!=32) return 1;
     if (cf_g4_prefix(59,70,70,32,2048)!=59 || cf_g4_prefix(69,70,70,32,2048)!=68 ||

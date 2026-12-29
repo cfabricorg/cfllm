@@ -123,6 +123,17 @@ export proc cf_copy_spans(stored: c_ptrConst(int(32)), n: int(32),
     return 0:int(32);
 }
 
+// Only adjacent replay examples share live KV. Reuse complete prompt
+// tiles so both runs keep their original one-row FP32 tails.
+export proc cf_fit_prefix(a: c_ptrConst(int(32)), n: int(32),
+                          b: c_ptrConst(int(32)), m: int(32),
+                          tile: int(32)): int(32) {
+    var count = 0;
+    const limit = min(n,m);
+    while count < limit && a[count] == b[count] do count += 1;
+    return (count - count%tile):int(32);
+}
+
 // A CUDA batch can join two ordinary prompt tiles. Leave a single
 // trailing position on the FP32 path. Never make an earlier tile
 // use the next global attention split or cross a KV ring boundary.
