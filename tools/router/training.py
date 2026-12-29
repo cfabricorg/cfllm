@@ -109,6 +109,7 @@ class Trainer:
             self.lesson.shadow.revision += 1
             self.lesson.shadow.results.clear()
             self.lesson.shadow.consecutive_errors = 0
+            self.lesson.shadow.revision_checks = 0
             self.lesson.credit = 0
             self.pool.activate(self.model.name, self.active())
         obsolete = old["previous"]
@@ -189,12 +190,11 @@ class Trainer:
             validation.write_bytes(self.validation)
             window = deque(maxlen=self.window)
             with self.lesson.path.open("rb") as f:
-                for i, line in enumerate(f):
-                    if i >= count:
-                        break
+                for _ in range(count):
+                    line = f.readline(65536)
+                    require(line.endswith(b"\n"), "short training snapshot")
                     require(not self.held.intersection(prompts(json.loads(line))), "training/validation overlap")
                     window.append(line)
-            require(window and i + 1 >= count, "short training snapshot")
             data.write_bytes(b"".join(window))
             passed, metrics = self.evaluate(data, validation, candidate)
             with self.lesson.lock:

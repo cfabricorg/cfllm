@@ -269,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         task, models, pinned = r.policy.routes(route, body, private, r.classify)
         lesson = r.lessons.get(task) if (route == "chat/completions" and not pinned and
                                           not private and not r.policy.local_only) else None
-        if lesson and lesson.eligible(body):
+        if lesson:
             lesson.delegate(models, body, r.catalog)
         request_id = uuid.uuid4().hex
         failure = (503, {"error": {"message": "worker unavailable or busy"}})
@@ -291,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                                     lesson.capture(body, result, time.monotonic() - inference, r.comparisons)
                                 if not private and not r.policy.local_only:
                                     r.pool.completed(model.name)
-                                r.history.observe(model.name, task, start, request_id=request_id)
+                                r.history.observe(model.name, task, inference, request_id=request_id)
                                 return
                             result = read_json(response)
                     if lesson and model.name == lesson.student:
@@ -302,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                     if status == 200 and valid(route, body, result):
                         elapsed = time.monotonic() - inference
                         # Register feedback before writing the last byte to the client.
-                        r.history.observe(model.name, task, start, request_id=request_id)
+                        r.history.observe(model.name, task, inference, request_id=request_id)
                         try:
                             self.send(result, **headers)
                         except OSError:

@@ -93,7 +93,7 @@ class Lesson:
                 return 0
             ratings = r.ratings if r else 0
             if self.shadow.percent:
-                ratings += len(self.shadow.results) - self.shadow.minimum
+                ratings += max(0, self.shadow.revision_checks - self.shadow.minimum)
             return min(self.maximum, self.trial * (1 + ratings // self.min_ratings))
 
     def eligible(self, body):

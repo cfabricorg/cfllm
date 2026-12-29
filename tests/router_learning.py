@@ -149,10 +149,16 @@ directory="private"
             assert job.active().read_bytes() == b"test adapter"
             assert job.active().stat().st_mode & 0o777 == 0o600
         assert trainer().active() == job.active()
+        # A long run can reach the configured cap even with a short regression window.
+        job.lesson.shadow.results.extend([(True, .8)] * 100)
+        job.lesson.shadow.revision_checks = 100
+        assert job.lesson.share() == job.lesson.maximum
+        job.lesson.shadow.results.clear()
         assert job.pool.adapters[job.model.name] == job.active()
         job.lesson.shadow.results.extend([(True, 1), (False, 1)])
         assert job.rollback() and not job.active()
         assert not trainer().active() and job.state["rollbacks"] == 1
+        assert job.lesson.shadow.revision_checks == 0
         assert job.state["last_rollback"]["reason"] == "agreement"
         assert job.state["last_rollback"]["agreement"] == .5
         examples.write_text(row("one", "wrong"))

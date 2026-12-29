@@ -174,7 +174,9 @@ requests. The default `predict_after = 0` disables prediction.
 
 An idle resident can be replaced when a cold alternative has better
 quality or enough latency advantage to offset its measured startup time.
-The `startup_ms` field reports the last supervised startup.
+The `startup_ms` field reports the last supervised startup. Successful
+model latency measurements start after admission, so the scheduler
+charges startup time only when a cold load is required.
 
 ## Learn from traffic
 
@@ -250,8 +252,9 @@ Agreement measures imitation and does not establish factual correctness.
 The example requires eight comparisons, at least 90% agreement, a median
 student/teacher latency ratio at most 1.15 and the configured number of
 teacher examples. Latencies exclude worker startup. Comparisons beyond
-the minimum count alongside ratings for traffic increases. The window
+the minimum count alongside ratings for traffic increases. The quality and latency window
 holds the most recent 32 comparisons or `min_checks`, whichever is larger.
+Traffic growth counts all comparisons for the current revision.
 A regression suspends delegation. The window starts fresh on restart and
 after each adapter change. Inspect `distill[].shadow` for counts, skipped
 work, errors, agreement and median slowdown. A malformed non-streaming

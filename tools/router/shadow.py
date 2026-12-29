@@ -20,7 +20,7 @@ class Shadow:
         require(type(self.slowdown) in (float, int) and 0 < self.slowdown <= 100, "invalid max_slowdown")
         self.results = deque(maxlen=max(32, self.minimum))
         self.credit = self.completed = self.skipped = self.errors = 0
-        self.revision = self.consecutive_errors = 0
+        self.revision = self.consecutive_errors = self.revision_checks = 0
 
     # These methods run under lesson.lock.
     def sample(self, jobs, body, reference, elapsed):
@@ -37,7 +37,7 @@ class Shadow:
         n = len(self.results)
         quality = sum(ok for ok, _ in self.results) / n if n else None
         ratio = statistics.median(x for _, x in self.results) if n else None
-        return dict(checks=n, agreement=quality, median_slowdown=ratio,
+        return dict(checks=n, revision_checks=self.revision_checks, agreement=quality, median_slowdown=ratio,
                     completed=self.completed, skipped=self.skipped, errors=self.errors,
                     consecutive_errors=self.consecutive_errors)
 
@@ -75,6 +75,7 @@ class Shadow:
             self.consecutive_errors = 0
             self.results.append((ok, ratio))
             self.completed += 1
+            self.revision_checks += 1
 
 
 def compare_loop(pool, jobs):
