@@ -19,10 +19,10 @@ env.pop("CFLLM_NO_DRAFT", None)
 
 template = (root/"tests/data/gemma4-weather.json").read_text()
 cities = ["Paris", "Paris", "Osaka", "Cairo", "Cairo"]
-queries = "".join(json.dumps(json.loads(template.replace("Paris", city)))+"\n" for city in cities)
 
 
-def run(profile, *flags):
+def run(profile, *flags, cities=cities):
+    queries = "".join(json.dumps(json.loads(template.replace("Paris", city)))+"\n" for city in cities)
     adapter = ["--adapter", args.adapter.resolve()] if args.adapter else []
     result = subprocess.run([root/"cfllm", *flags, *adapter, "-n", "72", "run", profile,
                              "--chat-stream", "-"], cwd=root, env=env, input=queries,
@@ -41,7 +41,10 @@ with tempfile.TemporaryDirectory() as tmp:
     profile = Path(tmp)/"worker.toml"
     profile.write_text(f'[qwen3]\nweights = {json.dumps(str(args.model.resolve()))}\n'
                        f'device = "{device}"\nlearn = true\n')
+    online = profile.read_text()
+    profile.write_text(online + 'learn_from = "absent.jsonl"\n')
     baseline, disabled = run(profile, "--no-learn")
+    profile.write_text(online)
     learned, matches = run(profile)
     assert not disabled and baseline == learned
     assert any(p == m and m > 1 for p, m in matches), matches
@@ -49,3 +52,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert list(Path(tmp).iterdir()) == [profile]
     print(f"Qwen3 {device} verified {sum(m for _, m in matches)} learned tokens, "
           "corrected arguments and matched all five tool calls")
+
+    # A teacher used a different city. Even the first live tool call
+    # should benefit, and no part of the wrong argument may escape.
+    example = json.loads(template.replace("Paris", "Lisbon"))
+    example["stop_at_eos"] = True
+    example["messages"].append({
+        "role": "assistant", "content": "",
+        "tool_calls": [{"type": "function", "id": "call_1", "function": {
+            "name": "weather", "arguments": {"city": "Lisbon"}}}],
+    })
+    seed = profile.with_name("reviewed.jsonl")
+    data = json.dumps(example) + "\n"
+    seed.write_text(data)
+    profile.write_text(online.replace("learn = true", 'learn_from = "reviewed.jsonl"'))
+    seeded, first = run(profile, cities=cities[:1])
+    assert seeded == baseline.splitlines()[0] + "\n"
+    assert any(p == m and m > 1 for p, m in first), first
+    assert any(m < p for p, m in first), first
+    assert seed.read_text() == data
+    print(f"Qwen3 {device} verified {sum(m for _, m in first)} tokens from a teacher "
+          "and corrected the city on the first request")
