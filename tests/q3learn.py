@@ -33,6 +33,8 @@ def run(profile, *flags, cities=cities):
     for city, reply in zip(cities, replies):
         call, = reply["tool_calls"]
         assert call["function"] == {"name": "weather", "arguments": {"city": city}}, reply
+    if len(cities)==5 and "--no-learn" not in flags:
+        assert "value copied from the prompt" in result.stderr, result.stderr
     trace = re.findall(r"proposed=(\d+) matched=(\d+) source=learned", result.stderr)
     return result.stdout, [(int(p), int(m)) for p, m in trace]
 
@@ -73,3 +75,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert seed.read_text() == data
     print(f"Qwen3 {device} verified {sum(m for _, m in first)} tokens from a teacher "
           "and corrected the city on the first request")
+
+    # With two distinct values the student can propose a complete
+    # unseen argument. "Osaka" also changes length when re-tokenized.
+    data += json.dumps(example).replace("Lisbon", "Berlin") + "\n"
+    seed.write_text(data)
+    copied, matches = run(profile, cities=cities[2:4])
+    assert copied.splitlines() == baseline.splitlines()[2:4]
+    assert len(matches) == 2 and all(p == m and p >= 16 for p, m in matches), matches
+    assert seed.read_text() == data
+    print(f"Qwen3 {device} verified both tool calls with unseen arguments")
