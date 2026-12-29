@@ -203,6 +203,49 @@ static int check_copy(void) {
     return 0;
 }
 
+static int word(const void *ctx,int id) { return id>=60; }
+
+static int check_code(void) {
+    if (cf_code_part(" src")!=2 || cf_code_part("/models")!=1 || cf_code_part("_new")!=1 ||
+        cf_code_part(".chpl")!=1 || cf_code_part("3")!=1 || cf_code_part(" ") ||
+        cf_code_part("\n") || cf_code_part("\"") || cf_code_part("<tool_call>")) return 1;
+    // The old identifier is a prefix of the new one. It must match
+    // only the independent old_string field in each observed reply.
+    int old[]={1,2,3,4,5,6,7,8,90,91,9,10,90,91,92,11,12,13,14,15,16,17,18,
+               40,90,91,42,90,91,92,41};
+    int now[]={1,2,3,4,5,6,7,8,90,93,9,10,90,94,93,11,12,13,14,15,16,17,18};
+    int expected[]={40,90,93,42,90,94,93,41};
+    int parts[23],spans[8];
+    for (int i=0;i<23;i++) parts[i]=word(NULL,old[i]);
+    if (cf_code_spans(old,parts,23,now,parts,23,spans,1) ||
+        cf_code_spans(old,parts,23,now,parts,23,spans,2)!=2 ||
+        spans[0]!=12 || spans[1]!=3 || spans[4]!=8 || spans[5]!=2 ||
+        cf_code_spans(old,parts,22,now,parts,22,spans,2) ||
+        cf_code_spans(old,parts,23,old,parts,23,spans,2)!=-1) return 1;
+    CfReplay *r=calloc(1,sizeof(CfReplay));
+    if (!r) return 1;
+    CfToolDraft d={0};
+    CfToolFormat f={40,41,literal,NULL,word};
+    for (int i=0;i<2;i++) {
+        old[9]=old[13]=old[25]=old[28]=91+i;
+        cf_replay_append(r,old,23,8);
+        cf_tool_copy(&d,r,now,23,&f,0);
+        if (d.count!=8*i || (i && memcmp(d.ids,expected,sizeof(expected)))) return 1;
+    }
+    // A longer path changes the old_string width without changing
+    // the surrounding delimiters. Reject an unanchored prefix.
+    int path[48];
+    memcpy(path,now,8*sizeof(int));
+    for (int i=8;i<26;i++) path[i]=77;
+    memcpy(path+26,now+10,13*sizeof(int));
+    cf_tool_copy(&d,r,path,39,&f,0);
+    if (d.count!=24 || d.ids[0]!=40 || d.ids[18]!=77 || d.ids[19]!=42 || d.ids[23]!=41) return 1;
+    cf_tool_copy(&d,r,path+1,38,&f,0);
+    if (d.count) return 1;
+    free(r);
+    return 0;
+}
+
 static int check_fields(void) {
     // Change a name to two tokens, a number to another number and an
     // uppercase unit to a lowercase argument. The reply reorders them.
@@ -308,7 +351,7 @@ static int check_fallback(void) {
 }
 
 int main(void) {
-    if (check_lookup() || check_seed() || check_copy() || check_fields()) return 8;
+    if (check_lookup() || check_seed() || check_copy() || check_code() || check_fields()) return 8;
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);
