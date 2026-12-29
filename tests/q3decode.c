@@ -126,7 +126,7 @@ static int snapshot(const char *dir) {
     Q3State *s=q3_state(&m,4);
     float *scores=malloc(Q3_VOCAB*sizeof(float));
     const float *out;
-    float last[Q3_D];
+    float last[Q3_D],reference[4*Q3_D];
     if (!s || !scores || q3_forward(s,ids,5) || q3_forward(s,invalid,1)) goto done;
     // Independent FP32 reference, raw UTF-8 prompt "p8 4".
     if (embed(s,ids,4)) goto done;
@@ -136,12 +136,27 @@ static int snapshot(const char *dir) {
         fabs(s->x[3*Q3_D+1838]-5.813723)>1e-4) goto done;
     out=q3_forward(s,ids,4);
     if (!out || q3_forward(s,ids,1)) goto done;
+    memcpy(reference,out,sizeof(reference));
     memcpy(last,out+3*Q3_D,sizeof(last));
     if (q3_head(&m,last,scores,1) || fabs(scores[13]-24.56074)>0.001 ||
         fabs(scores[672]-15.48305)>0.001) goto done;
     for (int i=0;i<Q3_VOCAB;i++) if (scores[i]>scores[13]) goto done;
     q3_reset(s);
     if (!q3_forward(s,ids,3) || q3_forward(s,invalid,1)) goto done;
+    out=q3_forward(s,ids+3,1);
+    if (!out || memcmp(last,out,sizeof(last))) goto done;
+    // Include a divergent branch, a rewind over that branch, and a new
+    // sequence. Only the last sequence should remain in the KV cache.
+    q3_free(s);
+    s=q3_state(&m,12);
+    int mixed[]={79,23,220,19, 9,10, 23,220,19, 79,23,220};
+    int pos[]={0,1,2,3, 1,2, 1,2,3, 0,1,2};
+    int hole[]={0,2};
+    if (!s || q3_forward_packed(s,mixed,hole,2) || q3_forward_packed(s,mixed,pos+1,1)) goto done;
+    out=q3_forward_packed(s,mixed,pos,12);
+    if (!out || s->pos!=3) goto done;
+    for (int i=0;i<12;i++)
+        if (i!=4 && i!=5 && memcmp(reference+pos[i]*Q3_D,out+i*Q3_D,sizeof(last))) goto done;
     out=q3_forward(s,ids+3,1);
     if (!out || memcmp(last,out,sizeof(last))) goto done;
     bad=0;

@@ -15,6 +15,7 @@ struct Q3State {
     const Q3Model *model;
     Q3Lora lora;
     int pos,cap,depth;
+    const int *positions;
     float *cache,*scores;
     float angles[Q3_TILE*Q3_HEAD],freq[Q3_HEAD/2];
     float x[Q3_TILE*Q3_D],h[Q3_TILE*Q3_D],q[Q3_TILE*Q3_D],a[Q3_TILE*Q3_D];
@@ -33,6 +34,7 @@ Q3State *q3_state(const Q3Model *m,int capacity) {
     Q3State *s=malloc(sizeof(*s));
     if (!s) return NULL;
     s->model=m;
+    s->positions=NULL;
     memset(&s->lora,0,sizeof(s->lora));
     s->cap=capacity;
     s->pos=0;
@@ -181,7 +183,7 @@ int q3_head(const Q3Model *m,const float *hidden,float *logits,int n) {
 typedef struct {
     Q3State *s;
     float *keys,*values;
-    int n;
+    int n,first,pos;
 } Attention;
 
 static void attention(void *arg,int lane,int lanes) {
@@ -189,8 +191,9 @@ static void attention(void *arg,int lane,int lanes) {
     Q3State *s=a->s;
     for (int i=lane;i<a->n*32;i+=lanes) {
         int offset=(i%32)/4*Q3_HEAD;
-        cf_q3_attend(s->q+i*Q3_HEAD,a->keys+offset,a->values+offset,
-                     s->scores+lane*s->cap,s->a+i*Q3_HEAD,s->pos+i/32+1);
+        int row=a->first*Q3_D+i*Q3_HEAD;
+        cf_q3_attend(s->q+row,a->keys+offset,a->values+offset,
+                     s->scores+lane*s->cap,s->a+row,a->pos+i/32+1);
     }
 }
 
@@ -227,12 +230,27 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     }
     rotate(s,s->q,b->qnorm,32,n);
     rotate(s,k,b->knorm,8,n);
-    int handled=s->model->attend && !raw_q ?
-        s->model->attend(index,s->pos,n,s->q,keys,keys+span,s->a,NULL,0) : 0;
-    if (handled<0) return 1;
-    if (!handled) {
-        Attention a={s,keys,keys+span,n};
-        q_parallel(attention,&a);
+    // Projections and the FFN share one weight pass. Attention visits
+    // each causal segment separately, in order. A rewind moves its new
+    // KV rows to the left only, so later inputs remain intact.
+    for (int first=0;first<n;) {
+        int pos=s->pos,count=n;
+        if (s->positions) {
+            pos=s->positions[first];
+            count=1;
+            while (first+count<n && s->positions[first+count]==pos+count) count++;
+            size_t bytes=count*Q3_KV*sizeof(float);
+            memmove(keys+pos*Q3_KV,k+first*Q3_KV,bytes);
+            memmove(keys+span+pos*Q3_KV,k+span+first*Q3_KV,bytes);
+        }
+        int handled=s->model->attend && !raw_q ?
+            s->model->attend(index,pos,count,s->q+first*Q3_D,keys,keys+span,s->a+first*Q3_D,NULL,0) : 0;
+        if (handled<0) return 1;
+        if (!handled) {
+            Attention a={s,keys,keys+span,count,first,pos};
+            q_parallel(attention,&a);
+        }
+        first+=count;
     }
     if (q3_project(s,&b->o,s->a,s->h,n)) return 1;
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
@@ -265,8 +283,9 @@ static int layer(Q3State *s,int index,int n) {
 static void angles(Q3State *s,int n) {
     for (int i=0;i<n;i++) {
         float *a=s->angles+i*Q3_HEAD;
+        int position=s->positions ? s->positions[i] : s->pos+i;
         for (int j=0;j<64;j++) {
-            float phase=(s->pos+i)*s->freq[j];
+            float phase=position*s->freq[j];
             a[j]=cos(phase);
             a[j+64]=sin(phase);
         }
@@ -292,6 +311,22 @@ const float *q3_forward(Q3State *s,const int *ids,int n) {
     for (int i=0;i<n*Q3_D;i++) if (!isfinite(s->h[i])) return NULL;
     s->pos+=n;
     return s->h;
+}
+
+const float *q3_forward_packed(Q3State *s,const int *ids,const int *positions,int n) {
+    if (!s || !ids || !positions || n<1 || n>Q3_TILE || positions[0]<0 ||
+        positions[0]>s->pos || n>s->cap-positions[0]) return NULL;
+    int rewinds=0;
+    for (int i=1;i<n;i++) {
+        if (positions[i]<0 || positions[i]>positions[i-1]+1) return NULL;
+        if (positions[i]!=positions[i-1]+1) rewinds++;
+    }
+    s->pos=positions[0];
+    if (rewinds) s->positions=positions;
+    const float *out=q3_forward(s,ids,n);
+    s->positions=NULL;
+    if (out) s->pos=positions[n-1]+1;
+    return out;
 }
 
 // Activation checkpointing stores only the residual stream at the input

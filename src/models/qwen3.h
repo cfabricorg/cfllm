@@ -59,6 +59,9 @@ void q3_reset(Q3State *s);
 // Return n contiguous final-normalized rows [n,Q3_D], borrowed until the
 // next call. n is in [1,Q3_TILE]. Only a successful tile advances the cache.
 const float *q3_forward(Q3State *s,const int *ids,int n);
+// Teacher-forced rows in file order. Each position can continue the last
+// row or rewind to any shared prefix. Only the final branch remains in KV.
+const float *q3_forward_packed(Q3State *s,const int *ids,const int *positions,int n);
 int q3_head(const Q3Model *m,const float *hidden,float *logits,int n);
 // Append to an optional cache of x entering layer first, [length,D].
 // The caller supplies matching earlier rows after a rewind. Use a separate

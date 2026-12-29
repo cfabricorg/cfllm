@@ -116,6 +116,7 @@ typedef struct {
     Id data;
     Q3State *s;
     int previous[Q3_CONTEXT],length,previous_call;
+    int pending,ids[Q3_TILE],positions[Q3_TILE],labels[Q3_TILE],ends[Q3_TILE];
 } Samples;
 
 static void release(Samples *d) {
@@ -125,6 +126,32 @@ static void release(Samples *d) {
         free(b->scores);
         free(b);
     }
+}
+
+// Accumulate short turns into one decoder tile, preserving the original
+// supervised row order, optimizer batches and checkpoint fingerprints.
+static int flush_features(Samples *d) {
+    if (!d->pending) return 0;
+    const float *h=q3_forward_packed(d->s,d->ids,d->positions,d->pending);
+    if (!h) return 1;
+    for (int i=0;i<d->pending;i++) {
+        if (d->labels[i]<0) continue;
+        Batch *b=d->last;
+        if (!b || b->n==Q3_TILE) {
+            b=calloc(1,sizeof(Batch));
+            if (!b) return 1;
+            if (d->last) d->last->next=b;
+            else d->first=b;
+            d->last=b;
+            d->batches++;
+        }
+        memcpy(b->hidden+b->n*Q3_D,h+i*Q3_D,sizeof(float)*Q3_D);
+        b->labels[b->n]=d->labels[i];
+        b->end[b->n++]=d->ends[i];
+        d->targets++;
+    }
+    d->pending=0;
+    return 0;
 }
 
 // positions [start-1,count-2] predict the supervised tokens [start,count).
@@ -143,30 +170,14 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
     if (turn>1 && d->previous_call) d->results++;
     d->previous_call=call;
     while (pos<start-1 && pos<d->length && d->previous[pos]==t->ids[pos]) pos++;
-    if (q3_rewind(d->s,pos)) return 1;
-    while (pos<t->count-1) {
-        int n=t->count-pos-1;
-        if (n>Q3_TILE) n=Q3_TILE;
-        const float *h=q3_forward(d->s,t->ids+pos,n);
-        if (!h) return 1;
-        for (int i=0;i<n;i++) {
-            int target=pos+i+1;
-            if (target<start) continue;
-            Batch *b=d->last;
-            if (!b || b->n==Q3_TILE) {
-                b=calloc(1,sizeof(Batch));
-                if (!b) return 1;
-                if (d->last) d->last->next=b;
-                else d->first=b;
-                d->last=b;
-                d->batches++;
-            }
-            memcpy(b->hidden+b->n*Q3_D,h+i*Q3_D,sizeof(float)*Q3_D);
-            b->labels[b->n]=t->ids[target];
-            b->end[b->n++]=target+1==t->count ? 1+call : 0;
-            d->targets++;
-        }
-        pos+=n;
+    for (;pos<t->count-1;pos++) {
+        int i=d->pending++;
+        d->ids[i]=t->ids[pos];
+        d->positions[i]=pos;
+        d->labels[i]=pos+1>=start ? t->ids[pos+1] : -1;
+        d->ends[i]=pos+2==t->count ? 1+call : 0;
+        if ((d->pending==Q3_TILE || d->positions[0]+d->pending==Q3_CONTEXT) &&
+            flush_features(d)) return 1;
     }
     d->length=pos;
     memcpy(d->previous,t->ids,pos*sizeof(int));
@@ -178,7 +189,7 @@ static int features(Samples *d,const Q3Model *m,const char *path) {
     // Keep old CPU identities and allow either adapter on either device.
     d->data=m->linear ? q3_hash(seed,"cuda",4) : seed;
     d->s=q3_state(m,Q3_CONTEXT);
-    int bad=!d->s || q3_dataset(path,collect,d);
+    int bad=!d->s || q3_dataset(path,collect,d) || flush_features(d);
     q3_free(d->s);
     d->s=NULL;
     return bad || !d->targets;
