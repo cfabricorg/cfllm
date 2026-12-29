@@ -49,7 +49,7 @@ Automatic decisions use Tev1 on Ollama if configured. Select `full` or
 
 ### Discover or supervise providers
 
-The optional [catalog router](../tools/router/main.py) uses Python 3.11+
+The optional [catalog router](router.md) uses Python 3.11+
 and the same default port as `etc/auto.toml`. Choose one or change the
 port with `-p`. Validate the configuration offline, then choose one launch mode.
 

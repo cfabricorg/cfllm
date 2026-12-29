@@ -1,0 +1,36 @@
+# Opt-in private experiment. This saves eligible user prompts and replies.
+# Build the compact checkpoint first. See doc/router.md.
+# ./cfllm router --supervise etc/router-learn.toml
+[server]
+port = 8180
+
+[provider.local]
+type = "cfllm"
+models = [
+  { profile = "gemma4.toml", memory_mb = 24576 },
+  { profile = "gemma4-code.toml", name = "compact", memory_mb = 22528 },
+]
+
+[workers]
+max_loaded = 2
+memory_mb = 49152
+min_free_mb = 8192
+idle_seconds = 900
+
+[router]
+default = "local::gemma4:31b"
+history = "../build/router/stats.sqlite"
+
+[[distill]]
+task = "chat"
+teacher = "local::gemma4:31b"
+student = "local::compact"
+path = "../build/router/gemma-chat.jsonl"
+max_rows = 1024
+seed = true
+batch = 16
+min_examples = 16
+trial_percent = 5
+min_ratings = 5
+min_quality = 0.8
+max_percent = 75
