@@ -1351,10 +1351,11 @@ int cuda_linear_driver(LinearDriver *d) {
 
 // A diffusion session owns the linear driver and its default stream.
 // Only ID and score copies cross the host boundary between iterations.
-static void *diff_grid[3],*diff_pack,*diff_project,*diff_sum,*diff_norm;
+static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm;
 int cuda_diff_start(LinearDriver *driver,Address scratch) {
     return cuda_linear_tensor(driver,scratch) || LOAD_KERNEL(diff_mma,diffmma) ||
-        LOAD_KERNEL(diff_sum,diffsum) || LOAD_KERNEL(diff_norm,diffnorm) ||
+        LOAD_KERNEL(diff_grid[DIFF_SUM],diffsum) || LOAD_KERNEL(diff_grid[DIFF_ADD],diffadd) ||
+        LOAD_KERNEL(diff_grid[DIFF_GLU],diffglu) || LOAD_KERNEL(diff_norm,diffnorm) ||
         LOAD_KERNEL(diff_pack,diffpack) || LOAD_KERNEL(diff_project,diffproject) ||
         LOAD_KERNEL(diff_grid[DIFF_POINT],diffpoint) || LOAD_KERNEL(diff_grid[DIFF_ATTEND],diffattend) ||
         LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
@@ -1373,19 +1374,15 @@ int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type) {
     return enqueue_values(diff_pack,args,rows*cols/1024,256,NULL);
 }
 
-int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int reuse) {
+int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int parts) {
     Address pack[]={x,nv_scratch,cols,n,bf16};
-    int parts=rows>3072 ? 1 : 8;
-    Address partial=nv_scratch+4L*((n+15)/16)*16*3072;
-    Address args[]={packed,nv_scratch,parts==1 ? y : partial,rows,cols,n,bf16,parts};
-    Address sum[]={partial,y,rows*n};
+    Address args[]={packed,nv_scratch,y,rows,cols,n,bf16,parts};
     int tiles=(n+15)/16,groups=tiles;
 #if CFLLM_MMA_SLOTS >= 2
     groups=(tiles+1)/2;
 #endif
-    return (!reuse && enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL)) ||
-        enqueue_values(diff_project,args,parts*groups*(rows/32),128,NULL) ||
-        (parts>1 && enqueue_values(diff_sum,sum,rows*n/128,128,NULL));
+    return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
+        enqueue_values(diff_project,args,parts*groups*(rows/32),128,NULL);
 }
 
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16) {

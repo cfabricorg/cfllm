@@ -33,6 +33,19 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     unsigned span=cols/parts;
     w+=part*span*2;
     x+=part*span*4;
+    // The packed Q/K/V and gate/up matrices share the input width.
+    // Give each its own eight planes with its original token stride.
+    if (rows==4096 || rows==6144) {
+        rows/=2;
+        if (base>=rows) {
+            base-=rows;
+            out+=parts*n*rows;
+            if (rows==2048) {
+                rows=1024;
+                if (base>=rows) { base-=rows; out+=parts*n*rows; }
+            }
+        }
+    }
     out+=part*rows*n;
     unsigned token=lane/4;
     out+=(16*tile+token)*rows+base+2*(lane%4);

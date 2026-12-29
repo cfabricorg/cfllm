@@ -242,7 +242,9 @@ int diff_cuda_open(Diffusion *d,int cuda) {
     int cap=d->context;
     int tile=d->blocked ? d->options.block : cap;
     int pitch=((tile+15)/16)*16;
-    int pack_words=cuda==1 ? 3072 : 9*3072;
+    // Only packed activations need dedicated scratch. Until the head runs,
+    // logits can hold all eight planes of the widest group (8 * 6144).
+    int pack_words=3072;
     long words=cap*(128+2*28*1024)+pitch*(pack_words+2+8192+DIFF_QVOCAB+2);
     FlashMatrix *resident[28*4+2];
     Address *binding[28*4+2];
@@ -322,14 +324,13 @@ static Address weight(Diffusion *d,FlashMatrix *w) {
     return d->gpu->weights+(w->data-(const unsigned char *)d->model.map);
 }
 
-static int product(Diffusion *d,FlashMatrix *w,Address x,Address y,int n,int index) {
-    if (d->gpu->packed) {
-        // Q/K/V and gate/up share the same packed activation. Split sums
-        // only touch the scratch region after the live activation tiles.
-        int slot=index%7,reuse=slot==1 || slot==2 || slot==5;
-        return cuda_diff_project(d->gpu->tiles[index],x,y,w->rows,w->cols,n,w->type==GG_BF16,reuse);
-    }
+static int compact(Diffusion *d,FlashMatrix *w,Address x,Address y,int n) {
     return d->gpu->driver.launch(w->type,weight(d,w),0,1,w->rows,w->cols,x,y,n);
+}
+
+static int reduce_planes(int op,Address p,Address y,int size) {
+    Address args[]={p,y,size};
+    return cuda_diff_grid(op,args,size);
 }
 
 static int point(Address dst,Address src,Address ids,int type,int op,Address angles,int heads,int threads) {
@@ -337,12 +338,42 @@ static int point(Address dst,Address src,Address ids,int type,int op,Address ang
     return cuda_diff_grid(DIFF_POINT,args,threads);
 }
 
+static int qkv(Diffusion *d,int l,Address k,Address v,int n) {
+    DiffCuda *g=d->gpu;
+    FlashLayer *w=d->model.layer+l;
+    if (!g->packed) return compact(d,&w->q,g->a,g->q,n) ||
+        compact(d,&w->k,g->a,k,n) || compact(d,&w->v,g->a,v,n);
+    Address p=g->logits;
+    long plane=4L*n*1024;
+    return cuda_diff_project(g->tiles[7*l],g->a,p,4096,1024,n,w->q.type==GG_BF16,8) ||
+        reduce_planes(DIFF_SUM,p,g->q,n*2048) ||
+        reduce_planes(DIFF_SUM,p+16*plane,k,n*1024) ||
+        reduce_planes(DIFF_SUM,p+24*plane,v,n*1024);
+}
+
+static int residual(Diffusion *d,FlashMatrix *w,int index,Address x,int n) {
+    DiffCuda *g=d->gpu;
+    if (!g->packed) return compact(d,w,x,g->a,n) || point(g->x,g->a,0,0,1,0,0,n*1024);
+    return cuda_diff_project(g->tiles[index],x,g->logits,1024,w->cols,n,w->type==GG_BF16,8) ||
+        reduce_planes(DIFF_ADD,g->logits,g->x,n*1024);
+}
+
+static int swiglu(Diffusion *d,int l,int n) {
+    DiffCuda *g=d->gpu;
+    FlashLayer *w=d->model.layer+l;
+    Address up=g->q+4L*n*3072;
+    if (!g->packed) return compact(d,&w->gate,g->a,g->q,n) || compact(d,&w->up,g->a,up,n) ||
+        g->driver.stage(g->q,up,g->q,3072,n,2,0);
+    return cuda_diff_project(g->tiles[7*l+4],g->a,g->logits,6144,1024,n,w->gate.type==GG_BF16,8) ||
+        reduce_planes(DIFF_GLU,g->logits,g->q,n*3072);
+}
+
 int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
     DiffCuda *g=d->gpu;
     LinearDriver *r=&g->driver;
     Flash *m=&d->model;
     int type=m->embed.type,bf=type==GG_BF16;
-    Address x=g->x,a=g->a,q=g->q,up=q+4L*n*3072,angle=g->angles+4L*128*pos;
+    Address x=g->x,a=g->a,q=g->q,angle=g->angles+4L*128*pos;
     int indices[DIFF_TILE*2];
     memcpy(indices,d->ids+pos,4*n);
     memcpy(indices+n,d->positions,4*count);
@@ -354,21 +385,19 @@ int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
         Address k=keys+4096L*pos;
         Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0};
         if (cuda_diff_norm(x,g->layer[l].norm,a,n,bf) ||
-            product(d,&w->q,a,q,n,l*7+0) || product(d,&w->k,a,k,n,l*7+1) ||
-            product(d,&w->v,a,values+4096L*pos,n,l*7+2) ||
+            qkv(d,l,k,values+4096L*pos,n) ||
             point(q,g->layer[l].qn,0,type,3,angle,16,n*16*32) ||
             point(k,g->layer[l].kn,0,type,3,angle,8,n*8*32) ||
             cuda_diff_grid(DIFF_ATTEND,attention,n*16*32) ||
-            product(d,&w->o,g->mix,a,n,l*7+3) || point(x,a,0,0,1,0,0,n*1024) ||
+            residual(d,&w->o,l*7+3,g->mix,n) ||
             cuda_diff_norm(x,g->layer[l].ffn,a,n,bf) ||
-            product(d,&w->gate,a,q,n,l*7+4) || product(d,&w->up,a,up,n,l*7+5) ||
-            r->stage(q,up,q,3072,n,2,0) || product(d,&w->down,q,a,n,l*7+6) ||
-            point(x,a,0,0,1,0,0,n*1024)) return 1;
+            swiglu(d,l,n) || residual(d,&w->down,l*7+6,q,n)) return 1;
     }
     if (!count) return 0;
     if (point(a,x,g->ids+4*n,0,2,0,0,count*1024) ||
         cuda_diff_norm(a,g->final,q,count,bf) ||
-        product(d,&m->out,q,g->logits,count,196)) return 1;
+        (g->packed ? cuda_diff_project(g->tiles[196],q,g->logits,DIFF_QVOCAB,1024,count,bf,1)
+                   : compact(d,&m->out,q,g->logits,count))) return 1;
     if (!greedy) return r->get(d->hidden,q,4096L*count) ||
         r->get(d->logits,g->logits,4L*DIFF_QVOCAB*count);
     Address args[]={g->logits,g->selected,greedy==1};

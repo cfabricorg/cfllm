@@ -737,8 +737,14 @@ softmax over the prefix and current block. `diffmma` unpacks Q4_0 weights
 into FP16 fragments in registers. Alternatively, `diffpack` prepares
 aligned 8 by 16 FP16 or BF16 weight fragments once. `diffproject` splits
 the inner dimension into eight independent sums for transformer layers.
-`diffsum` combines these FP32 partials in fixed order. The vocabulary
-projection already has enough independent rows for one partition.
+Q/K/V share a launch, as do gate/up. Each matrix owns eight consecutive
+FP32 planes of its original token stride. They borrow the unused logits
+buffer on the same stream until the final projection. The Chapel CUDA
+loops assign one element per thread. `diffsum` combines Q/K/V partials
+in a fixed tree directly into the query or KV destination. `diffadd`
+includes the residual update for output and down projections. `diffglu`
+reduces both gate and up before writing their SwiGLU product. The
+vocabulary projection has enough independent rows for one partition.
 `diffpick` reduces a masked position across eight warps, choosing the
 lowest ID on ties. Greedy generation returns just an ID and confidence
 per hole. Sampling and head adapters retrieve full scores.

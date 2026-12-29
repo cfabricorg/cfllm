@@ -183,9 +183,15 @@ $(BUILD)/expert-reports-test: tests/expert-reports.c src/expert_reports.c src/ex
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter %.c,$^)
 
 # Opt in to real checkpoint downloads and CUDA hardware checks.
-.PHONY: check-diffusion-cuda
-check-diffusion-cuda: cfllm
+.PHONY: check-diffusion-cuda check-diffusion-kernels
+check-diffusion-cuda: cfllm check-diffusion-kernels
 	python3 tests/diffusion-cuda.py
+
+check-diffusion-kernels: $(BUILD)/diffusion-cuda-test
+	./$<
+
+$(BUILD)/diffusion-cuda-test: tests/diffusion-cuda.c $(CUDA) src/kernels/linear.h
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 check: $(BUILD)/expert-reports-test $(BUILD)/flash-head-test $(BUILD)/ggemm-test
 check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test $(BUILD)/flash-token-test
@@ -378,7 +384,7 @@ clean:
 	rm -f $(BUILD)/ink-cpu.txt $(BUILD)/ink-gfx1030.txt $(BUILD)/ink-cuda.txt
 	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
 	rm -f $(BUILD)/linear-test $(BUILD)/project-*.so $(BUILD)/project.so
-	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test
+	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test $(BUILD)/diffusion-cuda-test
 	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(BUILD)/flash-metal.dylib $(FLASH_METAL_SHADERS)
 	rm -f $(BUILD)/q4-mlx.dylib $(BUILD)/q4-mlx-test $(BUILD)/q4-mlx-ggml.o
@@ -480,7 +486,8 @@ $(BUILD)/nvmma.ptx $(BUILD)/nvmma110.ptx $(BUILD)/bfmma.ptx: src/kernels/cuda/nv
 $(BUILD)/linear.ptx $(NV_PTX): src/kernels/cuda/nvfp4.h
 $(NV_PTX): src/kernels/cuda/nvfp4.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(findstring nvone,$@),-DNV_SINGLE) $(if $(findstring 110.ptx,$@),-DNV_NATIVE --gpu-sm=110a) $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvfp4 src/kernels/cuda/nvfp4.c -o $@
-DIFF_PTX := $(addprefix $(BUILD)/,diffpoint.ptx diffattend.ptx diffpick.ptx diffmma.ptx diffpack.ptx diffproject.ptx diffsum.ptx diffnorm.ptx)
+DIFF_REDUCE_PTX := $(addprefix $(BUILD)/,diffsum.ptx diffadd.ptx diffglu.ptx)
+DIFF_PTX := $(DIFF_REDUCE_PTX) $(addprefix $(BUILD)/,diffpoint.ptx diffattend.ptx diffpick.ptx diffmma.ptx diffpack.ptx diffproject.ptx diffnorm.ptx)
 PTX += $(DIFF_PTX)
 $(BUILD)/diffpack.ptx $(BUILD)/diffpoint.ptx: src/kernels/cuda/ggvalue.h src/kernels/ggml.h
 $(BUILD)/diffnorm.ptx $(BUILD)/diffpick.ptx: src/kernels/cuda/scratch.h
@@ -529,6 +536,8 @@ $(BUILD)/expertgroup110.ptx $(BUILD)/groupdown110.ptx: src/kernels/cuda/experts.
 	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_NATIVE $(if $(filter %/groupdown110.ptx,$@),-DEXPERT_DOWN) $(CUDA_ARGS) --gpu=cuda --gpu-sm=110a --gpu-kernel=experts $< -o $@
 $(BUILD)/tiled.ptx: src/kernels/cuda/tiled.chpl $(CF) | $(BUILD)
 	$(CF) $(CUDA_ARGS) --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed --gpu-kernel=tiled $< -o $@
+$(DIFF_REDUCE_PTX): $(BUILD)/%.ptx: src/kernels/cuda/diffreduce.chpl $(CF) | $(BUILD)
+	$(CF) $(CUDA_ARGS) --gpu=cuda --gpu-auto-loop --gpu-kernel=$* $< -o $@
 $(BUILD)/qscore.ptx $(BUILD)/swiglu.ptx: $(BUILD)/%.ptx: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=cuda --gpu-auto-loop --gpu-kernel=cf_$* $< -o $@
 $(BUILD)/deltaconv.ptx $(BUILD)/delta.ptx $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
