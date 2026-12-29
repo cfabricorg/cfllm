@@ -218,7 +218,7 @@ static int q3_project(Q3State *s,const Q3Linear *w,const float *x,float *out,int
     return s->model->linear(LINEAR_NVFP4,w->packed,w->scales,w->factor,w->rows,w->cols,x,out,n);
 }
 
-static LinearWeight projection(const Q3Linear *w) {
+static LinearWeight q3_weight_view(const Q3Linear *w) {
     return (LinearWeight){LINEAR_NVFP4,w->packed,w->scales,w->factor};
 }
 
@@ -231,7 +231,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     norm(s->x,b->input,s->h,n);
     int joined=0;
     if (s->model->qkv) {
-        LinearWeight weights[]={projection(&b->q),projection(&b->k),projection(&b->v)};
+        LinearWeight weights[]={q3_weight_view(&b->q),q3_weight_view(&b->k),q3_weight_view(&b->v)};
         joined=s->model->qkv(weights,Q3_D,Q3_KV,n,s->h,s->q);
         if (joined<0) return 1;
     }
@@ -273,7 +273,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     int fused=0;
     if (s->model->ffn && !raw_q) {
-        LinearWeight weights[]={projection(&b->gate),projection(&b->up),projection(&b->down)};
+        LinearWeight weights[]={q3_weight_view(&b->gate),q3_weight_view(&b->up),q3_weight_view(&b->down)};
         fused=s->model->ffn(weights,Q3_D,Q3_FF,n,s->x,b->post,1,1e-6f,0,s->h);
         if (fused<0) return 1;
     }
