@@ -135,6 +135,52 @@ static int stream_rows(Linear multiply) {
     return bad;
 }
 
+// Reference the transposed operator directly. Include an existing
+// residual, incomplete groups, and a vocabulary that forces two uploads.
+static int gradients(void) {
+    enum { rows=256, cols=272, big=151936, small=16, n=7 };
+    static unsigned char packed_grad[rows*cols/2], sc[rows*cols/16];
+    static unsigned short head[big*small];
+    static float dy[big*n], dx[cols*TILE+2], expected[cols*TILE];
+    const float fp4[]={0,.5,1,1.5,2,3,4,6,0,-.5,-1,-1.5,-2,-3,-4,-6};
+    for (int i=0;i<sizeof(packed_grad);i++) packed_grad[i]=i*79+i/11;
+    for (int i=0;i<sizeof(sc);i++) sc[i]=(i*43+i/7)%127;
+    for (int i=0;i<big*small;i++) head[i]=0x3e00+i%512+(i%3==0 ? 32768 : 0);
+    for (int i=0;i<big*n;i++) dy[i]=(i%13-6)/128.0f;
+    LinearWeight four={LINEAR_NVFP4,packed_grad,sc,0.010344f};
+    LinearWeight full={LINEAR_BF16,head,NULL,1};
+    for (int trial=0;trial<2;trial++) {
+        int h=trial ? big : rows, w=trial ? small : cols, batch=trial ? n : TILE;
+        for (int t=0;t<batch;t++) {
+            for (int j=0;j<w;j++) {
+                float sum=(j%11-6)*0.125f;
+                for (int i=0;i<h;i++) {
+                    int k=i*w+j;
+                    float weight;
+                    if (trial) weight=__builtin_cfabric_bf16(head[k]);
+                    else {
+                        int s=sc[k/16],e=s/8;
+                        float scale=four.factor*ldexp(s%8+(e ? 8 : 0),e ? e-10 : -9);
+                        weight=fp4[(packed_grad[k/2]>>(4*(k%2)))&15]*scale;
+                    }
+                    sum=(float)((double)sum+(double)dy[t*h+i]*weight);
+                }
+                expected[t*w+j]=sum;
+            }
+        }
+        for (int count=1;count<=batch;count++) {
+            dx[0]=dx[count*w+1]=123;
+            for (int i=0;i<count*w;i++) dx[i+1]=(i%w%11-6)*0.125f;
+            if (linear_grad(trial ? &full : &four,h,w,dy,dx+1,count)!=1 ||
+                dx[0]!=123 || dx[count*w+1]!=123 || memcmp(expected,dx+1,count*w*sizeof(float))) {
+                fprintf(stderr,"gradient mismatch at %d x %d and %d positions\n",h,w,count);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 // Grouped QKV must return the same matrices in the same row order
 // as three independent launches, including odd tiles and partial warps.
 static int joined_qkv(Linear project) {
@@ -230,12 +276,13 @@ int main(int argc,char **argv) {
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
     if (!project || test(project) || packed_tiles(project) || joined_qkv(project)) return 1;
     if (!strcmp(argv[1],"--cuda")) {
-        if (greedy_rows() || tensor_tiles(project) || greedy_rows() || joined_qkv(project)) return 1;
+        if (gradients() || greedy_rows() || tensor_tiles(project) || greedy_rows() || joined_qkv(project)) return 1;
         state.page=0;
         state.room=0;
         LinearWeight staged[3];
         for (int i=0;i<3;i++) staged[i]=(LinearWeight){LINEAR_NVFP4,packed[1],scales,1};
-        if (linear_qkv(staged,16,16,1,x,out)) return 1;
+        if (linear_qkv(staged,16,16,1,x,out) ||
+            linear_grad(staged,16,16,x,out,1)) return 1;
         int ids[N];
         if (linear_greedy_rows(LINEAR_BF16,bf,R-1,C,x,ids,N)!=-1) return 1;
     }
