@@ -5,7 +5,7 @@ Use this prompt with a coding agent in a CFLLM checkout on each machine.
 > Build CFLLM for this machine. Check the actual hardware and use
 > `./cfllm list --local` and `python3 tools/ai-benchmark.py --backend cuda --list`
 > to find local models. Substitute `cpu`, `hip` or `metal` for `cuda` as
-> appropriate. On an idle machine, run `make ai-benchmark AI_BENCH_ARGS='--backend cuda'`
+> appropriate. On an idle machine, run `make update-readme-benchmark AI_BENCH_ARGS='--backend cuda'`
 > once per backend you want to measure. Use the exact prompt in
 > [doc/ai-benchmark.txt](ai-benchmark.txt) with the runner's default settings.
 > Check that the hardware names are correct. Keep other machines' results
@@ -24,14 +24,16 @@ on NVIDIA, use the model IDs printed by the runner.
 ```sh
 make cfllm
 python3 tools/ai-benchmark.py --backend cuda --list
-make ai-benchmark AI_BENCH_ARGS='--backend cuda gemma4:31b qwen3-8b'
+make update-readme-benchmark AI_BENCH_ARGS='--backend cuda gemma4:31b qwen3-8b'
 ```
 
 Omit the IDs to measure every recognized local model for that backend.
-The default backend is CPU. These are separate examples for other machines.
+`make update-readme-benchmark` selects CUDA on a detected NVIDIA device,
+Metal with the built GPT-OSS plugin on macOS and CPU otherwise. To select a
+backend explicitly, use one of these examples.
 
 ```sh
-make ai-benchmark AI_BENCH_ARGS='--backend cpu stories260k'
+make update-readme-benchmark AI_BENCH_ARGS='--backend cpu stories260k'
 make hip
 python3 tools/ai-benchmark.py --backend hip --hardware 'AMD Radeon RX 6800' sophon:4b
 make metal

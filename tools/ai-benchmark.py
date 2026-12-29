@@ -196,6 +196,21 @@ def read_results():
     return records
 
 
+def matrix(records):
+    devices = sorted({k[:2] for k in records})
+    models = sorted({k[2] for k in records}, key=NAMES.get)
+    headers = [f"{name} ({'Metal' if backend == 'metal' else backend.upper()})"
+               for name, backend in devices]
+    yield "| Model | " + " | ".join(headers) + " |"
+    yield "|---|" + "---:|" * len(devices)
+    for model in models:
+        cells = []
+        for device, backend in devices:
+            row = records.get((device, backend, model))
+            cells.append(f"{statistics.median(row['rates']):,.2f}" if row else "—")
+        yield f"| {NAMES[model]} | " + " | ".join(cells) + " |"
+
+
 def render(markdown, records):
     if not records:
         raise ValueError("no measurements in doc/benchmarks")
@@ -206,15 +221,8 @@ def render(markdown, records):
     lines = ["Every model received this prompt from [`doc/ai-benchmark.txt`](doc/ai-benchmark.txt).", "",
              f"> {PROMPT}", "",
              "To update the table, follow the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md)",
-             "or run `make ai-benchmark AI_BENCH_ARGS='--backend cuda'` for NVIDIA.", "",
-             "| Model | Hardware | Backend | Decode tokens | Median tok/s |",
-             "|---|---|---|---:|---:|"]
-    for k in sorted(records):
-        device, backend, model = k
-        r = records[k]
-        label = "Metal" if backend == "metal" else backend.upper()
-        lines.append(f"| {NAMES[model]} | {device} | {label} | {r['decode_tokens']} | "
-                     f"{statistics.median(r['rates']):,.2f} |")
+             "or run `make update-readme-benchmark`. Numbers are **tok/s**. A dash means unmeasured.", ""]
+    lines.extend(matrix(records))
     return prefix + START + "\n" + "\n".join(lines) + "\n" + END + suffix
 
 
@@ -244,11 +252,19 @@ def save(results):
     replace(README, updated)
 
 
+def default_backend():
+    if platform.system() == "Darwin" and (ROOT / "build/gptoss.dylib").is_file():
+        return "metal"
+    if hardware("cuda"):
+        return "cuda"
+    return "cpu"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="*", help="model IDs from --list, default all locally available")
     parser.add_argument("--hardware", help="public hardware label, e.g. AMD Radeon RX 6800")
-    parser.add_argument("--backend", choices=BACKENDS, default="cpu", help="device to test (default cpu)")
+    parser.add_argument("--backend", choices=BACKENDS, help="override device detection")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list available local models without downloading")
     mode.add_argument("--check", action="store_true", help="check the committed table offline")
@@ -262,6 +278,7 @@ def main():
         elif README.read_text() != render(README.read_text(), read_results()):
             parser.error("README table is stale. Run tools/ai-benchmark.py --render")
         return 0
+    args.backend = args.backend or default_backend()
     ready = list(available(args.backend))
     if args.list:
         for name in ready:

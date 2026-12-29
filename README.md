@@ -82,25 +82,25 @@ Every model received this prompt from [`doc/ai-benchmark.txt`](doc/ai-benchmark.
 > Write a Python function that merges two sorted lists. Include a docstring and two tests. Return code only.
 
 To update the table, follow the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md)
-or run `make ai-benchmark AI_BENCH_ARGS='--backend cuda'` for NVIDIA.
+or run `make update-readme-benchmark`. Numbers are **tok/s**. A dash means unmeasured.
 
-| Model | Hardware | Backend | Decode tokens | Median tok/s |
-|---|---|---|---:|---:|
-| TinyStories 260K | NVIDIA Jetson AGX Thor | CPU | 47 | 8,363.66 |
-| BitNet 2B | NVIDIA Jetson AGX Thor | CUDA | 47 | 48.99 |
-| Bonsai 8B | NVIDIA Jetson AGX Thor | CUDA | 47 | 25.66 |
-| CoPaw Flash 9B | NVIDIA Jetson AGX Thor | CUDA | 47 | 18.33 |
-| Falcon-E 1B | NVIDIA Jetson AGX Thor | CUDA | 47 | 82.57 |
-| Falcon-E 3B | NVIDIA Jetson AGX Thor | CUDA | 47 | 48.16 |
-| Gemma 4 compact, FFN 16128 | NVIDIA Jetson AGX Thor | CUDA | 47 | 6.47 |
-| Gemma 4 31B Q4_K | NVIDIA Jetson AGX Thor | CUDA | 47 | 3.48 |
-| Gemma 4 31B Q4_K_M | NVIDIA Jetson AGX Thor | CUDA | 47 | 7.15 |
-| GLM-4.6V Flash | NVIDIA Jetson AGX Thor | CUDA | 47 | 10.48 |
-| GLM-4.7 Flash | NVIDIA Jetson AGX Thor | CUDA | 47 | 23.77 |
-| GPT-OSS 20B | NVIDIA Jetson AGX Thor | CUDA | 47 | 4.08 |
-| Qwen3 8B NVFP4 | NVIDIA Jetson AGX Thor | CUDA | 47 | 18.47 |
-| Qwen4 35B A3B NVFP4 | NVIDIA Jetson AGX Thor | CUDA | 47 | 20.00 |
-| Sophon 4B | NVIDIA Jetson AGX Thor | CUDA | 47 | 31.75 |
+| Model | NVIDIA Jetson AGX Thor (CPU) | NVIDIA Jetson AGX Thor (CUDA) |
+|---|---:|---:|
+| BitNet 2B | — | 48.99 |
+| Bonsai 8B | — | 25.66 |
+| CoPaw Flash 9B | — | 18.33 |
+| Falcon-E 1B | — | 82.57 |
+| Falcon-E 3B | — | 48.16 |
+| GLM-4.6V Flash | — | 10.48 |
+| GLM-4.7 Flash | — | 23.77 |
+| GPT-OSS 20B | — | 4.08 |
+| Gemma 4 31B Q4_K | — | 3.48 |
+| Gemma 4 31B Q4_K_M | — | 7.15 |
+| Gemma 4 compact, FFN 16128 | — | 6.47 |
+| Qwen3 8B NVFP4 | — | 18.47 |
+| Qwen4 35B A3B NVFP4 | — | 20.00 |
+| Sophon 4B | — | 31.75 |
+| TinyStories 260K | 8,363.66 | — |
 <!-- ai-benchmark:end -->
 
 Other workloads have separate results. [Verified edits](doc/coding.md#check-correctness-and-elapsed-time)

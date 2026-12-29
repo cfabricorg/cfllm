@@ -64,7 +64,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert second.read_bytes() == untouched
     assert table.startswith(intro) and table.endswith(tail)
     assert table.count("GPU A") == table.count("CPU B") == 1
-    assert "4.00 |" in table and "9.10 |" in table
+    assert "| Model | CPU B (CPU) | GPU A (CUDA) |" in table
+    assert "| — | 4.00 |" in table and "| 9.10 | — |" in table
+    assert "Decode tokens" not in table and "make update-readme-benchmark" in table
+    both = bench.read_results()
+    both["CPU B", "cpu", "gemma4:31b"] = dict(other, model="gemma4:31b")
+    assert "| 9.10 | 4.00 |" in bench.render(table, both)
     assert f"> {bench.PROMPT}" in table and "doc/ai-benchmark.md" in table
     assert bench.render(table, bench.read_results()) == table
     expect_failure(bench.save, [dict(first, hardware="GPU/A")])

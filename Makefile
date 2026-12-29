@@ -222,8 +222,8 @@ $(BUILD)/bench-chapel: tests/bench-chapel.c $(DENSE) $(QWEN3_OPS) $(QWEN4) $(LOR
 bench-chapel: $(BUILD)/bench-chapel
 	$<
 
-.PHONY: ai-benchmark
-ai-benchmark: cfllm
+.PHONY: update-readme-benchmark
+update-readme-benchmark: cfllm
 	python3 tools/ai-benchmark.py $(AI_BENCH_ARGS)
 
 .PHONY: bench
