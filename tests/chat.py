@@ -101,6 +101,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert timing["prompt_n"] > 0 and timing["cached_n"] >= 0
         assert timing["wall_ms"] >= timing["predicted_ms"] >= 0
         assert timing["proposed"] == timing["accepted"] == 0
+    shown = cli("-n", "3", "chat", "--json", "--timings", profile, input="x\n")
+    speed = json.loads(shown.stdout)["timings"]["predicted_per_second"]
+    assert f"decode {speed:.2f} tok/s, output " in shown.stderr
+    one = cli("-n", "1", "chat", profile, input="x\n")
+    assert "decode n/a, output " in one.stderr
+    assert "decode " not in chat("--json", "--timings", profile, text="x\n").stderr
     chat("--timings", profile, text="x", ok=False)
     chat("--json", "--timings", "--timings", profile, text="x", ok=False)
     cli("--json", "--timings", "run", profile, "x", ok=False)

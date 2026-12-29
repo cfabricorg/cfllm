@@ -18,6 +18,20 @@ void report_rate(const char *source, double start, int count) {
                 source,count,elapsed,count/elapsed);
 }
 
+// Use the same decode interval as chat --json --timings. The overall
+// output rate also pays for prompt processing and the first token.
+void report_chat_rates(const char *source,const GenerationTiming *t,int cached,
+                       double start,int count) {
+    if (quiet) return;
+    double elapsed=seconds()-start;
+    if (elapsed<=0) return;
+    char decode[64]="n/a";
+    if (t->predicted_ms>0)
+        snprintf(decode,sizeof(decode),"%.2f tok/s",t->predicted_per_second);
+    fprintf(stderr,"%s: %d new prompt tokens, %d cached, decode %s, output %.2f tok/s (%d)\n",
+            source,t->prompt_n,cached,decode,count/elapsed,count);
+}
+
 #include "json.h"
 #include <stdlib.h>
 #include <string.h>

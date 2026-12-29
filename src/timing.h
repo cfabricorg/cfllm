@@ -11,6 +11,9 @@ typedef struct {
     double prompt_ms, predicted_ms, predicted_per_second;
 } GenerationTiming;
 
+void report_chat_rates(const char *source,const GenerationTiming *t,int cached,
+                       double start,int count);
+
 static inline void generation_timing(GenerationTiming *t,int prompt,int cached,
         int generated,int replay,double start,double first,double last) {
     int skip=replay ? replay : 1;

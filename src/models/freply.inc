@@ -166,9 +166,9 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     }
     if (flash_emit(&o,held,tail,&pending,0) || flash_emit(&o,turn.held,tail,&pending,1)) goto done;
     if (answer && (putchar('\n')==EOF || fflush(stdout))) goto done;
-    if (answer) report_rate("chat",start,generated);
     GenerationTiming timing;
     generation_timing(&timing,prompt,q->cached,generated,0,start,first,last);
+    if (answer) report_chat_rates("chat",&timing,q->cached,start,generated);
     if (!finish_reply(&o,prompt,generated,reason,finish,usage,&timing) && complete)
         cf_lookup_finish(&q->lookup);
     goto done;
