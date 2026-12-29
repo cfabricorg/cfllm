@@ -6,7 +6,9 @@ import time
 import tomllib
 
 from catalog import flag, number, require, table
+from grading import INVALID, answer, training_row
 from policy import qualified, task_name
+from shadow import Shadow
 
 
 def plain(messages):
@@ -21,14 +23,15 @@ def plain(messages):
 class Lesson:
     def __init__(self, config, base, policy):
         table(config, "task teacher student path seed batch max_rows min_examples "
-                      "trial_percent max_percent min_ratings min_quality")
+                      "trial_percent max_percent min_ratings min_quality traces grader "
+                      "shadow_percent min_checks max_slowdown")
         self.task = task_name(config.get("task", "chat"))
         self.teacher = qualified(config["teacher"], policy.catalog)
         self.student = qualified(config["student"], policy.catalog)
         student = policy.catalog.models.get(self.student)
         require(student and student.endpoint.local and not student.decision_only and
                 self.teacher != self.student, "expected a separate static local student")
-        require(self.task == "chat" or self.task in policy.tasks, "unknown distillation task")
+        require(self.task in ("chat", "tools") or self.task in policy.tasks, "unknown distillation task")
         if self.task in policy.tasks:
             require(self.teacher in policy.tasks[self.task]["models"], "task must include its teacher")
         self.path = (base / config["path"]).absolute()
@@ -36,7 +39,13 @@ class Lesson:
                 "use a dedicated private .jsonl path")
         self.pool = policy.pool
         self.history = policy.history
+        self.grader = config.get("grader", "auto")
+        require(self.grader in ("auto", "python", "json", "text"), "invalid grader")
+        self.traces = flag(config, "traces")
+        require(self.task != "tools" or self.traces, "tool lessons require traces=true")
+        self.shadow = Shadow(self, config, student)
         self.seed = flag(config, "seed")
+        self.allow_tools = student.tools and (not self.seed or student.kind not in ("flash", "gptoss"))
         if self.seed:
             require(self.student in self.pool.managed and student.kind in (
                 "gemma4", "qwen3", "snapshot", "gptoss", "flash"),
@@ -69,20 +78,31 @@ class Lesson:
                     self.rows += 1
 
     def share(self):
+        if self.shadow.percent and not self.shadow.approved():
+            return 0
         if self.rows < self.minimum:
             return 0
         with self.history.lock:
             r = self.history.records.get((self.student, self.task))
             if r and r.ratings and r.quality < self.quality:
                 return 0
-            if not r or r.ratings < self.min_ratings:
-                return self.trial
-            return min(self.maximum, self.trial * (1 + r.ratings // self.min_ratings))
+            ratings = r.ratings if r else 0
+            if self.shadow.percent:
+                ratings += len(self.shadow.results) - self.shadow.minimum
+            return min(self.maximum, self.trial * (1 + ratings // self.min_ratings))
+
+    def eligible(self, body):
+        if body.get("n", 1) != 1 or (body.get("tools") and not self.allow_tools):
+            return False
+        if self.traces:
+            return all(isinstance(m, dict) and isinstance(m.get("content") or "", str)
+                       for m in body["messages"])
+        return not body.get("tools") and plain(body.get("messages"))
 
     def delegate(self, models, body, catalog):
         student = catalog.models[self.student]
         unavailable, load, cold = self.pool.pressure(student)
-        if (body.get("tools") or not plain(body.get("messages")) or
+        if (not self.eligible(body) or
                 self.teacher not in (m.name for m in models) or
                 (unavailable and not cold) or load >= 1):
             return
@@ -98,22 +118,21 @@ class Lesson:
                 self.credit -= 100
                 models.insert(0, student)
 
-    def capture(self, body, result):
-        msgs = body.get("messages")
-        if body.get("tools") or not plain(msgs) or len(result["choices"]) != 1:
+    def capture(self, body, result, elapsed, jobs):
+        if not self.eligible(body) or not result:
             return
-        choice = result["choices"][0]
-        msg = choice["message"]
-        text = msg.get("content")
-        if (choice.get("finish_reason") != "stop" or msg.get("tool_calls") or msg.get("refusal")
-                or not isinstance(text, str) or not text.strip() or "\0" in text):
+        reference = answer(body, result, self.grader)
+        if reference is None:
             return
-        turns = [dict(role=m["role"], content=m["content"]) for m in msgs]
-        turns.append(dict(role="assistant", content=text))
-        line = (json.dumps(dict(messages=turns, stop_at_eos=True), ensure_ascii=True) + "\n").encode()
-        if len(line) > 65536:
+        try:
+            row = training_row(body, result)
+            line = (json.dumps(row, ensure_ascii=True) + "\n").encode()
+        except INVALID:
+            return
+        if len(line) >= 65536:
             return
         with self.lock:
+            self.shadow.sample(jobs, body, reference, elapsed)
             if self.rows >= self.limit:
                 return
             try:
@@ -132,4 +151,5 @@ class Lesson:
     def stats(self):
         with self.lock:
             return dict(student=self.student, teacher=self.teacher, task=self.task,
-                        examples=self.rows, percent=self.share(), write_error=self.error)
+                        examples=self.rows, percent=self.share(), write_error=self.error,
+                        shadow=self.shadow.metrics())

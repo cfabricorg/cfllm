@@ -68,7 +68,10 @@ class Provider(Handler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            self.wfile.write(b'data: {"choices":[]}\n\n')
+            if model == "teacher":
+                self.wfile.write(b'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}\n\n')
+            else:
+                self.wfile.write(b'data: {"choices":[]}\n\n')
             self.wfile.flush()
             if model == "truncate":
                 return
@@ -77,6 +80,10 @@ class Provider(Handler):
             self.wfile.write(b"data: [DONE]\n\n")
             return
         msg = dict(role="assistant", content="hello")
+        if model == "student" and hasattr(self.server, "block"):
+            self.server.block.wait(5)
+            if getattr(self.server, "wrong", False):
+                msg["content"] = "wrong"
         choice = dict(message=msg, finish_reason="stop")
         if body.get("logprobs"):
             top = [dict(token="A", logprob=-.1), dict(token="B", logprob=-3)]
@@ -250,6 +257,61 @@ max_rows=4
         assert request(port, CHAT, AUTO)[0]["model"] == "teacher"
 
 
+def shadow(tmp, mock):
+    config = tmp/"shadow.toml"
+    config.write_text(f'''[provider.test]
+url="http://127.0.0.1:{mock.server_port}/v1"
+models=["teacher", "student"]
+[[router.tasks]]
+name="coding"
+match="write code"
+models=["test::teacher"]
+[[distill]]
+task="coding"
+teacher="test::teacher"
+student="test::student"
+path="shadow.jsonl"
+traces=true
+shadow_percent=100
+min_examples=1
+min_checks=1
+min_quality=1.0
+max_slowdown=100
+trial_percent=50
+max_percent=50
+''')
+    with serve("router", config) as port:
+        def stats():
+            return request(port, STATS)[0]["distill"][0]
+
+        mock.calls.clear()
+        request(port, CHAT, dict(AUTO, local_only=True))
+        request(port, CHAT, dict(AUTO, model="test::teacher"))
+        assert stats()["examples"] == 0 and len(mock.calls) == 2
+        mock.block = threading.Event()
+        assert request(port, CHAT, dict(AUTO, stream=True))[0].endswith(b"[DONE]\n\n")
+        until(lambda: mock.calls[-1][1]["model"] == "student")
+        assert not mock.calls[-1][1]["stream"] and stats()["percent"] == 0
+        mock.block.set()
+        until(lambda: stats()["percent"] == 50)
+        assert request(port, CHAT, AUTO)[0]["model"] == "teacher"
+        until(lambda: stats()["shadow"]["completed"] == 2)
+        assert request(port, CHAT, AUTO)[0]["model"] == "student"
+        mock.wrong = True
+        turns = [*AUTO["messages"], dict(role="assistant",content="hello"), dict(role="user",content="write code again")]
+        request(port, CHAT, dict(AUTO, messages=turns))
+        until(lambda: stats()["shadow"]["completed"] == 3)
+        assert stats()["percent"] == 0 and stats()["shadow"]["agreement"] < 1
+        mock.wrong = False
+        tool = dict(type="function", function=dict(name="weather"))
+        request(port, CHAT, dict(AUTO, tools=[tool]))
+        until(lambda: stats()["shadow"]["completed"] == 4)
+        lines = (tmp/"shadow.jsonl").read_text().splitlines()
+        assert len(lines) == 4
+        assert len(json.loads(lines[2])["messages"]) == 4
+        assert json.loads(lines[3])["messages"][-1]["tool_calls"][0]["function"]["arguments"] == {}
+
+
 def workers(tmp):
     profile = tmp/"story.toml"
     profile.write_text(f'''[server]
@@ -305,5 +367,6 @@ if __name__ == "__main__":
             privacy(tmp, mock)
             balancing(tmp, mock)
             distill(tmp, mock)
+            shadow(tmp, mock)
         workers(tmp)
     print("router discovery, selection, decisions, streaming, learning and worker lifecycle passed")

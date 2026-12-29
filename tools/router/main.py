@@ -3,6 +3,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import queue
 from pathlib import Path
 import signal
 import sqlite3
@@ -14,7 +15,8 @@ import uuid
 
 from catalog import Catalog, NETWORK_ERRORS, number, profile_path, read_json, require, table
 from decision import score
-from grading import unique
+from grading import StreamReply, unique
+from shadow import compare_loop
 from learning import Lesson
 from policy import History, Policy, Refused
 from workers import Busy, Workers
@@ -59,6 +61,7 @@ class Router:
         self.history = History(path)
         self.policy = Policy(settings, self.catalog, self.pool, self.history)
 
+        self.comparisons = queue.Queue(maxsize=4)
         self.lessons = {}
         for item in config.get("distill", []):
             lesson = Lesson(item, base, self.policy)
@@ -97,6 +100,8 @@ class Router:
             server.timeout = .2
             try:
                 self.catalog.refresh()
+                if any(t.shadow.percent for t in self.lessons.values()):
+                    threading.Thread(target=compare_loop, args=(self.pool, self.comparisons), daemon=True).start()
                 threading.Thread(target=self.refresh, daemon=True).start()
                 threading.Thread(target=self.pool.maintain, daemon=True).start()
                 print(f"cfllm router listening on http://127.0.0.1:{self.port}/v1", flush=True)
@@ -233,25 +238,29 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
 
-    def stream(self, response, headers):
+    def stream(self, response, headers, capture):
         require(response.status == 200 and response.headers.get_content_type() == "text/event-stream",
                 "expected a stream")
         chunk = response.read1(65536)
         require(chunk, "empty stream")
         self.begin(200, headers)
+        copy = StreamReply() if capture else None
         tail = b""
         while chunk:
             self.wfile.write(chunk)
+            if copy:
+                copy.add(chunk)
             tail = (tail + chunk)[-128:]
             chunk = response.read1(65536)
         if self.path != "/v1/responses":
             require(tail.rstrip().endswith(b"[DONE]"), "truncated stream")
+        return copy.result() if copy else None
 
     def forward(self, r, route, body, private):
         task, models, pinned = r.policy.routes(route, body, private, r.classify)
         lesson = r.lessons.get(task) if (route == "chat/completions" and not pinned and
                                           not private and not r.policy.local_only) else None
-        if lesson:
+        if lesson and lesson.eligible(body):
             lesson.delegate(models, body, r.catalog)
         request_id = uuid.uuid4().hex
         failure = (503, {"error": {"message": "worker unavailable or busy"}})
@@ -260,25 +269,30 @@ class Handler(BaseHTTPRequestHandler):
             start = time.monotonic()
             try:
                 with r.pool.acquire(model, wait=i == len(models) - 1) as endpoint:
+                    teacher = lesson and model.name == lesson.teacher
+                    inference = time.monotonic()
                     if route == "systemone":
                         status, result = score(r.binary, endpoint, model, body, r.timeout)
                     else:
                         with endpoint.request(route, r.timeout, dict(body, model=model.upstream)) as response:
                             status = response.status
                             if status == 200 and body.get("stream"):
-                                self.stream(response, headers)
+                                result = self.stream(response, headers, teacher and lesson.traces)
+                                if result:
+                                    lesson.capture(body, result, time.monotonic() - inference, r.comparisons)
                                 r.history.observe(model.name, task, start, request_id=request_id)
                                 return
                             result = read_json(response)
                     if status == 200 and valid(route, body, result):
+                        elapsed = time.monotonic() - inference
                         # Register feedback before writing the last byte to the client.
                         r.history.observe(model.name, task, start, request_id=request_id)
                         try:
                             self.send(result, **headers)
                         except OSError:
                             return
-                        if lesson and model.name == lesson.teacher:
-                            lesson.capture(body, result)
+                        if teacher:
+                            lesson.capture(body, result, elapsed, r.comparisons)
                         return
                     if 400 <= status < 500 and status not in (408, 429):
                         return self.send(result, status, **headers)
