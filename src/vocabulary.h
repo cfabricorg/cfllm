@@ -1,0 +1,23 @@
+#ifndef CFLLM_VOCABULARY_H
+#define CFLLM_VOCABULARY_H
+typedef struct {
+    char *text, *spelling;
+    const char *kind; // Non-NULL for protected tokenizer entries.
+    int group, selected;
+} Word;
+
+typedef struct {
+    Word *words;
+    int size, capacity, named;
+    unsigned ids[64];
+    char names[64][64];
+} Vocabulary;
+
+int vocabulary_load(Vocabulary *v,const char *source);
+void vocabulary_free(Vocabulary *v);
+int vocabulary_select(Vocabulary *v,const char *spec);
+const char *word_group(int group);
+int word_decode(Word *w,int byte_level,int fragment);
+void print_word(const Word *w);
+int inspect_vocab(int argc,char **argv);
+#endif

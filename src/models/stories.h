@@ -21,7 +21,7 @@ typedef struct {
 
 extern int story_vocab;
 int stories_load(const char *weights, const char *tokenizer);
-int stories_special(const char *tokenizer);
+int stories_vocabulary(const char *tokenizer,char words[512][8]);
 int stories_enable_cuda(void);
 void stories_enable_hip(HipStory run);
 int stories_begin(Story *s, const char *prompt);

@@ -119,8 +119,8 @@ cfllm: src/models/fdecode.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
 G4_CUDA_HEADERS := src/kernels/cuda/peaks.h src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
-cfllm: src/cli.h src/output.h src/digest.h
-SERVER += src/cli.c src/output.c src/console.c src/special.c src/bench.c src/pull.c $(CFPKG)/sha256.c
+cfllm: src/cli.h src/output.h src/vocabulary.h src/digest.h
+SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/bench.c src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
 cfllm: src/train/q3tune.h src/models/q3ops.h src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
@@ -150,6 +150,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	./tests/qcontext.sh
 	./tests/workers.sh
 	python3 tests/chat.py
+	python3 tests/vocabulary.py
 	python3 tests/bench.py
 	python3 tests/bench-gpt-decode.py
 	python3 tests/strata.py

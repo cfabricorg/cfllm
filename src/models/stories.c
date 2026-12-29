@@ -3,7 +3,6 @@
 #include "../guide.h"
 #include "formats.h"
 #include "gguf.h"
-#include "json.h"
 #include "../kernels/cuda.h"
 #include <stdlib.h>
 #include <math.h>
@@ -61,18 +60,13 @@ static int read_vocab(FILE *file) {
     return fgetc(file) == EOF ? 0 : -1;
 }
 
-int stories_special(const char *tokenizer) {
+int stories_vocabulary(const char *tokenizer,char words[512][8]) {
     FILE *f=fopen(tokenizer,"rb");
     if (!f) { perror(tokenizer); return 1; }
     int bad=read_vocab(f);
     fclose(f);
     if (bad) { fprintf(stderr,"Invalid TinyStories vocabulary in %s\n",tokenizer); return 1; }
-    const char *names[]={"unknown","bos","eos"};
-    for (int i=0;i<3;i++) {
-        printf("%d\t%s\t",i,names[i]);
-        json_quote(stdout,vocab[i]);
-        putchar('\n');
-    }
+    memcpy(words,vocab,sizeof(vocab));
     return 0;
 }
 

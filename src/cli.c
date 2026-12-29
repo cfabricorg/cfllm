@@ -1,5 +1,6 @@
 #include "cli.h"
 #include "output.h"
+#include "vocabulary.h"
 #include "json.h"
 #include "environment.h"
 #include "router.h"
@@ -43,17 +44,7 @@ static int quantize(int argc,char **argv) {
                                   argc==5 ? argv[4] : "q4_k");
 }
 
-static int special_flag(const char *arg) {
-    return !strcmp(arg,"--special") || !strcmp(arg,"--special-tokens");
-}
-
 static int inspect(int argc,char **argv) {
-    if (argc>=3 && (special_flag(argv[2]) || special_flag(argv[argc-1]))) {
-        int i=special_flag(argv[2]) ? 3 : 2;
-        if (argc==5 && !strcmp(argv[i],"qwen3")) i++;
-        else if (argc!=4) return cli_usage("inspect");
-        return special_flag(argv[i]) ? cli_usage("inspect") : inspect_special(argv[i]);
-    }
     if (argc==4 && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
     if (argc>3 && (!strcmp(argv[3],"--keep") || !strcmp(argv[3],"--replay")))
         return g4_activity(argc,argv);
@@ -116,6 +107,9 @@ static const Command commands[]={
         "  Add --verify for the complete pack digest.",pull_model},
     {"inspect","Show model, tokenizer or activity statistics","inspect MODEL\n"
         "  cfllm inspect --special MODEL   List special token IDs, types and spellings\n"
+        "  cfllm inspect --languages MODEL   Summarize token scripts with examples\n"
+        "  cfllm inspect --vocab [SPEC] MODEL [--limit N]   List tokens and protected IDs\n"
+        "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect qwen3 MODEL_DIR\n"
         "  cfllm inspect PROFILE.stats [--keep FRACTION] [--replay FILE]",inspect},
     {"bench","Benchmark a model or local server","bench [options] MODEL [PROMPT]\n"
@@ -258,6 +252,13 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
         else if (cmd && !strcmp(argv[cmd],"inspect")) continue;
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
+    }
+    if (cmd==1 && !strcmp(argv[1],"inspect")) {
+        for (int i=2;i<argc;i++)
+            if (!strcmp(argv[i],"--special") || !strcmp(argv[i],"--special-tokens") ||
+                !strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--tokens") ||
+                !strcmp(argv[i],"--languages") || !strcmp(argv[i],"--groups"))
+                return inspect_vocab(argc,argv);
     }
     if (!cli_json) return dispatch(argc,argv);
     if (!cmd && !(argc==2 && (!strcmp(argv[1],"-h") || !strcmp(argv[1],"--help")))) {

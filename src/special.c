@@ -1,5 +1,5 @@
 // Inspect tokenizer metadata independently of decoder support or device setup.
-#include "cli.h"
+#include "vocabulary.h"
 #include "config.h"
 #include "pull.h"
 #include "models/gguf.h"
@@ -12,22 +12,50 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static void token(long id,const char *kind,const char *word) {
-    printf("%ld\t%s\t",id,kind);
-    json_quote(stdout,word);
+void vocabulary_free(Vocabulary *v) {
+    for (int i=0;i<v->size;i++) {
+        Word *w=v->words+i;
+        if (w->text!=w->spelling) free(w->text);
+        free(w->spelling);
+    }
+    free(v->words);
+    memset(v,0,sizeof(*v));
+}
+
+static int add(Vocabulary *v,long id,const char *kind,const char *word,int bytes,int fragment) {
+    if (id<0 || id>=1048576 || !word) return 1;
+    if (id>=v->capacity) {
+        int n=v->capacity ? v->capacity : 512;
+        while (id>=n) n*=2;
+        Word *p=realloc(v->words,n*sizeof(Word));
+        if (!p) return 1;
+        memset(p+v->capacity,0,(n-v->capacity)*sizeof(Word));
+        v->words=p;
+        v->capacity=n;
+    }
+    if (id>=v->size) v->size=id+1;
+    Word *w=v->words+id;
+    if (w->spelling) {
+        if (!kind || strcmp(w->spelling,word)) return 1;
+        if (w->text!=w->spelling) free(w->text);
+    } else if (!(w->spelling=strdup(word))) return 1;
+    w->kind=kind;
+    return word_decode(w,bytes,fragment);
 }
 
 typedef struct {
     int *types;
     long count;
-    unsigned ids[64];
-    char names[64][64];
-    int named;
+    Vocabulary *v;
+    char model[128];
 } Special;
 
 // Token types, strings and named IDs can occur in any order in the header.
 static int metadata(FILE *f,const char *key,unsigned type,void *arg) {
     Special *s=arg;
+    Vocabulary *v=s->v;
+    if (!strcmp(key,"tokenizer.ggml.model"))
+        return type!=8 || gguf_string(f,s->model,sizeof(s->model)) ? -1 : 1;
     if (!strcmp(key,"tokenizer.ggml.token_type")) {
         unsigned kind;
         if (s->types || type!=9 || fread(&kind,4,1,f)!=1 || (kind!=5 && kind!=4) ||
@@ -43,22 +71,22 @@ static int metadata(FILE *f,const char *key,unsigned type,void *arg) {
     if ((type!=4 && type!=5) || fread(&id,4,1,f)!=1) return -1;
     if (id==0xffffffffu) return 1; // Unset in older GGUFs.
     n-=9;
-    if (s->named>=64 || n>=64 || strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789_")<n) return -1;
-    s->ids[s->named]=id;
-    memcpy(s->names[s->named++],name,n);
+    if (v->named>=64 || n>=64 || strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789_")<n) return -1;
+    v->ids[v->named]=id;
+    memcpy(v->names[v->named++],name,n);
     return 1;
 }
 
-static int gguf_special(const char *path) {
+static int gguf_vocab(Vocabulary *v,const char *path) {
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
-    Special s={0};
+    Special s={.v=v};
     GgufInfo info;
-    int bad=1,found=0;
+    int bad=1;
     char *word=NULL;
-    if (gguf_header(f,&info,metadata,&s) || !info.tokens || !info.vocab ||
+    if (gguf_header(f,&info,metadata,&s) || !info.tokens || !info.vocab || info.vocab>1048576 ||
         (s.types && s.count!=info.vocab) || fseek(f,info.tokens,SEEK_SET)) goto done;
-    for (int k=0;k<s.named;k++) if (s.ids[k]>=info.vocab) goto done;
+    for (int k=0;k<v->named;k++) if (v->ids[k]>=info.vocab) goto done;
     int gemma=!strcmp(info.arch,"gemma4");
     word=malloc(GGUF_MAX_STRING+1);
     if (!word) goto done;
@@ -70,19 +98,17 @@ static int gguf_special(const char *path) {
         // The Gemma tokenizer reserves this range even when the file
         // labels <eos> and unused template slots as ordinary text.
         if (gemma && !kind && i<G4_FIRST_TEXT) kind=i==1 ? "stop" : "reserved";
-        for (int k=0;!kind && k<s.named;k++) if (s.ids[k]==i) kind="named";
-        if (!kind) continue;
-        token(i,kind,word);
-        for (int k=0;k<s.named;k++) if (s.ids[k]==i) printf("\t%s",s.names[k]);
-        putchar('\n');
-        found++;
+        for (int k=0;!kind && k<v->named;k++) if (v->ids[k]==i) kind="named";
+        if (info.vocab==512 && i<3 && !kind) kind=i==0 ? "unknown" : i==1 ? "bos" : "eos";
+        if (!kind && (!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss")) && i>=199998) kind="reserved";
+        if (add(v,i,kind,word,!strcmp(s.model,"gpt2"),type==6)) goto done;
     }
-    bad=!found;
+    bad=0;
 done:
     free(word);
     free(s.types);
     fclose(f);
-    if (bad) fprintf(stderr,"Missing or invalid special token metadata in %s\n",path);
+    if (bad) fprintf(stderr,"Missing or invalid tokenizer metadata in %s\n",path);
     return bad;
 }
 
@@ -94,72 +120,85 @@ static long added_id(Json *j,size_t index) {
     return id;
 }
 
-static int added_tokens(const char *dir) {
-    char path[1200];
-    if (snprintf(path,sizeof(path),"%s/tokenizer_config.json",dir)>=sizeof(path)) return 1;
-    int config=!access(path,F_OK);
-    if (!config) snprintf(path,sizeof(path),"%s/tokenizer.json",dir);
+static int json_vocab(Vocabulary *v,const char *path,int file,int ink) {
     TensorFile f;
-    Json *j=&f.json;
     if (tensor_open(&f,path,1)) return 1;
-    size_t added=json_get(j,1,config ? "added_tokens_decoder" : "added_tokens");
-    int bad=!json_is(j,added,config ? '{' : '[') || j->tokens[added].next==added+1;
-    for (size_t i=added+1;!bad && i<j->tokens[added].next;) {
+    Json *j=&f.json;
+    int bad=0;
+    size_t words=file==0 ? 1 : file==1 ? json_get(j,json_get(j,1,"model"),"vocab") : 0;
+    if (file==1 && v->size) words=0;
+    if (words && !json_is(j,words,'{')) bad=1;
+    int bytes=file==0 || strstr(f.header,"ByteLevel")!=NULL;
+    if (words) for (size_t i=words+1;!bad && i<j->tokens[words].next;i=j->tokens[i+1].next) {
+        long id=json_integer(j,i+1);
+        char *word=json_string(j,i);
+        bad=add(v,id,ink && id>=199998 ? "control" : NULL,word,bytes,0);
+        free(word);
+    }
+    int config=file==2;
+    size_t added=file ? json_get(j,1,config ? "added_tokens_decoder" : "added_tokens") : 0;
+    if (added && !json_is(j,added,config ? '{' : '[')) bad=1;
+    if (added) for (size_t i=added+1;!bad && i<j->tokens[added].next;) {
         size_t item=config ? i+1 : i;
         long id=config ? added_id(j,i) : json_integer(j,json_get(j,item,"id"));
         char *word=json_string(j,json_get(j,item,"content"));
         size_t special=json_get(j,item,"special");
-        bad=id<0 || !word || (special && !json_is(j,special,'t') && !json_is(j,special,'f'));
-        if (!bad) {
-            token(id,json_is(j,special,'t') ? "special" : "added",word);
-            putchar('\n');
-        }
+        bad=(special && !json_is(j,special,'t') && !json_is(j,special,'f')) ||
+            add(v,id,json_is(j,special,'t') ? "special" : "added",word,0,0);
         free(word);
         i=j->tokens[item].next;
     }
     tensor_close(&f);
-    if (bad) fprintf(stderr,"Missing or invalid added tokens in %s\n",path);
+    if (bad) fprintf(stderr,"Invalid tokenizer entries in %s\n",path);
     return bad;
 }
 
-static int ink_special(const char *path) {
+static int directory(Vocabulary *v,const char *dir) {
+    char path[1200];
+    const char *names[]={"vocab.json","tokenizer.json","tokenizer_config.json"};
+    for (int i=0;i<3;i++) {
+        if (snprintf(path,sizeof(path),"%s/%s",dir,names[i])>=sizeof(path)) return 1;
+        if (access(path,F_OK)) continue;
+        if (i==1 && v->size) {
+            char config[1200];
+            if (snprintf(config,sizeof(config),"%s/tokenizer_config.json",dir)>=sizeof(config)) return 1;
+            if (!access(config,F_OK)) continue;
+        }
+        if (json_vocab(v,path,i,0)) return 1;
+    }
+    if (!v->size) fprintf(stderr,"No vocabulary in %s\n",dir);
+    return !v->size;
+}
+
+static int ink_vocab(Vocabulary *v,const char *path) {
     const char *slash=strrchr(path,'/');
     int n=slash ? slash-path+1 : 0;
     char vocab[1200];
     if (snprintf(vocab,sizeof(vocab),"%.*sstrata-tokenizer/vocab.json",n,path)>=sizeof(vocab)) return 1;
-    TensorFile f;
-    if (tensor_open(&f,vocab,1)) return 1;
-    Json *j=&f.json;
-    // The SQ15 pack reserves all IDs after its ordinary o200k merges.
-    size_t words[INK_V-199998]={0};
-    for (size_t i=2;i<j->count;i=j->tokens[i+1].next) {
-        long id=json_integer(j,i+1);
-        if (id<199998 || id>=INK_V) continue;
-        words[id-199998]=i;
-    }
-    int bad=0;
-    for (int id=199998;id<INK_V;id++) {
-        char *word=json_string(j,words[id-199998]);
-        if (!word) { bad=1; break; }
-        token(id,"control",word);
-        putchar('\n');
-        free(word);
-    }
-    tensor_close(&f);
-    if (bad) fprintf(stderr,"Incomplete Inkling vocabulary in %s\n",vocab);
-    return bad;
+    if (json_vocab(v,vocab,0,1) || v->size!=INK_V) return 1;
+    for (int id=199998;id<INK_V;id++) if (!v->words[id].kind) return 1;
+    return 0;
 }
 
-int inspect_special(const char *source) {
+static int story_vocab_file(Vocabulary *v,const char *path) {
+    char words[512][8];
+    if (stories_vocabulary(path,words)) return 1;
+    const char *kinds[]={"unknown","bos","eos"};
+    for (int i=0;i<512;i++)
+        if (add(v,i,i<3 ? kinds[i] : NULL,words[i],0,i>=3 && i<259)) return 1;
+    return 0;
+}
+
+int vocabulary_load(Vocabulary *v,const char *source) {
     char cache[1024];
     const char *path=model_path(source,cache);
     if (!path) return 1;
     struct stat st;
-    if (!stat(path,&st) && S_ISDIR(st.st_mode)) return added_tokens(path);
-    if (!strcmp(path,"inkling:sq15")) return ink_special(INK_PATH);
+    if (!stat(path,&st) && S_ISDIR(st.st_mode)) return directory(v,path);
+    if (!strcmp(path,"inkling:sq15")) return ink_vocab(v,INK_PATH);
     const char *ext=strrchr(path,'.');
-    if (ext && !strcmp(ext,".strata")) return ink_special(path);
-    if (gguf_magic(path) || (ext && !strcmp(ext,".gguf"))) return gguf_special(path);
+    if (ext && !strcmp(ext,".strata")) return ink_vocab(v,path);
+    if (gguf_magic(path) || (ext && !strcmp(ext,".gguf"))) return gguf_vocab(v,path);
     if (ext && (!strcmp(ext,".bin") || !strcmp(ext,".safetensors"))) {
         char tokenizer[1200];
         const char *slash=strrchr(path,'/');
@@ -167,17 +206,17 @@ int inspect_special(const char *source) {
         if (snprintf(tokenizer,sizeof(tokenizer),"%.*stok512.bin",n,path)>=sizeof(tokenizer)) return 1;
         if (!strcmp(ext,".safetensors") && access(tokenizer,F_OK)) {
             if (n) tokenizer[n]=0;
-            return added_tokens(n ? tokenizer : ".");
+            return directory(v,n ? tokenizer : ".");
         }
-        return stories_special(tokenizer);
+        return story_vocab_file(v,tokenizer);
     }
     Config cfg={0};
     if (read_config(path,&cfg)) return 1;
-    if (cfg.snapshot) return added_tokens(cfg.tokenizer);
-    if (cfg.profile==PROFILE_QWEN3) return added_tokens(cfg.weights);
-    if (cfg.profile==PROFILE_INKLING) return ink_special(cfg.weights);
-    if (*cfg.tokenizer) return stories_special(cfg.tokenizer);
+    if (cfg.snapshot) return directory(v,cfg.tokenizer);
+    if (cfg.profile==PROFILE_QWEN3) return directory(v,cfg.weights);
+    if (cfg.profile==PROFILE_INKLING) return ink_vocab(v,cfg.weights);
+    if (*cfg.tokenizer) return story_vocab_file(v,cfg.tokenizer);
     if (!*cfg.weights) { fprintf(stderr,"No local tokenizer in %s\n",path); return 1; }
     path=model_path(cfg.weights,cache);
-    return !path || gguf_special(path);
+    return !path || gguf_vocab(v,path);
 }

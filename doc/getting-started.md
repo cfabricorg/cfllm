@@ -104,6 +104,8 @@ prefix. For Inkling use [the native profile](../etc/gpu/inkling-native.toml).
 
 ### Inspect special tokens
 
+See [vocabulary groups and ID ranges](vocabulary.md) for the full tokenizer.
+
 ```sh
 ./cfllm inspect --special sophon:4b
 ./cfllm inspect --special etc/gemma4.toml
