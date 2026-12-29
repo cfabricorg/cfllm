@@ -201,10 +201,15 @@ kernel void coefficients(device const float *x [[buffer(0)]],device const float 
 }
 
 kernel void normalize_delta(device float4 *y [[buffer(0)]],device const float4 *w [[buffer(1)]],
-    device const float *params [[buffer(2)]],uint i [[thread_position_in_grid]]) {
+    device const float *params [[buffer(2)]],device const float *gate [[buffer(3)]],
+    uint i [[thread_position_in_grid]]) {
     float4 a=y[i]*params[128*(i/1024)+96+i/32%32];
     float scale=rsqrt(simd_sum(dot(a,a))/128.f+1e-6f);
     y[i]=(a*scale)*w[i%32];
+    // This lane owns four consecutive channels. Apply the Chapel gate
+    // in place before the next projection reads the normalized values.
+    uint64_t args[]={uint64_t(gate+4*i),uint64_t(y+i),uint64_t(y+i),4};
+    cf_swiglu(args,0,1,1,1);
 }
 
 // One threadgroup per Qwen3.5 residual row. All lanes finish reading

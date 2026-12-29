@@ -198,20 +198,16 @@ static int qkv(const FlashLayer *b,const float *x,float *q,float *k,float *v,int
     }
 }
 
-static void activate(Encoder enc,Buffer gate,int offset,Buffer up,int upOffset,Buffer hidden,int count) {
-    [enc setBuffer:gate offset:offset atIndex:0];
-    [enc setBuffer:up offset:upOffset atIndex:1];
-    [enc setBuffer:hidden offset:0 atIndex:2];
-    launch(enc,swiglu,count);
-}
-
 static int encode_feed(Encoder enc,const FlashLayer *b,Buffer input,Buffer result,int n) {
     int count=n*b->gate.rows;
     Buffer pair=scratch(@"cfllm.flash.pair",count*8);
     Buffer hidden=scratch(@"cfllm.flash.hidden",count*4);
     const FlashMatrix *mat[]={&b->gate,&b->up};
     if (!hidden || projections(enc,input,pair,n,mat,2)) return 1;
-    activate(enc,pair,0,pair,count*4,hidden,count);
+    [enc setBuffer:pair offset:0 atIndex:0];
+    [enc setBuffer:pair offset:count*4 atIndex:1];
+    [enc setBuffer:hidden offset:0 atIndex:2];
+    launch(enc,swiglu,count);
     return encode_rows(enc,&b->down,hidden,result,n);
 }
 
@@ -271,8 +267,8 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
         }
         Buffer q=scratch(@"cfllm.flash.q",n*(8192+4096+64)*4);
         Buffer pred=scratch(@"cfllm.flash.pred",n*4096*4),params=scratch(@"cfllm.flash.params",n*128*4);
-        Buffer up=scratch(@"cfllm.flash.up",n*4096*4),hidden=scratch(@"cfllm.flash.hidden",n*4096*4);
-        if (!pred || !params || !up || !hidden) return 1;
+        Buffer up=scratch(@"cfllm.flash.up",n*4096*4);
+        if (!pred || !params || !up) return 1;
         const FlashMatrix *mat[]={&b->q,&b->z,&b->beta,&b->alpha};
         if (projections(enc,input,q,n,mat,4)) return 1;
         [enc setBuffer:q offset:0 atIndex:0];
@@ -295,9 +291,9 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
         [enc setBuffer:up offset:0 atIndex:0];
         if (bind_weight(enc,&b->qn,1)) return 1;
         [enc setBuffer:params offset:0 atIndex:2];
+        [enc setBuffer:q offset:n*8192*4 atIndex:3];
         launch(enc,normalize,n*1024);
-        activate(enc,q,n*8192*4,up,0,hidden,n*4096);
-        return encode_rows(enc,&b->o,hidden,result,n);
+        return encode_rows(enc,&b->o,up,result,n);
     }
 }
 
