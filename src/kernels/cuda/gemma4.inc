@@ -12,7 +12,7 @@ typedef struct {
             float q[G4_BATCH*G4_HEADS*512],a[G4_BATCH*G4_HEADS*512];
             float gate[G4_BATCH*G4_FF],up[G4_BATCH*G4_FF];
         };
-        float logits[G4_TILE*G4_VOCAB];
+        float logits[G4_BATCH*G4_VOCAB];
     };
     float local[G4_BATCH*256],global[G4_BATCH*512];
     unsigned packed[G4_BATCH*G4_FF/2];
@@ -22,12 +22,12 @@ typedef struct {
 // Every enqueued grid reads a distinct record until the tile completes.
 // Prefill uses four packs and at most fourteen other grids per layer.
 // Global layers skip V. Wide global tiles add two attention grids on
-// up to ten layers. Profiling uses short tiles, as do the final scores.
+// up to ten layers. Profiling uses short tiles.
 // Decode may merge local attention too, but skips all four packs.
 // Profiling and distillation each add one grid per layer.
 // A mixed prompt and draft can use two head projections. Normalize,
 // project the final prompt row, then pack and project the draft rows.
-enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=20*G4_LAYERS+4+G4_GROUPS };
+enum { G4_GROUPS=(G4_BATCH+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=20*G4_LAYERS+4+G4_GROUPS };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
     float winners[G4_GROUPS*2*HEAD_ROWS*HEAD_PARTS],logits[G4_SAMPLE_ROWS*G4_VOCAB];
@@ -298,7 +298,7 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     if (mixed && scores) return 1;
     if (scores && (outputs<1 || outputs>G4_SAMPLE_ROWS)) return 1;
     if (!g || pos<0 || pos>g->pos || n<1 || n>G4_BATCH || n>g->cap-pos ||
-        outputs>G4_TILE || !x || !local || !global) return 1;
+        outputs>G4_BATCH || !x || !local || !global) return 1;
     if (n>G4_TILE) {
         if (!g->pack || g->energy) return 1;
         if ((!g->long4 && LOAD_KERNEL(g->long4,g4long4)) ||

@@ -8,7 +8,7 @@
 typedef struct {
     unsigned long args[8];
     G4Control control;
-    float logits[G4_TILE*G4_VOCAB];
+    float logits[G4_BATCH*G4_VOCAB];
     unsigned packed[2*G4_TILE*G4_FF/2];
     unsigned char weights[64*G4_FF/256*210];
     float x[2*G4_TILE*G4_FF], y[2*G4_TILE*G4_FF+1], w[G4_D], scale;
@@ -164,14 +164,13 @@ static int vocabulary(void *top) {
     g.host=&cpu->control;
     g.device=&gpu->control;
     g.top=top;
-    int winners[G4_TILE+1],sizes[]={1,7,8,9,16,31,32};
+    int winners[G4_BATCH+1];
     memset(cpu->logits,0,sizeof(cpu->logits));
-    for (int i=0;i<G4_TILE;i++) {
+    for (int i=0;i<G4_BATCH;i++) {
         cpu->logits[i*G4_VOCAB+1000*i]=5;
         cpu->logits[i*G4_VOCAB+G4_VOCAB-1]=5;
     }
-    for (int j=0;j<7;j++) {
-        int n=sizes[j];
+    for (int n=1;n<=G4_BATCH;n++) {
         winners[n]=-1;
         g.used=0;
         if (g4_peaks(&g,gpu->logits,n) || check(sync_stream(WORKER_STREAM),"Gemma peaks") ||
@@ -180,8 +179,8 @@ static int vocabulary(void *top) {
     }
     cpu->logits[sizeof(cpu->logits)/sizeof(float)-1]=1e30f;
     g.used=0;
-    return g4_peaks(&g,gpu->logits,G4_TILE) || check(sync_stream(WORKER_STREAM),"Gemma invalid score") ||
-           !g4_winners(g.host,winners,G4_TILE);
+    return g4_peaks(&g,gpu->logits,G4_BATCH) || check(sync_stream(WORKER_STREAM),"Gemma invalid score") ||
+           !g4_winners(g.host,winners,G4_BATCH);
 }
 
 static int activity(void) {

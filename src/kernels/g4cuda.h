@@ -5,7 +5,7 @@
 
 // The checked GGUF mapping must outlive the sequence. Each forward call
 // consumes n contiguous embeddings and angle rows, appends KV at pos and
-// scores up to G4_TILE final rows. Batched CUDA can append verified
+// scores up to G4_BATCH final rows. Batched CUDA can append verified
 // draft inputs to the last prompt tile. For sampling, scores
 // receives one or n rows valid until the next forward call. Sample only
 // the accepted prefix and the first correction.

@@ -53,7 +53,7 @@ static int g4a_layer(G4Cuda *g,int i,int pos) {
 
 int cuda_g4_guess(G4Cuda *g,int pos,int hidden,const float *embedding,
                   const float *local,const float *global,int *id,G4Prediction *p) {
-    if (!g || !g->assistant || pos<1 || pos>g->pos || hidden<0 || hidden>=G4_TILE) return 1;
+    if (!g || !g->assistant || pos<1 || pos>g->pos || hidden<0 || hidden>=G4_BATCH) return 1;
     const G4Assistant *a=g->assistant;
     G4Work *s=g->work;
     g->used=0;
