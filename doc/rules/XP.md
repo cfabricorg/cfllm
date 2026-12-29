@@ -3544,3 +3544,23 @@ decode flat, because the hot projections are host-compiled kernels;
 Chapel objects gained 242 ymm operands in qwen4.o. The widening
 matters for Chapel-heavy CPU paths (Gemma4/Qwen4 norms and
 reductions), not for the Flash projections.
+
+## GEMM tiling does not beat the streaming dot8 kernel (prefill-gemm branch)
+
+On the prefill-gemm worktree, two tile microkernels were benched
+against the shipping AVX-512 FP dot8 on a 377MB streaming Q4_K matrix
+(262144 distinct rows x 2560 cols, 64 activations, 16 threads):
+a dequantized-FP32-tile GEMM (tile expanded once per 32x256 block,
+reused for 64 tokens) reached 384 GMAC/s vs dot8's 449, and a VNNI
+tile (weights expanded to INT8 tiles once per block, dpbusd against
+per-token Q8 activations) reached 346 GMAC/s and was also numerically
+wrong as written. The FP tile's losses are the scalar accumulator
+array traffic (one horizontal reduction per row per token per column
+block) replacing dot8's register accumulators across the whole row;
+the dequantization it amortizes was not the bottleneck at 64-token
+reuse. Neither clears the pre-set 1.5x integration gate, so the
+branch keeps only the benchmark harness (`tools/bench-cpu-sophon.py`,
+baseline prefill 50.1 tok/s on the 7950X3D) and the FP dot8 chunk path
+remains the shipping implementation. Chunk widening past 256 was
+also flat (1024 measured no gain), consistent with the kernel being
+compute/latency bound rather than streaming bound at that point.
