@@ -622,7 +622,10 @@ The two probability scratch rows are private to the worker.
 Each worker queues up to eight prompt positions using a pinned host
 ring. The stream orders the copies to a single device argument table,
 the kernels and cache writes. Drain before ring reuse, cancellation or
-reading the next token. `fproject` assigns a warp to each packed row
+reading the next token. `fbinary` uses one warp per Q1_0 output row.
+Each lane applies four signs to adjacent activations and shares the
+scale and signs over four prompt or verification positions.
+`fproject` assigns a warp to each packed row
 and expert or head slice. A single input uses the sliced projection
 kernels for dense and routed K matrices. For four prompt rows, `fq4x4`,
 `fq5x4`, `fq6x4` and `fbq8` share a decoded block across four accumulators.

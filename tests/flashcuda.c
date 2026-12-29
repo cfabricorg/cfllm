@@ -57,6 +57,18 @@ static int projections(void *fn,int type,int cols) {
         }
         GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
     }
+    if (type==GG_Q1_0) {
+        void *binary;
+        if (LOAD_KERNEL(binary,fbinary)) return 1;
+        GRID(binary,2,128,ADDR(weights),ADDR(x),ADDR(y+28),7,cols,1);
+        for (int i=0;i<4;i++) {
+            GRID(binary,2,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+56),7,cols,0);
+            if (memcmp(cpu->y+28+i*7,cpu->y+56,7*sizeof(float))) return 1;
+            GRID(fn,2,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+56),type,7,cols,stride,0,1,0);
+            for (int j=0;j<7;j++)
+                if (close_value(cpu->y[28+i*7+j],cpu->y[56+j])) return 1;
+        }
+    }
     for (int j=0;j<28;j++) {
         float row[512];
         const unsigned char *p=cpu->weights+(cpu->ids[j/7]*7+j%7)*stride;

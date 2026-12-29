@@ -147,7 +147,8 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
                 LOAD_KERNEL(g->fn[VLINEAR],vlinear) || LOAD_KERNEL(g->fn[VPATCH],vpatch) ||
                 LOAD_KERNEL(g->fn[VATTEND],vattend) || LOAD_KERNEL(g->fn[VGRID],vgrid) ||
                 LOAD_KERNEL(g->fn[VPOST],vpost)) return 1;
-        } else if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
+        } else if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FBINARY],fbinary) ||
+            LOAD_KERNEL(g->fn[FNORM],fnorm) ||
             LOAD_KERNEL(g->fn[FDUAL],fdual) || LOAD_KERNEL(g->fn[FSQ4],fsq4) || LOAD_KERNEL(g->fn[FSQ5],fsq5) ||
             LOAD_KERNEL(g->fn[FSQ6],fsq6) || LOAD_KERNEL(g->fn[FQ8],fq8) ||
             LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||

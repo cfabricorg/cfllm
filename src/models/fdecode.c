@@ -77,7 +77,10 @@ static void rows(void *arg,int lane,int lanes) {
 
 static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,const int *ids) {
     FAddr data=fg_weight(s,m->data);
-    if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
+    if (m->type==GG_Q1_0 && n==1 && !ids) {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,0};
+        fg_launch(s,FBINARY,(m->rows+3)/4,128,a,sizeof(a));
+    } else if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,n,(FAddr)ids,step};
         int op=m->type==GG_Q8_0 ? FQ8 : m->type==GG_Q4_K ? FSQ4 : m->type==GG_Q5_K ? FSQ5 : FSQ6;
         if (op==FSQ4 && !(m->rows%8) && m->rows*n>=4096 &&
@@ -596,7 +599,7 @@ static int glm_tile(const FlashState *s) {
 }
 
 int flash_can_tile(const FlashState *s) {
-    if (s->gpu) return glm_tile(s);
+    if (s->gpu) return glm_tile(s) || (s->model->yarn_gain && flash_can_verify(s));
     return !s->image && flash_can_verify(s);
 }
 
@@ -611,7 +614,10 @@ static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float
         return;
     }
     FAddr data=fg_weight(s,m->data);
-    if (m->type==GG_Q8_0) {
+    if (m->type==GG_Q1_0 && m->slices==1) {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,1};
+        fg_launch(s,FBINARY,(m->rows+3)/4,128,a,sizeof(a));
+    } else if (m->type==GG_Q8_0) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,m->slices,step ? step : m->cols};
         fg_launch(s,FBQ8,(m->rows*m->slices+3)/4,128,a,sizeof(a));
     } else if (m->slices>1) {
@@ -933,7 +939,9 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
     // prediction left to the ordinary last prompt position.
     if (!best) {
         s->pos+=4;
-        return 0;
+        int bad=s->gpu && fg_finish(s,NULL);
+        s->tile=0;
+        return bad;
     }
     norm(s,w->x,&m->final,w->h,4,d);
     if (!s->gpu) {
@@ -1143,7 +1151,7 @@ static int tile4(FlashState *s,const int *tokens,int *best) {
 
 int flash_prompt4(FlashState *s,const int *tokens) {
     if (s->pos>s->cap-4 || !flash_can_tile(s)) return 1;
-    return s->gpu ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL);
+    return glm_tile(s) ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL);
 }
 
 // The caller checks flash_can_verify once per request. Never capture
