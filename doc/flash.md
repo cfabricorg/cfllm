@@ -80,7 +80,15 @@ with Q8_0, Q4_K and Q6_K matrices. Tev1 reuses the embedding as its
 output projection. Other layouts fall back to CPU. Pass `--metal` to
 require Metal or `--cpu` to use the reference decoder. The plugin
 reads the packed GGUF directly. Chapel generates the convolution, state
-reductions, recurrent update and SwiGLU. A shared Metal workspace keeps
+reductions, recurrent update and SwiGLU. The recurrent kernels require
+CFabric's Chapel Metal thread argument support (`2896fca1f` or later).
+After updating the sibling checkout, run `make -C ../cfabric cfabric`
+and `make` to regenerate the shaders.
+
+Each SIMD lane carries four state values through the prompt batch.
+The Chapel helpers operate on lane-local arrays and the SIMD group
+combines their partial sums. Only live state, checkpoints and rollback
+rows need a persistent recurrent matrix. A shared Metal workspace keeps
 the recurrent state, attention keys and values on the GPU. Each batch
 runs all 32 layers in one command buffer. If the workspace cannot fit
 a single Metal buffer, the decoder stages the state and uses CPU attention.

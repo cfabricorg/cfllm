@@ -1,29 +1,26 @@
 use CTypes;
 use Math;
 
-// Qwen3.5 uses sixteen key/query heads shared by 32 value heads.
-// Read a state row against K before the update and Q after it.
+// Each SIMD lane holds four columns of a 128-element row. The Metal
+// caller combines these partial products with a single SIMD sum.
 export proc flash_read(state: c_ptrConst(real(32)), x: c_ptrConst(real(32)),
                        result: c_ptr(real(32)), rows: int(32)) {
     forall row in 0..<rows {
-        const base = row * 128;
-        const head = (row / 128) % 16;
-        result[row] = + reduce [i in 0..<128] state[base+i] * x[head*128+i];
+        const base = row * 4;
+        result[row] = + reduce [i in 0..<4] state[base+i] * x[base+i];
     }
 }
 
-// One writer per coefficient. All predictions have already been computed.
+// Update a private lane in place. The final two parameters are the
+// value for this row and the dot product with the old state.
 export proc flash_delta(state: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
-                        v: c_ptrConst(real(32)), pred: c_ptrConst(real(32)),
                         params: c_ptrConst(real(32)), next: c_ptr(real(32)), count: int(32)) {
     forall i in 0..<count {
-        const row = i / 128;
-        const head = row / 128;
-        const ks = params[head*3];
-        const decay = params[head*3+1];
-        const beta = params[head*3+2];
-        const diff = (v[row] - pred[row]*ks*decay)*beta*ks;
-        next[i] = state[i]*decay + diff*k[(head%16)*128+i%128];
+        const ks = params[0];
+        const decay = params[1];
+        const beta = params[2];
+        const diff = (params[3] - params[4]*ks*decay)*beta*ks;
+        next[i] = state[i]*decay + diff*k[i];
     }
 }
 

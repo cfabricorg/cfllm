@@ -188,28 +188,37 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     }
 }
 
-// Each SIMD group owns one recurrent row for the full prompt tile.
-// Preserve every intermediate bank for chat checkpoints and rollback.
-// plan[0] is the tile length. Remaining entries are offsets in floats.
+// One SIMD group owns a recurrent row across the entire prompt tile.
+// Each lane retains the same four columns used by the Chapel reduction.
 kernel void recurrent_row(device float *banks [[buffer(0)]],
     device const float *qkv [[buffer(1)]],device float *out [[buffer(2)]],
-    device float *pred [[buffer(3)]],device const float *params [[buffer(4)]],
-    constant uint *plan [[buffer(5)]],uint tid [[thread_position_in_grid]]) {
-    uint row=tid/32;
+    device const float *params [[buffer(3)]],constant uint *plan [[buffer(4)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32, lane=tid%32, head=row/128;
+    uint offset=3*8192+row*128+lane;
+    float state[4];
+    for (uint j=0;j<4;j++) state[j]=banks[plan[1]+offset+32*j];
     for (uint t=0;t<plan[0];t++) {
-        device float *state=banks+plan[t+1]+3*8192;
-        device float *next=banks+plan[t+2]+3*8192;
-        device const float *q=qkv+t*8192;
-        uint64_t before[]={uint64_t(state),uint64_t(q+2048),uint64_t(pred+t*4096),4096};
-        cf_read(before,tid,4096*32,128,32);
-        simdgroup_barrier(mem_flags::mem_device);
-        uint64_t update[]={uint64_t(state),uint64_t(q+2048),uint64_t(q+4096),
-                           uint64_t(pred+t*4096),uint64_t(params+t*128),uint64_t(next),4096*128};
-        for (uint col=0;col<128;col+=32)
-            cf_delta(update,row*128+col+tid%32,4096*128,128,32);
-        simdgroup_barrier(mem_flags::mem_device);
-        uint64_t after[]={uint64_t(next),uint64_t(q),uint64_t(out+t*4096),4096};
-        cf_read(after,tid,4096*32,128,32);
+        device const float *x=qkv+t*8192;
+        uint base=(head%16)*128+lane;
+        float q[4],k[4],partial;
+        for (uint j=0;j<4;j++) {
+            q[j]=x[base+32*j];
+            k[j]=x[2048+base+32*j];
+        }
+        uint64_t before[]={uint64_t(state),uint64_t(k),uint64_t(&partial),1};
+        cf_read(before,0,1);
+        device const float *p=params+t*128+3*head;
+        float coeff[]={p[0],p[1],p[2],x[4096+row],simd_sum(partial)};
+        uint64_t update[]={uint64_t(state),uint64_t(k),uint64_t(coeff),uint64_t(state),4};
+        cf_delta(update,0,1);
+        uint64_t after[]={uint64_t(state),uint64_t(q),uint64_t(&partial),1};
+        cf_read(after,0,1);
+        float value=simd_sum(partial);
+        if (!lane) out[t*4096+row]=value;
+        // Shared scratch holds transient convolution history only.
+        if (plan[t+2]!=plan[FLASH_METAL_ROWS+2])
+            for (uint j=0;j<4;j++) banks[plan[t+2]+offset+32*j]=state[j];
     }
 }
 

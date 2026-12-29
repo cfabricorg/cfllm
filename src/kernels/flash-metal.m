@@ -251,10 +251,11 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
     @autoreleasepool {
         if (n<1 || n>FLASH_METAL_ROWS) return 1;
         if (!banks) return 1;
-        uint32_t plan[FLASH_METAL_ROWS+2]={(uint32_t)n};
+        uint32_t plan[FLASH_METAL_ROWS+3]={(uint32_t)n};
         if (shared) {
             uintptr_t base=(uintptr_t)banks.contents;
             NSUInteger limit=banks.length-2*bankBytes;
+            plan[FLASH_METAL_ROWS+2]=(limit+bankBytes)/4;
             for (int i=0;i<=n;i++) {
                 const float *p=i ? next[i-1] : pos ? history : NULL;
                 uintptr_t off=p ? (uintptr_t)p-base : limit+(i ? bankBytes : 0);
@@ -267,9 +268,9 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
             else memset(banks.contents,0,bankBytes);
         }
         Buffer q=scratch(@"cfllm.flash.q",n*(8192+4096+64)*4);
-        Buffer pred=scratch(@"cfllm.flash.pred",n*4096*4),params=scratch(@"cfllm.flash.params",n*128*4);
+        Buffer params=scratch(@"cfllm.flash.params",n*128*4);
         Buffer up=scratch(@"cfllm.flash.up",n*4096*4);
-        if (!pred || !params || !up) return 1;
+        if (!params || !up) return 1;
         const FlashMatrix *mat[]={&b->q,&b->z,&b->beta,&b->alpha};
         if (projections(enc,input,q,n,mat,4)) return 1;
         [enc setBuffer:q offset:0 atIndex:0];
@@ -285,9 +286,8 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
         [enc setBuffer:banks offset:0 atIndex:0];
         [enc setBuffer:q offset:0 atIndex:1];
         [enc setBuffer:up offset:0 atIndex:2];
-        [enc setBuffer:pred offset:0 atIndex:3];
-        [enc setBuffer:params offset:0 atIndex:4];
-        [enc setBytes:plan length:sizeof(plan) atIndex:5];
+        [enc setBuffer:params offset:0 atIndex:3];
+        [enc setBytes:plan length:sizeof(plan) atIndex:4];
         launch(enc,recurrentRow,4096*32);
         [enc setBuffer:up offset:0 atIndex:0];
         if (bind_weight(enc,&b->qn,1)) return 1;
@@ -429,7 +429,15 @@ const FlashMetal *flash_metal_open_v8(const Flash *model) {
             NSString *file=[NSString stringWithFormat:@"build/flash-%@.metal",name];
             NSString *code=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:&err];
             if (!code) { NSLog(@"%@",err); return NULL; }
+            if (index<2) {
+                if (![code containsString:@"CFABRIC_MLX_THREAD_ARGS"]) {
+                    NSLog(@"Rebuild CFabric and regenerate the Chapel Metal kernels");
+                    return NULL;
+                }
+                [src appendString:@"#define CFABRIC_MLX_THREAD_ARGS 1\n"];
+            }
             [src appendFormat:@"#define cf_mlx_%d cf_%@\n%@\n#undef cf_mlx_%d\n",index,name,code,index];
+            if (index<2) [src appendString:@"#undef CFABRIC_MLX_THREAD_ARGS\n"];
             index++;
         }
         NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/flash.metal"
