@@ -103,9 +103,16 @@ static int dense(int n) {
         x[i]=i ? 0 : 1;
         for (int t=0;t<3;t++) kv[t*1024+i]=t==2 ? NAN : 100+t+i%11;
     }
-    cf_attend_row(x,kv,kv,scores,y,2,n,1024,0,2147483647);
-    for (int i=0;i<n;i++)
-        if (!(fabs(y[i]-(100+i%11+1/(1+exp(-1))))<2e-5)) return 1;
+    cf_attend_row(x,kv,kv,scores,y,1,n,1024,3,2);
+    if (scores[0]!=101) return 1;
+    for (int i=0;i<n;i++) if (y[i]!=kv[1024+i]) return 1;
+    // The circular case starts at slot one and wraps before the NaN row.
+    for (int wrap=0;wrap<2;wrap++) {
+        cf_attend_row(x,kv,kv,scores,y,2,n,1024,wrap ? 3 : 0,wrap ? 2 : 2147483647);
+        if (scores[0]!=100+wrap || scores[1]!=101-wrap) return 1;
+        for (int i=0;i<n;i++)
+            if (!(fabs(y[i]-(100+i%11+1/(1+exp(-1))))<2e-5)) return 1;
+    }
     return 0;
 }
 
