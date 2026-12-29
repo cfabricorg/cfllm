@@ -85,7 +85,7 @@ typedef struct {
 // enum can appear capitalized in prose but lowercase in the argument.
 // Only mirror that spelling when it matches the observed call.
 static int find_edit(Edit *e,const CfToolFormat *f,const int *stored,const int *live,
-                     const int *span,const int *reply,int end) {
+                     const int *span,const int *reply,int end,int whole) {
     int tmp[CF_LEARN_ROWS];
     for (int lower=0;lower<=1;lower++) {
         int n=f->literal(f->tokenizer,stored+span[0],span[1],tmp,CF_LEARN_ROWS,lower);
@@ -93,6 +93,10 @@ static int find_edit(Edit *e,const CfToolFormat *f,const int *stored,const int *
         int at=0;
         for (int j=1;j+n<=end;j++) {
             if (memcmp(reply+j,tmp,n*sizeof(int))) continue;
+            // A rename can include the whole old name inside the new
+            // identifier. Only a separate argument is a complete match.
+            if (whole && ((f->word(f->tokenizer,reply[j-1]) && f->word(f->tokenizer,reply[j])==1) ||
+                          (j+n<end && f->word(f->tokenizer,reply[j+n])==1))) continue;
             if (at) return 0;
             at=j;
         }
@@ -109,7 +113,7 @@ static int find_edit(Edit *e,const CfToolFormat *f,const int *stored,const int *
 // every edit before writing anything so one replacement can never
 // become another field's input. Reject overlapping and oversized edits.
 static int substitute(const CfToolFormat *f,const CfExample *e,const int *live,
-                      const int *spans,int fields,int *out) {
+                      const int *spans,int fields,int *out,int whole) {
     const int *reply=e->ids+e->prompt;
     int length=e->n-e->prompt;
     if (!length || reply[0]!=f->begin) return 0;
@@ -120,7 +124,7 @@ static int substitute(const CfToolFormat *f,const CfExample *e,const int *live,
     int total=end+1;
     for (int i=0;i<fields;i++) {
         Edit next={0};
-        if (!find_edit(&next,f,e->ids,live,spans+4*i,reply,end)) return 0;
+        if (!find_edit(&next,f,e->ids,live,spans+4*i,reply,end,whole)) return 0;
         total+=next.size-next.width;
         int j=i;
         while (j>0 && edits[j-1].start>next.start) {
@@ -148,21 +152,25 @@ static int substitute(const CfToolFormat *f,const CfExample *e,const int *live,
 // A copied call needs two different examples of the same operation.
 // An exact match or any disagreement leaves normal suffix lookup in charge.
 // The candidate is request-local and never bypasses target verification.
-void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
-                  const CfToolFormat *format,int trace) {
-    d->count=0;
-    if (!r || r->count<2 || !ids || prompt<17) return;
+static void copy_fields(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+                        const CfToolFormat *format,int trace,int whole) {
     int window=prompt<CF_PREFIX ? prompt : CF_PREFIX;
     ids+=prompt-window;
     int count=0,distinct=0,first_fields=0,first_spans[4*CF_TOOL_EDITS];
     const int *first=NULL;
+    int left[CF_PREFIX],right[CF_PREFIX];
+    if (whole) for (int i=0;i<window;i++) right[i]=format->word(format->tokenizer,ids[i]);
     for (int i=0;i<r->count;i++) {
         const CfExample *e=r->examples+i;
         int spans[4*CF_TOOL_EDITS],candidate[CF_TOOL_TOKENS];
-        int fields=cf_copy_spans(e->ids,e->prompt,ids,window,spans,CF_TOOL_EDITS);
+        int fields;
+        if (whole) {
+            for (int k=0;k<e->prompt;k++) left[k]=format->word(format->tokenizer,e->ids[k]);
+            fields=cf_code_spans(e->ids,left,e->prompt,ids,right,window,spans,CF_TOOL_EDITS);
+        } else fields=cf_copy_spans(e->ids,e->prompt,ids,window,spans,CF_TOOL_EDITS);
         if (fields<0) return;
         if (!fields) continue;
-        int n=substitute(format,e,ids,spans,fields,candidate);
+        int n=substitute(format,e,ids,spans,fields,candidate,whole);
         if (!n) return;
         if (!first) {
             memcpy(d->ids,candidate,n*sizeof(int));
@@ -186,6 +194,14 @@ void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
         if (trace) fprintf(stderr,"Drafting %d tokens with %s copied from the prompt\n",count,
                            first_fields>1 ? "several values" : "a value");
     }
+}
+
+void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+                  const CfToolFormat *format,int trace) {
+    d->count=0;
+    if (!r || r->count<2 || !ids || prompt<17) return;
+    if (format->word) copy_fields(d,r,ids,prompt,format,trace,1);
+    if (!d->count) copy_fields(d,r,ids,prompt,format,trace,0);
 }
 
 void cf_lookup_copy(CfLookup *d,const int *ids,int prompt,const CfToolFormat *format) {

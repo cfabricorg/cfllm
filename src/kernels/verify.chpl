@@ -73,6 +73,46 @@ export proc cf_draft_delay(cost: c_ptr(int(32)), rows: int(32),
     return 0:int(32);
 }
 
+// Tokenizers split paths, line numbers and identifiers into several
+// pieces. Part 1 continues a word, part 2 starts one after a space.
+// Compare entire words so common digits and subwords stay attached.
+export proc cf_code_spans(stored: c_ptrConst(int(32)), left: c_ptrConst(int(32)), n: int(32),
+                          live: c_ptrConst(int(32)), right: c_ptrConst(int(32)), m: int(32),
+                          spans: c_ptr(int(32)), capacity: int(32)): int(32) {
+    var a = n:int;
+    var b = m:int;
+    var same = 0;
+    var fields = 0;
+    while a > 0 && b > 0 {
+        var i = a-1;
+        var j = b-1;
+        while i > 0 && left[i] == 1 && left[i-1] != 0 do i -= 1;
+        while j > 0 && right[j] == 1 && right[j-1] != 0 do j -= 1;
+        var k = 0;
+        if a-i == b-j {
+            while i+k < a && stored[i+k] == live[j+k] do k += 1;
+        }
+        if k == a-i {
+            same += k;
+            if fields > 0 && same >= 8 then return fields:int(32);
+        } else {
+            if fields >= capacity || left[i] == 0 || right[j] == 0 ||
+               same < 2 || (fields == 0 && same < 8) ||
+               a-i > 32 || b-j > 32 then return 0:int(32);
+            spans[4*fields] = i:int(32);
+            spans[4*fields+1] = (a-i):int(32);
+            spans[4*fields+2] = j:int(32);
+            spans[4*fields+3] = (b-j):int(32);
+            fields += 1;
+            same = 0;
+        }
+        a = i;
+        b = j;
+    }
+    if fields == 0 && a == 0 && b == 0 then return -1:int(32);
+    return 0:int(32);
+}
+
 // Work back from an eight-token suffix in the chat template. Prefer
 // the shortest pair of changing spans. Two matching tokens separate
 // adjacent fields and eight matching tokens anchor the whole edit.

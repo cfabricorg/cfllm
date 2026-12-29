@@ -1,5 +1,6 @@
 // Shared byte-level BPE. Each profile supplies vocabulary IDs and a splitter.
 #include "qtoken.h"
+#include "../speculative.h"
 #include "json.h"
 #include "qwen4.h"
 #include "safetensors.h"
@@ -236,6 +237,10 @@ int qtoken_inkling(const char *dir) {
 
 int qtoken_load(const char *dir,int count,int eos) {
     return qtoken_load_split(dir,count,eos,NULL);
+}
+
+int q_code_part(const void *unused,int id) {
+    return cf_code_part(q_piece(id));
 }
 
 // Re-tokenize a literal without the preceding space from the user

@@ -18,7 +18,22 @@ typedef struct {
     // Convert a short prompt span to literal tokens inside a call.
     int (*literal)(const void *tokenizer,const int *ids,int n,int *out,int capacity,int lower);
     const void *tokenizer;
+    int (*word)(const void *tokenizer,int id);
 } CfToolFormat;
+
+// Only model text pieces can form source identifiers and paths. Keep
+// punctuation, template markers and control tokens as delimiters.
+static inline int cf_code_part(const char *p) {
+    int leading=*p==' ';
+    p+=leading;
+    if (!*p) return 0;
+    for (;*p;p++) {
+        unsigned char c=*p;
+        if ((c<'a' || c>'z') && (c<'A' || c>'Z') && (c<'0' || c>'9') &&
+            c!='_' && c!='.' && c!='/' && c!='-') return 0;
+    }
+    return leading ? 2 : 1;
+}
 
 typedef struct CfMemory CfMemory;
 typedef struct {
@@ -43,6 +58,8 @@ void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated);
 void cf_memory_close(CfMemory *m);
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt);
 // Up to capacity edits, four integers per edit (old and new start and length).
+int cf_code_spans(const int *stored,const int *left,int n,const int *live,const int *right,int m,
+                  int *spans,int capacity);
 int cf_copy_spans(const int *stored,int n,const int *live,int m,int *spans,int capacity);
 void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
                   const CfToolFormat *format,int trace);

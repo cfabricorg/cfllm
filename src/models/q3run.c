@@ -244,7 +244,7 @@ static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampl
     cf_lookup_init_scored(&decoder.lookup,sampling,Q3_TILE);
     cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
     if (decoder.lookup.memory) {
-        CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL};
+        CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
         cf_lookup_copy(&decoder.lookup,t->ids,t->count,&tool);
     }
     decoder.sampling=*sampling;

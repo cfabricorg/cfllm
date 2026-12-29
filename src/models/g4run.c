@@ -355,10 +355,15 @@ static void release(State *s) {
     free(s);
 }
 
+static int code_part(const void *tokenizer,int id) {
+    char text[G4_PIECE];
+    return id>=107 && g4_piece(tokenizer,id,text)>0 ? cf_code_part(text) : 0;
+}
+
 // In a quoted Gemma argument a word does not include the space that
 // often precedes it in a sentence. Only the template supplies control IDs.
 static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity,int lower) {
-    char text[8*G4_PIECE];
+    char text[CF_LEARN_ROWS*G4_PIECE];
     int used=0;
     for (int i=0;i<n;i++) {
         if (ids[i]<107 || used>sizeof(text)-G4_PIECE) return 0;
@@ -414,7 +419,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     }
     s->copy.count=0;
     if (joint) {
-        CfToolFormat tool={G4_CALL,G4_END_CALL,literal,m->tokenizer};
+        CfToolFormat tool={G4_CALL,G4_END_CALL,literal,m->tokenizer,code_part};
         cf_tool_copy(&s->copy,g4_learn_examples(s->learn),ids,n,&tool,s->trace);
     }
     s->draft_width=8;
