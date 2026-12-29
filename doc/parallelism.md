@@ -732,8 +732,9 @@ to lanes. Each lane accumulates examples in order.
 
 Qwen3 CUDA uses `diffpoint` for lookups, gathers, residuals and per-head
 normalization with rotary embeddings. `diffnorm` reduces one 1024-wide
-row per block. `diffattend` assigns a query head to a warp with online
-softmax over the prefix and current block. `diffmma` unpacks Q4_0 weights
+row per block. `diffattend` assigns a query head to a warp. It computes
+four independent scores together and applies online softmax in position
+order over the prefix and current block. `diffmma` unpacks Q4_0 weights
 into FP16 fragments in registers. Alternatively, `diffpack` prepares
 aligned 8 by 16 FP16 or BF16 weight fragments once. `diffproject` splits
 the inner dimension into eight independent sums for transformer layers.

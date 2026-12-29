@@ -10,6 +10,43 @@ enum { TOKENS=33, PITCH=48, ROWS=6144, COLS=1024 };
 static unsigned short w[ROWS*COLS];
 static float x[TOKENS*COLS],y[TOKENS*ROWS+2];
 
+// Four queries exercise every remainder of the four-key loop in causal
+// mode. Compare with a full scalar softmax over exactly the visible keys.
+static int attention(LinearDriver *d,Address arena) {
+    static float q[4*2048],k[TOKENS*1024],v[TOKENS*1024];
+    Address dq=arena,dk=dq+sizeof(q),dv=dk+sizeof(k),out=dv+sizeof(v);
+    for (int i=0;i<4*2048;i++) q[i]=(i*13%31-15)/16.f;
+    for (int i=0;i<TOKENS*1024;i++) {
+        k[i]=(i*7%23-11)/8.f;
+        v[i]=(i*5%17-8)/8.f;
+    }
+    if (d->put(dq,q,sizeof(q)) || d->put(dk,k,sizeof(k)) || d->put(dv,v,sizeof(v))) return 1;
+    for (int end=4;end<=TOKENS;end+=29) for (int causal=0;causal<=4;causal+=4) {
+        Address args[]={dq,dk,dv,out,end,causal};
+        if (cuda_diff_grid(DIFF_ATTEND,args,4*16*32) || d->get(y,out,sizeof(q))) return 1;
+        for (int h=0;h<4*16;h++) {
+            int visible=causal ? end-4+h/16+1 : end;
+            int kv=h%16/2*128;
+            double mass=0,weights[TOKENS];
+            for (int t=0;t<visible;t++) {
+                double score=0;
+                for (int j=0;j<128;j++) score+=q[h*128+j]*k[t*1024+kv+j];
+                weights[t]=exp(score/sqrt(128.0));
+                mass+=weights[t];
+            }
+            for (int j=0;j<128;j++) {
+                double z=0;
+                for (int t=0;t<visible;t++) z+=weights[t]*v[t*1024+kv+j];
+                if (!(fabs(y[h*128+j]-z/mass)<2e-6)) {
+                    fprintf(stderr,"attention end=%d causal=%d head=%d channel=%d\n",end,causal,h,j);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int column(int r,int part) {
     return 128*part+(r*17+part*5)%128;
 }
@@ -70,7 +107,7 @@ static int exercise(LinearDriver *d,Address arena) {
             d->get(y,out,4L*n*ROWS)) return 1;
         for (int j=0;j<n*ROWS;j++) if (y[j]!=dot(j/ROWS,j%ROWS)) return 1;
     }
-    return 0;
+    return attention(d,arena);
 }
 
 int main(void) {
@@ -81,6 +118,6 @@ int main(void) {
     int failed=exercise(&d,arena);
     if (cuda_diff_wait()) failed=1;
     d.release(arena);
-    if (!failed) puts("Packed diffusion projections and Chapel CUDA reductions passed");
+    if (!failed) puts("Packed diffusion projections, Chapel CUDA reductions and attention passed");
     return failed;
 }

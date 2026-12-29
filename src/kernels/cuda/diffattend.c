@@ -11,13 +11,34 @@ void diffattend(const float *q,const float *k,const float *v,float *out,unsigned
     k+=warp%16/2*128+lane;
     v+=warp%16/2*128+lane;
     float a=0,b=0,c=0,d=0,peak=-3.4e38f,mass=0;
-    for (unsigned j=0;j<end;j++) {
-        float s=cf_cuda_warp_sum(q[0]*k[0]+q[32]*k[32]+q[64]*k[64]+q[96]*k[96])*.08838834765f;
-        float hi=s>peak ? s : peak;
-        float f=cf_cuda_exp2((peak-hi)*1.44269504f),g=cf_cuda_exp2((s-hi)*1.44269504f);
-        a=f*a+g*v[0]; b=f*b+g*v[32]; c=f*c+g*v[64]; d=f*d+g*v[96];
-        mass=mass*f+g;
-        peak=hi;
+
+    // Let four independent dot products overlap their warp shuffles.
+    // The online updates still see every key in the original order.
+    float qa=q[0],qb=q[32],qc=q[64],qd=q[96];
+#define SCORE(i) (cf_cuda_warp_sum(qa*k[(i)*1024]+qb*k[(i)*1024+32]+ \
+                                   qc*k[(i)*1024+64]+qd*k[(i)*1024+96])*.08838834765f)
+#define VALUE(i,s) do { \
+    float hi=(s)>peak ? (s) : peak; \
+    float f=cf_cuda_exp2((peak-hi)*1.44269504f),g=cf_cuda_exp2(((s)-hi)*1.44269504f); \
+    a=f*a+g*v[(i)*1024]; b=f*b+g*v[(i)*1024+32]; \
+    c=f*c+g*v[(i)*1024+64]; d=f*d+g*v[(i)*1024+96]; \
+    mass=mass*f+g; \
+    peak=hi; \
+} while(0)
+    for (;end>=4;end-=4) {
+        float s0=SCORE(0);
+        float s1=SCORE(1);
+        float s2=SCORE(2);
+        float s3=SCORE(3);
+        VALUE(0,s0);
+        VALUE(1,s1);
+        VALUE(2,s2);
+        VALUE(3,s3);
+        k+=1024*4; v+=1024*4;
+    }
+    for (;end;end--) {
+        float s=SCORE(0);
+        VALUE(0,s);
         k+=1024; v+=1024;
     }
     out[0]=a/mass; out[32]=b/mass; out[64]=c/mass; out[96]=d/mass;
