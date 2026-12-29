@@ -17,7 +17,7 @@ typedef struct {
     int port, workers, warmup, max_body, idle, count;
     int flash,thinking;
     long memory_bytes;
-    int upstream[16], gptoss, strata;
+    int upstream[16], gptoss, strata, ollama;
     int max_reasoning_tokens;
     char reasoning_effort[8];
     int snapshot, token, threads, device, context, dflash, draft_vocab, mtp, cuda_blocking, expert_mass;

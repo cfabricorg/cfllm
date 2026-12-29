@@ -241,8 +241,11 @@ static void serve(int client, Story *state) {
         return;
     }
     int metrics=cfg.strategy && !strcmp(buf,"GET /v1/router/stats HTTP/1.1");
-    int get = metrics || !strcmp(buf, "GET /v1/models HTTP/1.1");
-    if (!get && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
+    int tags=cfg.ollama && !strcmp(buf,"GET /api/tags HTTP/1.1");
+    int show=cfg.ollama && !strcmp(buf,"POST /api/show HTTP/1.1");
+    int decision=cfg.count && !cfg.strategy && !strcmp(buf,"POST /v1/systemone HTTP/1.1");
+    int get = metrics || tags || !strcmp(buf, "GET /v1/models HTTP/1.1");
+    if (!get && !decision && !show && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
         strcmp(buf, "POST /v1/completions HTTP/1.1") && strcmp(buf, "POST /v1/responses HTTP/1.1")) {
         fail(client, 404, "Unknown route");
         return;
@@ -273,7 +276,7 @@ static void serve(int client, Story *state) {
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
     if (cfg.strategy && !is_chat) { fail(client,404,"Router supports chat completions"); return; }
-    if (local || (is_chat && !cfg.gptoss && !cfg.strata)) {
+    if (local || (is_chat && !cfg.gptoss && !cfg.strata && !cfg.ollama)) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -326,7 +329,7 @@ static void serve(int client, Story *state) {
     int upstream = local_socket(port, 0);
     if (upstream < 0) {
         free(chat);
-        fail(client, 502, cfg.gptoss ? "Ollama upstream unavailable" : cfg.strata ? "Strata upstream unavailable" : "Qwen4 upstream unavailable");
+        fail(client, 502, (cfg.gptoss || cfg.ollama) ? "Ollama upstream unavailable" : cfg.strata ? "Strata upstream unavailable" : "Qwen4 upstream unavailable");
         return;
     }
     timeout(upstream);
@@ -345,8 +348,10 @@ static void serve(int client, Story *state) {
             Usage usage;
             usage.used=0;
             usage.generated=-1;
-            relay(client,upstream,get || quiet ? NULL : &usage);
-            if (!get && !quiet) {
+            int measure=!get && !show && !decision && !quiet;
+            relay(client,upstream,measure ? &usage : NULL);
+            if (decision && !quiet) fprintf(stderr,"System One upstream elapsed_ms=%.2f\n",1000*(seconds()-start));
+            if (measure) {
                 observe_usage(&usage,"\n",1);
                 if (usage.generated>=0) report_rate("upstream",start,usage.generated);
                 else fprintf(stderr,"upstream: tok/s unavailable without usage counts\n");

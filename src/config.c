@@ -337,6 +337,10 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         model=cfpkg_toml_table_get(root,"strata");
         cfg->strata=model!=NULL;
     }
+    if (!model) {
+        model=cfpkg_toml_table_get(root,"ollama");
+        cfg->ollama=model!=NULL;
+    }
     if (!model || model->kind != CFPKG_TOML_TABLE || model->as.table.count != 1) return 1;
     CfPkgTomlValue *ports = cfpkg_toml_table_get(model, "upstream_ports");
     if (!ports || ports->kind != CFPKG_TOML_ARRAY || !ports->as.array.count || ports->as.array.count > 16) return 1;
@@ -364,7 +368,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [router], [local], [gptoss], [strata] or [qwen4]\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [router], [local], [gptoss], [strata], [qwen4] or [ollama]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }
