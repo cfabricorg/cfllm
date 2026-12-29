@@ -20,6 +20,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer);
 void fg_snapshots(FlashState *s,long bytes);
 int fg_bind(void);
 float *fg_scores(FlashState *s);
+int fg_read_hidden(FlashState *s,const float *src,float *out,int n);
 void fg_close(FlashState *s);
 FAddr fg_weight(FlashState *s,const void *ptr);
 void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes);

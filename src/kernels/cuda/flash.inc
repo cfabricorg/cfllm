@@ -70,6 +70,11 @@ float *fg_scores(FlashState *s) {
     return (float *)(s->gpu->host+FLASH_QUEUE);
 }
 
+// A prediction finishes its stream before the host scores an adapter.
+int fg_read_hidden(FlashState *s,const float *src,float *out,int n) {
+    return check(s->gpu->read(out,(FAddr)src,n*sizeof(float)),"Flash hidden rows");
+}
+
 // Shared page tables still require a CPU fault for each file page.
 // Touch disjoint contiguous ranges and join before the first graph.
 // No helper, file descriptor or duplicate weight mapping survives load.

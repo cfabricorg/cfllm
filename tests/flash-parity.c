@@ -155,9 +155,13 @@ static int dense_parity(Flash *m) {
         tile++;
         int input[]={20+i,51+i,18+i,7+i},prediction[4];
         batch.sampling=tile%2;
-        if (flash_verify4(&batch,input,prediction)) goto done;
+        float tile_hidden[4*8192],hidden[8192];
+        if (flash_verify4(&batch,input,prediction) || flash_hidden(&batch,tile_hidden,4) ||
+            !flash_hidden(&batch,tile_hidden,2)) goto done;
         for (int j=0;j<used;j++) {
-            if (flash_step(&serial,input[j],&a) || (!batch.sampling && a!=prediction[j]) ||
+            if (flash_step(&serial,input[j],&a) || flash_hidden(&serial,hidden,1) ||
+                memcmp(hidden,tile_hidden+j*m->shape->width,m->shape->width*sizeof(float)) ||
+                (!batch.sampling && a!=prediction[j]) ||
                 serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
                 batch.gpu->read(y,(FAddr)(batch.partial+j*m->shape->vocab),row) ||
                 memcmp(x,y,row) || (batch.sampling && memcmp(x,batch.tile_scores+j*m->shape->vocab,row))) {
@@ -209,10 +213,13 @@ static int host_parity(Flash *m) {
     for (int i=0;i<4;i++) {
         int input[]={20+i,51+i,18+i,7+i},prediction[4];
         batch.sampling=i%2;
-        if (flash_verify4(&batch,input,prediction)) goto done;
+        float tile_hidden[4*8192],hidden[8192];
+        if (flash_verify4(&batch,input,prediction) || flash_hidden(&batch,tile_hidden,4) ||
+            !flash_hidden(&batch,tile_hidden,2)) goto done;
         for (int j=0;j<used[i];j++) {
             int best;
-            if (flash_step(&serial,input[j],&best) ||
+            if (flash_step(&serial,input[j],&best) || flash_hidden(&serial,hidden,1) ||
+                memcmp(hidden,tile_hidden+j*m->shape->width,m->shape->width*sizeof(float)) ||
                 (batch.sampling ? memcmp(serial.w->logits,batch.tile_scores+j*n,n*sizeof(float))
                                 : best!=prediction[j])) {
                 fprintf(stderr,"CPU verification mismatch in tile %d at row %d\n",i,j);

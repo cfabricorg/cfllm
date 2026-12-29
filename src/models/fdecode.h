@@ -40,6 +40,9 @@ typedef struct {
 int flash_can_tile(const FlashState *s);
 int flash_prompt4(FlashState *s,const int *tokens);
 int flash_can_verify(const FlashState *s);
+// Copy the normalized input to the vocabulary head immediately after a
+// successful prediction. Pass 1 for flash_step or 4 for flash_verify4.
+int flash_hidden(FlashState *s,float *out,int rows);
 int flash_can_prefill_chunk(const FlashState *s);
 int flash_prefill_chunk(FlashState *s,const int *tokens,int n);
 int flash_verify4(FlashState *s,const int *tokens,int *best);

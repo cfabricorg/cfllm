@@ -1219,6 +1219,16 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
     return 0;
 }
 
+int flash_hidden(FlashState *s,float *out,int rows) {
+    if (!out || (rows!=1 && rows!=4) || s->pos<rows) return 1;
+    const float *x=rows==1 ? s->w->h : glm_tile(s) ? ((FlashTile *)s->w)->h :
+                   ((DenseTile *)s->w->logits)->h;
+    int n=s->model->shape->width*rows;
+    if (s->gpu) return fg_read_hidden(s,x,out,n);
+    memcpy(out,x,n*sizeof(float));
+    return 0;
+}
+
 int flash_can_verify(const FlashState *s) {
     return s->partial && (!s->sampling || s->tile_scores) && s->cap>=4 &&
            (s->model->shape->family!=FLASH_HYBRID || s->snapshots);
