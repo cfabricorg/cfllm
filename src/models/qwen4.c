@@ -110,9 +110,12 @@ static int gpu;
 static const QMetal *metal;
 static HipProject hip;
 static Linear offload;
-int q_offload(HipProject api,Linear packed) {
+static LinearFfn expert_ffn;
+int q_offload(HipProject api,Linear packed,LinearFfn ffn) {
+    if (packed && !ffn) return 1;
     if ((!api && !packed) || hip || offload || gpu || metal) return 1;
     offload=packed;
+    expert_ffn=ffn;
     hip=api;
     return 0;
 }
@@ -682,6 +685,47 @@ static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *
     return 0;
 }
 
+// Consecutive prompt rows often route to the same expert. Gather them
+// once, then scatter back to the original slots before the weighted sum.
+static int packed_groups(Layer *f,int n,int count,const int *widths,const int *ids,
+                         const float *x,float *output,PackedBatch *first,PackedBatch *down) {
+    int head[256],next[Q_TILE*8],active[Q_TILE*8],used=0;
+    if (count<1 || count>256) return 1;
+    for (int i=0;i<count;i++) head[i]=-1;
+    for (int t=0;t<n;t++) for (int j=0;j<widths[t];j++) {
+        int slot=t*8+j,id=ids[slot];
+        if (id<0 || id>=count) return 1;
+        if (head[id]<0) active[used++]=id;
+        next[slot]=head[id];
+        head[id]=slot;
+    }
+    float input[Q_TILE*2048],result[Q_TILE*2048],gate[Q_TILE*512],up[Q_TILE*512];
+    for (int i=0;i<used;i++) {
+        int id=active[i],rows=0;
+        if (bind_expert(f,id,0,first,down,NULL)) return 1;
+        for (int slot=head[id];slot>=0;slot=next[slot]) {
+            if (rows==Q_TILE) return 1;
+            memcpy(input+rows++*2048,x+(slot/8)*2048,2048*sizeof(float));
+        }
+        LinearWeight w[]={{LINEAR_NVFP4,first->weights[0],first->scales[0],first->factors[0]},
+                          {LINEAR_NVFP4,first->weights[1],first->scales[1],first->factors[1]},
+                          {LINEAR_NVFP4,down->weights[0],down->scales[0],down->factors[0]}};
+        int fused=expert_ffn(w,2048,512,rows,input,NULL,0,0,0,result);
+        if (fused<0) return 1;
+        if (!fused) {
+            for (int j=0;j<2;j++)
+                if (offload(w[j].type,w[j].data,w[j].scales,w[j].factor,512,2048,
+                            input,j ? up : gate,rows)) return 1;
+            cf_swiglu(gate,up,rows*512);
+            if (offload(w[2].type,w[2].data,w[2].scales,w[2].factor,2048,512,gate,result,rows)) return 1;
+        }
+        int row=0;
+        for (int slot=head[id];slot>=0;slot=next[slot])
+            memcpy(output+slot*2048,result+row++*2048,2048*sizeof(float));
+    }
+    return 0;
+}
+
 int q_expert_mass;
 
 static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
@@ -704,7 +748,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         if (gpu) {
             for (int k=0; k<keep; k++)
                 if (bind_expert(f,top[k],t*8+k,first,down,&reads)) return 1;
-        } else {
+        } else if (!offload) {
             Experts experts;
             experts.count=keep;
             experts.layer=f;
@@ -723,6 +767,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         mix.ids=ids;
         return cuda_expert_mix(n,first,down,x,NULL,&mix);
     }
+    if (offload && packed_groups(f,n,count,widths,ids,x,output,first,down)) return 1;
     memset(out,0,n*2048*sizeof(float));
     for (int t=0; t<n; t++) {
         float *row=out+t*2048;

@@ -17,7 +17,7 @@ int hip_project_rows(const float *x,int rows,const CudaOutput *ops,int count,con
 int hip_indexed(const float *x,int rows,const CudaOutput *ops,int count,const unsigned char *indices,unsigned compact);
 size_t hip_expert_capacity(void);
 int hip_expert_upload(const void *src,size_t bytes,void **device);
-int q_offload(HipProject grouped,Linear project);
+int q_offload(HipProject grouped,Linear project,LinearFfn ffn);
 // Each HIP worker owns its caches and activation buffers.
 typedef int (*HipStory)(const float *,int *,float *,int,int,int,int,int,const float *,unsigned long);
 #endif

@@ -1056,7 +1056,7 @@ int main(int argc, char **argv) {
                 }
                 if (!quiet && cfg.tensor_cores) fprintf(stderr,"Disabling Tensor Cores for staged CUDA transfers\n");
                 cfg.tensor_cores=0;
-                if (q_offload(NULL,linear_open(DEVICE_CUDA,0))) return 1;
+                if (q_offload(NULL,linear_open(DEVICE_CUDA,0),linear_ffn)) return 1;
                 if (!quiet) fprintf(stderr,"Qwen4 CUDA: staged BF16 and NVFP4 projections on device 0, CPU attention\n");
             } else if (rc) return 1;
             if (cfg.tensor_cores && q_prepare_tiles()) {
@@ -1079,7 +1079,7 @@ int main(int argc, char **argv) {
                     if (!packed) return 1;
                 }
                 HipProject grouped=init ? init() : NULL;
-                if (!grouped || q_offload(grouped,packed)) {
+                if (!grouped || q_offload(grouped,packed,linear_ffn)) {
                     fprintf(stderr,"Cannot initialize Qwen4 HIP projections\n");
                     return 1;
                 }
