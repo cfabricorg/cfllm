@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 typedef struct Guide Guide;
-enum { GUIDE_STANDARD, GUIDE_QWEN4, GUIDE_QWEN3 };
+enum { GUIDE_STANDARD, GUIDE_QWEN4, GUIDE_QWEN3, GUIDE_INKLING };
 // The request owns its decoder until the synchronous generation finishes.
 const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
 // Native tool syntaxes are validated after conversion to compact JSON.

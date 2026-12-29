@@ -172,7 +172,7 @@ int parse_local(char *json, int chat, Request *req) {
     req->limit = req->model==LOCAL_STORY || req->model==LOCAL_GEMMA4 ? 64 : chat ? 512 : 16;
     has = find_field(json,"\"max_tokens\"",&f);
     int direct=req->model==LOCAL_GPT || req->model==LOCAL_GEMMA4 || req->model==LOCAL_QWEN3;
-    if (direct) {
+    if (direct || req->model==LOCAL_INK || req->model==LOCAL_QWEN) {
         int newer=find_field(json,"\"max_completion_tokens\"",&f);
         if (newer<0 || (has && newer)) return -1;
         if (newer) has=1;

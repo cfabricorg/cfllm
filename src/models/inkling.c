@@ -3,6 +3,7 @@
 #include "ink-layout.h"
 #include "qtoken.h"
 #include "json.h"
+#include "../guide.h"
 #include "../kernels/hip.h"
 #include "../kernels/qwen4.h"
 #include <math.h>
@@ -661,7 +662,7 @@ static int chat_tokens(QTokens *t,const char *body) {
     if (!json_parse(&j,body)) { json_free(&j); return 1; }
     size_t messages=json_get(&j,1,"messages");
     if (!json_is(&j,messages,'[') || json_get(&j,1,"tools") ||
-        json_get(&j,1,"tool_choice") || json_get(&j,1,"response_format")) goto done;
+        json_get(&j,1,"tool_choice")) goto done;
     const char *level="0";
     size_t opt=json_get(&j,1,"reasoning_effort");
     if (opt) {
@@ -678,7 +679,7 @@ static int chat_tokens(QTokens *t,const char *body) {
         char *role=json_string(&j,json_get(&j,p,"role"));
         char *text=json_string(&j,json_get(&j,p,"content"));
         int id=!role ? 0 : !strcmp(role,"user") ? 200000 : !strcmp(role,"assistant") ? 200001 :
-            !strcmp(role,"system") ? 200002 : 0;
+            (!strcmp(role,"system") || !strcmp(role,"developer")) ? 200002 : 0;
         free(role);
         if (!text || !id || json_get(&j,p,"tool_calls")) { free(text); goto done; }
         if (!effort && id!=200002) {
@@ -718,10 +719,23 @@ int ink_begin(const char *text,int chat) {
     return n;
 }
 
-int ink_next(const char **piece,int *marker) {
+static const char *ink_piece(void *model,int row,size_t *len) {
+    (void)model;
+    const char *p=q_piece(row);
+    *len=strlen(p);
+    return p;
+}
+
+int ink_next(const char **piece,int *marker,const Sampling *sampling) {
     if (previous>=0) predicted=step(server,previous,1);
-    previous=predicted;
     if (predicted<0) return -1;
+    if (sampling->guide) {
+        // Only ordinary BPE pieces can contribute to the guided JSON.
+        unsigned rng=0;
+        predicted=sample_row(sampling,&rng,server->logits,199998,ink_piece,NULL);
+        if (predicted<0) return -1;
+    }
+    previous=predicted;
     if (predicted==200006 || predicted==199999) return 0;
     if (predicted==200008) *marker=Q_THINK;
     if (predicted==200010 || predicted==200004) *marker=Q_THINK_END;

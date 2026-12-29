@@ -282,8 +282,8 @@ static void serve(int client, Story *state) {
         if (local) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
-            int dialect=qwen3 ? GUIDE_QWEN3 : cfg.snapshot ? GUIDE_QWEN4 : GUIDE_STANDARD;
-            if (!error && is_chat && !ink_context && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,dialect);
+            int dialect=ink_context ? GUIDE_INKLING : qwen3 ? GUIDE_QWEN3 : cfg.snapshot ? GUIDE_QWEN4 : GUIDE_STANDARD;
+            if (!error && is_chat && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,dialect);
             // Consume the bounded POST body before closing so a late body packet
             // cannot reset the connection while the client reads the 404.
             if (!is_chat && (cfg.gptoss || gemma || qwen3))
@@ -292,7 +292,7 @@ static void serve(int client, Story *state) {
             else if (!strcmp(buf,"POST /v1/responses HTTP/1.1"))
                 fail(client,404,"Local model supports completions and chat completions");
             else if (error) fail(client,400,error);
-            else if (ink_context) ink_reply(client,chat,is_chat,ink_context);
+            else if (ink_context) ink_reply(client,chat,is_chat,ink_context,&sampling);
             else if (cfg.flash) flash_reply(client,flash_session,chat,is_chat,cfg.thinking,&sampling);
             else if (metal_chat) {
                 int rc=metal_chat(client,chat,0,sampling.guide);

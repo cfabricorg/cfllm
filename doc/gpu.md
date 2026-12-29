@@ -111,7 +111,11 @@ Use `auto` to let the model decide when to call another tool. See
   guided JSON for named or required calls. [Gemma](api.md#gemma-4-tool-calls)
   validates its native calls and uses greedy generation. Allow space for
   the tool descriptions and transcript in its 1,024-token context.
-* Inkling passes the request and response through the local Strata server.
+* The native Inkling server accepts automatic, required, named and strict
+  tools and JSON response formats. It guides greedy text generation and
+  returns one action per turn. Start it with
+  `./cfllm inkling --hip --port 8181 MODEL` or substitute `--cuda`.
+  The TOML profile uses the separate Strata server.
 * TinyStories can demonstrate protocol handling with a short, forced
   zero-argument call. Its 512-token context and story training make it
   unreliable for selecting functions or supplying meaningful arguments.

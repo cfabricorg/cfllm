@@ -8,7 +8,7 @@ typedef struct {
     int limit, stream, model, usage;
 } Request;
 int parse_ink(char *json,int chat,Request *req);
-void ink_reply(int client,char *json,int chat,int context);
+void ink_reply(int client,char *json,int chat,int context,const Sampling *defaults);
 int parse_local(char *json, int chat, Request *req);
 const char *local_name(int model);
 int send_all(int fd, const char *data, int n);

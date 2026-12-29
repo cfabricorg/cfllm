@@ -198,7 +198,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         char buffer[G4_PIECE];
         const char *piece=buffer;
         int marker=-1;
-        int token=ink ? ink_next(&piece,&marker) : gemma ? g4_next_id() : gpt ? gpt_next(&piece) :
+        int token=ink ? ink_next(&piece,&marker,&req->sampling) : gemma ? g4_next_id() : gpt ? gpt_next(&piece) :
                   qwen3 ? q3_next(&piece) : s ? stories_next(s,buffer) : q_next(g,&piece);
         if (gemma) {
             char *call=NULL;
@@ -369,8 +369,9 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     json_free(&c.json);
 }
 
-void ink_reply(int client,char *json,int chat,int context) {
+void ink_reply(int client,char *json,int chat,int context,const Sampling *defaults) {
     Request req={0};
+    req.sampling=*defaults;
     if (parse_ink(json,chat,&req)) {
         fail(client,400,"Expected Inkling SQ15 text input and greedy sampling");
         return;
@@ -389,6 +390,8 @@ void ink_reply(int client,char *json,int chat,int context) {
     generate(&o,NULL,NULL,NULL,NULL,&req,prompt,start);
     free(o.reason.data);
     free(o.text.data);
+    free(o.calls.data);
+    free(o.function.data);
 }
 
 #include "models/freply.inc"
