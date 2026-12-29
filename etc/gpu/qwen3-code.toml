@@ -1,0 +1,17 @@
+# Qwen3-8B NVFP4 coding worker for a single trusted client.
+[qwen3]
+weights = "~/tensorrt-edgellm-workspace/qwen3-8b"
+device = "cuda"
+threads = 8
+tensor_cores = true
+raw = false
+
+# Read-only examples plus private, verified continuations in worker memory.
+learn_from = "../../tests/data/coding-tools.jsonl"
+learn = true
+
+[server]
+port = 8183
+workers = 1
+idle_seconds = 120
+max_body_bytes = 8388608
