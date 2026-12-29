@@ -2,6 +2,7 @@
 #define CFLLM_FSESSION_H
 #include "fdecode.h"
 #include "ftoken.h"
+#include "json.h"
 #include "../sampling.h"
 #include "../speculative.h"
 
@@ -35,6 +36,8 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
 void fs_unload(FlashEngine *e);
 int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer);
 void fs_free(FlashSession *q);
+// Tokenize after standard tool/schema rewriting for both HTTP and training.
+int fs_input(FlashSession *q,Json *j,int chat,int think,int cap);
 int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client);
 int fs_next(FlashSession *q,int remaining);
 int fs_bind(FlashSession *q);

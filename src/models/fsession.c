@@ -349,6 +349,35 @@ int fs_bind(FlashSession *q) {
     return 0;
 }
 
+int fs_input(FlashSession *q,Json *j,int chat,int think,int cap) {
+    FlashTokens *t=q->engine->tokens;
+    if (cap<1) return -1;
+    if (!chat) {
+        char *raw=json_string(j,json_get(j,1,"prompt"));
+        if (!raw) return -1;
+        int n=ft_raw(t,raw,q->prompt,cap);
+        free(raw);
+        return n;
+    }
+    size_t list=json_get(j,1,"messages");
+    if (!json_is(j,list,'[')) return -1;
+    FlashMessage *messages=calloc(1024,sizeof(FlashMessage));
+    if (!messages) return -1;
+    int n=-1,count=0;
+    for (size_t i=json_first(j,list);i;i=json_next(j,list,i)) {
+        if (count==1024) goto done;
+        FlashMessage *m=messages+count++;
+        m->role=json_string(j,json_get(j,i,"role"));
+        m->body=json_string(j,json_get(j,i,"content"));
+        if (!m->role || !m->body) goto done;
+    }
+    n=ft_messages(t,messages,count,think,q->prompt,cap);
+done:
+    for (int i=0;i<count;i++) { free((void *)messages[i].role); free((void *)messages[i].body); }
+    free(messages);
+    return n;
+}
+
 static const char *piece(void *t,int id,size_t *len) {
     const char *p=ft_piece(t,id);
     // Empty control strings must not satisfy a constrained JSON step.

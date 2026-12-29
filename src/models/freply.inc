@@ -13,35 +13,6 @@ static int flash_number(Json *j,const char *key,double *value) {
     return end!=s && end==j->text+j->tokens[i].end ? 1 : -1;
 }
 
-static int flash_input(FlashSession *q,Json *j,int chat,int think,int cap) {
-    FlashTokens *t=q->engine->tokens;
-    if (cap<1) return -1;
-    if (!chat) {
-        char *raw=json_string(j,json_get(j,1,"prompt"));
-        if (!raw) return -1;
-        int n=ft_raw(t,raw,q->prompt,cap);
-        free(raw);
-        return n;
-    }
-    size_t list=json_get(j,1,"messages");
-    if (!json_is(j,list,'[')) return -1;
-    FlashMessage *messages=calloc(1024,sizeof(FlashMessage));
-    if (!messages) return -1;
-    int n=-1,count=0;
-    for (size_t i=json_first(j,list);i;i=json_next(j,list,i)) {
-        if (count==1024) goto done;
-        FlashMessage *m=messages+count++;
-        m->role=json_string(j,json_get(j,i,"role"));
-        m->body=json_string(j,json_get(j,i,"content"));
-        if (!m->role || !m->body) goto done;
-    }
-    n=ft_messages(t,messages,count,think,q->prompt,cap);
-done:
-    for (int i=0;i<count;i++) { free((void *)messages[i].role); free((void *)messages[i].body); }
-    free(messages);
-    return n;
-}
-
 // Limit input to emit() to 128 complete UTF-8 bytes at a time even for
 // long whitespace tokens or an entire JSON answer from the guide.
 static int flash_emit(Output *o,const char *piece,char *tail,int *pending,int final) {
@@ -132,7 +103,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
         if (!(v>=1 && v<cap && v==(int)v)) goto invalid;
         limit=v;
     }
-    int prompt=flash_input(q,&j,chat,think,cap-limit);
+    int prompt=fs_input(q,&j,chat,think,cap-limit);
     if (prompt<1) goto invalid;
     double start=seconds();
     int status=fs_begin(q,prompt,&sampling,client);
