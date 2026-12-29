@@ -610,6 +610,7 @@ static void show_usage(void) {
          "\n"
          "  CUDA and HIP\n"
          "    CFLLM_CUDA_STAGED=1      Force staged CUDA for Gemma 4, Qwen4 and Flash\n"
+         "    CFLLM_CUDA_ROUTE=1       Run Qwen4 routing and shared activations on CUDA\n"
          "    CFLLM_DISABLE_TILE_PROFILE=1  Ignore the offline Qwen4 CUDA tile profile\n"
          "    CFLLM_HIP_LIBRARY=FILE   Override the build/project.so HIP plugin\n"
          "    CFLLM_GPU_KV=0           Disable GPU mirrors of the host KV cache\n"
