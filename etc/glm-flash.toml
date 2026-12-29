@@ -8,6 +8,8 @@ memory_bytes = 32000000000
 thinking = false
 # Learn private, verified drafts from complete greedy replies in each worker.
 # learn = true
+# Seed the server from reviewed text-only examples, even with live learning off.
+# learn_from = "../build/student/text.jsonl"
 
 [server]
 port = 8183

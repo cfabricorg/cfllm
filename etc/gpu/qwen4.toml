@@ -11,6 +11,8 @@ dflash = false
 tensor_cores = false
 # Learn verified drafts in each CUDA worker without MTP or DFlash2.
 # learn = true
+# Seed the server from reviewed tool or text examples, even with live learning off.
+# learn_from = "../../build/student/forecast.jsonl"
 
 [server]
 port = 9999

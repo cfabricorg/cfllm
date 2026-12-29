@@ -6,6 +6,8 @@ context = 131072
 reasoning_effort = "none"
 # Keep verified drafts in this HTTP worker's memory between greedy requests.
 # learn = true
+# Seed the server from reviewed text-only examples, even with live learning off.
+# learn_from = "../../build/student/text.jsonl"
 
 [server]
 port = 8184

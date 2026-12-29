@@ -305,8 +305,16 @@ arguments. Keep learning off on a shared endpoint.
 | `[gptoss]` | Native GPT-OSS CUDA or HIP server |
 | `[flash]` | Text requests with a four-position verifier on CPU or GPU |
 
-The last three servers learn only in memory. Use greedy decoding without
-a schema guide. A sampling request can still use ordinary prompt lookup.
+Any of these workers can start with `--learn-from FILE` or
+`learn_from = "path/to/answers.jsonl"` in the same TOML table.
+Qwen4, GPT-OSS and Flash support imports in server mode only. Qwen4
+uses its non-thinking template for text and tool calls. GPT-OSS and
+Flash accept text-only examples because their gateway formats tool
+requests separately. Use the final channel for GPT-OSS and non-thinking
+text mode for Flash. The servers reject invalid files at startup.
+Live replies stay in memory unless you opt into a Gemma replay file.
+
+Use greedy decoding without a schema guide. A sampling request can still use ordinary prompt lookup.
 Incomplete replies and failed writes do not train these workers.
 `CFLLM_DRAFT_TRACE=1` prints proposal counts and sources. To disable
 both learned and prompt speculation use `CFLLM_NO_DRAFT=1`.
@@ -431,12 +439,13 @@ python3 tests/tool-speed.py --prompts | ./cfllm distill gemma4:31b - build/stude
 Review the two answers and stop the teacher. Pick one server below.
 Run `python3 tests/tool-speed.py -p PORT` in a second terminal, using
 8181 for the full model, 8182 for an existing [compact
-checkpoint](gemma-specialization.md) or 8183 for Qwen3.
+checkpoint](gemma-specialization.md), 8183 for Qwen3 or 9999 for Qwen4.
 
 ```sh
 ./cfllm --cuda --no-mtp -c 2048 --learn-from build/student/forecast.jsonl etc/gemma4.toml
 ./cfllm --cuda --no-mtp -c 2048 --learn-from build/student/forecast.jsonl etc/gemma4-code.toml
 ./cfllm --cuda --tensor-cores --learn-from build/student/forecast.jsonl etc/gpu/qwen3.toml
+./cfllm --cuda --tensor-cores -c 2048 --learn-from build/student/forecast.jsonl etc/gpu/qwen4.toml
 ```
 
 Set `learn_from = "../../build/student/train.jsonl"` in the existing
