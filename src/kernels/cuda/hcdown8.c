@@ -104,13 +104,12 @@ void hcdown8(const unsigned *down,const unsigned *inject,const float *x,
 #ifndef HC_FULL
     if (token>=n) return;
 #endif
-    STORE_CHANNEL(0);
-    STORE_CHANNEL(1);
+    STORE_CHANNEL(0,0);
+    STORE_CHANNEL(1,0);
 #ifdef HC_FULL
-    // Warp t reduces token t+4 from the second half of shared memory.
-    s+=1024;
+    // Keep the scratch base fixed so both halves use shared loads.
     out+=width*4;
-    STORE_CHANNEL(0);
-    STORE_CHANNEL(1);
+    STORE_CHANNEL(0,1024);
+    STORE_CHANNEL(1,1024);
 #endif
 }

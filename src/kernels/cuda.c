@@ -761,7 +761,7 @@ static int enqueue_hcdown(int n,unsigned long *args) {
         if (n==8) return enqueue_values(hcfull,args,130,128,WORKER_STREAM);
         return enqueue_values(hcdown8,args,260,128,WORKER_STREAM);
     }
-    return enqueue(hcdown,args,n>4 ? 520 : 260,128,WORKER_STREAM);
+    return enqueue_values(hcdown,args,n>4 ? 520 : 260,128,WORKER_STREAM);
 }
 
 // The caller has validated every destination before enqueuing any work.
@@ -869,8 +869,7 @@ static int hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count
                           (unsigned long)normalized,(unsigned long)low,
                           (unsigned long)mix->scales,n,1};
     if (enqueue_hcdown(n,down)) return finish(1);
-    // Keep both the down and uncompressed up argument slots live
-    // through the stream wait. Packed launches copy their arguments.
+    // Only the uncompressed up launch borrows its arguments through the wait.
     unsigned long up[5];
     if (mix->tiled_up) {
         int split=0;
