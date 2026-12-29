@@ -220,8 +220,8 @@ CFLLM_FLASH_TRACE=1 ./cfllm --cuda --no-think -n 40 run glm-4.7-flash \
 ```
 
 Set `CFLLM_FLASH_NO_DRAFT=1` to compare single-token generation.
-Lookup helps regular lists and repeated text. An incorrect guess costs
-an extra verification pass over the rejected positions. Even with no
+Lookup helps regular lists and repeated text. When a guess misses,
+the decoder discards the work on later rows in that tile. Even with no
 proposals, the fused Q4_K expert kernel shares input loads between gate
 and up rows and computes the activation in the same warp.
 
@@ -251,6 +251,41 @@ server. Use `elapsed_ms` for one-token HTTP latency. With one output
 token, `decode_tokens` is zero. In a 40-token completion the separate
 decode rate covers 39 predictions. The benchmark checks the generated
 text and token count across repeats.
+
+#### Matched Thor measurements
+
+These runs compare `eca6248` with the GLM changes through `6649430`
+on the pinned Q4_K_M. Both builds used the user role fix from
+`6649430` so they saw the same prompt IDs. Each CLI trial generated
+40 greedy tokens. Output bytes matched across builds for each case.
+The table gives median decode rates for the first three trials per
+build with no other GPU compute process detected at roughly 190 ms
+intervals. Each trial excludes loading, prefill and token one.
+
+| Prompt | Before (tok/s) | After (tok/s) | Matched proposals per reply |
+|---|---:|---:|---:|
+| Integer list, 23 input tokens | 41.14 | 49.49 | 12 of 12 |
+| Integer list, 8,152 input tokens | 22.06 | 30.75 | 8 of 9 |
+| Explanation of sky colors | 41.20 | 43.07 | None proposed |
+
+For the long comparison, test builds restored the same first 8,151
+KV positions from the optimized run and processed the last prompt
+token again. A separate server run filled all 8,152 positions under
+a 32,000,000,000-byte cap with swap disabled. Prompt processing took
+217.28 seconds including saving the test fixture, with other GPU jobs
+active. Three exact repeats decoded at a median 27.04 tok/s.
+
+For seven exact one-token repeats on one worker, median loopback HTTP
+latency fell from 26.26 to 0.18 ms. The worker reused the first
+prediction. A fresh CLI process still took about 1.03 seconds to
+produce the first list token including model load on both builds.
+On the sky question, lookup never ran and the timing ranges overlapped.
+Use this prompt to check the ordinary generation path
+
+```sh
+./cfllm --cuda --no-think -n 40 run glm-4.7-flash \
+    'Explain in simple terms why the sky appears blue during the day and red at sunset.'
+```
 
 ### Earlier four-position CUDA prefill and faster decode
 
