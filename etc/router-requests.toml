@@ -1,0 +1,37 @@
+# Learn from automatic chat requests and occasional local comparisons.
+# ./cfllm router --supervise etc/router-requests.toml
+# See doc/router.md for review, version control and privacy options.
+[server]
+port = 8180
+max_body_bytes = 4194304
+
+[provider.local]
+type = "cfllm"
+models = [
+  { profile = "gemma4.toml", memory_mb = 24576 },
+  { profile = "qwen4-exuo.toml", memory_mb = 28672 },
+]
+
+[workers]
+# Comparisons need room for both workers and never evict a running model.
+max_loaded = 2
+memory_mb = 53248
+min_free_mb = 8192
+idle_seconds = 900
+start_seconds = 600
+
+[router]
+strategy = "adaptive"
+default = "local::gemma4:31b"
+
+[router.dataset]
+path = "../build/router/requests.jsonl"
+mode = "live"
+max_rows = 8192
+reference = "local::gemma4:31b"
+compare_percent = 20
+
+# For review before use, replace path and mode above with these three lines.
+# path = "routes.jsonl"
+# mode = "review"
+# pending = "../build/router/pending.jsonl"

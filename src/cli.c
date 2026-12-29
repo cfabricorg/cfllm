@@ -108,6 +108,8 @@ static const Command commands[]={
         "  Uses Python 3.11+ to resolve shortcuts. See cfllm help options.",router_command},
     {"router","Route requests across local and remote models","router [--supervise] [--check] [-p PORT] CONFIG.toml\n"
         "  cfllm router --supervise etc/router.toml\n"
+        "  cfllm router --dataset status|approve CONFIG.toml\n"
+        "  See etc/router-requests.toml to learn from similar requests.\n"
         "  Attach to existing servers by default. --supervise manages local processes.\n"
         "  Use --check for offline validation. Requires Python 3.11+.",router_command},
     {"pull","Download a model or list shortcuts","pull --list\n"
