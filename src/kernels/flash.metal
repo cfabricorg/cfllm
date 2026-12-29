@@ -193,3 +193,25 @@ kernel void normalize_delta(device float4 *y [[buffer(0)]],device const float4 *
     float scale=rsqrt(simd_sum(dot(a,a))/128.f+1e-6f);
     y[i]=(a*scale)*w[i%32];
 }
+
+// One threadgroup per Qwen3.5 residual row. All lanes finish reading
+// the updated residual before the normalized input is consumed.
+kernel void residual_norm(device float4 *x [[buffer(0)]],device const float4 *delta [[buffer(1)]],
+    device float4 *h [[buffer(2)]],device const float4 *weight [[buffer(3)]],
+    constant uint *cfg [[buffer(4)]],uint row [[threadgroup_position_in_grid]],
+    uint local [[thread_position_in_threadgroup]]) {
+    uint width=cfg[0]/4, base=row*width;
+    float ss=0;
+    for (uint j=local;j<width;j+=128) {
+        float4 v=x[base+j];
+        if (cfg[1]) x[base+j]=v=v+delta[base+j];
+        ss+=dot(v,v);
+    }
+    if (!cfg[2]) return;
+    threadgroup float partial[4];
+    ss=simd_sum(ss);
+    if (!(local%32)) partial[local/32]=ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float scale=rsqrt(((partial[0]+partial[1])+(partial[2]+partial[3]))/float(cfg[0])+1e-6f);
+    for (uint j=local;j<width;j+=128) h[base+j]=(x[base+j]*scale)*weight[j];
+}

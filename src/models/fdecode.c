@@ -856,20 +856,23 @@ static float *recurrent_input(FlashState *s,int l,unsigned short *cache) {
     return recurrent_bank(s,l,cache,s->bank);
 }
 
+static void metal_state(FlashState *s,int l,unsigned short *cache,int verify,int count,
+                        int history_row,FlashMetalState *state) {
+    const FlashLayer *b=s->model->layer+l;
+    state->history=recurrent_input(s,l,cache);
+    if (verify) for (int i=0;i<3;i++) state->next[i]=recurrent_bank(s,l,cache,(s->bank+i+1)%4);
+    if (history_row) state->next[history_row-1]=saved_layer(b,l,s->history_state);
+    state->next[count-1]=s->save ? saved_layer(b,l,s->save) : recurrent_bank(s,l,cache,s->bank);
+}
+
 static void dense_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache,int verify,int count,int history_row) {
     const FlashLayer *b=s->model->layer+l;
     int n=b->decay.cols,h=n*128;
     float *gate=s->partial;
     if (s->metal) {
-        // Prefill only needs the final state. Verification must retain
-        // every intermediate bank for rejected speculative rows.
-        float *banks[8]={0};
-        if (verify) for (int i=0;i<3;i++) banks[i]=recurrent_bank(s,l,cache,(s->bank+i+1)%4);
-        // The Metal kernel retains every intermediate state until the
-        // command finishes. Save chat history even inside the final tile.
-        if (history_row) banks[history_row-1]=saved_layer(b,l,s->history_state);
-        banks[count-1]=s->save ? saved_layer(b,l,s->save) : recurrent_bank(s,l,cache,s->bank);
-        s->failed=s->metal->recurrent(b,w->h,w->out,recurrent_input(s,l,cache),banks,s->pos,count,s->metal_workspace);
+        FlashMetalState state={0};
+        metal_state(s,l,cache,verify,count,history_row,&state);
+        s->failed=s->metal->recurrent(b,w->h,w->out,state.history,state.next,s->pos,count,s->metal_workspace);
         return;
     }
     // The Q, K and V buffers are free on recurrent layers. Use them for
@@ -904,7 +907,9 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
     const FlashShape *p=s->model->shape;
     int d=p->head,h=d*p->heads,k=d*p->kv;
     int step=p->family==FLASH_HYBRID ? 2*d : d;
-    if (s->metal) s->failed=s->metal->qkv(b,w->h,w->q,w->k,w->v,count);
+    if (s->metal) {
+        if (!s->metal_workspace) s->failed=s->metal->qkv(b,w->h,w->q,w->k,w->v,count);
+    }
     else if (b->q.type==FLASH_I2_S) ternary(s,w->h,4,&b->q,w->q,&b->k,w->k,&b->v,w->v);
     else {
         four_project(s,&b->q,w->h,w->q,0);
@@ -940,6 +945,7 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         }
         s->pos=start;
         if (b->attn_sub.data) norm(s,w->a,&b->attn_sub,w->a,4,h);
+        if (s->metal_workspace) return;
         if (s->metal) s->failed=s->linear(b->o.type,b->o.data,NULL,1,b->o.rows,b->o.cols,w->a,w->out,count);
         else four_project(s,&b->o,w->a,w->out,0);
         return;
@@ -1029,6 +1035,28 @@ static void angles_at(const Flash *m,int pos,int j,float *angle) {
     angle[j+p->rot/2]=gain*sin(a);
 }
 
+// Each group ends at the CPU rotary and causal attention boundary.
+static int metal_layers(FlashState *s,DenseTile *w,const float *angles,int verify,
+                        int count,int history_row,long stride) {
+    unsigned short *cache=s->w->cache;
+    const FlashLayer *prev=NULL;
+    for (int l=0;l<s->model->shape->layers;l+=4) {
+        const FlashLayer *b=s->model->layer+l;
+        FlashMetalState states[3]={0};
+        for (int j=0;j<3;j++) {
+            metal_state(s,l+j,cache,verify,count,history_row,states+j);
+            cache+=2*(3*b[j].conv.rows+b[j].decay.cols*128*128);
+        }
+        if (s->metal->group(prev,b,states,w->x,w->q,w->k,w->v,w->a,s->pos,count,s->metal_workspace))
+            return 1;
+        prev=b+3;
+        dense_attention(s,w,prev,cache,angles,count);
+        if (s->failed) return 1;
+        cache+=stride;
+    }
+    return s->metal->group(prev,NULL,NULL,w->x,NULL,NULL,NULL,w->a,s->pos,count,s->metal_workspace);
+}
+
 static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int history_row) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
@@ -1061,7 +1089,9 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
     }
     long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
     unsigned short *cache=s->w->cache;
-    for (int l=0;l<p->layers;l++) {
+    if (s->metal_workspace) {
+        if (metal_layers(s,w,global,best!=NULL,count,history_row,stride)) return 1;
+    } else for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
         norm(s,w->x,&b->norm,w->h,count,d);
         if (b->conv.data) dense_recurrent(s,w,l,cache,best!=NULL,count,history_row);
@@ -1520,6 +1550,7 @@ static int choose(FlashState *s,const float *scores,int *best) {
 }
 
 static int step_impl(FlashState *s,int token,int *best) {
+    if (s->metal_workspace && !s->image) return prefill_impl(s,&token,1,best,0);
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     FlashWork *w=s->w;
