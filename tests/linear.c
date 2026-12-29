@@ -125,10 +125,46 @@ static int stream_rows(Linear multiply) {
     return bad;
 }
 
+// Compare to the unrounded projections over all tile sizes, including
+// the second MMA tile, non-power-of-two tails and single-row fallback.
+static int tensor_tiles(Linear project) {
+    enum { rows=64, cols=384 };
+    static unsigned char weights[rows*cols/2], sc[rows*cols/16];
+    static unsigned short head[rows*cols];
+    static float in[TILE*cols], nv[TILE*rows], bf16[TILE*rows], got[2+TILE*rows];
+    for (int i=0;i<sizeof(weights);i++) weights[i]=i*79+(i/cols)*31;
+    for (int i=0;i<sizeof(sc);i++) sc[i]=(i*83)%127;
+    for (int i=0;i<rows*cols;i++) head[i]=0x3e00+i%512+(i%3==0 ? 32768 : 0);
+    for (int i=0;i<TILE*cols;i++) in[i]=((i*311)%217-108)/123.0f;
+    if (project(LINEAR_NVFP4,weights,sc,1.0f/256,rows,cols,in,nv,TILE) ||
+        project(LINEAR_BF16,head,NULL,1,rows,cols,in,bf16,TILE) ||
+        linear_tensor_cores()) return 1;
+    for (int n=1;n<=TILE;n++) for (int b=0;b<=1;b++) {
+        const float *ref=b ? bf16 : nv;
+        got[0]=got[1+n*rows]=123;
+        int bad=b ? project(LINEAR_BF16,head,NULL,1,rows,cols,in,got+1,n) :
+                    project(LINEAR_NVFP4,weights,sc,1.0f/256,rows,cols,in,got+1,n);
+        if (bad || got[0]!=123 || got[1+n*rows]!=123) return 1;
+        double err=0,norm=0;
+        for (int i=0;i<n*rows;i++) {
+            double diff=got[1+i]-ref[i];
+            err+=diff*diff;
+            norm+=ref[i]*ref[i];
+        }
+        double tolerance=n<4 ? 0 : 0.00001;
+        if (!(err<=tolerance*tolerance*norm)) {
+            fprintf(stderr,"%s tile %d relative error %.9g\n",b ? "BF16" : "NVFP4",n,sqrt(err/norm));
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
     if (!project || test(project) || nv_tiles(project) || stream_rows(project)) return 1;
+    if (!strcmp(argv[1],"--cuda") && tensor_tiles(project)) return 1;
     linear_close();
     printf("BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
     return 0;

@@ -1187,6 +1187,38 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     return enqueue_values(fn,args,(warps+3)/4,128,NULL);
 }
 
+static void *nv_mma,*nv_pack,*bf_mma;
+static Address nv_scratch;
+
+static int tensor_launch(int type,Address w,Address s,float factor,int rows,int cols,
+                         Address x,Address y,int n) {
+    int bf16=type==LINEAR_BF16;
+    if ((!bf16 && type!=LINEAR_NVFP4) || n<4 || rows%32 || cols%128)
+        return linear_launch(type,w,s,factor,rows,cols,x,y,n);
+    unsigned bits;
+    if (bf16) factor=1;
+    memcpy(&bits,&factor,4);
+    int tiles=(n+15)/16;
+    Address pack[]={x,nv_scratch,cols,n,bf16};
+    Address args[]={w,s,bits,rows,cols,nv_scratch,y,n};
+    return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
+        enqueue_values(bf16 ? bf_mma : nv_mma,args,tiles*(rows/32),128,NULL);
+}
+
+int cuda_linear_tensor(LinearDriver *d,Address scratch) {
+    if (d->launch!=linear_launch || LOAD_KERNEL(nv_pack,nvpack) || LOAD_KERNEL(bf_mma,bfmma)) return 1;
+#if defined(CFLLM_PTX_nvmma110)
+    void *module;
+    if (!sm110() || load(&module,ptx_nvmma110) || function(&nv_mma,module,"cf_nvmma110"))
+#endif
+    {
+        if (LOAD_KERNEL(nv_mma,nvmma)) return 1;
+    }
+    nv_scratch=scratch;
+    d->launch=tensor_launch;
+    return 0;
+}
+
 static int linear_ffstage(Address x,Address extra,Address out,int width,int n,int op,float eps) {
     unsigned bits;
     memcpy(&bits,&eps,4);

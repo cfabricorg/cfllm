@@ -34,7 +34,7 @@ static struct {
     Entry table[SLOTS];
     unsigned long room;
     int count;
-    Address slab,x,y,z,kv;
+    Address slab,x,y,z,kv,packed;
     int cap,stride,layers,valid[64];
     float *tile;
 } state;
@@ -168,6 +168,8 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
     // vocabulary projection can use the entire output allocation.
     int block=TILE*WIDTH/n;
     if (!e->host && block>SLAB/(stride+scale)) block=SLAB/(stride+scale);
+    // A slab boundary must not split an MMA block of 32 output rows.
+    if (state.packed && block>=32) block-=block%32;
     for (int i=0;i<rows;) {
         int r=rows-i<block ? rows-i : block;
         Address w,s=0;
@@ -345,7 +347,17 @@ done:
     return rc;
 }
 
+int linear_tensor_cores(void) {
+    LinearDriver *d=&state.driver;
+    if (!state.slab || state.packed || d->alloc(&state.packed,TILE*WIDTH*sizeof(float))) return 1;
+    if (!cuda_linear_tensor(d,state.packed)) return 0;
+    d->release(state.packed);
+    state.packed=0;
+    return 1;
+}
+
 void linear_close(void) {
+    if (state.packed) state.driver.release(state.packed);
     for (int i=0;i<64;i++) if (state.mirror[i].device) state.driver.release(state.mirror[i].device);
     if (state.kv) state.driver.release(state.kv);
     for (int i=0;i<SLOTS;i++) if (state.table[i].host) state.driver.release(state.table[i].device);

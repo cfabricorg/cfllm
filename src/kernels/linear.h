@@ -4,7 +4,8 @@
 // are disjoint contiguous FP32 arrays. Only output is modified. Row-major
 // weights and NVFP4 scale rows [rows,cols/16] remain valid until close.
 // Packed rows must contain whole blocks. Accumulation is FP32, with a
-// 32-lane tree reduction. Non-finite results fail the projection.
+// 32-lane tree reduction by default. Optional CUDA Tensor Cores use
+// split FP16/BF16 inputs. Non-finite results fail the projection.
 enum { LINEAR_F32=0, LINEAR_F16=1, LINEAR_Q4_0=2, LINEAR_Q4_1=3,
        LINEAR_Q5_0=6, LINEAR_Q5_1=7, LINEAR_Q8_0=8,
        LINEAR_Q4_K=12, LINEAR_Q5_K=13, LINEAR_Q6_K=14, LINEAR_IQ4_NL=20, LINEAR_IQ4_XS=23, LINEAR_BF16=30,
@@ -51,7 +52,10 @@ int linear_verify_room(int pos,int room);
 typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int cuda_linear_driver(LinearDriver *driver);
+int cuda_linear_tensor(LinearDriver *driver,Address scratch);
 Linear linear_open(int device,int share);
+// Opt in after linear_open on CUDA and before the first projection.
+int linear_tensor_cores(void);
 void linear_close(void);
 int hip_plugin_present(void);
 void *hip_library(void);

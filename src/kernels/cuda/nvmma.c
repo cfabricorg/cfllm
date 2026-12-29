@@ -1,0 +1,77 @@
+// One warp projects 16 activation rows onto eight weight rows. Use
+// each weight twice, for the high and residual activation fragments.
+// The two products share an FP32 accumulator.
+#include "cf_cuda.h"
+#include "nvfp4.h"
+#define LOAD(p,i) cf_cuda_load_f32x2((const float *)((p)+(i)))
+#define FRAG(p) LOAD(p,0), LOAD(p,64)
+
+// E2M1 times a valid positive E4M3 scale fits in binary16 exactly.
+#ifndef NV_BF16
+static inline unsigned long decode(unsigned short pair,unsigned sc) {
+#ifdef NV_NATIVE
+    return cf_cuda_scaled_e2m1x4(pair,sc<127 ? sc : 127);
+#else
+    unsigned long v=cf_cuda_unpack_e2m1x4(pair);
+    float s=nv_scale(sc);
+    unsigned a=cf_cuda_pack_f16(s*cf_cuda_from_f16(v),s*cf_cuda_from_f16(v>>16));
+    unsigned b=cf_cuda_pack_f16(s*cf_cuda_from_f16(v>>32),s*cf_cuda_from_f16(v>>48));
+    return a|((unsigned long)b<<32);
+#endif
+}
+#endif
+
+void nvmma(const unsigned char *w,const unsigned char *scales,float factor,
+           unsigned rows,unsigned cols,const unsigned *x,float *out,unsigned n) {
+    unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
+    unsigned tile=warp/(rows/8);
+    unsigned base=warp%(rows/8)*8;
+    unsigned row=base+lane/4,i=lane%4;
+    x+=tile*8*cols+2*lane;
+    out+=16*tile*rows;
+    unsigned offset=((n+15)/16)*8*cols;
+    n-=16*tile;
+    cf_cuda_mma_zero();
+#define STEP(J,B,MMA) do { \
+    unsigned long fragment=(B); \
+    MMA(FRAG(x+128*(J)),fragment); \
+    MMA(FRAG(x+offset+128*(J)),fragment); \
+} while(0)
+#ifdef NV_BF16
+    const unsigned short *head=(const unsigned short *)w+(unsigned long)row*cols+i*16;
+#define HEAD(J) STEP(J,LOAD(head,((J)/4)*64+((J)%4)*4),cf_cuda_mma_accum_bf16)
+    for (unsigned j=0;j<cols;j+=128) {
+        HEAD(0); HEAD(1); HEAD(2); HEAD(3);
+        HEAD(4); HEAD(5); HEAD(6); HEAD(7);
+        head+=128; x+=1024;
+    }
+#undef HEAD
+#else
+    scales+=row*(cols/16)+i;
+    w+=row*(cols/2)+i*8;
+#define GROUP(J) do { \
+    unsigned long p=LOAD(w,(J)*32); \
+    unsigned sc=scales[(J)*4]; \
+    STEP(4*(J),  decode(p,sc),    cf_cuda_mma_accum_f16); \
+    STEP(4*(J)+1,decode(p>>16,sc),cf_cuda_mma_accum_f16); \
+    STEP(4*(J)+2,decode(p>>32,sc),cf_cuda_mma_accum_f16); \
+    STEP(4*(J)+3,decode(p>>48,sc),cf_cuda_mma_accum_f16); \
+} while(0)
+    for (unsigned j=0;j<cols;j+=128) {
+        GROUP(0); GROUP(1);
+        w+=64; scales+=8; x+=1024;
+    }
+#undef GROUP
+#endif
+#undef STEP
+    unsigned token=lane/4;
+    out+=token*rows+base+2*i;
+    if (token<n) {
+        out[0]=cf_cuda_mma_read(0)*factor;
+        out[1]=cf_cuda_mma_read(1)*factor;
+    }
+    if (token+8<n) {
+        out[8*rows]=cf_cuda_mma_read(2)*factor;
+        out[8*rows+1]=cf_cuda_mma_read(3)*factor;
+    }
+}
