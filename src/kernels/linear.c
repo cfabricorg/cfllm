@@ -108,7 +108,7 @@ static Entry *resident(const void *weights,const unsigned char *sc,long bytes,lo
 }
 
 // dX += dY W. Reuse resident forward weights without transposing the
-// checkpoint. Slice sequence positions when dY spans the vocabulary.
+// checkpoint. The full vocabulary gradient fits in the upload slab.
 int linear_grad(const LinearWeight *w,int rows,int cols,const float *dy,float *dx,int n) {
     if (!state.cuda || !w || !w->data || !dy || !dx || rows<1 || rows>ROWS || rows%4 ||
         cols<1 || cols>WIDTH || cols%16 || (long)rows*cols>0xffffffffUL ||
@@ -123,14 +123,15 @@ int linear_grad(const LinearWeight *w,int rows,int cols,const float *dy,float *d
     Entry *e=resident(w->data,w->scales,nv ? cells/2 : cells*2,nv ? cells/16 : 0);
     if (!e) goto done;
     if (!e->host) { result=0; goto done; }
-    int step=(TILE*WIDTH/rows)/4*4;
-    if (d->put(state.y,dx,n*cols*sizeof(float))) goto done;
-    for (int i=0;i<n;i+=step) {
-        int count=n-i<step ? n-i : step;
-        if (d->put(state.x,dy+i*rows,count*rows*sizeof(float)) ||
-            cuda_linear_grad(e->device,e->scale_device,w->factor,rows,cols,
-                             state.x,state.y+i*cols*sizeof(float),count)) goto done;
-    }
+    // A resident matrix leaves the weight upload slab free. It fits a
+    // complete [TILE,ROWS] gradient, including all 32 vocabulary rows.
+    // Keep independent groups of four positions in flight together.
+    size_t size=(size_t)n*rows*sizeof(float);
+    if (size>SLAB) { result=0; goto done; }
+    if (d->put(state.y,dx,n*cols*sizeof(float)) ||
+        d->put(state.slab,dy,size) ||
+        cuda_linear_grad(e->device,e->scale_device,w->factor,rows,cols,
+                         state.slab,state.y,n)) goto done;
     if (!d->get(dx,state.y,n*cols*sizeof(float))) result=1;
 done:
     pthread_mutex_unlock(&lock);

@@ -136,9 +136,9 @@ static int stream_rows(Linear multiply) {
 }
 
 // Reference the transposed operator directly. Include an existing
-// residual, incomplete groups, and a vocabulary that forces two uploads.
+// residual, incomplete groups and a vocabulary wider than the input buffer.
 static int gradients(void) {
-    enum { rows=256, cols=272, big=151936, small=16, n=7 };
+    enum { rows=256, cols=272, big=151936, small=16, n=TILE };
     static unsigned char packed_grad[rows*cols/2], sc[rows*cols/16];
     static unsigned short head[big*small];
     static float dy[big*n], dx[cols*TILE+2], expected[cols*TILE];
@@ -169,6 +169,7 @@ static int gradients(void) {
             }
         }
         for (int count=1;count<=batch;count++) {
+            if (trial && count>7 && count!=batch-1 && count!=batch) continue;
             dx[0]=dx[count*w+1]=123;
             for (int i=0;i<count*w;i++) dx[i+1]=(i%w%11-6)*0.125f;
             if (linear_grad(trial ? &full : &four,h,w,dy,dx+1,count)!=1 ||
