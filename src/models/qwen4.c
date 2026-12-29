@@ -1539,6 +1539,19 @@ static int ngram(const PleWeights *p,QState *s,int token,float *out) {
     return 0;
 }
 
+// Compute the whole row before updating the ring. Keeping exp out of
+// the convolution loop leaves its inputs read-only and its sums in FP32.
+static void ple_convolve(const float *filter,const float *oldest,const float *middle,
+                         const float *recent,const float *current,float *out) {
+    for (int i=0; i<2048; i++) {
+        float z=filter[i*4+3]*current[i];
+        z+=oldest[i]*filter[i*4];
+        z+=middle[i]*filter[i*4+1];
+        z+=recent[i]*filter[i*4+2];
+        out[i]=z;
+    }
+}
+
 // Only the three-token hash and nine-slot convolution are causal.
 // Project the entire input tile between these two ordered passes.
 static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
@@ -1570,13 +1583,14 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
             float gate=1.0/(1+exp(d<0 ? mag : -mag));
             for (int i=0; i<2048; i++) a[i]=gate*v[i];
             cf_gemma_bf16(a,(const unsigned short *)p->cn.data+h,b,2048,1e-6f);
+            // The normalized key has already contributed to the gate.
+            // Reuse its input row until all four history taps are read.
+            float *dots=keys+r*8192+h;
+            ple_convolve(filter,oldest+h,middle+h,recent+h,b,dots);
             for (int i=0; i<2048; i++) {
-                float z=filter[i*4+3]*b[i];
-                z+=oldest[h+i]*filter[i*4];
-                z+=middle[h+i]*filter[i*4+1];
-                z+=recent[h+i]*filter[i*4+2];
-                x[h+i]+=a[i]+z/(1+exp(-z));
+                float z=dots[i];
                 oldest[h+i]=b[i];
+                x[h+i]+=a[i]+z/(1+exp(-z));
             }
         }
         s->pos++;
