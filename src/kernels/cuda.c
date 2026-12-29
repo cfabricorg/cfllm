@@ -1246,6 +1246,16 @@ static int linear_peaks(Address scores,Address winners,int rows) {
         enqueue(peaks,(Address *)linear_params,(warps+3)/4,128,NULL);
 }
 
+// An integrated device with host page tables can read the original
+// checkpoint mapping directly. Keep the bounded copy path elsewhere.
+int cuda_linear_mapped(void) {
+    int device,integrated,pageable,tables;
+    return !cuda_staged() && !device_get(&device,0) &&
+        !attribute(&integrated,18,device) && integrated &&
+        !attribute(&pageable,88,device) && pageable &&
+        !attribute(&tables,100,device) && tables;
+}
+
 int cuda_linear_driver(LinearDriver *d) {
     if ((!ctx || !upload) && open_device(0)) return 1;
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);

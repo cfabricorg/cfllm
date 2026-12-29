@@ -52,6 +52,7 @@ int linear_verify_room(int pos,int room);
 typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int cuda_linear_driver(LinearDriver *driver);
+int cuda_linear_mapped(void);
 int cuda_linear_tensor(LinearDriver *driver,Address scratch);
 Linear linear_open(int device,int share);
 // Opt in after linear_open on CUDA and before the first projection.

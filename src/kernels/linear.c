@@ -19,6 +19,8 @@ typedef struct {
     const unsigned char *scales;
     Address device;
     long bytes,extra;
+    Address scale_device;
+    int borrowed;
 } Entry;
 
 typedef struct {
@@ -32,6 +34,7 @@ static struct {
     Mirror mirror[64];
     unsigned long serial,wide_budget,wide_used;
     Entry table[SLOTS];
+    int page;
     unsigned long room;
     int count;
     Address slab,x,y,z,kv,packed;
@@ -69,6 +72,13 @@ static int copy_matrix(Address dest,const unsigned char *w,const unsigned char *
     return state.driver.put(dest,w,bytes) || (extra && state.driver.put(dest+bytes,sc,extra));
 }
 
+// Fault each page in once on the CPU before the first dense GPU read.
+extern int getpagesize(void);
+static void touch(const volatile unsigned char *p,long bytes) {
+    for (long i=0;i<bytes;i+=state.page) (void)p[i];
+    if (bytes) (void)p[bytes-1];
+}
+
 static Entry *resident(const void *weights,const unsigned char *sc,long bytes,long extra) {
     unsigned slot=(((Address)weights>>6)*0x9e3779b97f4a7c15UL >> 50);
     Entry *e=state.table+slot;
@@ -76,12 +86,20 @@ static Entry *resident(const void *weights,const unsigned char *sc,long bytes,lo
         slot=(slot+1)%SLOTS;
         e=state.table+slot;
     }
-    if (!e->host && state.count<SLOTS*3/4 && bytes+extra<=state.room) {
+    if (e->host || state.count>=SLOTS*3/4) return e;
+    if (state.page && !((Address)weights%8)) {
+        // Borrow the immutable checkpoint. NVFP4 scales may be in a
+        // different file and need their own address.
+        touch(weights,bytes);
+        touch(sc,extra);
+        *e=(Entry){weights,sc,(Address)weights,bytes,extra,(Address)sc,1};
+        state.count++;
+    } else if (bytes+extra<=state.room) {
         Address addr;
         if (state.driver.alloc(&addr,bytes+extra)) state.room=0;
         else {
             if (copy_matrix(addr,weights,sc,bytes,extra)) { state.driver.release(addr); return NULL; }
-            *e=(Entry){weights,sc,addr,bytes,extra};
+            *e=(Entry){weights,sc,addr,bytes,extra,sc ? addr+bytes : 0,0};
             state.count++;
             state.room-=bytes+extra;
         }
@@ -96,7 +114,7 @@ int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
     LinearDriver *d=&state.driver;
     if (!d->stage || n<1 || n>TILE || width<1 || width>WIDTH || hidden<1 ||
         hidden>WIDTH || width%16 || hidden%16) return 0;
-    Address data[3];
+    Address data[3],scales[3];
     int strides[3],scale_rows[3];
     int result=-1;
     pthread_mutex_lock(&lock);
@@ -114,6 +132,7 @@ int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
         // Tiled inputs need the scatter path if the weight spans slabs.
         if (!e->host && n>1 && bytes+extra>SLAB) { result=0; goto done; }
         data[i]=e->host ? e->device : 0;
+        scales[i]=e->scale_device;
     }
     unsigned long bytes=n*width*sizeof(float);
     if (d->put(norm ? state.z : state.x,x,bytes)) goto done;
@@ -129,7 +148,7 @@ int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
             int r=rows-start<block ? rows-start : block;
             Address matrix=data[i] ? data[i] : state.slab;
             long size=(long)r*strides[i];
-            Address sc=scale_rows[i] ? matrix+size : 0;
+            Address sc=data[i] ? scales[i] : scale_rows[i] ? matrix+size : 0;
             if (!data[i] && copy_matrix(matrix,(const unsigned char *)w[i].data+(long)start*strides[i],
                     sc ? w[i].scales+(long)start*scale_rows[i] : NULL,size,(long)r*scale_rows[i])) goto done;
             if (d->launch(w[i].type,matrix,sc,w[i].factor,r,cols,src,dst+start*sizeof(float),n)) goto done;
@@ -175,7 +194,7 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
         Address w,s=0;
         if (e->host) {
             w=e->device+(long)i*stride;
-            if (sc) s=e->device+bytes+(long)i*scale;
+            if (sc) s=e->scale_device+(long)i*scale;
         } else {
             w=state.slab;
             if (sc) s=w+r*stride;
@@ -360,7 +379,10 @@ void linear_close(void) {
     if (state.packed) state.driver.release(state.packed);
     for (int i=0;i<64;i++) if (state.mirror[i].device) state.driver.release(state.mirror[i].device);
     if (state.kv) state.driver.release(state.kv);
-    for (int i=0;i<SLOTS;i++) if (state.table[i].host) state.driver.release(state.table[i].device);
+    for (int i=0;i<SLOTS;i++) {
+        Entry *e=state.table+i;
+        if (e->host && !e->borrowed) state.driver.release(e->device);
+    }
     if (state.slab) state.driver.release(state.slab);
     if (state.x) state.driver.release(state.x);
     if (state.y) state.driver.release(state.y);
@@ -390,6 +412,7 @@ Linear linear_open(int device,int share) {
     }
     // Reserve room for the grouped Qwen4 BF16 cache when sharing the GPU.
     state.room=d->available/(share ? 4 : 2);
+    if (device==DEVICE_CUDA && cuda_linear_mapped()) state.page=getpagesize();
     const char *enabled=getenv("CFLLM_GPU_KV");
     if (!enabled || strcmp(enabled,"0")) {
         state.wide_budget=d->available/8;

@@ -163,7 +163,10 @@ static int tensor_tiles(Linear project) {
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
-    if (!project || test(project) || nv_tiles(project) || stream_rows(project)) return 1;
+    if (!project || test(project) || nv_tiles(project)) return 1;
+    // Force staging on integrated devices as well as discrete GPUs.
+    state.page=0;
+    if (stream_rows(project)) return 1;
     if (!strcmp(argv[1],"--cuda") && tensor_tiles(project)) return 1;
     linear_close();
     printf("BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
