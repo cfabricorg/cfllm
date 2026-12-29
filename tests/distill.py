@@ -1,5 +1,6 @@
 """Portable teacher data with a loopback chat endpoint and no model weights."""
 from support import Handler, cli, mock, root
+from coding import examples, matches, validate
 import json
 from pathlib import Path
 import subprocess
@@ -173,4 +174,41 @@ with tempfile.TemporaryDirectory() as tmp, mock(Teacher) as http:
             for row in target.read_text().splitlines()]
     assert list(args[0]) == ["city", "unit", "days"]
     assert args[1] == dict(args[0], metadata={"cities": ["a,b", "c"], "ref": None})
+
+
+def check_coding():
+    data = root/"tests/data/coding-tools.jsonl"
+    cases = [(p, r) for seed, p, r in examples() if seed]
+    validate(data, cases)
+    assert len({p["messages"][0]["content"] for _, p, _ in examples()}) == 24
+    expected = cases[0][1]
+    fn = dict(name=expected["name"], arguments=json.dumps(expected["arguments"]))
+    call = dict(type="function", function=fn)
+    message = dict(role="assistant", content="", tool_calls=[call])
+    assert matches(message, expected)
+    assert not matches(dict(message, tool_calls=[call, call]), expected)
+    assert not matches(dict(message, content="extra"), expected)
+    args = expected["arguments"]
+    fn["arguments"] = dict(args, start_line=float(args["start_line"]))
+    assert not matches(message, expected)
+    fn["arguments"] = '{"start_line":0,' + json.dumps(args)[1:]
+    assert not matches(message, expected)
+    script = root/"tests/coding-transfer.py"
+
+    def read(flag):
+        output = subprocess.check_output(["python3", script, flag], text=True)
+        return [json.loads(row) for row in output.splitlines()]
+
+    training, held, reference = read("--prompts"), read("--held"), read("--reference")
+    assert len(training) == 18 and len(held) == len(reference) == 9
+    assert len({r["messages"][-1]["content"] for r in training + held}) == 27
+    for request, label in zip(held, reference):
+        reply = label["messages"].pop()
+        assert label.pop("stop_at_eos") is True and label == request
+        expected, = reply["tool_calls"]
+        assert expected["function"]["arguments"]["target"] in (
+            "check-gemma4-cuda", "check-flash-cuda", "check-linear-cuda")
+
+
+check_coding()
 print("Teacher chat distillation, tool arguments, validation and private publication passed")
