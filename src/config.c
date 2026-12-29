@@ -157,10 +157,14 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
             (match && provider_field(t,"match",p->match,sizeof(p->match))) ||
             (tools && tools->kind!=CFPKG_TOML_BOOL) || (fallback && fallback->kind!=CFPKG_TOML_BOOL) ||
             (drop && drop->kind!=CFPKG_TOML_BOOL) ||
-            (decision && decision->kind!=CFPKG_TOML_BOOL) ||
             t->as.table.count!=3+(decision!=NULL)+(drop!=NULL)+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
-        p->systemone=decision && decision->as.boolean;
-        if (p->systemone && (match || drop || tools)) return 1;
+        if (decision && decision->kind==CFPKG_TOML_BOOL) p->systemone=decision->as.boolean ? DECISION_ONLY : CHAT_ONLY;
+        else if (decision) {
+            char mode[16];
+            if (provider_field(t,"systemone",mode,sizeof(mode)) || strcmp(mode,"chat")) return 1;
+            p->systemone=CHAT_DECISIONS;
+        }
+        if (p->systemone==DECISION_ONLY && (match || drop || tools)) return 1;
         p->drop_effort=drop && drop->as.boolean;
         p->tools=tools && tools->as.boolean;
         p->fallback=fallback && fallback->as.boolean;

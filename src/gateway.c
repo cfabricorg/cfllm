@@ -44,6 +44,7 @@ extern int qwen4_chat(char *, int);
 extern int cf_route(int sequence, int count);
 static Config cfg;
 static int ink_context;
+static int decision_bridge;
 static int (*metal_chat)(int,const char *,int,Guide *);
 static int (*metal_warmup)(void);
 static int (*metal_decision)(const char *,Guide *);
@@ -288,7 +289,7 @@ static void serve(int client, Story *state) {
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
     if (cfg.strategy && !is_chat && !decision) { fail(client,404,"Router supports chat and System One"); return; }
-    if (local || cfg.strategy || (is_chat && !cfg.gptoss && !cfg.strata && !cfg.ollama)) {
+    if (local || cfg.strategy || (decision && decision_bridge) || (is_chat && !cfg.gptoss && !cfg.strata && !cfg.ollama)) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -298,6 +299,11 @@ static void serve(int client, Story *state) {
             have += n;
         }
         chat[length] = 0;
+        if (decision && decision_bridge) {
+            provider_decision(client,choose_port(),cfg.idle,chat,length);
+            free(chat);
+            return;
+        }
         if (local && (decision || show)) {
             if (metal_chat && !metal_decision) fail(client,503,"Run make metal to update the GPT-OSS backend");
             else systemone_reply(client,chat,length,show,&backend);
@@ -447,6 +453,8 @@ int ink_listen(int port,int context) {
 }
 
 static int start_server(int story_gpu) {
+    // Keep raw relay support on installations without libcurl.
+    if (cfg.count && !cfg.strategy) decision_bridge=!providers_init();
     if (cfg.strategy && providers_init()) {
         fprintf(stderr,"Cannot initialize libcurl for the provider router\n");
         return 1;

@@ -166,7 +166,7 @@ static int header(void **list,const char *value) {
 
 static int post(const Provider *p,const char *body,Response *r) {
     char auth[4096],url[560];
-    snprintf(url,sizeof(url),"%s/%s",p->url,p->systemone ? "systemone" : "chat/completions");
+    snprintf(url,sizeof(url),"%s/%s",p->url,p->systemone==DECISION_ONLY ? "systemone" : "chat/completions");
     r->easy=easy_init();
     if (!r->easy) return 1;
     void *list=NULL;
@@ -187,6 +187,77 @@ static int post(const Provider *p,const char *body,Response *r) {
     easy_cleanup(e);
     free_list(list);
     return bad;
+}
+
+static int chat_decision(const Provider *p,const Json *j,Response *r) {
+    double deadline=seconds()+p->timeout;
+    DecisionChat state={0};
+    for (int mode=DECISION_LOGPROBS;mode<=DECISION_TEXT;) {
+        int index=state.index;
+        char *payload=systemone_chat_request(j,p->model,mode,index);
+        if (!payload) {
+            if (mode==DECISION_LOGPROBS) { mode++; continue; }
+            return 1;
+        }
+        Provider chat=*p;
+        chat.timeout=(int)(deadline-seconds()+.999);
+        int bad=chat.timeout<1 || post(&chat,payload,r);
+        free(payload);
+        if (bad) return 1;
+        if (r->status==200) {
+            if (!r->used || memchr(r->data,0,r->used)) return 1;
+            char *result=systemone_chat_result(j,p->model,mode,r->data,&state);
+            if (result) {
+                free(r->data);
+                r->data=result;
+                r->used=strlen(result);
+                return 0;
+            }
+            if (mode!=DECISION_LOGPROBS) return 1;
+        } else if (mode==DECISION_TEXT || (r->status!=400 && r->status!=422)) return 0;
+        if (index==state.index) mode++;
+        free(r->data);
+        *r=(Response){.fd=r->fd,.name=r->name};
+    }
+    return 1;
+}
+
+// A plain loopback gateway gives the requested model's own decision
+// endpoint priority. Retry only an unsupported API on the same server.
+static int unsupported(const Response *r) {
+    if (r->status==405 || r->status==501) return 1;
+    if (r->status==404) return !r->data || !strstr(r->data,"model");
+    return r->status==400 && r->data &&
+           (strstr(r->data,"not a llama.cpp decision model") ||
+            strstr(r->data,"does not support decisions"));
+}
+
+void provider_decision(int client,int port,int timeout,const char *body,int length) {
+    if (memchr(body,0,length)) { fail(client,400,"Invalid JSON"); return; }
+    Provider p={.timeout=timeout,.systemone=DECISION_ONLY};
+    snprintf(p.url,sizeof(p.url),"http://127.0.0.1:%d/v1",port);
+    Response r={.fd=client,.name="loopback"};
+    double start=seconds();
+    int bad=post(&p,body,&r);
+    if (!bad && unsupported(&r) && length<=65536) {
+        Json j;
+        if (json_parse(&j,body)) {
+            char *name=json_string(&j,json_get(&j,1,"model"));
+            if (name && *name && strlen(name)<sizeof(p.model) && !json_get(&j,1,"images") && systemone_valid(&j)) {
+                strcpy(p.model,name);
+                p.systemone=CHAT_DECISIONS;
+                free(r.data);
+                r=(Response){.fd=client,.name="loopback-chat"};
+                bad=chat_decision(&p,&j,&r);
+            }
+            free(name);
+            json_free(&j);
+        }
+    }
+    if (!quiet) fprintf(stderr,"System One %s elapsed_ms=%.2f\n",r.name,1000*(seconds()-start));
+    if (bad || !r.used || (r.status!=200 && r.status<400)) fail(client,502,"No usable provider decision");
+    else if (!deliver(&r,0)) send_all(client,r.data,r.used);
+    free(r.data);
 }
 
 // A distillation batch uses one named teacher on the local chat API.
@@ -276,11 +347,11 @@ void providers_request(int client,const Config *cfg,const char *body,int length,
     unsigned mask=0;
     for (int i=0;i<cfg->count;i++) {
         const Provider *p=cfg->providers+i;
-        if (p->systemone!=decision) continue;
+        if (decision ? p->systemone==CHAT_ONLY : p->systemone==DECISION_ONLY) continue;
         if (pinned) {
             if (!strcmp(p->name,alias)) mask=1u<<i;
         } else if ((!tools || p->tools) && length<=p->max_bytes &&
-                   (!*p->match || (user && strstr(user,p->match)))) mask|=1u<<i;
+                   (decision || !*p->match || (user && strstr(user,p->match)))) mask|=1u<<i;
     }
     if (!mask) { fail(client,pinned ? 404 : 503,pinned ? "Unknown backend" : "No eligible backend"); goto done; }
     while (mask) {
@@ -288,10 +359,14 @@ void providers_request(int client,const Config *cfg,const char *body,int length,
         const Provider *p=cfg->providers+i;
         mask&=~(1u<<i);
         double start=seconds();
-        char *payload=request(&j,model,p);
         Response r={.fd=client,.name=p->name,.stream=stream};
-        int failed=!payload || post(p,payload,&r);
-        free(payload);
+        int failed;
+        if (decision && p->systemone==CHAT_DECISIONS) failed=chat_decision(p,&j,&r);
+        else {
+            char *payload=request(&j,model,p);
+            failed=!payload || post(p,payload,&r);
+            free(payload);
+        }
         int retry=failed || !r.status || r.status==408 || r.status==429 || r.status>=500 ||
                   (r.status==200 && !r.started && (stream || !usable(&r,decision ? &j : NULL)));
         double ms=1000*(seconds()-start);

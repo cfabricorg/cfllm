@@ -215,6 +215,75 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({"path": self.path, "data": data.decode()}).encode())
 
 
+class ChatOnly(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert not self.headers.get("Authorization")
+        status = 200
+        if self.path == "/v1/systemone":
+            status, result = 400, {"error": "model is not a llama.cpp decision model"}
+        else:
+            assert self.path == "/v1/chat/completions" and "state" not in req
+            model = req["model"]
+            msg = req["messages"][0]["content"]
+            choice = {"message": {"content": "ordinary chat"}}
+            if req.get("logprobs"):
+                assert req["max_tokens"] == 1 and req["top_logprobs"] == 20
+                letters = "ABCD" if model == "all" else "A"
+                top = [dict(token=c, logprob=-.5 if c == "B" else -4) for c in letters]
+                choice["logprobs"] = {"content": [{"top_logprobs": top}]}
+                if model == "plain":
+                    status = 400
+            elif msg != "Hello":
+                if "response_format" in req:
+                    schema = req["response_format"]["json_schema"]["schema"]
+                    assert schema["required"] == ["q0", "q1", "q2"]
+                    if model == "plain":
+                        status = 400
+                scores = {"q0": [0, 100], "q1": [5, 95], "q2": [20, 30, 50]}
+                if model == "broken":
+                    scores["q1"] = [0, 0]
+                choice["message"]["content"] = json.dumps(scores)
+            result = {"choices": [choice], "usage": {"prompt_tokens": 10, "completion_tokens": 1}}
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(result).encode())
+
+
+def chat_checks():
+    with ThreadingHTTPServer(("127.0.0.1", 0), ChatOnly) as backend:
+        threading.Thread(target=backend.serve_forever, daemon=True).start()
+        try:
+            with serve(f"[ollama]\nupstream_ports=[{backend.server_port}]") as port:
+                a = call(port, ticket("all"))
+                check(a)
+                assert a["scoring"] == "top_logprobs" and a["usage"]["input_tokens"] == 30
+                for model in ("missing", "plain"):
+                    a = call(port, ticket(model))
+                    check(a)
+                    assert a["scoring"] == "model_reported"
+                    assert a["usage"]["output_tokens"] == (2 if model == "missing" else 1)
+                    assert a["answers"]["sentiment"]["score"] == 1.3
+                call(port, ticket("broken"), status=502)
+            with serve(f'''[router]
+strategy="priority"
+[[router.backends]]
+name="both"
+model="all"
+url="http://127.0.0.1:{backend.server_port}/v1"
+systemone="chat"
+''') as port:
+                assert call(port, tool("auto"))["answers"]["tool"]["choice"] == "tool_0"
+                check(call(port, ticket("both")))
+                req = dict(model="both", messages=[dict(role="user", content="Hello")])
+                assert call(port, req, "/v1/chat/completions")["choices"]
+        finally:
+            backend.shutdown()
+
+
 def router_checks(upstream):
     url = f"http://127.0.0.1:{upstream}/router"
     with serve(f'''[router]
@@ -256,6 +325,7 @@ fallback=true
 
 def main():
     fixture_checks()
+    chat_checks()
     with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as backend:
         threading.Thread(target=backend.serve_forever, daemon=True).start()
         try:
