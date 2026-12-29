@@ -246,22 +246,24 @@ static int strongest(const void *a,const void *b) {
     return x->a!=y->a ? x->a-y->a : x->b-y->b;
 }
 
-static void count_pairs(PairCounts *c,const ExpertRoute *r) {
+static void count_pairs(PairCounts *c,const ExpertRoute *r,const ExpertRoute *next) {
     c->decisions++;
+    for (int j=0;j<next->count;j++) c->right[next->ids[j]]++;
     for (int i=0;i<r->count;i++) {
         int a=r->ids[i];
         c->left[a]++;
-        c->right[a]++;
-        for (int j=0;j<r->count;j++) if (i!=j) c->joint[a][r->ids[j]]++;
+        for (int j=0;j<next->count;j++)
+            if (r!=next || i!=j) c->joint[a][next->ids[j]]++;
     }
 }
 
-static void show_pairs(const ExpertFilter *f,const PairCounts *c,Pair *pairs,int layer,int width) {
+static void show_pairs(const ExpertFilter *f,const PairCounts *c,Pair *pairs,const int *width,int layer,int next) {
     int n=0;
-    for (int a=0;a<width;a++) {
+    for (int a=0;a<width[layer];a++) {
         if (f->expert>=0 && a!=f->expert) continue;
-        // An explicit anchor is always A. Otherwise report an unordered pair once.
-        for (int b=f->expert>=0 ? 0 : a+1;b<width;b++) {
+        // Only same-decision pairs without an anchor are unordered.
+        int first=next>=0 || f->expert>=0 ? 0 : a+1;
+        for (int b=first;b<width[next>=0 ? next : layer];b++) {
             int joint=c->joint[a][b];
             if (joint<f->minimum) continue;
             int x=c->left[a],y=c->right[b];
@@ -272,10 +274,16 @@ static void show_pairs(const ExpertFilter *f,const PairCounts *c,Pair *pairs,int
         }
     }
     qsort(pairs,n,sizeof(Pair),strongest);
-    if (cli_json)
-        printf("{\"layer\":%d,\"decisions\":%d,\"matched\":%d,\"pairs\":[",layer,c->decisions,n);
-    else printf("\nLayer %d   %d decisions   %d matching pairs\n"
-                "   A    B   JOINT   A HITS   B HITS    B|A%%    A|B%%   JACCARD     LIFT\n",layer,c->decisions,n);
+    if (cli_json) {
+        printf("{\"layer\":%d,",layer);
+        if (next>=0) printf("\"next_layer\":%d,",next);
+        printf("\"decisions\":%d,\"matched\":%d,\"pairs\":[",c->decisions,n);
+    } else {
+        printf("\nLayer %d",layer);
+        if (next>=0) printf(" -> %d",next);
+        printf("   %d decisions   %d matching pairs\n"
+               "   A    B   JOINT   A HITS   B HITS    B|A%%    A|B%%   JACCARD     LIFT\n",c->decisions,n);
+    }
     for (int i=0;i<n && (!f->limit || i<f->limit);i++) {
         int a=pairs[i].a,b=pairs[i].b,hits=pairs[i].hits;
         int x=c->left[a],y=c->right[b];
@@ -289,34 +297,53 @@ static void show_pairs(const ExpertFilter *f,const PairCounts *c,Pair *pairs,int
     if (cli_json) fputs("]}",stdout);
 }
 
-int expert_pairs(const ExpertLog *log,const ExpertFilter *f) {
+int expert_pairs(ExpertLog *log,const ExpertFilter *f,int transitions) {
+    if (transitions) qsort(log->routes,log->count,sizeof(ExpertRoute),chronological);
+    // A recurrent layer can have different successors on different
+    // visits. Give each ordered layer pair its own denominator.
+    int stride=transitions ? EXPERT_LAYERS : 1;
+    int *heads=calloc(EXPERT_LAYERS*stride,sizeof(int));
     PairCounts *counts=malloc(sizeof(*counts));
     Pair *pairs=malloc(EXPERT_WIDTH*EXPERT_WIDTH*sizeof(*pairs));
     int *prev=malloc((log->count+1)*sizeof(*prev));
-    if (!counts || !pairs || !prev) {
-        free(counts); free(pairs); free(prev);
+    if (!heads || !counts || !pairs || !prev) {
+        free(heads); free(counts); free(pairs); free(prev);
         return 1;
     }
-    int heads[EXPERT_LAYERS]={0};
     for (int i=0;i<log->count;i++) {
-        int layer=log->routes[i].layer;
-        prev[i]=heads[layer];
-        heads[layer]=i+1;
+        const ExpertRoute *r=log->routes+i;
+        int group=r->layer*stride;
+        if (transitions) {
+            if (i+1>=log->count || r[1].position!=r->position) continue;
+            group+=r[1].layer;
+        }
+        prev[i]=heads[group];
+        heads[group]=i+1;
     }
     expert_header(log);
-    if (cli_json) printf("\"kind\":\"coactivation\",\"min_hits\":%d,\"layers\":[",f->minimum);
+    if (cli_json) printf("\"kind\":\"%s\",\"min_hits\":%d,\"layers\":[",
+                         transitions ? "next_layer" : "coactivation",f->minimum);
     int shown=0;
     for (int l=0;l<EXPERT_LAYERS;l++) {
         if (!log->width[l] || (f->layer>=0 && f->layer!=l) || f->expert>=log->width[l]) continue;
-        memset(counts,0,sizeof(*counts));
-        for (int j=heads[l];j;j=prev[j-1]) count_pairs(counts,log->routes+j-1);
-        if (cli_json && shown) putchar(',');
-        show_pairs(f,counts,pairs,l,log->width[l]);
-        shown++;
+        for (int b=0;b<stride;b++) {
+            int head=heads[l*stride+b];
+            if (transitions && !head) continue;
+            memset(counts,0,sizeof(*counts));
+            for (int j=head;j;j=prev[j-1]) {
+                const ExpertRoute *r=log->routes+j-1;
+                count_pairs(counts,r,transitions ? r+1 : r);
+            }
+            if (cli_json && shown) putchar(',');
+            show_pairs(f,counts,pairs,log->width,l,transitions ? b : -1);
+            shown++;
+        }
     }
+    free(heads);
     free(counts);
     free(pairs);
     free(prev);
     if (cli_json) puts("]}");
+    else if (!shown) puts("No successive routed layers in this selection.");
     return ferror(stdout);
 }

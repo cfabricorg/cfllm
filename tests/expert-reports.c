@@ -23,9 +23,19 @@ int main(void) {
     if (expert_window(&log) || expert_timeline(&log,&all) || expert_timeline(&log,&focus)) return 1;
     expert_policy.drop[1][4]=1;
     if (expert_usage(&log,&all) || expert_usage(&log,&focus)) return 1;
-    if (expert_pairs(&log,&all) || expert_pairs(&log,&focus)) return 1;
+    if (expert_pairs(&log,&all,0) || expert_pairs(&log,&focus,0)) return 1;
+    if (expert_pairs(&log,&all,1) || expert_pairs(&log,&focus,1)) return 1;
     log.phase=PHASE_DECODE;
     if (expert_window(&log) || expert_timeline(&log,&all)) return 1;
+    // On repeated visits, layer 3 can go back to 1 or continue to 4.
+    // The next token's first layer must never count as a successor.
+    widths[4]=3;
+    ExpertLog loop={.vocab=&vocab,.width=widths,.k=2,.prompt=2};
+    int path[]={1,3,1,3,4};
+    for (int i=0;i<2;i++) for (int j=0;j<5;j++)
+        expert_record(&loop,i,path[j],tokens[i],ids[j],weights,j==3 ? 1 : 2);
+    if (expert_window(&loop) || expert_pairs(&loop,&all,1)) return 1;
+    free(loop.routes);
     int duplicate[]={2,2};
     expert_record(&log,4,1,0,duplicate,weights,2);
     free(log.routes);

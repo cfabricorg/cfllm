@@ -427,7 +427,7 @@ static int number(const char *s,int min,int max,int *value) {
     return 0;
 }
 
-enum { VOCABULARY, TIMELINE, USAGE, PAIRS };
+enum { VOCABULARY, TIMELINE, USAGE, PAIRS, TRANSITIONS };
 
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,view=VOCABULARY;
@@ -442,6 +442,7 @@ int inspect_experts(int argc,char **argv) {
         else if ((!strcmp(s,"--expert-usage") || !strcmp(s,"--usage")) && !view) view=USAGE;
         else if ((!strcmp(s,"--expert-pairs") || !strcmp(s,"--pairs") ||
                   !strcmp(s,"--expert-relations") || !strcmp(s,"--relations")) && !view) view=PAIRS;
+        else if ((!strcmp(s,"--expert-transitions") || !strcmp(s,"--transitions")) && !view) view=TRANSITIONS;
         else if (!strcmp(s,"--drop-experts") && !drop && i+1<argc) drop=argv[++i];
         else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
@@ -483,7 +484,7 @@ int inspect_experts(int argc,char **argv) {
     }
     if (!source || (input && (prompt || file))) goto usage;
     if (phase==PHASE_DECODE && generate<1) goto usage;
-    if (view!=PAIRS && (min_hits>=0 || sort>=0)) goto usage;
+    if (view!=PAIRS && view!=TRANSITIONS && (min_hits>=0 || sort>=0)) goto usage;
     if (minimum>=0 && (!spec || (!file && !prompt && !input) || top || drop || view || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
@@ -519,7 +520,7 @@ int inspect_experts(int argc,char **argv) {
     if (!bad) {
         if (view==TIMELINE) bad=expert_timeline(&trace,&filter);
         else if (view==USAGE) bad=expert_usage(&trace,&filter);
-        else if (view==PAIRS) bad=expert_pairs(&trace,&filter);
+        else if (view==PAIRS || view==TRANSITIONS) bad=expert_pairs(&trace,&filter,view==TRANSITIONS);
         else if (minimum>0) bad=suggest(&model,layer,expert,minimum);
         else bad=report(&model,layer,expert,limit,1);
     }

@@ -36,10 +36,22 @@ assert choices[0]["jaccard"] == 0.5 and abs(choices[0]["lift"]-8/9)<1e-6
 assert abs(choices[1]["p_b_given_a"]-1/3)<1e-6 and choices[1]["p_a_given_b"] == 0.5
 assert anchored["layers"][0]["matched"] == 1
 assert [(p["a"],p["b"]) for p in anchored["layers"][0]["pairs"]] == [(2,0)]
+transitions, anchored = next(reports), next(reports)
+assert transitions["kind"] == "next_layer"
+edge, = transitions["layers"]
+assert (edge["layer"],edge["next_layer"],edge["decisions"]) == (1,3,4)
+assert sum(p["hits"] for p in edge["pairs"]) == 4*2*2
+assert any(p["a"] == p["b"] == 0 and p["hits"] == 3 for p in edge["pairs"])
+assert anchored["layers"][0]["matched"] == 2
+assert anchored["layers"][0]["pairs"][0]["a"] == 2
 decode = next(reports)
 assert decode["routes"] == full["routes"][4:]
 assert decode["generated_tokens"] == decode["prompt_tokens"] == 2
 assert [g["id"] for g in decode["generated"]] == [1,2]
 assert all(r["phase"] == "decode" for r in decode["routes"])
+loop = next(reports)
+assert [(l["layer"],l["next_layer"],l["decisions"]) for l in loop["layers"]] == [
+    (1,3,4),(3,1,2),(3,4,2)]
+assert [sum(p["hits"] for p in l["pairs"]) for l in loop["layers"]] == [12,8,4]
 assert list(reports) == []
 print("Expert trace, normalized weights, usage and association scores passed")

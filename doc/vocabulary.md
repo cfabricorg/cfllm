@@ -298,3 +298,23 @@ very high lift by chance. Use `--min-hits N` to require repeated evidence.
 Sort by `hits` (default), `jaccard` or `lift`. Text shows ten pairs per
 layer. JSON and `--limit 0` show all matches. Co-occurrence alone cannot tell
 you if one expert can replace another. Test exclusions on held-out examples.
+
+## Follow a token between layers
+
+```sh
+./cfllm inspect --expert-transitions etc/qwen4.toml --layer 1 --expert 57 --prompt 'Hello world' -n 16
+./cfllm -j inspect --experts --transitions --cuda inkling:sq15 --layer 17 --file sample.txt --limit 5
+```
+
+Here A belongs to the source layer and B to the next routed layer at
+the **same position**. Each source choice is paired with each destination
+choice. Dense layers are skipped and the last layer never connects to
+the next token. Equal expert numbers in different layers identify
+different weights. `--layer` and `--expert` select the source.
+
+JSON records `layer` and `next_layer` for each observed transition.
+Recurrent visits can lead to different destinations. Each ordered layer
+pair has its own counts, probabilities and display limit. The same
+`--min-hits` and `--sort` options apply. These are associations along the
+forward pass. The model combines contributions before the next router
+makes its own selection.

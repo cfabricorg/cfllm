@@ -27,5 +27,5 @@ int expert_window(ExpertLog *log);
 void expert_header(const ExpertLog *log);
 int expert_timeline(ExpertLog *log,const ExpertFilter *filter);
 int expert_usage(const ExpertLog *log,const ExpertFilter *filter);
-int expert_pairs(const ExpertLog *log,const ExpertFilter *filter);
+int expert_pairs(ExpertLog *log,const ExpertFilter *filter,int transitions);
 #endif
