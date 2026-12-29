@@ -9,7 +9,9 @@ makefile = (root / "Makefile").read_text().replace("\\\n", " ")
 ptx = re.search(r"^PTX\s*:=.*$", makefile, re.M)
 if not ptx:
     raise SystemExit("Cannot find the PTX build list")
-names = set(re.findall(r"(\w+)\.ptx", ptx.group()))
+# Include appended grids and optional native variants as well as the base list.
+grids = re.findall(r"^(?:\w+_)?PTX\s*[:+]=.*$", makefile, re.M)
+names = set(re.findall(r"(\w+)\.ptx", " ".join(grids)))
 for path in src.rglob("*.chpl"):
     names.update(re.findall(r"\bexport\s+proc\s+(\w+)", path.read_text()))
 for path in src.rglob("*.metal"):

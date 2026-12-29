@@ -21,6 +21,13 @@ and FP32 moments independently. No gradient buffer is shared between workers.
 The [scalar check](../tests/lora.c) uses odd dimensions and compares both
 factors with finite differences of an independent double-precision loss.
 
+For Qwen3, score complete target rows independently. Each `cf_lora_dz8`
+call reads one row of logit gradients in vocabulary order. Start
+`cf_lora_batch8` only after every rank gradient is ready. Partition A by
+column and B by row, retaining the optimizer's original sample order.
+Compare one and several lanes, including ranks with fewer columns than
+workers. Training on the same backend should produce identical checkpoints.
+
 ## Where to look first
 
 On the Apple M1 Max the largest measured opportunity was **expert
@@ -308,6 +315,8 @@ ordering alone suffices between dependent kernels on the same stream.
 | `attention`, `attnmerge` | Warps share KV heads and scan index splits with online softmax. Short rows skip excess splits. Each merge channel visits partitions in order and gates the result. The launch chain can include the output projection. | Sweep split size and sparse gather locality. Compare selected indices, softmax masses and long-context error independently. |
 | `cf_budget_experts`, routed and shared experts | Host ranking, normalization, expert binding and sparse page residency precede projection. Widths 4/6/8 change useful work. Shared expert does not depend on selected IDs. | Start shared projection during CPU routing if scratch and argument lifetimes allow. Compare cold pages, route skew and active widths. Keep approximate mass explicit. |
 | `experts`, `expertdown`, `expertgroup`, `groupdown`, `expertgroup110`, `groupdown110`, `expertmix` | The sm_110a variants decode E2M1 weights and E4M3 scales in registers. On aligned multi-row tiles a warp shares a matrix across up to four slots with the same expert ID and writes each original slot. Each warp reuses activations for gate and up or four adjacent grouped down channels. Ungrouped down uses two channels per warp. On a cold route the CPU pool prepares four or more new experts before launch. The shared CPU activation overlaps the two routed grids. Inactive warps skip pointers. The selected down rows and shared projection must both finish before the ordered weighted sum. | Measure warp utilization by width, hot expert collisions and gather cost. Queue chain already shares one completion. Do not count four removable waits. |
+| `qroute` | A warp selects up to eight experts for one row. The first lane writes its gate. Only IDs and active counts need to reach the weight binder. | Check equal scores, the mass threshold and counts before binding experts. |
+| `hctiled` | Each warp projects 16 consecutive channels of one mixer head. Four heads publish gates to shared memory before the block mixes their streams. | Include short tails where inactive lanes must reach the barrier. |
 | `peaks`, `cuda_head` | Warp maxima over 512-score slices feed a host reduction. DFlash visits at most 16 slices in descending peak order. Compare tied candidates by original row. Sampled decoding may still need full scores. | Compare smaller device result, stable tie handling and finite-value checks. Avoid reading full logits in greedy mode unless another consumer needs them. |
 | `draftconv` | Each channel reads one or two original rows. Deltas from a BF16 projection serve groups of 16 channels. The input filter runs before QKV or gate/up. The output filter adds directly to the residual. | Keep input and output disjoint. Filter the full tile before a split KV ring write. Compare logits, IDs and width with host filters for every proposal count. |
 | `draftnorm`, `draftrope` | One block normalizes 2,048 channels or rotates a 128-channel query or key head. Eight lanes reproduce the ARM64 energy sums. All five layers share the host angle cache. | Retain each launch descriptor until the one stream wait. Test keys, values, residuals, filter coefficients and scores at every width, including a split ring write. |
@@ -359,6 +368,23 @@ The Q4_K and Q6_K grids share a weight row over up to four input rows.
 The same grids run in the HIP plugin. `tests/linear.c` checks tail groups,
 the output stride, guard values and repeated use against a host reference
 with tolerance `0.0002 * (1 + abs(reference))`.
+
+The CUDA `nvone` and `nvrows` kernels consume full 256-column groups of
+NVFP4. The first takes one row, the second up to four per warp. On Thor,
+`nvone110` and `nvrows110` use the native scale conversion. Compare every
+tile width with the FP32 path, including a partial final group.
+
+With Qwen3 Tensor Cores, `nvpack` separates each activation into a rounded
+value and residual. In `nvmma` or `nvmma110` a warp shares a decoded
+weight fragment across both FP16 contributions. The head uses `bfmma`
+with BF16 pairs. Preserve both FP32 accumulation steps. `linearpeaks`
+assigns one warp per row and vocabulary slice. Check invalid scores,
+ties and the final slice before selecting a token on the host.
+
+On integrated CUDA devices with host page table access, the cache
+can borrow aligned immutable weights directly. Keep each mapping alive
+until all work on it has drained and the cache is released. Compare
+startup and warm throughput separately with `CFLLM_CUDA_STAGED=1`.
 
 A process owns one immutable mapping set. One mutex serializes the shared
 cache and staging buffers across CPU expert calls and HTTP workers.
@@ -475,6 +501,13 @@ before an end marker. With Tensor Core support, verification can pack
 as few as two inputs. Check end markers and ring boundaries across
 the scalar and Tensor Core paths.
 
+`cf_copy_spans` finds bounded prompt edits in private CPU scratch. A
+matching proposal must still pass ordinary target verification. Rewind
+KV before the first unverified input and check the next token after a
+mismatch. `cf_g4_prefix` chooses the safe reusable KV length for partial
+prompt tiles. `cf_g4_batch` joins prompt tiles while preserving attention
+boundaries and one-row FP32 tails.
+
 `cf_g4_window` adjusts the next verification width after each accepted
 prefix. A complete tile can grow by four up to 16 rows. During profiling
 `g4energy` assigns a channel to each thread and accumulates its squared
@@ -490,7 +523,17 @@ For Tensor Core prompt tiles, `g4pack` packs FP16 input pairs in
 decode Q4_K and Q6_K weights in the warp that consumes them. Eight
 output channels share a warp. A second set of FP32 accumulators reuses
 the weights for tokens 17–32. Check the last partial tile on both sides
-of the 16-token boundary.
+of the 16-token boundary. In `g4long4` and `g4long6` a 128-thread
+block gives each lane three private four-float fragments in shared
+memory and one in registers. Compare 33–64 rows against two short grids
+including every tail width and both weight formats.
+
+For feature fitting, `cf_fit_prefix` matches whole prompt tiles between
+adjacent examples. The replay stays inside the live KV window. Both
+checkpoints keep their own KV. A CPU lane owns each complete layer's
+statistics and matching slices of the saved prefix. Wait for all lanes
+before overwriting the mapped feature buffers. Check weights and losses
+with shrinking and growing prefixes across train and validation rows.
 
 `g4norm` reduces one 5,376-channel row per block before updating the
 residual. `g4rope` owns one query or KV head and reads the entire raw
