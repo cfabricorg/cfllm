@@ -116,6 +116,30 @@ static int projection(void *fn,void *mv,void *pack,void *mma,int type,int cols) 
     return 0;
 }
 
+// Feed distinct embedding and hidden vectors into the Chapel projection.
+// Both halves of each BF16 weight row contribute to the same output.
+static int assistant_input(void *join) {
+    unsigned short *w=(unsigned short *)cpu->weights;
+    for (int i=0;i<G4_D;i++) {
+        cpu->x[i]=(i%7-3)*0.25f;
+        cpu->w[i]=(i%5-2)*0.5f;
+    }
+    float expected[4];
+    for (int r=0;r<4;r++) {
+        float total=0;
+        for (int i=0;i<G4_D;i++) {
+            int a=(i+r)%7==0,b=(i+r)%5==0;
+            w[(2*r)*G4_D+i]=a ? 0x3f80 : 0;
+            w[(2*r+1)*G4_D+i]=b ? 0xc000 : 0;
+            total+=a*cpu->x[i]-2*b*cpu->w[i];
+        }
+        expected[r]=total;
+    }
+    cpu->y[4]=73;
+    RUN(join,1,128,ADDR(x),ADDR(w),ADDR(weights),ADDR(y),4,G4_D);
+    return memcmp(expected,cpu->y,sizeof(expected)) || cpu->y[4]!=73;
+}
+
 static int vocabulary(void *top) {
     G4Cuda g={0};
     g.host=&cpu->control;
@@ -219,10 +243,10 @@ static int heads(void *rope,void *attend,void *merge,int width,int pos,int n) {
 }
 
 int main(void) {
-    void *top,*q4,*q6,*mv4,*mv6,*norm,*act,*rope,*attend,*merge,*host;
+    void *join,*top,*q4,*q6,*mv4,*mv6,*norm,*act,*rope,*attend,*merge,*host;
     unsigned long address;
     if (open_device(0) || LOAD_KERNEL(q4,ggq4) || LOAD_KERNEL(q6,ggq6) ||
-        LOAD_KERNEL(top,peaks) || LOAD_KERNEL(mv4,g4mv4) || LOAD_KERNEL(mv6,g4mv6) ||
+        LOAD_KERNEL(join,g4draft) || LOAD_KERNEL(top,peaks) || LOAD_KERNEL(mv4,g4mv4) || LOAD_KERNEL(mv6,g4mv6) ||
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
         LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) || LOAD_KERNEL(merge,fmerge) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
@@ -234,7 +258,7 @@ int main(void) {
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
         gpu=(Data *)address;
-        bad=vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
+        bad=assistant_input(join) || vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
         int widths[]={256,7*256,13*256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<sizeof(widths)/sizeof(widths[0]) && !bad;i++)
             bad=projection(q4,mv4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,mv6,pack,mma6,GG_Q6_K,widths[i]);

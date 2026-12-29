@@ -69,6 +69,10 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         cfg->context=ctx ? number(ctx,G4_CONTEXT) : G4_DEFAULT;
         if (!cfg->context) return 1;
         keys+=ctx!=NULL;
+        if (cfpkg_toml_table_get(model,"assistant")) {
+            if (file_path(model,"assistant",cfg->draft,config)) return 1;
+            keys++;
+        }
     } else if (cfg->profile==PROFILE_INKLING) {
         CfPkgTomlValue *ctx=cfpkg_toml_table_get(model,"context");
         CfPkgTomlValue *port=cfpkg_toml_table_get(model,"port");

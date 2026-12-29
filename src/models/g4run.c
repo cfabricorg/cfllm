@@ -2,6 +2,7 @@
 // attends to all prior positions. Both use absolute positions for RoPE.
 #include "gemma4.h"
 #include "g4chat.h"
+#include "g4assistant.h"
 #include "qwen4.h"
 #include "../config.h"
 #include "../kernels/dense.h"
@@ -21,6 +22,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
+    int draft_width;
     int ready[G4_TILE],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
@@ -139,17 +141,21 @@ static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     return 0;
 }
 
+static int embedding(const G4Matrix *w,int id,float *x) {
+    if (id<0 || id>=G4_VOCAB) return 1;
+    const unsigned char *src=w->data+(long)id*w->stride;
+    if (w->type==GG_F32) memcpy(x,src,G4_D*sizeof(float));
+    else if (gg_unpack(src,w->type,x,G4_D)) return 1;
+    float scale=sqrtf(G4_D);
+    for (int i=0;i<G4_D;i++) x[i]*=scale;
+    return 0;
+}
+
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
     if (n<1 || n>G4_TILE || n>s->cap-s->pos) return 1;
     const G4Matrix *w=&m->embed;
     for (int r=0;r<n;r++) {
-        if (ids[r]<0 || ids[r]>=G4_VOCAB) return 1;
-        float *x=s->x+r*G4_D;
-        const unsigned char *src=w->data+(long)ids[r]*w->stride;
-        if (w->type==GG_F32) memcpy(x,src,G4_D*sizeof(float));
-        else if (gg_unpack(src,w->type,x,G4_D)) return 1;
-        float scale=sqrtf(G4_D);
-        for (int i=0;i<G4_D;i++) x[i]*=scale;
+        if (embedding(w,ids[r],s->x+r*G4_D)) return 1;
         angles(s->local+256*r,256,s->pos+r,10000,NULL);
         angles(s->global+512*r,512,s->pos+r,1000000,m->freq);
     }
@@ -197,6 +203,8 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
 }
 
 static int tensor_cores=-1;
+static const char *assistant_path;
+void g4_set_assistant(const char *path) { assistant_path=path; }
 
 void g4_set_tensor_cores(int enabled) { tensor_cores=enabled; }
 
@@ -212,6 +220,13 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (tensor_cores==1 && !cuda_g4_uses_mma(s->gpu)) {
             fprintf(stderr,"Gemma Tensor Cores require full Q4_K/Q6_K CUDA on SM 80 or newer\n");
             return 1;
+        }
+        if (assistant_path) {
+            if (!cuda_g4_uses_mma(s->gpu) || g4_load_assistant(s->gpu,assistant_path)) {
+                fprintf(stderr,"Cannot load the Gemma 4 31B CUDA assistant from %s\n",assistant_path);
+                return 1;
+            }
+            if (!quiet) fprintf(stderr,"Gemma 4 MTP assistant ready\n");
         }
         if (s->gpu && !quiet)
             fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 single-token decode%s\n",
@@ -255,6 +270,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     s->pos=reuse;
     s->pending=0;
     s->remaining=limit;
+    s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
     while (s->pos<n) {
         int count=n-s->pos;
@@ -269,6 +285,23 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     return 0;
 }
 
+// Keep the target position and KV fixed. The first guess starts from
+// the last accepted target row. Later guesses use the assistant's
+// recurrent state in row one until Gemma verifies the whole tile.
+static int propose(const G4Model *m,State *s,int *ids,int room) {
+    int width=room<s->draft_width ? room : s->draft_width;
+    int hidden=s->available ? s->available-1 : 0;
+    angles(s->local,256,s->pos,10000,NULL);
+    angles(s->global,512,s->pos,1000000,m->freq);
+    for (int i=1;i<width;i++) {
+        if (embedding(&m->embed,ids[i-1],s->x) ||
+            cuda_g4_guess(s->gpu,s->pos,hidden,s->x,s->local,s->global,ids+i)) return -1;
+        if (ids[i]<=1 || ids[i]==50 || ids[i]==106) return i;
+        hidden=1;
+    }
+    return width;
+}
+
 static int next_token(const G4Model *m,State *s) {
     if (s->remaining<=0) return 0;
     if (s->pending && s->cursor==s->available) {
@@ -276,7 +309,7 @@ static int next_token(const G4Model *m,State *s) {
         if (start>=s->cap) return -1;
         int *ids=s->prompt+start;
         ids[0]=s->best;
-        int rows=1;
+        int rows=1,mtp=0;
         int room=G4_RING-start%G4_RING;
         if (room>G4_TILE) room=G4_TILE;
         if (room>s->remaining) room=s->remaining;
@@ -288,6 +321,11 @@ static int next_token(const G4Model *m,State *s) {
                  (s->sampling.temperature<=0 || s->sampling.top_k==1)) {
             int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
             rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
+            if (assistant_path && rows<4) {
+                rows=propose(m,s,ids,room);
+                if (rows<0) { s->count=0; return -1; }
+                mtp=1;
+            }
         }
         if (forward(m,s,ids,rows,s->ready,rows)) {
             s->count=0;
@@ -298,7 +336,7 @@ static int next_token(const G4Model *m,State *s) {
         s->available=cf_verified_rows(ids+1,s->ready,rows,1,106);
         s->pos=start+s->available;
         s->cursor=0;
-        if (rows>1 && s->available==1) s->backoff=4;
+        if (rows>1 && s->available==1 && !mtp) s->backoff=4;
     }
     if (s->pending) s->best=s->ready[s->cursor++];
     s->remaining--;

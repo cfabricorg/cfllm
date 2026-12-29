@@ -99,13 +99,13 @@ cfllm: src/kernels/linear.h src/models/gptrun.h
 $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/kernels/ggml.h
-SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4chat.c src/models/g4cli.c
+SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
 cfllm: src/models/g4chat.h
 SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c
 cfllm: src/models/fsession.h src/models/freply.inc
 cfllm: src/models/fdecode.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
-G4_CUDA_HEADERS := src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
+G4_CUDA_HEADERS := src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
 SERVER += src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
@@ -336,7 +336,7 @@ SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo
 PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx kvattend.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
        fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmerge.ptx \
        vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
-       ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
+       ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
 $(BUILD)/fsq4.ptx $(BUILD)/fsq5.ptx $(BUILD)/fsq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DGG_SLICED $(if $(filter %/fsq5.ptx,$@),-DGG_Q5) $(if $(filter %/fsq6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=ggproject $< -o $@
 
@@ -357,6 +357,8 @@ $(BUILD)/g4mma4.ptx $(BUILD)/g4mma6.ptx: src/kernels/cuda/g4mma.c $(dir $(CF))in
 $(BUILD)/ggq4.ptx $(BUILD)/ggq5.ptx $(BUILD)/ggq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(filter %/ggq5.ptx,$@),-DGG_Q5) $(if $(filter %/ggq6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=ggproject $< -o $@
 $(BUILD)/g4norm.ptx $(BUILD)/g4rope.ptx $(BUILD)/g4attend.ptx: src/kernels/cuda/scratch.h
+$(BUILD)/g4draft.ptx: src/kernels/cuda/g4draft.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=cuda --gpu-auto-loop --gpu-kernel=g4draft $< -o $@
 $(BUILD)/geglu.ptx: src/kernels/dense.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=cuda --gpu-auto-loop --gpu-kernel=cf_geglu $< -o $@
 $(BUILD)/mtpbank.ptx: src/kernels/cuda/bf16.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)

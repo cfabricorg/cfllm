@@ -823,8 +823,15 @@ int main(int argc, char **argv) {
                 return 1;
             }
             g4_set_tensor_cores(tensor_cores);
+            if (mtp==1 || (mtp<0 && cfg.draft[0])) {
+                if (device!=DEVICE_CUDA || tensor_cores==0) {
+                    fprintf(stderr,"Gemma MTP requires CUDA Tensor Cores\n");
+                    return 1;
+                }
+                g4_set_assistant(cfg.draft[0] ? cfg.draft : "build/models/gemma4-31b-assistant.safetensors");
+            }
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort ||
-                reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 ||
+                reasoning_cap>=0 || dflash>=0 || expert_mass>=0 ||
                 thinking>=0 || flash_budget) {
                 fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q, -c and -n for text generation\n");
                 return 1;

@@ -1,6 +1,7 @@
 // Gemma 4 launch schedule, sharing cuda.c's private driver bindings.
 #include "../g4cuda.h"
 #include "../ggml.h"
+#include "../../models/g4assistant.h"
 
 typedef struct {
     float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
@@ -27,6 +28,9 @@ struct G4Cuda {
     unsigned long weights;
     G4Control *host,*device;
     G4Work *work;
+    G4Assistant *assistant;
+    void *bf,*join;
+    float *key[2],*value[2];
     float *partial;
     int pos,cap,used,touched;
     void *pack,*mma4,*mma6;
@@ -35,6 +39,7 @@ struct G4Cuda {
 
 void cuda_g4_close(G4Cuda *g) {
     if (!g) return;
+    if (g->assistant) check(free_device((unsigned long)g->assistant),"free Gemma assistant");
     if (g->work) check(free_device((unsigned long)g->work),"free Gemma workspace");
     if (g->weights) check(free_device(g->weights),"free Gemma weights");
     if (g->host) check(free_host(g->host),"free Gemma arguments");
@@ -230,6 +235,8 @@ static int g4_winners(const G4Control *host,int *best,int rows) {
     return 0;
 }
 
+#include "g4assistant.inc"
+
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best,float *scores,int outputs) {
     if (best ? (outputs!=1 && outputs!=n) : outputs!=0) return 1;
@@ -263,6 +270,11 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
             if (i && i%4==0 && check(sync_stream(WORKER_STREAM),"synchronize Gemma layers")) return 1;
         }
         long span=g4_span(b,g->cap);
+        // The last local and global layers supply the assistant's KV.
+        if (g->assistant && i>=G4_LAYERS-2) {
+            g->key[b->width==512]=kv;
+            g->value[b->width==512]=kv+span;
+        }
         bad=g4_layer(g,b,kv,kv+span,n);
         kv+=2*span;
     }
