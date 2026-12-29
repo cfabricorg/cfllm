@@ -189,8 +189,8 @@ bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h src/sampling.h $(VERIFY) $(BUILD)/gpt-draft.o
-	$(CF) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/speculative.c $(VERIFY) $(BUILD)/gpt-draft.o
+$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(BUILD)/gpt-draft.o
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/speculative.c src/train/continuation.c $(VERIFY) $(BUILD)/gpt-draft.o
 
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<

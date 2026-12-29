@@ -1,4 +1,5 @@
 #include "speculative.h"
+#include "train/continuation.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,16 +19,67 @@ void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width) {
     d->trace=cf_draft_trace();
 }
 
+struct CfMemory {
+    CfContinuations model;
+    CfExample pending;
+};
+
+CfMemory *cf_memory_open(void) { return calloc(1,sizeof(CfMemory)); }
+void cf_memory_close(CfMemory *m) { free(m); }
+
+void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
+    d->memory=NULL;
+    if (!m || !d->width || !ids || prompt<1) return;
+    d->memory=m;
+    CfExample *e=&m->pending;
+    e->n=e->prompt=prompt<CF_PREFIX ? prompt : CF_PREFIX;
+    memcpy(e->ids,ids+prompt-e->prompt,e->n*sizeof(int));
+}
+
+void cf_lookup_emit(CfLookup *d,int id) {
+    if (!d->memory || id<0) return;
+    CfExample *e=&d->memory->pending;
+    if (e->n<CF_SEQUENCE) e->ids[e->n++]=id;
+}
+
+void cf_lookup_finish(CfLookup *d) {
+    if (!d->memory) return;
+    CfExample *e=&d->memory->pending;
+    cf_continuations_save(&d->memory->model,e->ids,e->prompt,e->n-e->prompt);
+    d->memory=NULL;
+}
+
+// Extend a private suffix. Never overwrite live history or expose an
+// observed token without first scoring the proposed row on the target.
+static int learned_draft(CfLookup *d,const int *history,int n,int room) {
+    int ids[CF_PREFIX+CF_LOOKUP_ROWS];
+    int prefix=n<CF_PREFIX ? n : CF_PREFIX;
+    memcpy(ids,history+n-prefix,prefix*sizeof(int));
+    int count=0;
+    while (count+1<room) {
+        int id=cf_continuations_predict(&d->memory->model,ids+prefix+count,prefix+count);
+        if (id<0) break;
+        ids[prefix+count]=id;
+        d->ids[++count]=id;
+    }
+    return count;
+}
+
 int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int stop,int alt) {
+    d->learned=0;
     if (d->delay) { d->delay--; return 1; }
     if (room>d->width) room=d->width;
     if (room<2 || n<4 || !history || d->cursor<d->available) return 1;
     d->ids[0]=history[n-1];
-    // The proposer signals weak suffix matches by returning a single ID.
-    // Ask at full width before trimming a confident run to the final slots.
-    int guesses=gpt_draft(history,n,d->ids+1,d->width-1);
-    if (guesses==1 && d->width>2) return 1;
-    if (guesses>=room) guesses=room-1;
+    int guesses=d->memory ? learned_draft(d,history,n,room) : 0;
+    if (guesses) d->learned=1;
+    else {
+        // The proposer signals weak suffix matches by returning a single ID.
+        // Ask at full width before trimming a confident run to the final slots.
+        guesses=gpt_draft(history,n,d->ids+1,d->width-1);
+        if (guesses==1 && d->width>2) return 1;
+        if (guesses>=room) guesses=room-1;
+    }
     for (int i=1;i<=guesses;i++) {
         int id=d->ids[i];
         if (id<0 || id>=vocab || id==stop || id==alt) return i;

@@ -44,6 +44,41 @@ static int check_lookup(void) {
     return d.width!=0;
 }
 
+static int check_learning(CfMemory *m) {
+    CfLookup d;
+    Sampling s={0};
+    int ids[]={31,4,9,13,26,17,22,12,5,0,1,7,9,11};
+    cf_lookup_init(&d,&s,8);
+    cf_lookup_begin(&d,m,ids,8);
+    for (int i=8;i<14;i++) cf_lookup_emit(&d,ids[i]);
+    // A disconnected request never becomes training data.
+    cf_lookup_init(&d,&s,8);
+    cf_lookup_begin(&d,m,ids,8);
+    cf_lookup_plan(&d,ids,9,8,32,-1,-1);
+    if (d.learned) return 1;
+    for (int i=8;i<14;i++) cf_lookup_emit(&d,ids[i]);
+    cf_lookup_finish(&d);
+    cf_lookup_init(&d,&s,8);
+    cf_lookup_begin(&d,m,ids,8);
+    if (cf_lookup_plan(&d,ids,9,8,32,-1,-1)!=6 || !d.learned) return 1;
+    for (int i=0;i<6;i++) if (d.ids[i]!=ids[8+i]) return 1;
+    // IDs 0 and 1 are valid in some vocabularies. Respect the active
+    // model's stops, vocabulary and remaining token budget.
+    if (cf_lookup_plan(&d,ids,9,8,32,1,-1)!=2 ||
+        cf_lookup_plan(&d,ids,9,8,7,-1,-1)!=3 ||
+        cf_lookup_plan(&d,ids,9,2,32,-1,-1)!=2 ||
+        cf_lookup_plan(&d,ids,9,8,32,-1,9)!=4) return 1;
+    d.ready[0]=0;
+    d.ready[1]=27;
+    if (cf_lookup_commit(&d,4,-1,-1)!=2 || cf_lookup_take(&d)!=0 ||
+        cf_lookup_take(&d)!=27 || cf_lookup_take(&d)!=-1) return 1;
+    s.temperature=1;
+    cf_lookup_init(&d,&s,8);
+    cf_lookup_begin(&d,m,ids,8);
+    if (d.memory || cf_lookup_plan(&d,ids,9,8,32,-1,-1)!=1) return 1;
+    return 0;
+}
+
 static int check_fallback(void) {
     int committed=0;
     // Six tokens in the first four tiles, then a highly predictable run.
@@ -79,6 +114,9 @@ static int check_fallback(void) {
 
 int main(void) {
     if (check_lookup()) return 8;
+    CfMemory *m=cf_memory_open();
+    if (!m || check_learning(m)) return 9;
+    cf_memory_close(m);
     if (check_fallback()) return 6;
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||

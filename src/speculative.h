@@ -5,14 +5,23 @@
 // Each request owns its guesses and target predictions. Backends own KV
 // storage and must rewind to start + committed before another target call.
 enum { CF_LOOKUP_ROWS=8 };
+typedef struct CfMemory CfMemory;
 typedef struct {
-    int width,trace,delay,available,cursor;
+    CfMemory *memory;
+    int width,trace,delay,available,cursor,learned;
     int ids[CF_LOOKUP_ROWS],ready[CF_LOOKUP_ROWS];
 } CfLookup;
 
 int cf_draft_enabled(void);
 int cf_draft_trace(void);
 void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width);
+// One private memory per sequential decoder. Staged output is discarded
+// on the next begin unless the caller confirms successful delivery.
+CfMemory *cf_memory_open(void);
+void cf_memory_close(CfMemory *m);
+void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt);
+void cf_lookup_emit(CfLookup *d,int id);
+void cf_lookup_finish(CfLookup *d);
 // history[n-1] is the last delivered token. Room includes the anchor.
 int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int stop,int alt);
 // Only target IDs up through the first correction or bonus are visible.
