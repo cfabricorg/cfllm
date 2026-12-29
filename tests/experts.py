@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert inspect(path) == dict(top_k=2, layers=expected)
     assert inspect("--layer", "3", path)["layers"] == expected[1:]
     for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1"),
+                  ("--phase", "decode"), ("--phase", "invalid"), ("--generate", "8192"),
+                  ("-n", "0"), ("--generate", "2", "-n", "2"), ("--expert-mass", "80"),
                   ("--suggest-drop", "1"), ("--suggest-drop", "1", "--vocab", "han"),
                   ("--suggest-drop", "0", "--vocab", "han", "--prompt", "test")):
         cli("inspect", path, "--experts", *flags, ok=False)
@@ -42,6 +44,16 @@ with tempfile.TemporaryDirectory() as tmp:
     cli("inspect", "--experts", folder, ok=False)
 
 if len(sys.argv)>1:
+    prompt="The capital of Spain is"
+    trace = inspect(sys.argv[1], "--trace", "--cuda", "--prompt", prompt, "-n", "4")
+    assert 0 < trace["generated_tokens"] <= 4
+    assert len(trace["routes"]) == trace["positions"]*40
+    assert trace["positions"] == trace["prompt_tokens"]+len(trace["generated"])
+    for i, row in enumerate(trace["routes"]):
+        assert row["position"] == i//40 and row["layer"] == row["visit"] == i%40
+        assert abs(sum(e["weight"] for e in row["experts"])-1)<1e-6
+        if row["phase"] == "decode":
+            assert row["token"] == trace["generated"][i//40-trace["prompt_tokens"]]["id"]
     special = json.loads(cli("inspect", "-j", "--special", sys.argv[1]).stdout)["tokens"][0]["id"]
     probe = inspect(sys.argv[1], "--cuda", "--ids", f"{special},32-33,{special}", "--vocab", "id:35", "--layer", "0")
     assert sum(r["hits"] for r in probe["experts"]) == 4*probe["top_k"]

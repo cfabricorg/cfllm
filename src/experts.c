@@ -137,6 +137,7 @@ static int sequence(const Vocabulary *v,const char *s,int *ids) {
 
 static int probe(const Layout *m,const char *prompt,const char *input,int device) {
     int ids[CONTEXT];
+    int generate=trace.generate;
     int n=input ? sequence(trace.vocab,input,ids) : 0;
     if (input && !n) {
         fprintf(stderr,"Use --ids with up to %d valid IDs or inclusive ranges separated by commas\n",CONTEXT);
@@ -150,40 +151,48 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
     if (m->snapshot) {
         if (device==DEVICE_HIP) { fprintf(stderr,"Use CPU or CUDA for Qwen4 probes\n"); return 1; }
         q_context=CONTEXT;
+        q_expert_mass=trace.mass;
         if (q_load(m->path) || qtoken_load(m->tokenizer,q_vocab(),q_eos()) ||
             (device==DEVICE_CUDA && q_cuda())) return 1;
         QTokens t={0};
         QState *s=q_new();
         float *logits=malloc(q_vocab()*sizeof(float));
-        int bad=!s || !logits || (!input && (q_tokens(&t,CONTEXT) || q_text(&t,prompt))) ||
-                q_prefill(s,input ? ids : t.ids,input ? n : t.count,logits)<0;
+        int bad=!s || !logits || (!input && (q_tokens(&t,CONTEXT) || q_text(&t,prompt)));
+        trace.prompt=input ? n : t.count;
+        int next=bad || trace.prompt>CONTEXT-generate ? -1 :
+            q_prefill(s,input ? ids : t.ids,trace.prompt,logits);
+        for (int i=0;i<generate && next>=0 && next!=q_eos() && next!=q_eos()+2;i++)
+            next=q_step(s,next,i+1<generate,logits);
         q_tokens_free(&t);
         free(logits);
         q_free(s);
-        return bad;
+        return next<0;
     }
     if (m->ink) {
-        InkOptions o={.device=device,.context=CONTEXT,.threads=threads,.limit=1,.raw=1,
-                      .probe_ids=input ? ids : NULL,.probe_count=n};
+        InkOptions o={.device=device,.context=CONTEXT,.threads=threads,.limit=generate,.raw=1,
+                      .probe_ids=input ? ids : NULL,.probe_count=n,.probe_prompt=&trace.prompt};
         return ink_run(m->path,input ? "" : prompt,&o);
     }
     if (m->gpt) {
         if (device!=DEVICE_CUDA && device!=DEVICE_HIP) {
             fprintf(stderr,"Use CUDA or HIP for GPT-OSS probes\n"); return 1;
         }
-        Sampling greedy={0};
         if (gpt_start(m->path,device,CONTEXT,0)) return 1;
-        if (input) return gpt_probe_ids(ids,n);
-        n=gpt_begin(prompt,0,1,&greedy);
+        trace.prompt=gpt_probe(prompt,input ? ids : NULL,n,generate);
         gpt_end();
-        return n<1;
+        return trace.prompt<1;
     }
     FlashEngine engine;
     FlashSession session={0};
     if (fs_load(&engine,m->path,CONTEXT,device,m->cfg.memory_bytes,1)) return 1;
     if (!input) n=ft_raw(engine.tokens,prompt,ids,CONTEXT);
-    int bad=n<1 || fs_allocate(&session,&engine,n,NULL) || fs_bind(&session);
-    for (int i=0;!bad && i<n;i++) bad=flash_step(&session.state,ids[i],NULL);
+    trace.prompt=n;
+    int bad=n<1 || n>CONTEXT-generate || fs_allocate(&session,&engine,n+generate,NULL) || fs_bind(&session);
+    int next=0;
+    for (int i=0;!bad && i<n;i++)
+        bad=flash_step(&session.state,ids[i],generate && i==n-1 ? &next : NULL);
+    for (int i=0;!bad && i<generate && !ft_stop(engine.tokens,next);i++)
+        bad=flash_step(&session.state,next,i+1<generate ? &next : NULL);
     fs_free(&session);
     fs_unload(&engine);
     return bad;
@@ -241,7 +250,7 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
     Hit *hits=NULL;
     int total=0;
     if (measured) {
-        hits=malloc((size_t)trace.count*EXPERT_K*sizeof(Hit));
+        hits=malloc(((size_t)trace.count*EXPERT_K+1)*sizeof(Hit));
         if (!hits) return 1;
         for (int i=0;i<trace.count;i++) {
             const ExpertRoute *r=trace.routes+i;
@@ -253,7 +262,9 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
         freq=malloc(trace.positions*sizeof(Frequency));
         if (!freq) { free(hits); return 1; }
     }
-    if (cli_json) printf("{\"top_k\":%d,\"%s\":[",m->k,measured ? "experts" : "layers");
+    if (measured) expert_header(&trace);
+    if (cli_json && measured) fputs("\"experts\":[",stdout);
+    else if (cli_json) printf("{\"top_k\":%d,\"layers\":[",m->k);
     else if (measured) puts("LAYER  EXPERT    HITS    KEPT  SCRIPT COUNTS  TOKEN ID=TEXT");
     else puts("LAYER   COUNT   TOP-K   EXPERT IDS");
     int pos=0,printed=0;
@@ -301,7 +312,10 @@ static int suggest(const Layout *m,int layer,int expert,int minimum) {
             else if (counts[key]>=0) counts[key]++;
         }
     }
-    if (cli_json) fputs("{\"drop_experts\":\"",stdout);
+    if (cli_json) {
+        expert_header(&trace);
+        fputs("\"drop_experts\":\"",stdout);
+    }
     int n=0;
     for (int l=0;l<LAYERS;l++) {
         if (!m->width[l] || (layer>=0 && layer!=l)) continue;
@@ -405,8 +419,17 @@ int expert_configure(const char *source,const char *drop,const char *top) {
     return 0;
 }
 
+static int number(const char *s,int min,int max,int *value) {
+    char *end;
+    long n=strtol(s,&end,10);
+    if (*value>=0 || s==end || *end || n<min || n>max) return 1;
+    *value=n;
+    return 0;
+}
+
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,timeline=0;
+    int generate=-1,phase=-1,mass=-1;
     const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL,*input=NULL;
     for (int i=2;i<argc;i++) {
@@ -420,14 +443,25 @@ int inspect_experts(int argc,char **argv) {
         else if (!strcmp(s,"--file") && !file && !prompt && i+1<argc) file=argv[++i];
         else if (!strcmp(s,"--ids") && !input && i+1<argc) input=argv[++i];
         else if (!strcmp(s,"--vocab") && !spec && i+1<argc) spec=argv[++i];
-        else if ((!strcmp(s,"--layer") || !strcmp(s,"--expert") || !strcmp(s,"--limit") ||
-                  !strcmp(s,"--suggest-drop")) && i+1<argc) {
-            int *p=!strcmp(s,"--layer") ? &layer : !strcmp(s,"--expert") ? &expert :
-                   !strcmp(s,"--limit") ? &limit : &minimum;
-            char *end;
-            long n=strtol(argv[++i],&end,10);
-            if (*p>=0 || end==argv[i] || *end || n<0 || n>(p==&limit || p==&minimum ? 1048576 : 255)) goto usage;
-            *p=n;
+        else if (!strcmp(s,"--phase") && phase<0 && i+1<argc) {
+            const char *name=argv[++i];
+            if (!strcmp(name,"all")) phase=PHASE_ALL;
+            else if (!strcmp(name,"prompt")) phase=PHASE_PROMPT;
+            else if (!strcmp(name,"decode")) phase=PHASE_DECODE;
+            else goto usage;
+        } else if (!strcmp(s,"--no-expert-mass") && mass<0) mass=0;
+        else if (!strcmp(s,"--expert-mass") && i+1<argc) {
+            if (number(argv[++i],50,99,&mass)) goto usage;
+        } else if ((!strcmp(s,"--generate") || !strcmp(s,"-n")) && i+1<argc) {
+            if (number(argv[++i],1,CONTEXT-1,&generate)) goto usage;
+        } else if (!strcmp(s,"--layer") && i+1<argc) {
+            if (number(argv[++i],0,LAYERS-1,&layer)) goto usage;
+        } else if (!strcmp(s,"--expert") && i+1<argc) {
+            if (number(argv[++i],0,EXPERTS-1,&expert)) goto usage;
+        } else if (!strcmp(s,"--limit") && i+1<argc) {
+            if (number(argv[++i],0,1048576,&limit)) goto usage;
+        } else if (!strcmp(s,"--suggest-drop") && i+1<argc) {
+            if (number(argv[++i],1,1048576,&minimum)) goto usage;
         } else if (device<0 && !strcmp(s,"--cuda")) device=DEVICE_CUDA;
         else if (device<0 && !strcmp(s,"--cpu")) device=DEVICE_CPU;
         else if (device<0 && !strcmp(s,"--hip")) device=DEVICE_HIP;
@@ -435,6 +469,7 @@ int inspect_experts(int argc,char **argv) {
         else goto usage;
     }
     if (!source || (input && (prompt || file))) goto usage;
+    if (phase==PHASE_DECODE && generate<1) goto usage;
     if (minimum>=0 && (!minimum || !spec || (!file && !prompt && !input) || top || drop || timeline || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
@@ -445,8 +480,13 @@ int inspect_experts(int argc,char **argv) {
         fprintf(stderr,"No such routed layer or expert\n"); return 1;
     }
     if (policy(&model,drop,top)) return 1;
+    if (!model.snapshot && mass>=0) goto usage;
+    trace.generate=generate<0 ? 0 : generate;
+    trace.phase=phase<0 ? PHASE_ALL : phase;
+    trace.mass=mass>=0 ? mass : trace.generate ? model.cfg.expert_mass : 0;
     if (expert_policy.top) model.k=expert_policy.top;
-    if (!input && !prompt && !file && (sample || timeline || expert>=0 || spec || top || drop))
+    if (!input && !prompt && !file && (sample || timeline || expert>=0 || spec || top || drop ||
+                                      trace.generate || phase>=0 || mass>=0))
         prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
     if (!input && !prompt && !file) return report(&model,layer,expert,0,0);
     char *text=file ? corpus(file) : NULL;
@@ -457,7 +497,7 @@ int inspect_experts(int argc,char **argv) {
     trace.vocab=&v;
     expert_probe=observe;
     int bad=(!input && (!prompt || !*prompt)) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
-        probe(&model,prompt,input,device) || trace.bad || !trace.count;
+        probe(&model,prompt,input,device) || expert_window(&trace);
     ExpertFilter filter={layer,expert,limit<0 ? 0 : limit};
     if (!bad && timeline) bad=expert_timeline(&trace,&filter);
     else if (!bad) bad=minimum>0 ? suggest(&model,layer,expert,minimum) :

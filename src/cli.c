@@ -124,6 +124,7 @@ static const Command commands[]={
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
         "  cfllm inspect --expert-trace MODEL --prompt TEXT   Ranked routes by position\n"
+        "  Add --generate N or -n N for greedy decoding, --phase all|prompt|decode to filter.\n"
         "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
         "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
         "  cfllm inspect --experts MODEL --ids 32-35,42   Probe exact IDs including controls\n"

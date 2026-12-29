@@ -276,9 +276,30 @@ static int prefill_ids(const int *ids,int count) {
     return last;
 }
 
-int gpt_probe_ids(const int *ids,int count) {
-    if (!expert_probe || seq.pos || count<1 || count>capacity || reserve(count,0)) return 1;
-    return prefill_ids(ids,count)<0;
+// Serial greedy continuation keeps speculative or replayed rows out of
+// the probe. Return the number of prompt positions, including Harmony.
+int gpt_probe(const char *text,const int *ids,int count,int generate) {
+    if (!expert_probe || seq.pos) return -1;
+    QTokens t={0};
+    int result=-1;
+    if (!ids) {
+        if (q_tokens(&t,capacity) || turn(&t,"user",text) || final_prefix(&t)) goto done;
+        ids=t.ids;
+        count=t.count;
+    }
+    if (count<1 || count>capacity-generate || reserve(count+generate,0)) goto done;
+    int last=prefill_ids(ids,count);
+    if (last<0) goto done;
+    for (int i=0;i<generate;i++) {
+        if (predict(last)) goto done;
+        if (seq.next>=199998) break;
+        if (forward(&seq.next,1)) goto done;
+        last=0;
+    }
+    result=count;
+done:
+    q_tokens_free(&t);
+    return result;
 }
 
 int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {

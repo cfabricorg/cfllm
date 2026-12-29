@@ -220,3 +220,26 @@ up to rounding. Selection biases can put a smaller weight first.
 remain visible. Use `--layer N` to focus on one physical layer and
 `--limit N` to restrict the number of rows. JSON includes the total
 number of matching decisions before the display limit.
+
+## Follow inference into the generated answer
+
+```sh
+./cfllm inspect --expert-trace etc/qwen4.toml --prompt 'The capital of Spain is' -n 16 --layer 2
+./cfllm -j inspect --experts etc/qwen4.toml --prompt 'Hello' --generate 32 --phase decode
+```
+
+`--generate N` (or `-n N`) continues the probe greedily on the target.
+Prompt and continuation together must fit 8192 positions. The same prompt
+format as the input probe applies, including raw text on Qwen4, Inkling
+and Flash. The probe bypasses speculative decoding and prefix reuse.
+It feeds every generated piece, including the last one, back through the
+model to record its own route. Stop IDs end the probe before that step.
+The decisions at position P process the token at P and help predict P+1.
+
+Use `--phase prompt`, `--phase decode` or the default `--phase all`.
+JSON preserves absolute positions and returns the generated IDs and pieces
+even when filtering by layer, expert or phase. `--vocab` labels retained
+hits and leaves the continuation unconstrained. Qwen4 generation honors
+the profile's adaptive expert mass. Use `--no-expert-mass` for fixed width
+or `--expert-mass 82` for an explicit percentage. Prompt-only probes still
+default to full width.

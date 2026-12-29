@@ -13,5 +13,10 @@ for r in full["routes"]:
     assert abs(sum(e["weight"] for e in r["experts"])-1) < 1e-6
     assert r["selected"] == (r["token"] != 2)
 assert focus["matched"] == 3 and focus["routes"] == full["routes"][2:3]
+decode = next(reports)
+assert decode["routes"] == full["routes"][4:]
+assert decode["generated_tokens"] == decode["prompt_tokens"] == 2
+assert [g["id"] for g in decode["generated"]] == [1,2]
+assert all(r["phase"] == "decode" for r in decode["routes"])
 assert list(reports) == []
 print("Expert trace ordering, weights and filters passed")

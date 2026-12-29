@@ -725,7 +725,7 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
     const char *dir=options->tokenizer;
     if ((device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
         port<0 || port>65535 || context<1 || context>32768 || threads<1 || threads>64 ||
-        limit<1 || limit>32768 || (!options->inspect && !options->console && (!!port==!!prompt))) goto usage;
+        limit<(expert_probe ? 0 : 1) || limit>32768 || (!options->inspect && !options->console && (!!port==!!prompt))) goto usage;
     char folder[1024];
     if (!dir) {
         const char *slash=strrchr(path,'/');
@@ -771,7 +771,6 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         return ink_listen(port,context);
     }
     int bad=0;
-    if (expert_probe) limit=0;
     if (expert_probe && options->probe_ids) {
         if (options->probe_count<1 || options->probe_count>context) return 1;
         for (int i=0;i<options->probe_count;i++) {
@@ -790,7 +789,15 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         next=step(m,t.ids[j],j==t.count-1);
         if (next<0) return 1;
     }
-    if (expert_probe) { q_tokens_free(&t); return 0; }
+    if (expert_probe) {
+        *options->probe_prompt=t.count;
+        for (int i=0;i<limit && next!=200006 && next!=199999;i++) {
+            next=step(m,next,i+1<limit);
+            if (next<0) break;
+        }
+        q_tokens_free(&t);
+        return next<0;
+    }
     begin_lookup(m,&t);
     double first=seconds();
     int generated=0;

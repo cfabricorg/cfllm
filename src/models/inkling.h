@@ -40,7 +40,7 @@ typedef struct {
     const char *tokenizer;
     struct Console *console;
     const int *probe_ids;
-    int probe_count;
+    int probe_count,*probe_prompt;
 } InkOptions;
 int ink_run(const char *path,const char *prompt,const InkOptions *options);
 int ink_main(int argc,char **argv);

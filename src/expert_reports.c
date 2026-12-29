@@ -48,6 +48,42 @@ static int chronological(const void *a,const void *b) {
     return x->position!=y->position ? x->position-y->position : x->visit-y->visit;
 }
 
+// Keep absolute positions even when only one phase is requested.
+int expert_window(ExpertLog *log) {
+    if (log->bad || log->prompt<1 || log->positions<log->prompt ||
+        log->positions>log->prompt+log->generate) return 1;
+    for (int i=0;i<log->positions;i++) if (!log->visits[i]) return 1;
+    if (log->phase!=PHASE_ALL) {
+        int n=0;
+        for (int i=0;i<log->count;i++) {
+            int prompt=log->routes[i].position<log->prompt;
+            if (prompt==(log->phase==PHASE_PROMPT)) log->routes[n++]=log->routes[i];
+        }
+        log->count=n;
+    }
+    return 0;
+}
+
+void expert_header(const ExpertLog *log) {
+    const char *phase=log->phase==PHASE_PROMPT ? "prompt" : log->phase==PHASE_DECODE ? "decode" : "all";
+    if (cli_json) {
+        printf("{\"top_k\":%d,\"expert_mass\":%d,\"phase\":\"%s\",\"positions\":%d,\"prompt_tokens\":%d,"
+               "\"generated_tokens\":%d,\"generated\":[",log->k,log->mass,phase,log->positions,log->prompt,
+               log->positions-log->prompt);
+    } else if (log->generate) {
+        printf("Prompt %d   Generated %d   Phase %s\n",log->prompt,log->positions-log->prompt,phase);
+    }
+    for (int i=log->prompt;i<log->positions;i++) {
+        int id=log->tokens[i];
+        if (cli_json) printf("%s{\"id\":%d,\"text\":",i==log->prompt ? "" : ",",id);
+        else printf("%d=",id);
+        print_word(log->vocab->words+id);
+        if (cli_json) putchar('}');
+        else putchar((i-log->prompt)%8==7 || i==log->positions-1 ? '\n' : ' ');
+    }
+    if (cli_json) fputs("],",stdout);
+}
+
 static int matches(const ExpertRoute *r,const ExpertFilter *f) {
     if (f->layer>=0 && f->layer!=r->layer) return 0;
     if (f->expert<0) return 1;
@@ -59,19 +95,21 @@ int expert_timeline(ExpertLog *log,const ExpertFilter *f) {
     qsort(log->routes,log->count,sizeof(ExpertRoute),chronological);
     int matched=0,shown=0;
     for (int i=0;i<log->count;i++) matched+=matches(log->routes+i,f);
-    if (cli_json) printf("{\"top_k\":%d,\"positions\":%d,\"matched\":%d,\"routes\":[",log->k,log->positions,matched);
-    else puts("  POS VISIT LAYER   TOKEN  EXPERT (ROUTED %) IN RANK ORDER");
+    expert_header(log);
+    if (cli_json) printf("\"matched\":%d,\"routes\":[",matched);
+    else puts("PHASE    POS VISIT LAYER   TOKEN  EXPERT (ROUTED %) IN RANK ORDER");
     for (int i=0;i<log->count && (!f->limit || shown<f->limit);i++) {
         const ExpertRoute *r=log->routes+i;
         if (!matches(r,f)) continue;
         int token=log->tokens[r->position];
+        const char *phase=r->position<log->prompt ? "prompt" : "decode";
         const Word *w=log->vocab->words+token;
         if (cli_json) {
-            printf("%s{\"position\":%d,\"visit\":%d,\"layer\":%d,\"token\":%d,\"text\":",
-                   shown ? "," : "",r->position,r->visit,r->layer,token);
+            printf("%s{\"position\":%d,\"phase\":\"%s\",\"visit\":%d,\"layer\":%d,\"token\":%d,\"text\":",
+                   shown ? "," : "",r->position,phase,r->visit,r->layer,token);
             print_word(w);
             printf(",\"group\":\"%s\",\"selected\":%s,\"experts\":[",word_group(w->group),w->selected ? "true" : "false");
-        } else printf("%5d %5d %5d %7d ",r->position,r->visit,r->layer,token);
+        } else printf("%-6s %5d %5d %5d %7d ",phase,r->position,r->visit,r->layer,token);
         for (int j=0;j<r->count;j++) {
             if (cli_json) printf("%s{\"id\":%d,\"weight\":%.9g}",j ? "," : "",r->ids[j],r->weights[j]);
             else printf(" %3d(%4.1f)",r->ids[j],100.0*r->weights[j]);
