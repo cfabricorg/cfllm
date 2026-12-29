@@ -189,6 +189,14 @@ static int checked(int n,const float *x,const CudaOutput *ops,int count) {
     return rc;
 }
 HipProject cfllm_hip_init(void) {
+    if (!hip_object) {
+        fprintf(stderr,"No compatible gfx1030 projection object. Rebuild CFabric with indexed projection support.\n");
+#ifdef INK_WAVE
+        return NULL;
+#else
+        exit(77);
+#endif
+    }
     set_device=select_device;
     device_alloc=allocate;
     device_free=release;
