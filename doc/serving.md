@@ -109,6 +109,8 @@ and [GPT-OSS memory and follow-ups](gpt-oss.md#warmup).
 
 ## Limit the output vocabulary
 
+For explicit IDs and script groups, see [select output tokens](vocabulary.md#select-output-tokens).
+
 Use `--vocab N` with a local server or `run` to score at most N output
 rows per prediction. The default scores every row. Values at or above
 the loaded vocabulary size select full scoring. The tokenizer still
@@ -135,7 +137,9 @@ keep every target token eligible.
   output head runs on CPU.
 - TinyStories on CPU or CUDA scores the first N rows. It needs at least
   259 to keep its control and byte tokens. Values above 512 use all rows.
-- Forwarding profiles and `inspect` reject this local generation option.
+- GPT-OSS on CUDA or HIP scores a prefix and the Harmony control tail.
+- Forwarding profiles reject local generation options. Use `inspect --vocab`
+  to list tokens without running a model.
 
 For Qwen4, you can [limit DFlash2 proposals](qwen4.md#limit-dflash2-proposals)
 independently while keeping the full vocabulary for the target model.

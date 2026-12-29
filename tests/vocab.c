@@ -90,6 +90,18 @@ int main(void) {
         best[0]!=7000) return 1;
     q_draft_vocab_limit=vocab_size;
     if (q_select_vocab(s,prompt,4) || q_draft_vocab(s)!=q_target_vocab(s)) return 1;
+    // The full-row winner is in the same page as an allowed ID. Check
+    // both exact masking and the final short page against full logits.
+    unsigned char filter[8203]={0};
+    filter[6001]=filter[7001]=filter[8202]=1;
+    q_output_allowed=filter;
+    if (q_filter_pages() || q_select_vocab(s,prompt,4) || q_vocab_limit!=267 ||
+        q_project_head(q_target_vocab(s),Q_TILE,&head,x,small,best,NULL) ||
+        best[0]!=6001 || best[1]!=8202 || best[2]!=6001) return 1;
+    for (int i=0;i<267;i++) {
+        int id=q_output_token(q_target_vocab(s),i);
+        if (small[i]!=(filter[id] ? full[id] : -INFINITY)) return 1;
+    }
     q_free(s);
     free(weights);
     free(full);

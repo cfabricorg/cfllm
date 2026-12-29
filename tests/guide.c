@@ -84,6 +84,22 @@ static int tool_loop(int stories,int qwen) {
 }
 
 int main(void) {
+    {
+        unsigned char mask[]={0,1,1,0};
+        float scores[]={99,3,2,100};
+        unsigned rng=123;
+        Sampling sampling={0};
+        output_allowed=mask;
+        CHECK(sample_row(&sampling,&rng,scores,4,NULL,NULL)==1);
+        sampling.temperature=1;
+        sampling.top_p=1;
+        for (int k=0;k<=4;k++) for (int i=0;i<32;i++) {
+            sampling.top_k=k;
+            int id=sample_row(&sampling,&rng,scores,4,NULL,NULL);
+            CHECK(id==1 || id==2);
+        }
+        output_allowed=NULL;
+    }
     CHECK(!tool_loop(0,0) && !tool_loop(1,0) && !tool_loop(0,GUIDE_QWEN4) && !tool_loop(0,GUIDE_QWEN3));
     Guide *args=guide_parameters("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}");
     CHECK(args && !guide_accepts(args,"{}") && !guide_accepts(args,"{\"n\":true}"));

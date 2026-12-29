@@ -3,6 +3,9 @@
 #include "vocabulary.h"
 #include "output.h"
 #include "cli.h"
+#include "guide.h"
+#include "timing.h"
+#include "models/qwen4.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -256,4 +259,36 @@ int inspect_vocab(int argc,char **argv) {
     return bad;
 usage:
     return cli_usage("inspect");
+}
+
+// One local model per process. Preserve its input tokenizer and numerical
+// IDs. Leave unused padding rows masked even if the head is wider than
+// the last token named in tokenizer_config.json.
+int vocabulary_filter(const char *source,const char *spec,int snapshot) {
+    Vocabulary v={0};
+    int bad=vocabulary_load(&v,source) || vocabulary_select(&v,spec);
+    if (!bad) {
+        unsigned char *mask=calloc(1048576,1);
+        int selected=0,protected=0;
+        if (!mask) bad=1;
+        else {
+            for (int i=0;i<v.size;i++) {
+                mask[i]=v.words[i].selected;
+                selected+=mask[i];
+                protected+=v.words[i].kind!=NULL;
+            }
+            if (!selected) {
+                fprintf(stderr,"Empty vocabulary selection\n");
+                free(mask);
+                bad=1;
+            } else {
+                if (!quiet) fprintf(stderr,"Output selection: %d IDs including %d protected tokens. Answers can change.\n",
+                                    selected,protected);
+                if (snapshot) q_output_allowed=mask;
+                else output_allowed=mask;
+            }
+        }
+    }
+    vocabulary_free(&v);
+    return bad;
 }

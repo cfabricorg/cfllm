@@ -1129,11 +1129,34 @@ struct QState {
 int q_vocab(void) { return vocab_size; }
 int q_eos(void) { return eos_id; }
 int q_vocab_limit, q_draft_vocab_limit;
+const unsigned char *q_output_allowed;
+
+static QVocab fixed_pages;
+
+// Compile the page list once before workers start. Only the last physical
+// page can be short. Rows stay ordered by their original token IDs.
+int q_filter_pages(void) {
+    fixed_pages.rows=0;
+    int pages=0;
+    for (int first=0;first<vocab_size;first+=VOCAB_PAGE) {
+        int n=vocab_size-first;
+        if (n>VOCAB_PAGE) n=VOCAB_PAGE;
+        if (!memchr(q_output_allowed+first,1,n)) continue;
+        fixed_pages.pages[pages++]=first/VOCAB_PAGE;
+        fixed_pages.rows+=n;
+    }
+    q_vocab_limit=fixed_pages.rows;
+    return !pages;
+}
 
 int q_select_vocab(QState *s,const int *ids,int count) {
     s->output.rows=s->draft.rows=0;
     int target=q_vocab_limit && q_vocab_limit<vocab_size ? q_vocab_limit : vocab_size;
     int draft=q_draft_vocab_limit && q_draft_vocab_limit<target ? q_draft_vocab_limit : target;
+    if (q_output_allowed) {
+        s->output=fixed_pages;
+        if (draft>=target) return 0;
+    }
     if (draft==vocab_size) return 0;
     int *hits=s->prompt_hits;
     memset(hits,0,sizeof(s->prompt_hits));
@@ -1142,7 +1165,7 @@ int q_select_vocab(QState *s,const int *ids,int count) {
         if (ids[i]<0 || ids[i]>=vocab_size) return 1;
         hits[ids[i]/VOCAB_PAGE]++;
     }
-    if (target<vocab_size) {
+    if (!q_output_allowed && target<vocab_size) {
         if (vocab_select(hits,vocab_size,eos_id,target,s->output.pages)) return 1;
         s->output.rows=target;
     }
@@ -1756,10 +1779,11 @@ int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int
     const int *pages=s ? s->pages : NULL;
     if (gpu) {
         if (cuda_head(n,head->data,x,rows,logits,best,maxima,pages,NULL)) return 1;
-        if (pages && best) for (int r=0;r<n;r++) best[r]=vocab_token(pages,best[r]);
-        return 0;
-    }
-    if (pages) {
+        if (!q_output_allowed || !best) {
+            if (pages && best) for (int r=0;r<n;r++) best[r]=vocab_token(pages,best[r]);
+            return 0;
+        }
+    } else if (pages) {
         for (int r=0;r<n;r++) {
             SelectedHead h={s,(const unsigned short *)head->data,x+r*2048,logits+r*rows};
             q_parallel(selected_rows,&h);
@@ -1767,12 +1791,17 @@ int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int
     } else if (project_tile(n,x,head,logits)) return 1;
     if (!best) return 0;
     for (int r=0; r<n; r++) {
-        const float *scores=logits+r*rows;
-        int id=0;
+        float *scores=logits+r*rows;
+        int id=-1;
         for (int i=0; i<rows; i++) {
             if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
-            if (scores[i]>scores[id]) id=i;
+            if (q_output_allowed && !q_output_allowed[q_output_token(s,i)]) {
+                scores[i]=-INFINITY;
+                continue;
+            }
+            if (id<0 || scores[i]>scores[id]) id=i;
         }
+        if (id<0) return 1;
         best[r]=q_output_token(s,id);
     }
     return 0;

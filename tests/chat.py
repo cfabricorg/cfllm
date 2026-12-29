@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
     profile.write_text(settings + '[chat]\nsystem = "xx"\n')
     assert chat(profile, text="\n \t\n/exit\nx").stdout == ""
     assert chat(profile, text="x\r\nx\n/bye\nx").stdout == "xxx\nxxx\n"
+    assert chat("--vocab", "id:123", profile, text="x\nx\n").stdout == "xxx\nxxx\n"
+    assert cli("-q", "-n", "3", "run", "--system", "", "--vocab", "0-122,124-511", profile, "x").stdout == "x\n"
+    chat("--vocab", "5-3", profile, text="x", ok=False)
     assert chat(profile, text="x\n" * 20).stdout == "xxx\n" * 20
     # 512 positions include BOS and a space. System + newline, then x,
     # three output bytes and a newline leave room for 502 more input bytes.

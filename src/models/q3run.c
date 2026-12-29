@@ -1,3 +1,4 @@
+#include "../vocabulary.h"
 // Local Qwen3 inference. The caller handles all function execution.
 #include "../cli.h"
 #include "../local.h"
@@ -175,7 +176,7 @@ static int select_row(const float *hidden,float *scores) {
 
 static int q3_predict(const float *hidden) {
     int best;
-    if (decoder.model.linear && !decoder.adapter && !decoder.sampling.guide &&
+    if (!output_allowed && decoder.model.linear && !decoder.adapter && !decoder.sampling.guide &&
         (!decoder.sampling.temperature || decoder.sampling.top_k==1)) {
         if (linear_greedy(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,&best)) return -1;
     } else {
@@ -207,7 +208,7 @@ static int verify_rows(int start,const float *hidden,int rows) {
     // Amortize the 1.24 GB BF16 projection over a strong learned run
     // or a long verbatim span of the source file in this request.
     // Only the prefix through the first target correction can commit.
-    int batch=(d->learned && rows>=4) || (d->memory && rows>CF_LOOKUP_ROWS);
+    int batch=!output_allowed && ((d->learned && rows>=4) || (d->memory && rows>CF_LOOKUP_ROWS));
     int reduced=-1;
     if (batch && decoder.model.linear && !decoder.adapter)
         reduced=linear_greedy_rows(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,d->ready,rows);
@@ -401,12 +402,13 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
 int q3_run(int argc,char **argv) {
     int chat=!strcmp(argv[1],"chat");
     int limit=chat ? 512 : 128,threads=8,raw=0,json=0,device=-1,tensor_cores=-1;
-    const char *path=NULL,*learn=NULL,*examples=NULL,*system=NULL;
+    const char *path=NULL,*learn=NULL,*examples=NULL,*system=NULL,*selection=NULL;
     const char *initial=chat ? NULL : argv[argc-1];
     if (argc<5 && !chat) goto usage;
     int end=chat ? argc : argc-1;
     for (int i=4;i<end;i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (i+1<end && !selection && !strcmp(argv[i],"--vocab")) selection=argv[++i];
         else if (i+1<end && !system && !strcmp(argv[i],"--system")) system=argv[++i];
         else if (i+1<end && !examples && !strcmp(argv[i],"--learn-from")) examples=argv[++i];
         else if (!learn && !strcmp(argv[i],"--learn")) learn=":memory:";
@@ -437,6 +439,7 @@ int q3_run(int argc,char **argv) {
         fprintf(stderr,"Qwen3 Tensor Cores require CUDA\n");
         return 1;
     }
+    if (selection && vocabulary_filter(argv[3],selection,0)) return 1;
     if (q3_learn(learn,examples)) return 1;
     if (chat || (system && *system)) {
         if (q3_start(argv[3],device,threads,path,tensor_cores==1)) return 1;

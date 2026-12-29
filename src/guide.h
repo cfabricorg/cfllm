@@ -4,6 +4,8 @@
 #include "json.h"
 #include <stddef.h>
 
+// Optional immutable output mask for models whose logit row is its token ID.
+extern const unsigned char *output_allowed;
 typedef struct Guide Guide;
 enum { GUIDE_STANDARD, GUIDE_QWEN4, GUIDE_QWEN3, GUIDE_INKLING };
 // The request owns its decoder until the synchronous generation finishes.

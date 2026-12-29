@@ -216,7 +216,7 @@ static const char *guided_piece(void *ctx,int id,size_t *length) {
 }
 
 static int sample_token(Story *s, const float *logits) {
-    if (s->sampling.guide) {
+    if (s->sampling.guide || output_allowed) {
         char bytes[128];
         for (int i=0;i<128;i++) bytes[i]=i;
         return sample_row(&s->sampling,&s->rng,logits,story_vocab,guided_piece,bytes);
@@ -286,7 +286,7 @@ static int submit(Story *s, int start, int prompt, int sample) {
 }
 
 static int predict(Story *s, int start, int prompt) {
-    int sample=s->sampling.guide || (s->sampling.temperature>0 && s->sampling.top_k!=1);
+    int sample=output_allowed || s->sampling.guide || (s->sampling.temperature>0 && s->sampling.top_k!=1);
     if (hip_story) {
         if (prompt<=s->ready) return s->tokens[prompt];
         int end=sample || s->stream ? prompt : prompt+7;

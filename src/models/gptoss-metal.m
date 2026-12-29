@@ -15,6 +15,7 @@ enum { PREFILL=16 };
 extern int gpt_draft(const int *,int,int *,int);
 static BenchStats *benchmarkStats;
 void gpt_metal_benchmark(BenchStats *s) { benchmarkStats=s; }
+void gpt_metal_filter(const unsigned char *allowed) { output_allowed=allowed; }
 static int vocabRows=VOCAB;
 static Buffer vocabPages;
 static Pipeline pagedHead[TILE+1];
@@ -388,7 +389,12 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
             float *s=(float *)logits.contents+t*vocabRows;
             uint32_t *bestIds=(uint32_t *)candidates.contents+t*(vocabRows/128);
             int best=0;
-            for (int i=0;i<vocabRows/128;i++) {
+            if (output_allowed) {
+                best=-1;
+                for (int i=0;i<vocabRows;i++)
+                    if (output_allowed[i] && (best<0 || s[i]>s[best])) best=i;
+                if (best<0) return 1;
+            } else for (int i=0;i<vocabRows/128;i++) {
                 if (bestIds[i]>=vocabRows) return 1;
                 if (s[bestIds[i]]>s[best]) best=bestIds[i];
             }

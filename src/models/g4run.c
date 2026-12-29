@@ -192,7 +192,7 @@ int g4_inputs(const G4Model *m,const int *ids,int pos,int n,float *x,float *loca
 static int draw_target(State *s,float *row) {
     for (int i=0;i<G4_VOCAB;i++) {
         if (!isfinite(row[i])) return -1;
-        row[i]=30*tanhf(row[i]/30);
+        if (s->sampling.temperature>0 && s->sampling.top_k!=1) row[i]=30*tanhf(row[i]/30);
     }
     return sample_row(&s->sampling,&s->rng,row,G4_VOCAB,NULL,NULL);
 }
@@ -202,7 +202,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
         (n>G4_TILE && (!cuda_g4_uses_mma(s->gpu) || s->profile))) return 1;
     const G4Matrix *w=&m->embed;
     if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
-    int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
+    int sample=best && (output_allowed || (s->sampling.temperature>0 && s->sampling.top_k!=1));
     float *scores=s->logits;
     if (s->gpu) {
         if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? &scores : NULL,outputs)) return 1;
@@ -386,7 +386,7 @@ static int learned_draft(State *s,int n,int room) {
 static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached) {
     // A verified partial tile needs only the changed suffix and a
     // minimum of two prompt rows for multi-row projection arithmetic.
-    int joint=limit>3 && s->learn && s->lookup && !s->profile &&
+    int joint=!output_allowed && limit>3 && s->learn && s->lookup && !s->profile &&
               !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1) &&
               cuda_g4_uses_mma(s->gpu);
     int reuse=0;
@@ -521,7 +521,7 @@ static int next_token(const G4Model *m,State *s) {
         if (room>G4_TILE) room=G4_TILE;
         if (room>s->remaining) room=s->remaining;
         if (room>s->cap-start) room=s->cap-start;
-        int sample=s->sampling.temperature>0 && s->sampling.top_k!=1;
+        int sample=output_allowed || (s->sampling.temperature>0 && s->sampling.top_k!=1);
         if (sample && room>G4_SAMPLE_ROWS) room=G4_SAMPLE_ROWS;
         // The history ends at the committed token, even after a partial
         // match. Sampling draws from the target for either proposal source.

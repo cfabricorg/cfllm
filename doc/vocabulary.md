@@ -32,6 +32,28 @@ languages. Punctuation, spaces and numbers generally fall under `common`.
 `other` covers unclassified characters. These are approximate Unicode
 ranges. A token alone rarely identifies a language.
 
+## Select output tokens
+
+```sh
+./cfllm --vocab 'latin,common,bytes' chat etc/sophon-flash.toml
+./cfllm --vocab '0-4095,russian' -n 16 run etc/qwen4.toml 'Привет'
+./cfllm --vocab 'all,!han,!kana' etc/qwen4.toml
+```
+
+The same selection syntax works with local generation. A single decimal
+number still means a [row budget](serving.md#limit-the-output-vocabulary)
+on models that support it. Use `id:123` or `123-123` for exactly one ordinary
+token. The input tokenizer stays intact. A selection restricts output IDs,
+including during sampling and speculative verification. Special tokens can
+still win or end generation, and byte fragments can combine into characters
+from other scripts. A script filter cannot guarantee the language of a reply.
+
+Qwen4 skips output pages with no selected IDs, then excludes the remaining
+unwanted rows from the scores. Other native decoders can still compute
+the full projection before filtering, which may cost more than normal
+greedy decoding. An overly narrow selection can make a schema impossible
+or leave no visible text.
+
 ## Find out which tokens reach each expert
 
 ```sh

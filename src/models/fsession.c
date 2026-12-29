@@ -377,7 +377,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     FlashState *s=&q->state;
     if (n<1 || n>s->cap) return 1;
     q->sampling=*sampling;
-    s->sampling=sampling->guide || (sampling->temperature && sampling->top_k!=1);
+    s->sampling=output_allowed || sampling->guide || (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int reusable=!s->sampling && !s->image && s->model->shape->family!=FLASH_HYBRID;
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");

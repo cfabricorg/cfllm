@@ -19,5 +19,6 @@ int vocabulary_select(Vocabulary *v,const char *spec);
 const char *word_group(int group);
 int word_decode(Word *w,int byte_level,int fragment);
 void print_word(const Word *w);
+int vocabulary_filter(const char *source,const char *spec,int snapshot);
 int inspect_vocab(int argc,char **argv);
 #endif

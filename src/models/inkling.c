@@ -552,10 +552,11 @@ static int predict(Model *m) {
     CudaOutput head={m->head,m->logits,V,D};
     if (project(m,m->scratch,&head,1)) return -1;
     // The final tanh soft cap preserves greedy order.
-    int best=0;
+    int best=-1;
     for (int i=0;i<V;i++) {
         if (!isfinite(m->logits[i])) return -1;
-        if (m->logits[i]>m->logits[best]) best=i;
+        if (output_allowed && !output_allowed[i]) continue;
+        if (best<0 || m->logits[i]>m->logits[best]) best=i;
     }
     return best;
 }

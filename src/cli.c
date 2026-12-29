@@ -167,7 +167,7 @@ static void options(void) {
          "  --adapter FILE                  Apply an output adapter\n"
          "  --drop-experts LIST             Exclude [layer:]id[-id] entries (comma separated)\n"
          "  --expert-top N                  Cap routed experts per token (Qwen4 4, 6 or 8)\n"
-         "  --vocab N                       Limit output rows (approximate)");
+         "  --vocab N|SPEC                  Row budget or ID/script list (see help inspect)");
     printf("  -c N  --context N               Context limit, Qwen4 up to %d (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
     puts("\nFlash\n"
          "  --think  --no-think             Toggle thinking where supported (default off)\n"

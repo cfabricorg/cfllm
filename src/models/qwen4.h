@@ -33,6 +33,8 @@ int q_mtp_append(QState *s,const int *next,int rows);
 int q_mtp_propose(QState *s,int anchor,int *guess,float *logits);
 int q_vocab(void);
 extern int q_vocab_limit, q_draft_vocab_limit;
+extern const unsigned char *q_output_allowed;
+int q_filter_pages(void);
 typedef struct QVocab QVocab;
 // Borrowed until the next q_select_vocab. NULL means the full vocabulary.
 const QVocab *q_target_vocab(const QState *s);

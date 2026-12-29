@@ -8,6 +8,8 @@
 #include <string.h>
 #include <time.h>
 
+const unsigned char *output_allowed;
+
 enum { OBJECT=1, ARRAY=2, STRING=4, INTEGER=8, NUMBER=16, BOOLEAN=32, NIL=64, ANY=127 };
 enum { DEPTH=32, OPTIONS=64 };
 typedef struct Rule Rule;
@@ -64,6 +66,7 @@ static int decision_row(Guide *g,const float *scores,int rows,PieceAt piece,void
     int ids[26];
     for (int i=0;i<g->labels;i++) ids[i]=-1;
     for (int r=0;r<rows;r++) {
+        if ((output_allowed && !output_allowed[r]) || scores[r]==-INFINITY) continue;
         size_t len=0;
         const char *s=piece(model,r,&len);
         if (!s) continue;
@@ -484,10 +487,12 @@ int sample_row(const Sampling *s,unsigned *rng,const float *scores,int rows,Piec
     Choice *choices=greedy || k<=512 ? local : malloc(k*sizeof(Choice));
     if (!choices) return -1;
     int best=-1,n=0;
-    if (!g && !greedy) {
+    if (!g && !greedy && !output_allowed) {
         top_choices(choices,scores,rows,k);
         n=k;
+        while (n && choices[n-1].score==-INFINITY) n--;
     } else for (int i=0;i<rows;i++) {
+        if (output_allowed && !output_allowed[i]) continue;
         if (!isfinite(scores[i]) || (greedy && best>=0 && scores[i]<=scores[best])) continue;
         // Later IDs cannot win a tie with an existing heap entry.
         if (!greedy && n==k && scores[i]<=choices[0].score) continue;
@@ -513,7 +518,7 @@ int sample_row(const Sampling *s,unsigned *rng,const float *scores,int rows,Piec
         }
     }
     if (n) {
-        if (g) qsort(choices,n,sizeof(Choice),descending);
+        if (g || output_allowed) qsort(choices,n,sizeof(Choice),descending);
         if (s->top_k && n>s->top_k) n=s->top_k;
         double total=0;
         for (int i=0;i<n;i++) {

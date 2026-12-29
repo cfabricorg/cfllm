@@ -13,6 +13,7 @@
 #include "models/qwen3.h"
 #include "timing.h"
 #include "vocab.h"
+#include "vocabulary.h"
 #include "models/gptoss.h"
 #include "models/inkling.h"
 #include "models/gptrun.h"
@@ -67,6 +68,11 @@ static int metal_open(int warmup,int rows) {
     if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context,rows)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
+    }
+    if (output_allowed) {
+        void (*filter)(const unsigned char *)=dlsym(lib,"gpt_metal_filter");
+        if (!filter) { fprintf(stderr,"Rebuild the Metal backend with make metal\n"); return 1; }
+        filter(output_allowed);
     }
     if (bench_stats) {
         void (*collect)(BenchStats *)=dlsym(lib,"gpt_metal_benchmark");
@@ -588,7 +594,7 @@ int inference(int argc,char **argv) {
             !strcmp(argv[first],"--learn") || !strcmp(argv[first],"--no-learn") ||
             !strncmp(argv[first],"--learn=",8)) first++;
         else if (!strcmp(argv[first],"-n") || !strcmp(argv[first],"--adapter") ||
-                 !strcmp(argv[first],"--threads") || !strcmp(argv[first],"--system") ||
+                 !strcmp(argv[first],"--vocab") || !strcmp(argv[first],"--threads") || !strcmp(argv[first],"--system") ||
                  !strcmp(argv[first],"--learn-from")) first+=2;
         else break;
     }
@@ -600,7 +606,7 @@ int inference(int argc,char **argv) {
         return q3_run(argc,argv);
     }
     const char *adapter=NULL,*learn=NULL,*examples=NULL,*system=NULL;
-    const char *drop=NULL,*top=NULL;
+    const char *drop=NULL,*top=NULL,*selection=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -683,6 +689,11 @@ int inference(int argc,char **argv) {
             const char *option=argv[i];
             int *budget=!strcmp(option,"--vocab") ? &vocab : &draft_vocab;
             const char *s=argv[++i];
+            if (budget==&vocab && selection) { fprintf(stderr,"Specify --vocab once\n"); return 1; }
+            if (budget==&vocab && !vocab && s && *s && strspn(s,"0123456789")!=strlen(s)) {
+                selection=s;
+                continue;
+            }
             long n=s ? strtol(s,NULL,10) : 0;
             if (*budget || n<=0 || strspn(s,"0123456789")!=strlen(s)) {
                 fprintf(stderr,"Specify %s once with a positive row limit\n",option);
@@ -807,6 +818,14 @@ int inference(int argc,char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
+    if (selection) {
+        if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||
+            (inkling && dflash>0)) {
+            fprintf(stderr,"Vocabulary selection requires native generation\n");
+            return 1;
+        }
+        if (vocabulary_filter(path,selection,cfg.snapshot)) return 1;
+    }
     if (drop || top) {
         if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||
             (inkling && dflash>0)) {
@@ -1171,6 +1190,7 @@ int inference(int argc,char **argv) {
         else if (!cfg.gptoss) story_vocab=vocab;
     }
     if (cfg.snapshot) {
+        if (q_output_allowed && q_filter_pages()) return 1;
         if (use_dflash && (draft_vocab || cfg.draft_vocab)) {
             int target=q_vocab_limit ? q_vocab_limit : q_vocab();
             int rows=vocab_budget(draft_vocab ? draft_vocab : cfg.draft_vocab,q_vocab());

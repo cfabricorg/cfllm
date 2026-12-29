@@ -149,7 +149,14 @@ static int forward(const int *tokens,int n) {
     return 0;
 }
 
+// A numeric budget keeps a prefix and the entire Harmony control tail.
+static int original_id(int row) {
+    int first=vocab-(GPT_VOCAB-199998);
+    return row<first ? row : row+GPT_VOCAB-vocab;
+}
+
 static const char *piece_at(void *unused,int row,size_t *len) {
+    row=original_id(row);
     if (row>=199998) return NULL;
     const char *s=q_piece(row);
     *len=strlen(s);
@@ -158,15 +165,20 @@ static const char *piece_at(void *unused,int row,size_t *len) {
 
 static int predict(int row) {
     cf_rms_row(seq.x+row*D,weights.norm,seq.norm,D,1e-5f);
-    if (!seq.sampling.guide && (!seq.sampling.temperature || seq.sampling.top_k==1))
+    if (!output_allowed && vocab==GPT_VOCAB && !seq.sampling.guide && (!seq.sampling.temperature || seq.sampling.top_k==1))
         return linear_greedy(LINEAR_BF16,weights.output,vocab,D,seq.norm,&seq.next);
-    if (project(LINEAR_BF16,weights.output,NULL,1,vocab,D,seq.norm,seq.logits,1)) return 1;
-    seq.next=sample_row(&seq.sampling,&seq.rng,seq.logits,vocab,piece_at,NULL);
-    return seq.next<0;
+    int first=vocab==GPT_VOCAB ? vocab : vocab-(GPT_VOCAB-199998);
+    if (project(LINEAR_BF16,weights.output,NULL,1,first,D,seq.norm,seq.logits,1)) return 1;
+    if (first<vocab && project(LINEAR_BF16,weights.output+199998L*D,NULL,1,vocab-first,D,
+                               seq.norm,seq.logits+first,1)) return 1;
+    int id=sample_row(&seq.sampling,&seq.rng,seq.logits,vocab,piece_at,NULL);
+    if (id<0) return 1;
+    seq.next=original_id(id);
+    return 0;
 }
 
 int gpt_start(const char *path,int device,int context,int rows) {
-    if (context<1 || context>131072 || rows<0 || rows>GPT_VOCAB || gpt_open(path,&weights)) {
+    if (context<1 || context>131072 || (rows && rows<4096) || rows>GPT_VOCAB || gpt_open(path,&weights)) {
         fprintf(stderr,"Expected a complete GPT-OSS 20B BF16/MXFP4 GGUF in %s\n",path);
         return 1;
     }
@@ -306,7 +318,7 @@ static int advance_gpt(void) {
     // One read of the BF16 head can score four greedy target rows.
     // Sampled proposals still consume draws only up to the correction.
     int reduced=-1;
-    if (!d->sampled) {
+    if (!d->sampled && !output_allowed && vocab==GPT_VOCAB) {
         for (int i=0;i<rows;i++)
             cf_rms_row(seq.x+i*D,weights.norm,seq.norm+i*D,D,1e-5f);
         reduced=linear_greedy_rows(LINEAR_BF16,weights.output,vocab,D,seq.norm,d->ready,rows);
