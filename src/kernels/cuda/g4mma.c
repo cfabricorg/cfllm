@@ -50,23 +50,30 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
     w+=row*(cols/256*144);
     for (unsigned j=0;j<cols;j+=256) {
         float d=cf_cuda_from_f16(U16(w)), dm=cf_cuda_from_f16(U16(w+2));
-        const unsigned char *p=w+16+i;
-        for (unsigned g=0;g<8;g+=2) {
-            const unsigned char *s=w+4+g%4;
-            unsigned a=U16(s),b=U16(s+4),z=U16(s+8);
-            unsigned sc=g<4 ? a&0x3f3f : (z&0x0f0f)|((a&0xc0c0)>>2);
-            unsigned mn=g<4 ? b&0x3f3f : ((z>>4)&0x0f0f)|((b&0xc0c0)>>2);
-            float r0=d*CODE(sc&255), r1=d*CODE(sc>>8);
-            float m0=dm*CODE(mn&255), m1=dm*CODE(mn>>8);
-            unsigned v0=U16(p),v1=U16(p+8),v2=U16(p+16),v3=U16(p+24);
+        // A Q4_K header describes all four 64-column groups. Load it
+        // once and expose the four independent code streams to the JIT.
+        const unsigned *header=(const unsigned *)(w+4);
+        unsigned a=header[0], b=header[1], z=header[2];
+        unsigned scale=(z&0x0f0f0f0f)|((a&0xc0c0c0c0)>>2);
+        unsigned mins=((z>>4)&0x0f0f0f0f)|((b&0xc0c0c0c0)>>2);
 #define LO(q) cf_cuda_pack_f16(r0*CODE((q)&15)-m0,r0*CODE(((q)>>8)&15)-m0)
 #define HI(q) cf_cuda_pack_f16(r1*CODE(((q)>>4)&15)-m1,r1*CODE((q)>>12)-m1)
-            MMA(0,LO(v0),LO(v1));
-            MMA(1,LO(v2),LO(v3));
-            MMA(2,HI(v0),HI(v1));
-            MMA(3,HI(v2),HI(v3));
-            p+=32; x+=512;
-        }
+#define GROUP(k,s,m,shift) do { \
+    const unsigned char *p=w+16+i+32*(k); \
+    unsigned sc=(s)>>(shift), mn=(m)>>(shift); \
+    float r0=d*CODE(sc&63), r1=d*CODE((sc>>8)&63); \
+    float m0=dm*CODE(mn&63), m1=dm*CODE((mn>>8)&63); \
+    unsigned v0=U16(p),v1=U16(p+8),v2=U16(p+16),v3=U16(p+24); \
+    MMA(0,LO(v0),LO(v1)); \
+    MMA(1,LO(v2),LO(v3)); \
+    MMA(2,HI(v0),HI(v1)); \
+    MMA(3,HI(v2),HI(v3)); \
+    x+=512; \
+} while (0)
+        GROUP(0,a,b,0);
+        GROUP(1,a,b,16);
+        GROUP(2,scale,mins,0);
+        GROUP(3,scale,mins,16);
         w+=144;
     }
 #endif
