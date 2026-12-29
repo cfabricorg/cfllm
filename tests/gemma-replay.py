@@ -83,4 +83,16 @@ with tempfile.TemporaryDirectory() as tmp:
     checks = re.findall(r"Gemma prefill source=learned proposed=(\d+) matched=(\d+)", trace)
     assert "value copied from the prompt" in trace, trace
     assert any(p == m for p, m in checks) and any(int(m) < int(p) for p, m in checks), trace
+    # This prompt ends in a single FP32 row after one complete tile.
+    # An intervening request invalidates the first prediction, even when
+    # a previous occurrence is still available in the replay history.
+    long = {"messages": [{"role": "user", "content":
+            "Write the numbers from one through twenty in English in lowercase, "
+            "separated by spaces. No extra words."}]}
+    prompts = "".join(json.dumps(q)+"\n" for q in (long, long, prompt, long))
+    baseline, _ = chat("--no-learn")
+    replies, trace = chat("--learn")
+    assert replies == baseline
+    assert trace.count("Gemma reused FP32 prompt prediction") == 1, trace
+    assert "Gemma decode source=learned proposed=19 matched=19" in trace, trace
 print("Gemma replay precedence, restart, failed save and verified tool corrections passed")

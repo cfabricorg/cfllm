@@ -34,7 +34,7 @@ typedef struct {
     G4Learn *learn;
     CfToolDraft copy;
     G4Adapter *adapter;
-    int emitted,learn_delay;
+    int emitted,learn_delay,verified_first;
     Linear linear;
     unsigned long mirror[G4_LAYERS];
     float *cache;
@@ -378,7 +378,18 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
               cuda_g4_uses_mma(s->gpu);
     int reuse=0;
     while (reuse<s->count && reuse<n-1 && ids[reuse]==s->prompt[reuse]) reuse++;
-    if (joint) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_RING);
+    // A one-row tail used the FP32 decoder. Its first prediction is
+    // valid only for the identical live prefix and a completed greedy
+    // turn. Require enough learned rows for the next forward pass so
+    // the assistant can never consume a stale hidden state.
+    int first=s->verified_first;
+    s->verified_first=0;
+    if (joint && first && n%G4_TILE==1 && n==s->count && n>=s->earliest &&
+        reuse==n-1 && ids[n-1]==s->prompt[n-1] && limit>=5 && s->cap-n>=4 &&
+        g4_learn_draft(s->learn,s->prompt,n+1,3)==3) {
+        reuse=n;
+        s->best=first;
+    } else if (joint) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_RING);
     else reuse-=reuse%G4_TILE;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
@@ -389,7 +400,10 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     s->pending=0;
     s->remaining=limit;
     s->emitted=s->learn_delay=0;
-    if (s->trace) fprintf(stderr,"Gemma decode begin\n");
+    if (s->trace) {
+        fprintf(stderr,"Gemma decode begin\n");
+        if (reuse==n) fprintf(stderr,"Gemma reused FP32 prompt prediction\n");
+    }
     s->copy.count=0;
     if (joint) {
         CfToolFormat tool={G4_CALL,G4_END_CALL,literal,m->tokenizer};
@@ -557,9 +571,15 @@ static int save_profile(State *s) {
 }
 
 int g4_learn_finish(void) {
-    if (!worker || !g4_learn_save(worker->learn,worker->prompt,worker->count,worker->emitted)) return 0;
-    fprintf(stderr,"Cannot save Gemma learning data\n");
-    return 1;
+    State *s=worker;
+    if (!s || !s->learn) return 0;
+    if (g4_learn_save(s->learn,s->prompt,s->count,s->emitted)) {
+        fprintf(stderr,"Cannot save Gemma learning data\n");
+        return 1;
+    }
+    if (s->emitted && !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1))
+        s->verified_first=s->prompt[s->count];
+    return 0;
 }
 
 void g4_profile_flush(void) {
