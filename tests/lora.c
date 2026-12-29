@@ -59,6 +59,43 @@ static int projection(void) {
     return 0;
 }
 
+// Rank eight exercises the production dot-product and update loops.
+// The last column also checks the scalar remainder after vector blocks.
+static int wide_rows(void) {
+    enum { R=13, C=35, K=8, B=C*K, N=(C+R)*K };
+    float a[C],w[N],z[K],dy[R],grad[N]={0},dw[N]={0},dx[C]={0},y[R]={0};
+    for (int i=0;i<C;i++) a[i]=(i%7-3)*0.25f;
+    for (int i=0;i<N;i++) w[i]=(i%11-5)*0.125f;
+    for (int i=0;i<R;i++) dy[i]=(i%5-2)*0.5f;
+    cf_lora_add(a,w,z,y,R,C,K);
+    cf_lora_project(a,w,z,y,R,C,K,0.5f);
+    cf_lora_backward(a,w,z,dy,grad,R,C,K);
+    cf_lora_pullback(a,w,dy,dw,dx,R,C,K,0.5f);
+    for (int k=0;k<K;k++) {
+        float h=0, g=0;
+        for (int i=0;i<C;i++) h+=w[k*C+i]*a[i];
+        if (z[k]!=h) return 1;
+        for (int j=0;j<R;j++) {
+            g+=dy[j]*w[B+j*K+k];
+            if (grad[B+j*K+k]!=dy[j]*h) return 1;
+        }
+        for (int i=0;i<C;i++) if (grad[k*C+i]!=g*a[i]) return 1;
+    }
+    for (int i=0;i<N;i++) if (dw[i]!=0.5f*grad[i]) return 1;
+    for (int j=0;j<R;j++) {
+        float sum=0;
+        for (int k=0;k<K;k++) sum+=z[k]*w[B+j*K+k];
+        if (y[j]!=1.5f*sum) return 1;
+    }
+    for (int i=0;i<C;i++) {
+        float sum=0;
+        for (int j=0;j<R;j++) for (int k=0;k<K;k++)
+            sum+=0.5f*dy[j]*w[B+j*K+k]*w[k*C+i];
+        if (dx[i]!=sum) return 1;
+    }
+    return 0;
+}
+
 static int vocabulary(void) {
     // Each small term is below half an FP32 ulp at the leading one.
     // Discarding all of them would incorrectly report zero loss.
@@ -76,6 +113,7 @@ static int vocabulary(void) {
 }
 
 int main(void) {
+    if (wide_rows()) return 7;
     if (vocabulary()) return 6;
     if (projection()) return 5;
     float w[Count],grad[Count]={0},m[Count]={0},v[Count]={0},z[Rank],y[Rows];

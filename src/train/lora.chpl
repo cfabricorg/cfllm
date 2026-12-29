@@ -3,17 +3,29 @@
 use CTypes;
 use Math;
 
-export proc cf_lora_add(x: c_ptrConst(real(32)), weights: c_ptrConst(real(32)),
-                        z: c_ptr(real(32)), logits: c_ptr(real(32)),
-                        rows: int(32), cols: int(32), r: int(32)) {
+// Keep the scale choice out of the row loop. Named row offsets expose
+// contiguous dot products for both factors, including odd widths.
+proc project(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+             z: c_ptr(real(32)), y: c_ptr(real(32)),
+             rows: int(32), cols: int(32), r: int(32), scale: real(32),
+             param scaled: bool) {
     forall k in 0..<r {
-        z[k] = + reduce [i in 0..<cols] weights[k*cols+i] * x[i];
+        const offset = k*cols;
+        z[k] = + reduce [i in 0..<cols] x[i] * w[offset+i];
     }
     const base = r*cols;
     forall j in 0..<rows {
-        const update = + reduce [k in 0..<r] weights[base+j*r+k] * z[k];
-        logits[j] += update;
+        const offset = base+j*r;
+        const update = + reduce [k in 0..<r] z[k] * w[offset+k];
+        if scaled then y[j] += scale*update;
+        else y[j] += update;
     }
+}
+
+export proc cf_lora_add(x: c_ptrConst(real(32)), weights: c_ptrConst(real(32)),
+                        z: c_ptr(real(32)), logits: c_ptr(real(32)),
+                        rows: int(32), cols: int(32), r: int(32)) {
+    project(x,weights,z,logits,rows,cols,r,1.0:real(32),false);
 }
 
 // Replace the logits with d(loss)/d(logits) after saving the target margin.
@@ -42,10 +54,13 @@ export proc cf_lora_backward(x: c_ptrConst(real(32)), weights: c_ptrConst(real(3
     const base = r*cols;
     forall k in 0..<r {
         const dz = + reduce [j in 0..<rows] weights[base+j*r+k] * dy[j];
-        for i in 0..<cols do grad[k*cols+i] += dz * x[i];
+        const offset = k*cols;
+        foreach i in 0..<cols do grad[offset+i] += dz * x[i];
     }
     forall j in 0..<rows {
-        for k in 0..<r do grad[base+j*r+k] += dy[j] * z[k];
+        const offset = base+j*r;
+        const g = dy[j];
+        foreach k in 0..<r do grad[offset+k] += g * z[k];
     }
 }
 
@@ -67,14 +82,7 @@ export proc cf_adamw(w: c_ptr(real(32)), m: c_ptr(real(32)), v: c_ptr(real(32)),
 export proc cf_lora_project(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
                             z: c_ptr(real(32)), y: c_ptr(real(32)),
                             rows: int(32), cols: int(32), r: int(32), scale: real(32)) {
-    forall k in 0..<r {
-        z[k] = + reduce [i in 0..<cols] w[k*cols+i] * x[i];
-    }
-    const base = r*cols;
-    forall j in 0..<rows {
-        const d = + reduce [k in 0..<r] w[base+j*r+k] * z[k];
-        y[j] += scale*d;
-    }
+    project(x,w,z,y,rows,cols,r,scale,true);
 }
 
 // One row. Recompute the rank activations and accumulate into all three
@@ -85,13 +93,13 @@ export proc cf_lora_pullback(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
                              r: int(32), scale: real(32)) {
     const base = r*cols;
     for k in 0..<r {
-        const z = + reduce [i in 0..<cols] w[k*cols+i] * x[i];
+        const offset = k*cols;
+        const z = + reduce [i in 0..<cols] x[i] * w[offset+i];
         const dz = + reduce [j in 0..<rows] w[base+j*r+k] * dy[j];
         const g = scale*dz;
-        forall i in 0..<cols {
-            dw[k*cols+i] += g*x[i];
-            dx[i] += g*w[k*cols+i];
-        }
-        forall j in 0..<rows do dw[base+j*r+k] += (scale*z)*dy[j];
+        foreach i in 0..<cols do dw[offset+i] += g*x[i];
+        foreach i in 0..<cols do dx[i] += g*w[offset+i];
+        const scaled = scale*z;
+        forall j in 0..<rows do dw[base+j*r+k] += scaled*dy[j];
     }
 }
