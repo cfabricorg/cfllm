@@ -742,10 +742,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         if (!keep) return 1;
         widths[t]=keep;
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
-        if (gpu) {
-            for (int k=0; k<keep; k++)
-                if (bind_expert(f,top[k],t*8+k,first,down,&reads)) return 1;
-        } else if (!offload) {
+        if (!gpu && !offload) {
             Experts experts;
             experts.count=keep;
             experts.layer=f;
@@ -757,12 +754,28 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         }
     }
     if (gpu) {
-        if (reads.count>=24) q_parallel(warm_experts,&reads);
-        else if (reads.count) warm_experts(&reads,0,1);
+        ExpertLaunch local;
         ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
         if (f->queued) mix.launch=&f->queued->launch;
         mix.ids=ids;
-        return cuda_expert_mix(n,first,down,x,NULL,&mix);
+        ExpertLaunch *plan=mix.launch ? mix.launch : &local;
+        if (cuda_expert_plan(n,x,&mix,plan)) return 1;
+        // A group decodes each gate/up/down stripe once for up to four
+        // tokens. Bind just its leader, including a new leader on hit five.
+        if (plan->groups) {
+            for (int g=0; g<plan->groups; g++) {
+                int slot=plan->routes[g]&255;
+                if (bind_expert(f,ids[slot],slot,first,down,&reads)) return 1;
+            }
+        } else {
+            for (int t=0; t<n; t++) for (int k=0; k<widths[t]; k++) {
+                int slot=t*8+k;
+                if (bind_expert(f,ids[slot],slot,first,down,&reads)) return 1;
+            }
+        }
+        if (reads.count>=24) q_parallel(warm_experts,&reads);
+        else if (reads.count) warm_experts(&reads,0,1);
+        return cuda_expert_launch(n,first,down,x,NULL,&mix,plan);
     }
     if (offload && packed_groups(f,n,count,widths,ids,x,output,first,down)) return 1;
     memset(out,0,n*2048*sizeof(float));

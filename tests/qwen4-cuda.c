@@ -491,6 +491,22 @@ static int experts(void) {
             if (different(out_mix[i],expected)) return 1;
         }
     }
+    // Eight occurrences per ID split into two groups. Leave every
+    // follower descriptor null and verify all 64 routed outputs.
+    ExpertLaunch plan;
+    PackedBatch leaders={0}, projections={0};
+    if (cuda_expert_plan(8,inputs+1,&mix,&plan) || plan.groups ||
+        cuda_expert_plan(8,inputs,&mix,&plan) || plan.groups!=16) return 1;
+    for (int g=0; g<plan.groups; g++) {
+        int j=plan.routes[g]&255;
+        if (j/8!=4*(g/8)) return 1;
+        copy_matrix(&leaders,2*j,&first,2*j);
+        copy_matrix(&leaders,2*j+1,&first,2*j+1);
+        copy_matrix(&projections,j,&down,j);
+    }
+    memset(batch,0xff,sizeof(serial));
+    if (cuda_expert_launch(8,&leaders,&projections,inputs,batch,&mix,&plan) ||
+        memcmp(batch,serial,sizeof(serial))) return 1;
     // Signed E4M3 values are invalid as NVFP4 scales. Poison one
     // scale per down channel and check that all invalid codes give NaN.
     unsigned char *scales=s+16*65536;

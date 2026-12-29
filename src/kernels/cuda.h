@@ -176,7 +176,8 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 // Host slots read by the four grids of an in-flight expert layer.
 typedef struct {
     unsigned long first[7], down[7], shared[5], mix[5];
-    unsigned routes[EXPERT_ROWS*8];
+    unsigned routes[EXPERT_ROWS*8], widths;
+    int groups;
 } ExpertLaunch;
 // The shared branch maps [rows,512] to [rows,2048] with BF16 weights.
 // Its output becomes the mixture destination after the last routed read.
@@ -202,6 +203,13 @@ typedef struct {
     const int *ids;
 } ExpertMix;
 // With a mix, NULL scratch keeps the routed outputs on device.
+// Build the same route list for binding and launching. For a grouped
+// launch only the low byte of each route needs a packed weight view.
+// Zero groups selects the ordinary per-slot path. Keep the inputs fixed
+// between planning and launch. The synchronous wrapper does both.
+int cuda_expert_plan(int rows,const float *x,const ExpertMix *mix,ExpertLaunch *plan);
+int cuda_expert_launch(int rows,PackedBatch *first,PackedBatch *down,const float *x,
+                       float *scratch,const ExpertMix *mix,ExpertLaunch *plan);
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *scratch,const ExpertMix *mix);
 typedef struct {

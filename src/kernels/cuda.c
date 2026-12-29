@@ -876,8 +876,14 @@ static int group_experts(int rows,unsigned widths,const int *ids,unsigned *route
 
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *out,const ExpertMix *mix) {
-    if (rows<1 || rows>EXPERT_ROWS || (!out && !mix)) return 1;
-    if (!out) out=scratch->work.routed;
+    ExpertLaunch local;
+    ExpertLaunch *plan=mix && mix->launch ? mix->launch : &local;
+    return cuda_expert_plan(rows,x,mix,plan) ||
+           cuda_expert_launch(rows,first,down,x,out,mix,plan);
+}
+
+int cuda_expert_plan(int rows,const float *x,const ExpertMix *mix,ExpertLaunch *plan) {
+    if (rows<1 || rows>EXPERT_ROWS || !x || !plan) return 1;
     // Four bits per row. Inactive warps must not touch unbound pointers.
     unsigned widths=0x88888888u;
     if (mix && mix->widths) {
@@ -888,6 +894,20 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
             widths|=(unsigned)k<<(i*4);
         }
     }
+    plan->widths=widths;
+    plan->groups=0;
+    if (rows>1 && mix && mix->ids && !((unsigned long)x&7)) {
+        plan->groups=group_experts(rows,widths,mix->ids,plan->routes);
+        if (!plan->groups) return 1;
+    }
+    return 0;
+}
+
+int cuda_expert_launch(int rows,PackedBatch *first,PackedBatch *down,const float *x,
+                       float *out,const ExpertMix *mix,ExpertLaunch *slots) {
+    if ((!out && !mix) || (mix && mix->launch && mix->launch!=slots)) return 1;
+    if (!out) out=scratch->work.routed;
+    unsigned widths=slots->widths;
     float *intermediate=scratch->hidden;
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
         (unsigned long)first->factors,(unsigned long)fp8,
@@ -901,8 +921,6 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     if ((mix->activate && !mix->up) || !mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
     CudaOutput projection={mix->shared_weights,mix->out,2048,512};
-    ExpertLaunch local;
-    ExpertLaunch *slots=mix->launch ? mix->launch : &local;
     memcpy(slots->down,b,sizeof(b));
     slots->mix[0]=(unsigned long)out;
     slots->mix[1]=(unsigned long)mix->weights;
@@ -912,9 +930,8 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     int groups=rows*8;
     int failed;
     void *down_fn=expertdown;
-    if (rows>1 && mix->ids && !((unsigned long)x&7)) {
-        groups=group_experts(rows,widths,mix->ids,slots->routes);
-        if (!groups) return 1;
+    if (slots->groups) {
+        groups=slots->groups;
         a[6]=slots->down[6]=(unsigned long)slots->routes;
         failed=enqueue_values(expertgroup,a,groups*128,128,WORKER_STREAM);
         down_fn=groupdown;
