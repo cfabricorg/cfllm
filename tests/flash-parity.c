@@ -183,6 +183,54 @@ done:
     return bad;
 }
 
+// Exercise the host verifier against the one-position reference, including
+// the full logits on sampled tiles and a mismatch before the next tile.
+static int host_parity(Flash *m) {
+    FlashState serial={0},batch={0};
+    serial.model=batch.model=m;
+    serial.cap=batch.cap=13;
+    size_t cache=flash_cache(m->shape,13),bytes=sizeof(FlashWork)+cache;
+    size_t n=m->shape->vocab;
+    int bad=1;
+    q_threads(8);
+    skip=1;
+    serial.w=calloc(1,bytes);
+    batch.w=calloc(1,bytes);
+    batch.partial=malloc((n>65536 ? 4*n : 262144)*sizeof(float));
+    batch.tile_scores=batch.partial;
+    if (m->shape->family==FLASH_HYBRID) batch.snapshots=malloc(3*flash_cache(m->shape,0));
+    if (!serial.w || !batch.w || !flash_can_verify(&batch)) goto done;
+    int used[]={1,3,4,4};
+    for (int i=0;i<4;i++) {
+        int input[]={20+i,51+i,18+i,7+i},prediction[4];
+        batch.sampling=i%2;
+        if (flash_verify4(&batch,input,prediction)) goto done;
+        for (int j=0;j<used[i];j++) {
+            int best;
+            if (flash_step(&serial,input[j],&best) ||
+                (batch.sampling ? memcmp(serial.w->logits,batch.tile_scores+j*n,n*sizeof(float))
+                                : best!=prediction[j])) {
+                fprintf(stderr,"CPU verification mismatch in tile %d at row %d\n",i,j);
+                goto done;
+            }
+        }
+        flash_commit4(&batch,used[i]);
+        if (batch.pos!=serial.pos) goto done;
+    }
+    int a,b;
+    batch.sampling=0;
+    if (batch.bank || flash_step(&serial,87,&a) || flash_step(&batch,87,&b) || a!=b ||
+        memcmp(serial.w->cache,batch.w->cache,cache)) goto done;
+    printf("%s four-row CPU logits, greedy choices, rollback and KV match serial CPU\n",m->shape->name);
+    bad=0;
+done:
+    free(batch.snapshots);
+    free(batch.partial);
+    free(batch.w);
+    free(serial.w);
+    return bad;
+}
+
 // A small residual width keeps the fixture cheap. Retain the full 48
 // delta heads, 16,384 fused QKV/gate rows, and interleaved attention gate.
 // Share immutable random coefficients between the synthetic projections.
@@ -191,7 +239,7 @@ static FlashMatrix view(float *data,int cols,int rows) {
     return m;
 }
 
-static int fused_parity(void) {
+static int fused_parity(int host) {
     Flash m={0};
     FlashShape shape={"qwen35","Fused Qwen3.5","qwen35",FLASH_HYBRID,
                       4,128,256,24,4,256,64,8192,8191,1e7f,1e-6f,0};
@@ -229,18 +277,21 @@ static int fused_parity(void) {
             b->qn=b->kn=view(norm,256,1);
         }
     }
-    int bad=dense_parity(&m);
+    int bad=host ? host_parity(&m) : dense_parity(&m);
     free(data);
     return bad;
 }
 
 int main(int argc,char **argv) {
     Flash m;
-    if (argc==2 && !strcmp(argv[1],"--fused")) return fused_parity();
+    int host=argc==3 && !strcmp(argv[1],"--cpu");
+    if (host) { argc--; argv++; }
+    if (argc==2 && !strcmp(argv[1],"--fused")) return fused_parity(host);
     if (argc!=2 || flash_open(&m,argv[1])) return 1;
     int bad=1;
     FlashState cpu={0},gpu={0};
     float *scores=NULL;
+    if (host) { bad=host_parity(&m); goto done; }
     if (m.shape->family!=FLASH_GLM) { bad=dense_parity(&m); goto done; }
     cpu.model=gpu.model=&m;
     cpu.cap=gpu.cap=2;

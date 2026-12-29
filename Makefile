@@ -755,6 +755,11 @@ $(BUILD)/flash-token-test: tests/flash-token.c src/models/flash.c src/models/fto
 $(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
 	$(CF) -I$(LSP) -I$(BUILD) -DFLASH_OBSERVE --grow-buffers --link -o $@ $(filter-out %.h %.inc src/kernels/cuda.c,$^)
 
+.PHONY: check-flash-cpu
+check: check-flash-cpu
+check-flash-cpu: $(BUILD)/flash-parity-test
+	./$< --cpu --fused
+
 .PHONY: check-flash-real
 check-flash-real: cfllm $(BUILD)/flash-token-test $(BUILD)/flash-parity-test
 	./$(BUILD)/flash-parity-test "$(FLASH_GGUF)"
