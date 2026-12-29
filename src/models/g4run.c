@@ -428,11 +428,11 @@ static int predict_text(const void *tok,const char *text,int *ids,int cap) {
 }
 
 static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached,const Json *chat) {
-    // A verified partial tile needs only the changed suffix and a
-    // minimum of two prompt rows for multi-row projection arithmetic.
-    int joint=!output_allowed && limit>3 && s->learn && s->lookup && !s->profile &&
-              !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1) &&
-              cuda_g4_uses_mma(s->gpu);
+    // All MMA prompts can resume inside a tile. Keep at least two rows
+    // for the original projection arithmetic, even without learned drafts.
+    int wide=cuda_g4_uses_mma(s->gpu) && !s->profile;
+    int joint=wide && !output_allowed && limit>3 && s->learn && s->lookup &&
+              !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1);
     int reuse=0;
     while (reuse<s->count && reuse<n-1 && ids[reuse]==s->prompt[reuse]) reuse++;
     // A one-row tail used the FP32 decoder. Its first prediction is
@@ -446,7 +446,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         g4_learn_draft(s->learn,s->prompt,n+1,3)==3) {
         reuse=n;
         s->best=first;
-    } else if (joint) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_WINDOW);
+    } else if (wide) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_WINDOW);
     else reuse-=reuse%G4_TILE;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
@@ -471,12 +471,11 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         cf_predict_text(&s->copy,n,chat,NULL,predict_text,m->tokenizer,s->trace);
     s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
-    int wide=cuda_g4_uses_mma(s->gpu) && !s->profile;
     while (s->pos<n) {
         int count=n-s->pos;
         // Preserve the usual FP32 tail when there is one. Otherwise
         // fit as much of the changed prompt as possible in this batch.
-        if (wide && (!joint || count>G4_BATCH || n%G4_TILE==1 ||
+        if (wide && (count>G4_BATCH || n%G4_TILE==1 ||
                      s->pos/G4_WINDOW!=(n-1)/G4_WINDOW))
             count=cf_g4_batch(s->pos,count,G4_TILE,G4_WINDOW);
         else if (!wide && count>G4_TILE) count=G4_TILE;

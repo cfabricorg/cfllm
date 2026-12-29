@@ -44,6 +44,10 @@ with server("--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")) as por
     assert repeated["usage"]["prompt_tokens"] == chunks[-1]["usage"]["prompt_tokens"]
     assert 0 < repeated["timings"]["prompt_n"] <= 32 < repeated["usage"]["prompt_tokens"]
     fresh = json.loads(request(chat, body))
-    assert fresh["timings"]["prompt_n"] == fresh["usage"]["prompt_tokens"]
+    # The short user prompt shares only the template with the prior chat.
+    assert fresh["timings"]["prompt_n"] > fresh["usage"]["prompt_tokens"] // 2
+    repeated = json.loads(request(chat, body))
+    assert repeated["timings"]["prompt_n"] == 2
+    assert repeated["choices"] == fresh["choices"]
     assert fresh["choices"] == reply["choices"]
     print("Gemma 4 CUDA warmup, chat, history, streaming and request validation passed")
