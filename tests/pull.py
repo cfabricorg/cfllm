@@ -1,4 +1,5 @@
 """Exercise the CLI against a local HTTP server. No Hub or large models."""
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
@@ -59,7 +60,11 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Download
     link = url + "/download?id=1&file=weights"
     path = cli("pull", link, "--sha256", digest)
     assert (Path(tmp) / path).read_bytes() == model
-    assert "architecture=test" in cli("inspect", link, offline=True)
+    with (Path(tmp) / (path + ".lock")).open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert "architecture=test" in cli("inspect", link, offline=True)
+        assert cli("pull", link, "--sha256", digest, offline=True) == path
+        cli("pull", link, "--sha256", "0"*64, ok=False, offline=True)
     assert "architecture=test" in cli("run", link, "private prompt", ok=False, offline=True)
     assert requests == ["/download?id=1&file=weights"]
     local = Path(tmp) / "local weights"

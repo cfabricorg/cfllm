@@ -131,6 +131,11 @@ static int download(const char *source,const char *sha,char *path) {
     cfpkg_sha256_update(&hash,url,strlen(url));
     finish(&hash,key);
     snprintf(path,1024,"build/models/%s.gguf",key);
+    // Only the final rename publishes a checkpoint. Readers can use
+    // that immutable file while another process still holds the writer
+    // lock. A miss must check again after winning the lock.
+    GgufInfo info;
+    if (!access(path,F_OK)) return verify(path,sha) || gguf_probe(path,&info,1);
     snprintf(lock,sizeof(lock),"%s.lock",path);
     snprintf(part,sizeof(part),"%s.part",path);
     if ((mkdir("build",0755) && errno!=EEXIST) ||
@@ -139,7 +144,6 @@ static int download(const char *source,const char *sha,char *path) {
     if (fd<0) { perror(lock); return 1; }
     int bad=1;
     if (flock(fd,LOCK_EX)) { perror(lock); goto done; }
-    GgufInfo info;
     if (!access(path,F_OK)) {
         bad=verify(path,sha) || gguf_probe(path,&info,1);
         goto done;
