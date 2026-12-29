@@ -150,7 +150,7 @@ static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampl
     }
     decoder.previous=-1;
     decoder.remaining=limit;
-    cf_lookup_init(&decoder.lookup,sampling,Q3_TILE);
+    cf_lookup_init_scored(&decoder.lookup,sampling,Q3_TILE);
     cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
     decoder.sampling=*sampling;
     decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
