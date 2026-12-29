@@ -171,10 +171,11 @@ Gemma 4 31B Q4_K_M with embedded vision weights.
 CPU is the default and uses up to 16 threads. With `--cuda`, the NVIDIA
 driver JIT-compiles the embedded PTX on device 0. The CPU prepares the
 embeddings and rotary angles. Full CUDA runs all 60 decoder layers and
-the vocabulary projection on the GPU. On SM 80 and newer, prompt tiles
-of eight or more tokens use FP16 Tensor Core inputs and FP32 accumulation.
-Decode uses FP32. Close token choices can change with rounding. Use
-`--no-tensor-cores` for FP32 prompt processing.
+the vocabulary projection on the GPU. On SM 80 and newer, projections
+for two or more rows use FP16 Tensor Core inputs and FP32 accumulation.
+Single-row projections use FP32. Close token choices can change with
+rounding. Use `--no-tensor-cores` for FP32 projections and single-token
+decoding.
 
 On Jetson AGX Thor the GPU reads the mapped Q4_K and Q6_K weights
 directly. On GPUs without coherent host page tables the packed file must
@@ -254,6 +255,39 @@ to greedy decoding and accepts `temperature` from 0 to 2, `top_p`, `top_k`
 and `seed`. Set `stream` to `true` for [streaming replies](api.md#stream-a-reply).
 The output limit defaults to 64 tokens. Use either `max_tokens` or
 `max_completion_tokens` to change it.
+
+#### Speed up Gemma 4 decoding
+
+Install [Google's Gemma 4 31B assistant](https://huggingface.co/google/gemma-4-31B-it-assistant)
+once, then start or restart the server. The download is 939 MB. Allow
+about 0.94 GB of extra device memory and temporary host space for loading.
+
+```sh
+./cfllm pull gemma4:31b-assistant
+./cfllm etc/gemma4.toml
+```
+
+The profile sets `assistant = "auto"`. Look for `Gemma 4 MTP assistant ready`
+on startup. The server can run without the assistant if the file is absent,
+the GPU lacks Tensor Core support or the full model and assistant do not fit.
+Use `--mtp` to require the assistant or `--no-mtp` to disable it. An explicit
+`assistant = "path/to/model.safetensors"` resolves relative to the TOML file
+and requires a compatible checkpoint. For a single CLI request, use
+`./cfllm --cuda --mtp -n 64 run gemma4:31b 'Explain binary search.'`.
+
+The assistant proposes a continuation and the 31B model checks several
+positions in one pass. Each mismatch discards the rest of that draft.
+The draft length adapts to recent matches. For greedy requests the server
+can also borrow text from the current prompt or reply, even with `--no-mtp`.
+Sampled requests draw from the target model only through the first mismatch.
+Both paths support streaming and tool calls.
+
+Run `python3 tools/bench-gemma4.py` against the server in a second terminal.
+The script measures one request at a time and reports the median of three
+runs. Use `--port` for a different port. Decode speed excludes the first
+token. Total time includes prompt processing. Compare the message hashes
+across builds. Verbatim copying usually accepts longer drafts than original
+prose, so compare each workload separately.
 
 #### Use PMAI with tools
 
