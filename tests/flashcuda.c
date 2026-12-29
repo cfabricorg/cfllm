@@ -29,14 +29,16 @@ static int close_value(float got,float want) {
 static int projections(void *fn,int type,int cols) {
     int stride=gg_row_bytes(type,cols);
     for (int i=0;i<21*stride;i++) cpu->weights[i]=i*79+i/11;
-    int block=gg_row_bytes(type,type==GG_Q5_0 || type==GG_Q8_0 ? 32 :
-                             type==GG_F32 || type==GG_F16 || type==GG_BF16 ? 1 : 256);
+    int block=gg_row_bytes(type,1);
+    if (!block) block=gg_row_bytes(type,32);
+    if (!block) block=gg_row_bytes(type,256);
     for (int i=0;i<21*stride;i+=block) {
         unsigned char *p=cpu->weights+i;
         if (type==GG_F32) *(float *)p=(i%37-18)/64.0f;
         else if (type==GG_Q6_K) p[209]=0x84;
         else if (type==GG_Q4_K || type==GG_Q5_K) { p[1]=0x08; p[3]=0x10; }
         else p[1]=type==GG_BF16 ? 0x3e : 0x18;
+        if (type==GG_Q4_1 || type==GG_Q5_1) p[3]=0x10;
     }
     for (int i=0;i<4*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
     cpu->ids[0]=1; cpu->ids[1]=0; cpu->ids[2]=2; cpu->ids[3]=1;
@@ -46,7 +48,14 @@ static int projections(void *fn,int type,int cols) {
         if (type==GG_Q6_K && LOAD_KERNEL(fn,fsq6)) return 1;
         if (type==GG_Q8_0 && LOAD_KERNEL(fn,fq8)) return 1;
         GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),7,cols,4,ADDR(ids),cols);
-    } else GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
+    } else {
+        GRID(fn,2,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,0,0,0);
+        for (int i=0;i<4;i++) {
+            GRID(fn,2,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+28),type,7,cols,stride,0,1,0);
+            if (memcmp(cpu->y+i*7,cpu->y+28,7*sizeof(float))) return 1;
+        }
+        GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
+    }
     for (int j=0;j<28;j++) {
         float row[512];
         const unsigned char *p=cpu->weights+(cpu->ids[j/7]*7+j%7)*stride;
@@ -309,8 +318,10 @@ int main(void) {
         check(map_host(&ptr,host,0),"map")) return 1;
     cpu=host;
     gpu=(Data *)ptr;
-    int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
-    for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
+    int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K,
+                 GG_Q4_0,GG_Q4_1,GG_Q5_1,GG_IQ4_NL,GG_IQ4_XS};
+    for (int i=0;i<sizeof(types)/sizeof(*types);i++)
+        if (projections(proj,types[i],types[i]==GG_Q8_0 ? 192 : 512)) return 1;
     if (adjacent_rows() || expert_products() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;

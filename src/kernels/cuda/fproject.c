@@ -6,6 +6,24 @@
 void fproject(const unsigned char *w,const float *x,float *y,unsigned type,
               unsigned rows,unsigned cols,unsigned stride,unsigned step,unsigned count,const int *ids) {
     unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
+    // A dense verification tile shares one unpack across four positions.
+    // A zero slice count distinguishes this from four expert slices.
+    if (!count) {
+        if (warp>=rows) return;
+        w+=(unsigned long)warp*stride;
+        float a=0,b=0,c=0,d=0;
+        for (unsigned j=lane;j<cols;j+=32) {
+            float v=gg_value(w,type,j);
+            a+=x[j]*v; b+=x[cols+j]*v;
+            c+=x[2*cols+j]*v; d+=x[3*cols+j]*v;
+        }
+        a=cf_cuda_warp_sum(a); b=cf_cuda_warp_sum(b);
+        c=cf_cuda_warp_sum(c); d=cf_cuda_warp_sum(d);
+        if (!lane) {
+            y[warp]=a; y[rows+warp]=b; y[2*rows+warp]=c; y[3*rows+warp]=d;
+        }
+        return;
+    }
     if (warp>=rows*count) return;
     // A small FP32 router has too few rows to hide dependent loads.
     // Unroll independent loads while preserving each lane's sum order.

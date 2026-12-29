@@ -448,19 +448,8 @@ typedef struct {
 } FlashTile;
 typedef char TileFits[sizeof(FlashTile)<=sizeof(FlashWork) ? 1 : -1];
 
-static int four_matrix(const FlashMatrix *m) {
-    return m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K || m->type==GG_Q8_0;
-}
-
 int flash_can_tile(const FlashState *s) {
-    if (!s->gpu || s->model->shape->family!=FLASH_GLM) return 0;
-    for (int l=0;l<s->model->shape->layers;l++) {
-        const FlashLayer *b=s->model->layer+l;
-        if (!four_matrix(&b->qa) || !four_matrix(&b->q) || !four_matrix(&b->ka) ||
-            b->k.type!=GG_Q8_0 || b->v.type!=GG_Q8_0 || !four_matrix(&b->o) ||
-            !four_matrix(&b->gate) || !four_matrix(&b->up) || !four_matrix(&b->down)) return 0;
-    }
-    return 1;
+    return s->gpu && s->model->shape->family==FLASH_GLM;
 }
 
 static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
@@ -468,10 +457,17 @@ static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float
     if (m->type==GG_Q8_0) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,m->slices,step ? step : m->cols};
         fg_launch(s,FBQ8,(m->rows*m->slices+3)/4,128,a,sizeof(a));
-    } else {
+    } else if (m->slices>1) {
+        // Non-Q8 latent expansions have a distinct matrix per head.
+        for (int i=0;i<4;i++)
+            project_gpu(s,m,x+i*m->slices*step,out+i*m->slices*m->rows,m->slices,step,NULL);
+    } else if (m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,4};
         int op=m->type==GG_Q4_K ? FQ4 : m->type==GG_Q5_K ? FQ5 : FQ6;
         fg_launch(s,op,(m->rows+3)/4,128,a,sizeof(a));
+    } else {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->type,m->rows,m->cols,m->stride,0,0,0};
+        fg_launch(s,FPROJECT,(m->rows+3)/4,128,a,sizeof(a));
     }
 }
 
@@ -526,7 +522,7 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
 }
 
 int flash_can_verify(const FlashState *s) {
-    return !s->sampling && s->cap>8 && four_matrix(&s->model->out) && flash_can_tile(s);
+    return !s->sampling && s->cap>8 && flash_can_tile(s);
 }
 
 static int tile4(FlashState *s,const int *tokens,int *best) {
