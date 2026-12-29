@@ -93,6 +93,14 @@ with tempfile.TemporaryDirectory() as tmp:
         profile.write_text(qwen.replace("raw = false", "raw = false\nlearn = " + value))
         log = invoke("inspect", profile)
         assert ("Invalid settings" in log) == (value not in ('true', 'false', '":memory:"')), log
+    for value in ('true', '""', '1', '"training.jsonl"'):
+        profile.write_text(qwen.replace("raw = false", "raw = false\nlearn_from = " + value))
+        log = invoke("inspect", profile)
+        assert ("Invalid settings" in log) == (value != '"training.jsonl"'), log
+    assert "requires Qwen3" in invoke("--learn-from", "x", "--no-learn", profile)
+    assert "requires Qwen3" in invoke("--learn-from", "x", gpu/"stories.toml")
+    assert "Specify --learn-from" in invoke("--learn-from", "x", "--learn-from", "y", profile)
+    assert "absent.json" in invoke("--learn-from", "x", "run", "qwen3", "absent", "--chat", "absent.json")
     for flag in ("--learn", "--no-learn"):
         assert "absent.json" in invoke(flag, "run", gpu/"qwen3.toml", "--chat-stream", "absent.json")
         assert "absent.json" in invoke(flag, "run", "qwen3", "absent", "--chat-stream", "absent.json")
