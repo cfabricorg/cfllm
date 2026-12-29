@@ -7,6 +7,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 
 | Topic | Selected experiments |
 |---|---|
+| Text diffusion | [Group projections and fuse Chapel CUDA reductions](#group-projections-and-fuse-chapel-cuda-reductions) |
 | Verification timing | [Count target heads and include optional replay](#count-full-vocabulary-heads-when-replay-is-optional) |
 | Sharing loads across tokens | [Scratch addresses](#verify-shared-addresses-in-the-assembled-kernel) · [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
@@ -20,6 +21,46 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [New connections](#measure-cache-hits-across-new-connections) · [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Group projections and fuse Chapel CUDA reductions
+
+On Jetson AGX Thor, compare `7c5b608` with `d3c9707` using CFabric
+`6df3009b7`. Run each model in four fresh processes in baseline, candidate,
+candidate, baseline order. Use the same command with each binary.
+
+```sh
+./cfllm run qwen3-bd3lm:0.6b --cuda --steps 16 -n 64 --repeat 7 \
+  'Write a C function that returns the larger of two integers. Code only.'
+```
+
+The [raw samples](../thor-diffusion-cuda.csv) include model load and the
+first request. Exclude both from the medians below. Use the default
+block size for each model. The printed answers matched byte for byte
+between builds. The [fixed block size comparison](../diffusion.md#measure-speed-and-quality)
+uses a different MDLM budget and reports aggregate throughput.
+
+| Model | Block | Tokens | Median elapsed before → after | Median tokens/s before → after |
+|---|---:|---:|---:|---:|
+| `qwen3-bd3lm:0.6b` | 32 | 64 | 313 → 249 ms | 204.4 → 257.0 |
+| `qwen3-diffusion:0.6b` | 32 | 64 | 316 → 244 ms | 202.8 → 262.1 |
+| `qwen3-mdlm:0.6b` | 64 | 38 | 386 → 329 ms | 98.4 → 115.5 |
+
+For a longer prefix, repeat “Please remember this number 17. ” 56
+times and append “Which number did I mention?” Use the BF16 block
+model and `--repeat 5`. For 466 prompt tokens and eight reply tokens,
+median latency fell from 521 to 317 ms.
+
+Nsight Systems counted 17,798 and 11,750 kernels including setup on
+the 27-token BF16 block prompt. Grouping Q/K/V and gate/up, reducing
+Q/K/V in a single Chapel loop, and fusing both residuals and SwiGLU
+saved nine launches per layer. For 672 layer calls this removes 6,048
+launches. The logits buffer holds split sums until the vocabulary head
+runs, saving 3 MiB at block size 32. The 16-channel warp tile shares
+activation loads and keeps four independent MMA accumulators. The
+assembled kernel used 60 registers per thread with no spills on SM 110a.
+Processing four attention scores together kept softmax updates in their
+original order. Check that order and the tail stores with
+`make check-diffusion-kernels`.
 
 ## Measure cache hits across new connections
 

@@ -190,7 +190,7 @@ with the first answer and timed samples after one warmup. Add
 `--power /path/to/power1_input` to sample a hardware monitor in microwatts.
 Power estimates include all activity on that rail and have no idle subtraction.
 
-Jetson AGX Thor, packed CUDA, batch one, prompt of 27 tokens, limit of 64,
+Jetson AGX Thor, CFLLM `d3c9707`, packed CUDA, batch one, prompt of 27 tokens, limit of 64,
 block size 32, greedy, 16 requested steps. The prompt was “Write a C
 function that returns the larger of two integers. Code only.” Times are
 medians of four warm requests, including prefill and excluding model load.
@@ -199,18 +199,20 @@ is an estimate from the board VIN sensor at 20 ms intervals.
 
 | Model | Generated | Passes | First token | Elapsed | Tokens/s | J/token | Device buffers |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Causal BF16 | 58 | 59 | 11.8 ms | 762 ms | 75.7 | 0.65 | 2.00 GB |
-| MDLM BF16 | 53 | 16 | 22.6 ms | 367 ms | 144.6 | 0.54 | 1.75 GB |
-| BD3LM BF16 | 64 | 21 | 22.3 ms | 315 ms | 202.4 | 0.30 | 2.00 GB |
-| BD3LM Q4_0 | 64 | 21 | 23.0 ms | 326 ms | 196.3 | 0.31 | 1.77 GB |
+| Causal BF16 | 58 | 59 | 9.9 ms | 561 ms | 100.6 | 0.53 | 1.995 GB |
+| MDLM BF16 | 53 | 16 | 19.2 ms | 308 ms | 170.2 | 0.46 | 1.729 GB |
+| BD3LM BF16 | 64 | 21 | 17.0 ms | 245 ms | 257.6 | 0.25 | 1.995 GB |
+| BD3LM Q4_0 | 64 | 21 | 16.6 ms | 239 ms | 268.6 | 0.24 | 1.771 GB |
 
 Device buffers count the model, tiles, KV cache and working arrays,
 excluding CUDA runtime overhead. A separate Q4 compact run used 0.83 GB
-and took 525 ms. The BF16 block answer contained a valid function followed
+and took 520 ms. The BF16 block answer contained a valid function followed
 by an unfinished example. MDLM and Q4 emitted invalid C. At 32 requested
 steps the BF16 block model returned a complete 37-token function in about
-327 ms, passing `cc -std=c11 -Wall -Werror -fsyntax-only`. These numbers
-cover one prompt. Inspect the answers and test several budgets on your data.
+268 ms, passing `cc -std=c11 -Wall -Werror -fsyntax-only`. These numbers
+cover one prompt. See the [paired CUDA runs](rules/XP.md#group-projections-and-fuse-chapel-cuda-reductions)
+for comparison with the previous kernels at each model's default block size.
+Inspect the answers and test several budgets on your data.
 
 ## Experimental local engines
 
