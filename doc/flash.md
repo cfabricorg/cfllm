@@ -90,8 +90,10 @@ or four Q4_K rows for prompts and two for single-token decode. A batch can cross
 that intermediate state for the next turn. Verification keeps four
 intermediate states for rollback.
 
-For repeated requests with the same leading system or developer messages,
-each Metal worker can retain one additional recurrent checkpoint (50.25 MiB).
+Each Metal worker can retain one additional recurrent checkpoint (50.25 MiB)
+after the leading system or developer messages and first user-role marker.
+With no instructions, this covers just the three fixed user-role tokens.
+The checkpoint stops before the user's message content.
 It is included in the memory estimate and skipped when the budget is tight.
 Only matching token prefixes can use the checkpoint. A changed question
 can reuse the instructions while an exact repeat can reuse the full prompt.

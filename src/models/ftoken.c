@@ -485,9 +485,11 @@ int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int 
             if (bad) goto fail;
         } else {
             ID(b+1); TEXT(system ? "system\n" : assistant ? "assistant\n" : "user\n");
-            TEXT(body); ID(b+2); TEXT("\n");
+            // The first user header is identical across independent
+            // requests. Stop before the first byte of user content.
+            if (prefix && leading && !system && !assistant && f==FLASH_HYBRID) *prefix=n;
             if (!system) leading=0;
-            if (prefix && leading && f==FLASH_HYBRID) *prefix=n;
+            TEXT(body); ID(b+2); TEXT("\n");
         }
     }
     if (f==FLASH_GEMMA3) {

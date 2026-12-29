@@ -18,17 +18,15 @@ def ask(port, prefix, question):
 
 
 with server("--metal", sys.argv[1]) as port:
-    def instructions(repeats):
-        return [{"role": "system", "content": "Answer with only one digit. " +
+    def instructions(repeats, intro="Answer"):
+        return [{"role": "system", "content": intro + " with only one digit. " +
                  "Use simple arithmetic. " * repeats}]
 
     # Cover both a boundary within a tile and one exactly at its end.
-    for repeats in (24, 25):
-        prefix = instructions(repeats)
+    for prefix, expected in [(instructions(24), 111), (instructions(16, "Please answer"), 80)]:
         _, _, first = ask(port, prefix, "What is 2+2?")
         warm, n, saved = ask(port, prefix, "Calculate 1+2.")
-        assert first == 0 and n // 2 < saved < n
-        assert (saved % 8 == 0) == (repeats == 25), saved
+        assert first == 0 and saved == expected and n - saved == 15
         again, _, full = ask(port, prefix, "Calculate 1+2.")
         assert again == warm and full == n
         _, _, reused = ask(port, prefix, "Compute 3+3.")
@@ -38,3 +36,10 @@ with server("--metal", sys.argv[1]) as port:
         cold, _, reset = ask(port, prefix, "Calculate 1+2.")
         assert reset == 0 and warm == cold
         ask(port, [], "Hi")
+
+    # No instructions. Only the three fixed role tokens are reusable.
+    answer, _, cached = ask(port, [], "Calculate 1+2.")
+    assert cached == 3
+    ask(port, instructions(2), "Hi")
+    cold, _, reset = ask(port, [], "Calculate 1+2.")
+    assert reset == 0 and answer == cold
