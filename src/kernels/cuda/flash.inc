@@ -124,8 +124,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
                 LOAD_KERNEL(g->fn[VLINEAR],vlinear) || LOAD_KERNEL(g->fn[VPATCH],vpatch) ||
                 LOAD_KERNEL(g->fn[VATTEND],vattend) || LOAD_KERNEL(g->fn[VGRID],vgrid) ||
                 LOAD_KERNEL(g->fn[VPOST],vpost)) return 1;
-        } else if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FQ4],ggq4) ||
-            LOAD_KERNEL(g->fn[FQ6],ggq6) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
+        } else if (LOAD_KERNEL(g->fn[FPROJECT],fproject) || LOAD_KERNEL(g->fn[FNORM],fnorm) ||
             LOAD_KERNEL(g->fn[FSQ4],fsq4) || LOAD_KERNEL(g->fn[FSQ5],fsq5) ||
             LOAD_KERNEL(g->fn[FSQ6],fsq6) || LOAD_KERNEL(g->fn[FQ8],fq8) ||
             LOAD_KERNEL(g->fn[FROPE],frope) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
@@ -133,7 +132,8 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             LOAD_KERNEL(g->fn[FMLA],fmla) || LOAD_KERNEL(g->fn[FMERGE],fmerge) ||
             LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_GLM &&
-            (LOAD_KERNEL(g->fn[FQ5],ggq5) || LOAD_KERNEL(g->fn[FBQ8],fbq8))) return 1;
+            (LOAD_KERNEL(g->fn[FQ4],fq4x4) || LOAD_KERNEL(g->fn[FQ5],fq5x4) ||
+             LOAD_KERNEL(g->fn[FQ6],fq6x4) || LOAD_KERNEL(g->fn[FBQ8],fbq8))) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_HYBRID &&
             (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
     }

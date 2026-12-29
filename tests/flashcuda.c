@@ -4,9 +4,9 @@
 
 typedef struct {
     FAddr args[12];
-    unsigned char weights[3*7*512*4];
-    float x[20*512+20*256],y[10240],bias[128],prob[8];
-    int ids[8];
+    unsigned char weights[8*10240];
+    float x[4*10240],y[10240],bias[128],prob[16];
+    int ids[16];
     unsigned short cache[576*3];
     float partial[20*16*514];
     float packed[10240],state[48*128*128],output[6144],a[48],dt[48];
@@ -63,10 +63,11 @@ static int projections(void *fn,int type,int cols) {
 // including the gap between adjacent GLM K inputs and the 64-column tail.
 static int four_rows(void) {
     void *single,*batch;
-    for (int i=0;i<4*512;i++) cpu->x[i]=(i%37-18)/64.0f;
-    for (int k=0;k<4;k++) {
+    for (int i=0;i<4*10240;i++) cpu->x[i]=(i%37-18)/55.8f;
+    int ds[]={512,768,1536,2048,5120,10240};
+    for (int q=0;q<6;q++) for (int k=0;k<(q ? 3 : 4);k++) {
         int type=k==0 ? GG_Q4_K : k==1 ? GG_Q5_K : k==2 ? GG_Q6_K : GG_Q8_0;
-        int d=k==3 ? 192 : 512, heads=k==3 ? 2 : 1,step=512/heads;
+        int d=k==3 ? 192 : ds[q], heads=k==3 ? 2 : 1,step=k==3 ? 256 : d;
         int stride=gg_row_bytes(type,d),block=gg_row_bytes(type,k==3 ? 32 : 256);
         for (int i=0;i<8*stride;i++) cpu->weights[i]=i*79+i/11;
         for (int i=0;i<8*stride;i+=block) {
@@ -77,16 +78,16 @@ static int four_rows(void) {
             if (LOAD_KERNEL(single,fq8) || LOAD_KERNEL(batch,fbq8)) return 1;
             GRID(batch,2,128,ADDR(weights),ADDR(x),ADDR(y),4,d,heads,step);
         } else {
-            if (k==0 && (LOAD_KERNEL(single,fsq4) || LOAD_KERNEL(batch,ggq4))) return 1;
-            if (k==1 && (LOAD_KERNEL(single,fsq5) || LOAD_KERNEL(batch,ggq5))) return 1;
-            if (k==2 && (LOAD_KERNEL(single,fsq6) || LOAD_KERNEL(batch,ggq6))) return 1;
+            if (k==0 && (LOAD_KERNEL(single,fsq4) || LOAD_KERNEL(batch,fq4x4))) return 1;
+            if (k==1 && (LOAD_KERNEL(single,fsq5) || LOAD_KERNEL(batch,fq5x4))) return 1;
+            if (k==2 && (LOAD_KERNEL(single,fsq6) || LOAD_KERNEL(batch,fq6x4))) return 1;
             GRID(batch,2,128,ADDR(weights),ADDR(x),ADDR(y),8,d,4);
         }
         for (int t=0;t<4;t++) {
-            GRID(single,2,128,ADDR(weights),ADDR(x+512*t),ADDR(y+32+8*t),8/heads,d,heads,0,step);
+            GRID(single,2,128,ADDR(weights),ADDR(x+step*heads*t),ADDR(y+32+8*t),8/heads,d,heads,0,step);
         }
         if (memcmp(cpu->y,cpu->y+32,32*sizeof(float))) {
-            fprintf(stderr,"Four-row projection mismatch for type %d\n",type);
+            fprintf(stderr,"Four-row projection mismatch for type %d cols %d\n",type,d);
             return 1;
         }
     }
@@ -154,7 +155,17 @@ static int routing(void *fn) {
     GRID(fn,1,32,ADDR(x),ADDR(bias),ADDR(ids),ADDR(prob),64,4);
     if (cpu->ids[0]!=55 || cpu->ids[1]!=0 || cpu->ids[2]!=1 || cpu->ids[3]!=2) return 1;
     float p=1/(1+exp(2));
-    return close_value(cpu->prob[0],1.8*p/(1.5+p)) || close_value(cpu->prob[2],0.9/(1.5+p));
+    if (close_value(cpu->prob[0],1.8*p/(1.5+p)) || close_value(cpu->prob[2],0.9/(1.5+p))) return 1;
+    // A tile has four independent top-k lists, one per thread block.
+    for (int i=0;i<256;i++) cpu->x[i]=0;
+    for (int i=0;i<4;i++) cpu->x[64*i+10+i]=4;
+    cpu->bias[55]=0;
+    GRID(fn,4,32,ADDR(x),ADDR(bias),ADDR(ids),ADDR(prob),64,4);
+    for (int i=0;i<4;i++) {
+        if (cpu->ids[4*i]!=10+i || cpu->ids[4*i+1]!=0 || cpu->ids[4*i+3]!=2) return 1;
+        if (cpu->prob[4*i]!=cpu->prob[0]) return 1;
+    }
+    return 0;
 }
 
 static int recurrence(void) {

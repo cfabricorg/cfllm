@@ -45,6 +45,10 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
     x+=slot*step;
     y+=warp;
     unsigned count=1;
+#elif defined(GG_FOUR)
+    if (warp>=rows || n!=4) return;
+    unsigned count=4,row=warp;
+    y+=warp;
 #else
     unsigned groups=(n+3)/4, row=warp/groups;
     if (row>=rows) return;
@@ -107,7 +111,7 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
 #endif
         const float *p=x+j+32*g+4*(lane%8);
 #endif
-#ifdef GG_SLICED
+#if defined(GG_SLICED) || defined(GG_FOUR)
         // Every pair starts at an even channel in these K blocks.
 #ifdef GG_Q6
 #define STEP 32
@@ -116,11 +120,20 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
 #define STEP 2
 #define PAIR_STRIDE 32
 #endif
-        unsigned long long p0=cf_cuda_load_f32x2(p),p1=cf_cuda_load_f32x2(p+STEP);
-        unsigned long long p2=cf_cuda_load_f32x2(p+PAIR_STRIDE),p3=cf_cuda_load_f32x2(p+PAIR_STRIDE+STEP);
 // Round the odd product first, matching the scalar pair's FMA.
 #define TWO(u,r,s) (cf_cuda_uint_as_float((u)>>32)*s+cf_cuda_uint_as_float(u)*r)
-        a+=TWO(p0,w0,w1)+TWO(p1,w2,w3)+TWO(p2,w4,w5)+TWO(p3,w6,w7);
+#define ACCUMULATE(acc,idx) { \
+        const float *v=p+(idx)*cols; \
+        unsigned long long p0=cf_cuda_load_f32x2(v),p1=cf_cuda_load_f32x2(v+STEP); \
+        unsigned long long p2=cf_cuda_load_f32x2(v+PAIR_STRIDE),p3=cf_cuda_load_f32x2(v+PAIR_STRIDE+STEP); \
+        acc+=TWO(p0,w0,w1)+TWO(p1,w2,w3)+TWO(p2,w4,w5)+TWO(p3,w6,w7); }
+        ACCUMULATE(a,0)
+#ifdef GG_FOUR
+        ACCUMULATE(b,1)
+        ACCUMULATE(c,2)
+        ACCUMULATE(d,3)
+#endif
+#undef ACCUMULATE
 #undef TWO
 #undef STEP
 #undef PAIR_STRIDE

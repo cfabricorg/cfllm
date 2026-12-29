@@ -457,7 +457,7 @@ group order, rotation, normalization, gating and masked-tail checks.
 
 ## Gemma 4 CUDA
 
-[`ggq4` and `ggq6`](../src/kernels/cuda/ggproject.c) assign a warp to
+[`ggq4`, `ggq5` and `ggq6`](../src/kernels/cuda/ggproject.c) assign a warp to
 one packed row and up to four input tokens. A lane decodes eight values
 per 256-column block. Q4_K loads aligned words, Q6_K loads halfwords
 because its blocks are 210 bytes. Each token has its own FP32 dot product
@@ -509,8 +509,9 @@ ring. The stream orders the copies to a single device argument table,
 the kernels and cache writes. Drain before ring reuse, cancellation or
 reading the next token. `fproject` assigns a warp to each packed row
 and expert or head slice. A single input uses the sliced projection
-kernels for dense and routed K matrices. For four prompt rows, `ggq4`,
-`ggq5`, `ggq6` and `fbq8` share a decoded block across four accumulators.
+kernels for dense and routed K matrices. For four prompt rows, `fq4x4`,
+`fq5x4`, `fq6x4` and `fbq8` share a decoded block across four accumulators.
+The K kernels load pairs of adjacent activations and omit tail checks.
 The Q8 kernel also handles one independent input and matrix per head.
 GLM groups four prompt positions when dense weights support these kernels
 and both per-head matrices use Q8. Each layer stores four latent keys
