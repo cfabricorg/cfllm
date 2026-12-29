@@ -85,6 +85,39 @@ static int adapter_check(void) {
     return 0;
 }
 
+static int rotation_check(void) {
+    unsigned short qnorm[128],knorm[128];
+    Q3Block b={0};
+    b.qnorm=qnorm;
+    b.knorm=knorm;
+    Q3State *s=malloc(sizeof(*s));
+    if (!s) return 1;
+    for (int i=0;i<128;i++) {
+        qnorm[i]=0x3e00+i*5;
+        knorm[i]=0xbe00+i*3;
+    }
+    for (int i=0;i<128*Q3_TILE;i++) s->angles[i]=(i*73%419-209)*.0047f;
+    int sizes[]={1,6,7,9,31,32};
+    for (int t=0;t<sizeof(sizes)/sizeof(sizes[0]);t++) {
+        int n=sizes[t],count=n*(Q3_D+Q3_KV);
+        for (int i=0;i<count;i++) s->q[i]=s->gate[i]=(i*47%297-148)*.019f;
+        rotate(s,&b,s->q,s->q+n*Q3_D,n);
+        rotate(s,&b,NULL,s->gate+n*Q3_D,n);
+        rotate(s,&b,s->gate,NULL,n);
+        if (memcmp(s->q,s->gate,count*sizeof(float))) return 1;
+        for (int i=0;i<count;i+=128) {
+            float ref[128];
+            int k=i>=n*Q3_D,row=k ? (i-n*Q3_D)/Q3_KV : i/Q3_D;
+            for (int j=0;j<128;j++) ref[j]=((i+j)*47%297-148)*.019f;
+            cf_q3_rms(ref,k ? knorm : qnorm,ref,128);
+            cf_q3_rope(ref,s->angles+128*row);
+            if (memcmp(s->q+i,ref,sizeof(ref))) return 1;
+        }
+    }
+    free(s);
+    return 0;
+}
+
 static int attention_check(void) {
     float q[128],k[3*1024]={0},v[3*1024]={0},y[128],scores[3]={0};
     for (int j=0;j<128;j++) {
@@ -237,7 +270,7 @@ int main(int argc,char **argv) {
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");
     if (projection(16) || projection(Q3_D) || projection(Q3_FF) || stripes() ||
-        attention_check() || adapter_check() || activation_check() || targets_check()) return 1;
+        rotation_check() || attention_check() || adapter_check() || activation_check() || targets_check()) return 1;
     puts("Qwen3 packed rows, invalid scales and causal attention passed");
     if (argc>1) {
         if (snapshot(argv[1])) return 1;

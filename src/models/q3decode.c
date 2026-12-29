@@ -224,12 +224,34 @@ static void norm(const float *x,const unsigned short *w,float *out,int n) {
     for (int i=0;i<n;i++) cf_q3_rms(x+i*Q3_D,w,out+i*Q3_D,Q3_D);
 }
 
-static void rotate(Q3State *s,float *x,const unsigned short *w,int heads,int n) {
-    for (int i=0;i<n*heads;i++) {
-        float *row=x+i*Q3_HEAD;
-        cf_q3_rms(row,w,row,Q3_HEAD);
-        cf_q3_rope(row,s->angles+(i/heads)*Q3_HEAD);
+typedef struct {
+    Q3State *s;
+    const Q3Block *b;
+    float *q,*k;
+    int n;
+} Rotation;
+
+// Split on whole heads. Both halves of a rotary pair belong to one
+// lane and use the angles for that row, including packed sequences.
+static void rotate_heads(void *arg,int lane,int lanes) {
+    Rotation *r=arg;
+    for (int group=0;group<2;group++) {
+        float *x=group ? r->k : r->q;
+        if (!x) continue;
+        int heads=group ? 8 : 32,total=heads*r->n;
+        const unsigned short *w=group ? r->b->knorm : r->b->qnorm;
+        for (int i=total*lane/lanes;i<total*(lane+1)/lanes;i++) {
+            float *row=x+i*Q3_HEAD;
+            cf_q3_rms(row,w,row,Q3_HEAD);
+            cf_q3_rope(row,r->s->angles+(i/heads)*Q3_HEAD);
+        }
     }
+}
+
+static void rotate(Q3State *s,const Q3Block *b,float *q,float *k,int n) {
+    Rotation r={s,b,q,k,n};
+    if (n*((q ? 32 : 0)+(k ? 8 : 0))>=256) q_parallel(rotate_heads,&r);
+    else rotate_heads(&r,0,1);
 }
 
 static int q3_project(Q3State *s,const Q3Linear *w,const float *x,float *out,int n) {
@@ -252,7 +274,7 @@ static int final_prefix(Q3State *s,int n) {
     norm(s->x,b->input,s->h,n);
     if (q3_project(s,&b->k,s->h,k,n) || q3_project(s,&b->v,s->h,k+span,n)) return 1;
     adapters(s,index,s->h,NULL,k+span,n);
-    rotate(s,k,b->knorm,8,n);
+    rotate(s,b,NULL,k,n);
     return 0;
 }
 
@@ -306,8 +328,7 @@ static int block(Q3State *s,int index,int n,BlockRows *rows) {
         memcpy(rows->q,s->q,n*Q3_D*sizeof(float));
         memcpy(rows->k,k,n*Q3_KV*sizeof(float));
     }
-    rotate(s,s->q,b->qnorm,32,n);
-    rotate(s,k,b->knorm,8,n);
+    rotate(s,b,s->q,k,n);
     // Projections and the FFN share one weight pass. Attention visits
     // each causal segment separately, in order. A rewind moves its new
     // KV rows to the left only, so later inputs remain intact.
@@ -493,7 +514,7 @@ static int reverse_queries(Q3State *s,Tape *t,int index,int n,const float *input
     angles(s,n);
     if (saved_rows(s,t,index,n,rows)) {
         memcpy(s->q,rows->q,n*Q3_D*sizeof(float));
-        rotate(s,s->q,b->qnorm,32,n);
+        rotate(s,b,s->q,NULL,n);
         memcpy(s->x,rows->residual,n*Q3_D*sizeof(float));
         memcpy(s->gate,rows->gate,n*Q3_FF*sizeof(float));
         memcpy(s->up,rows->up,n*Q3_FF*sizeof(float));
