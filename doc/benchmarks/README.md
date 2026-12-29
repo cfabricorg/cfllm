@@ -11,7 +11,7 @@ Turn rates are decode tok/s. Follow-up output tok/s divides all tokens on turns 
 
 | Model | Turn 1 | 2 | 3 | 4 | 5 | 6 | Follow-up output tok/s | Cached | Drafts | Capped |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Falcon-E 1B | 5.94 | 5.92 | 6.84 | 4.25 | 4.69 | 4.36 | 3.55 | 6863 | 1209/1368 | 6/6 |
+| Falcon-E 1B | 35.00 | 32.97 | 37.84 | 23.56 | 25.73 | 22.75 | 19.99 | 6863 | 1203/1356 | 6/6 |
 
 ### NVIDIA Jetson AGX Thor (CUDA)
 

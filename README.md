@@ -89,7 +89,7 @@ single-prompt comparison.
 |---|---:|---:|
 | BitNet 2B | — | 50.04 |
 | Bonsai 8B | — | 28.15 |
-| Falcon-E 1B | 4.69 | 79.21 |
+| Falcon-E 1B | 25.73 | 79.21 |
 | Falcon-E 3B | — | 43.40 |
 | Gemma 4 31B Q4_K_M | — | 14.61 |
 | Qwen3 8B NVFP4 | — | 16.29 |
