@@ -224,7 +224,9 @@ static void norm(FlashState *s,const float *x,const FlashMatrix *m,float *y,int 
         fg_launch(s,FNORM,count,256,a,sizeof(a));
         return;
     }
-    if (count>=8) {
+    // Metal tiles contain at most eight positions. Waking the CPU pool
+    // for these norms costs more than running them on the submitting core.
+    if (count>=8 && !s->metal) {
         NormJob j={x,(const float *)m->data,y,count,stride,m->cols,s->model->shape->eps};
         q_parallel(norm_rows,&j);
         return;
@@ -586,7 +588,9 @@ static void attend(FlashState *s,unsigned short *cache) {
         a.cache+=(long)(a.visible-s->window)*stride;
         a.visible=s->window;
     }
-    q_parallel(heads,&a);
+    // Short Metal chats can avoid the pool entirely until the KV scan grows.
+    if (s->metal && a.visible<=32) heads(&a,0,1);
+    else q_parallel(heads,&a);
 }
 
 static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
