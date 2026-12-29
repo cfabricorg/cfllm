@@ -42,6 +42,18 @@ static int experts(void) {
 static int widths(void) {
     // All four leading positions must survive. Later ties do not matter.
     float logits[7*16]={0};
+    // Uniform mass gives a first step exactly on the threshold.
+    int first=0, chosen=0;
+    float cold=0;
+    cf_dflash_width(logits,NULL,NULL,&first,&cold,&chosen,1,0,0.0625f,0,0);
+    if (chosen!=2) return 1;
+    // A cached match with underflowed mass is distinct from a missing ID.
+    int cached[112]={0}, draft[7]={1};
+    cached[1]=1;
+    logits[1]=-1000;
+    cf_dflash_width(logits,cached,draft,&first,&cold,&chosen,1,1,0.05f,0,0);
+    if (chosen!=1) return 1;
+    logits[1]=0;
     for (int i=0; i<4; i++) logits[16*i+7]=20;
     if (!cf_dflash_wide(logits,0) || !cf_dflash_wide(logits,1)) return 1;
     // A tie on step four gives survival near 0.5. Only packed targets

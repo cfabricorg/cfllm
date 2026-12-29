@@ -12,16 +12,15 @@ export proc cf_budget_experts(w: c_ptr(real(32)), ids: c_ptr(int(32)),
         var six: real(32);
         // Pack eight ranks as base-eight digits in a register.
         var ranks: int;
-        for i in 0..<8 {
+        for param i in 0..<8 {
             if ids[base+i] < 0 then w[base+i] = 0.0:real(32);
         }
-        for i in 0..<8 {
+        for param i in 0..<8 {
             const score = w[base+i];
             var ahead: int;
-            for j in 0..<8 {
-                const other = w[base+j];
-                if other > score || (other == score && j < i) then ahead += 1;
-            }
+            // Break ties by assignment order, without comparing i and j at runtime.
+            for param j in 0..<i do ahead += (w[base+j] >= score):int;
+            for param j in i+1..<8 do ahead += (w[base+j] > score):int;
             ranks = ranks*8 + ahead;
             total += score;
             if ahead < 4 then four += score;
@@ -47,6 +46,16 @@ export proc cf_budget_experts(w: c_ptr(real(32)), ids: c_ptr(int(32)),
     }
 }
 
+param candidates = 16;
+param positions = 7;
+param tile = candidates*positions;
+
+proc peakScore(scores: c_ptrConst(real(32)), base: int): real(32) {
+    var peak = scores[base];
+    for param j in 1..<candidates do peak = max(peak,scores[base+j]);
+    return peak;
+}
+
 // A wide greedy tile only needs the first four top-16 score rows.
 // Once the joint probability falls below the threshold it cannot recover.
 export proc cf_dflash_wide(scores: c_ptrConst(real(32)), packed: int(32)): int(32) {
@@ -54,11 +63,10 @@ export proc cf_dflash_wide(scores: c_ptrConst(real(32)), packed: int(32)): int(3
     if packed != 0 then threshold = 0.3:real(32);
     var survival = 1.0:real(32);
     for step in 0..<4 {
-        const base = step*16;
-        var peak = scores[base];
-        for j in 1..<16 do peak = max(peak,scores[base+j]);
+        const base = step*candidates;
+        const peak = peakScore(scores,base);
         var mass: real(32);
-        for j in 0..<16 do mass += exp(scores[base+j]-peak);
+        for j in 0..<candidates do mass += exp(scores[base+j]-peak);
         survival = survival * (1.0:real(32)/mass);
         if !(survival >= threshold) then return 0:int(32);
     }
@@ -81,24 +89,31 @@ export proc cf_dflash_width(scores: c_ptrConst(real(32)), ids: c_ptrConst(int(32
         var expected = 1.0:real(32);
         var best = 0.01:real(32);
         var width = 1;
-        for step in 0..<7 {
-            const base = row*112 + step*16;
-            var peak = scores[base];
-            for j in 1..<16 do peak = max(peak,scores[base+j]);
+        // A threshold decision is final once the joint probability
+        // drops below it. The cost model still needs all seven positions.
+        var step = 0;
+        while step < positions && (cost > 0 || survival >= threshold) {
+            const base = row*tile + step*candidates;
+            const peak = peakScore(scores,base);
             var mass: real(32);
-            var hit: real(32);
-            var found = 0;
-            for j in 0..<16 {
-                const p = exp((scores[base+j]-peak)/temp);
-                mass += p;
-                if cached != 0 {
-                    if ids[slot*112+step*16+j] == tokens[row*7+step] {
+            var hit = 1.0:real(32);
+            if cached != 0 {
+                const idBase = slot*tile + step*candidates;
+                const token = tokens[row*positions+step];
+                var found = false;
+                hit = 0.0:real(32);
+                for j in 0..<candidates {
+                    const p = exp((scores[base+j]-peak)/temp);
+                    mass += p;
+                    if ids[idBase+j] == token {
                         hit += p;
-                        found = 1;
+                        found = true;
                     }
                 }
+                if !found then hit = 1.0:real(32);
+            } else {
+                for j in 0..<candidates do mass += exp((scores[base+j]-peak)/temp);
             }
-            if found == 0 then hit = 1.0:real(32);
             survival = survival * (hit/mass);
             if cost > 0 {
                 expected += survival;
@@ -107,6 +122,7 @@ export proc cf_dflash_width(scores: c_ptrConst(real(32)), ids: c_ptrConst(int(32
             } else {
                 if survival >= threshold then width = step+2;
             }
+            step += 1;
         }
         widths[slot] = width:int(32);
     }
