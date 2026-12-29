@@ -1,7 +1,7 @@
 # CUDA and Radeon HIP inference
 
 From the CFLLM root, [build with CFabric](getting-started.md#build-cfllm).
-Each [GPU profile](../etc/gpu) selects CUDA by default. Change
+Most [GPU profiles](../etc/gpu) select CUDA by default. Change
 `device = "cuda"` to `device = "hip"` or pass a flag for one invocation.
 Both backends use the first visible GPU. CFLLM embeds PTX for the NVIDIA
 driver. The native AMD plugin needs ROCm and hipcc. Use the architecture
@@ -24,6 +24,9 @@ make hip HIP_ARCH=gfx1030
 | [stories.toml](../etc/gpu/stories.toml) | `stories260K` | 8182 | TinyStories 260K FP32 GGUF. Decoder, KV, optional output adapter and greedy selection |
 | [qwen3.toml](../etc/gpu/qwen3.toml) | `qwen3-8b` | 8183 | Qwen3-8B ModelOpt NVFP4 directory. NVFP4 and BF16 projections |
 | [qwen3-gguf.toml](../etc/gpu/qwen3-gguf.toml) | `flash` | 8187 | Dense Qwen3 GGUF with guided tools. Full CUDA or staged CUDA and HIP |
+| [gemma3.toml](../etc/gpu/gemma3.toml) | `flash` | 8188 | Gemma 3 text GGUF, automatic device, staged GPU projections |
+| [llama3.toml](../etc/gpu/llama3.toml) | `flash` | 8189 | Llama 3 dense GGUF, automatic device |
+| [qwen3-moe.toml](../etc/gpu/qwen3-moe.toml) | `flash` | 8190 | Qwen3 MoE GGUF, automatic device, eight experts per token |
 | [qwen4.toml](../etc/gpu/qwen4.toml) | `qwen4` | 9999 | Qwen4-35B-A3B NVFP4 directory. BF16 matrices and routed NVFP4 experts. Coherent CUDA devices also run recurrent and attention kernels |
 | [gemma4.toml](../etc/gpu/gemma4.toml) | `gemma4:31b` | 8186 | Gemma 4 31B Q4_K_M GGUF. Q4_K and Q6_K projections. Full CUDA runs all 60 decoder layers |
 | [gptoss.toml](../etc/gpu/gptoss.toml) | `gpt-oss:20b` | 8184 | GPT-OSS 20B MXFP4 GGUF. BF16 attention matrices, head and selected MXFP4 experts |
@@ -35,10 +38,19 @@ paths start at the TOML file's directory. A leading `~/` uses your home.
 The Gemma shortcut [downloads a pinned GGUF](getting-started.md#gemma-4-31b)
 on first use. You can substitute a local GGUF. The Qwen3 profile uses
 the user chat template by default. Set `raw = true` for completion.
-The Qwen3 GGUF profile reads a local file and uses the Flash server.
-Set `weights` to an existing dense checkpoint. Its HTTP model ID is
-`flash`. Use `tool_choice` with `auto`, `required`, a named function or
-`none`. The guided decoder emits one call per turn.
+The [Flash server](flash.md#server-and-images) also accepts a local GGUF
+directly. The default port is 8187. Direct Flash files and `[flash]`
+profiles with `device = "auto"` try CUDA, the HIP plugin and CPU in
+that order. Use `--cpu`, `--cuda` or `--hip` to select a device explicitly.
+
+```sh
+./cfllm inspect ~/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf
+./cfllm -j 2 ~/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf
+```
+
+All four Flash profiles use HTTP model ID `flash`. Set `tool_choice` to
+`auto`, `required`, a named function or `none`. For multiple independent
+calls, set `parallel_tool_calls` to `true` and return one result per call ID.
 
 The full Qwen4 GPU profile runs the target alone with all eight experts.
 The existing [Exuo profile](../etc/qwen4-exuo.toml) uses compact token IDs
@@ -121,7 +133,7 @@ Use `auto` to let the model decide when to call another tool. See
   defaults to 8,192 tokens and includes the tool descriptions and transcript.
 * The native Inkling server accepts automatic, required, named and strict
   tools and JSON response formats. It guides greedy text generation and
-  returns one action per turn. Start it with
+  supports parallel guided calls. Start it with
   `./cfllm inkling --hip --port 8181 MODEL` or substitute `--cuda`.
   Use `inkling-native.toml` for this path. The original `inkling.toml` launches Strata.
 * TinyStories can demonstrate protocol handling with a short, forced
@@ -131,11 +143,24 @@ Use `auto` to let the model decide when to call another tool. See
 
 ## Memory and execution
 
-Qwen3 NVFP4 and GPT-OSS mirror a prefix of their host KV cache on CUDA
-and HIP. The mirror uses up to one sixteenth of free memory at startup,
-capped at 4,096 positions. Tiles ending before position 64 or beyond the
-mirror use host attention. Set `CFLLM_GPU_KV=0` to disable the mirror.
-Qwen4 and Gemma use host attention on HIP. Training stays on CPU.
+Qwen3 NVFP4 and GPT-OSS use up to one sixteenth of free VRAM for the
+GPU copy of the KV cache. The configured context sets the token limit.
+Qwen4 and Gemma 4 can use up to one eighth for staged CUDA or HIP
+attention. Qwen4 supports indexed rows and Gemma 4 supports both local
+ring buffers and global layers. Short tiles ending before position 64
+and layers that exceed their allocation use host attention. Qwen4
+recurrent state stays on the host on these paths.
+
+Set `CFLLM_GPU_KV=0` to disable these mirrors. To set a budget, use
+`CFLLM_GPU_KV_MIB` with an integer MiB count. Values over one quarter
+of available VRAM disable the mirror. The budget excludes the weight
+cache and scratch buffers. Rebuild the HIP plugin with `make hip-plugin`
+after upgrading to the new driver interface.
+
+The staged GPU path keeps normalized rows, gate and up activations on
+device through the down projection when the tile fits. Qwen4 groups
+prompt rows by routed expert before projection. Training stays on CPU.
+
 Qwen4 uses staged projections on NVIDIA GPUs without coherent host page
 tables. Gemma switches to staged projections when its full CUDA workspace
 or packed weights cannot be allocated. Force this mode for either model
@@ -153,10 +178,9 @@ on the host. Use `CFLLM_CUDA_STAGED=1` for the same split on NVIDIA GPUs.
 The GLM image projector still requires full CUDA.
 
 The dense Gemma 4 31B loader accepts mixed F32, F16, BF16, Q4_0, Q4_1,
-Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K matrices with the same tensor shapes
+Q5_0, Q5_1, Q8_0, IQ4_NL, IQ4_XS, Q4_K, Q5_K and Q6_K matrices with the same tensor shapes
 and FP32 vectors. Only Q4_K and Q6_K use the full CUDA decoder. Other
-mixtures use staged CUDA or HIP projections. Rebuild the HIP plugin
-with `make hip-plugin` when upgrading from the older projection interface.
+mixtures use staged CUDA or HIP projections.
 
 Greedy decoding on the shared projection path reduces vocabulary rows on
 the device. Only slice winners return to the host. Guided tools, output

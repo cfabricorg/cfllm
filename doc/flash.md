@@ -34,9 +34,17 @@ file=$(./cfllm pull unsloth/GLM-4.7-Flash-GGUF@0d32489ecb9db6d2a4fc93bd27ef01519
 The loader checks the architecture, tokenizer, dimensions, quantization,
 named tensors and file boundaries. An arbitrary GGUF can be downloaded
 and inspected. Execution requires a supported layout. The text decoders
-use PCRE2 for byte-level BPE. Select CUDA explicitly on NVIDIA systems.
-For Radeon text inference, build the [HIP plugin](gpu.md) and pass
-`--hip`. Use `--cpu` for the CPU path.
+use PCRE2 for byte-level BPE. Gemma 3 uses scored SentencePiece BPE
+or ranked UTF-8 merges. `inspect` shows the tokenizer and selected chat
+format. CFLLM recognizes built-in control markers without executing
+Jinja from the GGUF. Unknown templates use the model family default.
+
+Direct Flash files select CUDA, then the [Radeon HIP plugin](gpu.md),
+then CPU. Override this with `--cuda`, `--hip` or `--cpu`. CUDA estimates
+the weight copy and worker cache sizes before loading. It switches to
+staged projections if they exceed free VRAM. Gemma 3 uses staged GPU
+projections and computes its alternating local and global attention on
+the host.
 
 ## Server and images
 
@@ -55,6 +63,27 @@ its own cache, launch graph, cancellation checks and prefix history.
 Use `-j` to change worker count. Each additional worker costs a full
 context cache and workspace. Recurrent models can continue a prefix
 but reset their state when a request would require rolling back.
+
+A local GGUF can replace the profile in the server command. The direct
+server listens on port 8187 with one worker. For example, these commands
+start two workers with the staged projection scheduler.
+
+```sh
+./cfllm --hip -j 2 etc/gpu/gemma3.toml
+CFLLM_CUDA_STAGED=1 ./cfllm --cuda -j 2 etc/gpu/llama3.toml
+```
+
+With multiple workers and enough spare memory, HIP and staged CUDA
+continuously group matching matrix or feed-forward operations from
+active requests. The scheduler uses up to 32 rows and 8 MiB of shared
+scratch space. Sampling, tool schemas, stream delivery and cancellation
+remain request-local. Full CUDA retains per-worker launch graphs.
+
+CPU, HIP and CUDA workers can reuse one shared prompt prefix of up to
+256 tokens or 64 MiB, subject to the model memory budget. Each worker
+compares exact token IDs and takes the longer of its own match and the
+shared match. It always replays the last prompt token for fresh logits.
+Recurrent state and image prompts are excluded from shared caching.
 
 For a single still image, use the direct GLM-4.6V CLI on CUDA SM 80 or
 newer with GdkPixbuf 2 installed. The projector is a separate 1.79 GB
@@ -123,7 +152,7 @@ cannot establish the cost of the full checkpoint.
 - [GGUF bindings](../src/models/flash.c) validate dimensions and disjoint
   mapped views before device allocation. [CPU](../src/kernels/ggml.c)
   and [CUDA](../src/kernels/cuda/flash.inc) paths consume F32, F16, BF16,
-  Q4_K, Q5_K, Q6_K, Q8_0, Q4_0, Q4_1, Q5_0 and Q5_1. Weight storage stays packed. Thor
+  Q4_K, Q5_K, Q6_K, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL and IQ4_XS. Weight storage stays packed. Thor
   reads the mapped file through unified addressing. Devices without
   host page table access use an uploaded device copy, so also check
   available VRAM and host file cache pressure.
@@ -142,6 +171,18 @@ cannot establish the cost of the full checkpoint.
   are full-attention models with unscaled RoPE, Qwen2 BPE and 151,936
   or 152,064 vocabulary entries. See the [GPU profile](../etc/gpu/qwen3-gguf.toml).
   HIP and staged CUDA execute matrix projections with host attention.
+- [Llama 3](../etc/gpu/llama3.toml) accepts dense 128,256-token
+  Llama BPE exports with adjacent rotary pairs, optional frequency factors
+  and a tied or separate output head. It recognizes header and ChatML
+  formats. The decoder allows up to 80 layers and 8,192 hidden channels.
+- [Qwen3 MoE](../etc/gpu/qwen3-moe.toml) accepts up to 96 layers,
+  4,096 hidden channels, and 128 experts with top-eight routing. Use
+  a single file with separate gate, up and down expert banks. Larger
+  files need an appropriate `memory_bytes` setting and sufficient RAM.
+- [Gemma 3](../etc/gpu/gemma3.toml) handles text layouts with 18, 26,
+  34, 48 or 62 layers, per-head Q/K normalization and separate GELU
+  gate and up projections. It folds system instructions into the user
+  turn. The image projector is specific to GLM-4.6V.
 - The same decoder supports dense grouped-query attention, GLM-4.6V
   partial rotary positions and post-normalization, Qwen3-VL text and
   top-eight routing, and the separate and fused Qwen3.5 recurrent
