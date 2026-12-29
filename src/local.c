@@ -221,10 +221,11 @@ static int finish_reply(Output *o,int prompt,int generated,int reasoning,const c
     }
     char counts[512];
     snprintf(counts,sizeof(counts),"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,"
+             "\"prompt_tokens_details\":{\"cached_tokens\":%d},"
              "\"completion_tokens_details\":{\"reasoning_tokens\":%d}},"
              "\"timings\":{\"prompt_n\":%d,\"prompt_ms\":%.3f,\"predicted_n\":%d,"
              "\"predicted_ms\":%.3f,\"predicted_per_second\":%.3f}}",
-             prompt,generated,prompt+generated,reasoning,t->prompt_n,t->prompt_ms,
+             prompt,generated,prompt+generated,prompt-t->prompt_n,reasoning,t->prompt_n,t->prompt_ms,
              t->predicted_n,t->predicted_ms,t->predicted_per_second);
     int fd=o->fd;
     if (o->stream) {

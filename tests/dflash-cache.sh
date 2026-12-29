@@ -1,5 +1,5 @@
 #!/bin/sh
-# A repeated tool template may reuse committed state, never the first user turn.
+# Match committed prompt IDs across turns. Keep the tool checkpoint after edits.
 set -eu
 cd "$(dirname "$0")/.."
 port=$((31000+$$%8000))
@@ -9,7 +9,7 @@ case "${2:---dflash}" in
     --mtp) method=MTP ;;
     *) exit 2 ;;
 esac
-./cfllm --cuda "${2:---dflash}" -p "$port" "${1:-etc/qwen4-exuo.toml}" 2>"$dir/server.log" &
+./cfllm --cuda -j "${WORKERS:-1}" "${2:---dflash}" -p "$port" "${1:-etc/qwen4-exuo.toml}" 2>"$dir/server.log" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 base=http://127.0.0.1:$port/v1
@@ -26,13 +26,39 @@ chat() {
         messages:[{role:"user",content:$prompt}]}' |
         curl --noproxy '*' -fsS --max-time 180 "$base/chat/completions" \
             -H 'Content-Type: application/json' --data-binary @- |
-        jq -ce 'select(.usage.completion_tokens>0) | [.usage, .choices[0].message]'
+        jq -ce 'select(.usage.completion_tokens>0)'
 }
 chat lookup 'Say hello.' >"$dir/cold"
 chat lookup 'What is two plus two?' >"$dir/other"
 chat lookup 'Say hello.' >"$dir/warm"
-cmp "$dir/cold" "$dir/warm"
+jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/cold" >/dev/null
+jq -e '.usage.prompt_tokens_details.cached_tokens >= 128' "$dir/other" >/dev/null
+jq -es '.[0].choices == .[1].choices and .[1].usage.prompt_tokens_details.cached_tokens >= 128' \
+    "$dir/cold" "$dir/warm" >/dev/null
 chat search 'Say hello.' >"$dir/changed"
-cat "$dir/server.log"
-test "$(grep -c 'reused .* template tokens' "$dir/server.log")" = 2
-test "$(grep -c "^$method blocks=" "$dir/server.log")" = 4
+jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/changed" >/dev/null
+
+# Extend a plain conversation without a session ID. The last partial tile
+# must be evaluated using the current request, including the MTP boundary.
+turn() {
+    jq -nc --arg start "$1" --arg answer "$2" '{
+        model:"qwen4",temperature:0,max_tokens:8,
+        messages:([{role:"user",content:($start + (" blue" * 27) + ". Say hello.")}] +
+          (if $answer=="" then [] else [{role:"assistant",content:$answer},
+             {role:"user",content:"Say goodbye."}] end))}' |
+        curl --noproxy '*' -fsS --max-time 180 "$base/chat/completions" \
+            -H 'Content-Type: application/json' --data-binary @- |
+        jq -ce 'select(.usage.completion_tokens>0 and
+            .timings.prompt_n + .usage.prompt_tokens_details.cached_tokens == .usage.prompt_tokens)'
+}
+turn Red "" >"$dir/first"
+turn Red "Hello!" >"$dir/extended"
+turn Green "Hello!" >"$dir/edit"
+turn Red "Hello!" >"$dir/fresh"
+jq -es '.[0].usage.prompt_tokens_details.cached_tokens == 0 and
+    .[1].usage.prompt_tokens_details.cached_tokens == (((.[0].usage.prompt_tokens-1)/8|floor)*8) and
+    .[2].usage.prompt_tokens_details.cached_tokens == 0 and
+    .[3].usage.prompt_tokens_details.cached_tokens == 0 and
+    .[1].choices == .[3].choices' "$dir/first" "$dir/extended" "$dir/edit" "$dir/fresh" >/dev/null
+test "$(grep -c "^$method blocks=" "$dir/server.log")" = 8
+echo "$method prompt reuse, edits and tool changes passed"

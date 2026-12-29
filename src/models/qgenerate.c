@@ -39,11 +39,37 @@ void q_end(QGeneration *g) {
 static int lookup_disabled;
 void q_disable_lookup(void) { lookup_disabled=1; }
 
-// Each snapshot worker keeps one immutable tool-template prefix.
-// Snapshot both models before any user message. Match every token on reuse.
-static _Thread_local QState *cache;
-static _Thread_local DFlash *draft_cache;
-static _Thread_local int cache_ids[8192], cached;
+// Keep separate bounded checkpoints so editing a message does not evict
+// a costly tool template. Workers never share mutable decoder state.
+enum { PREFIX_LIMIT=8192 };
+typedef struct {
+    QState *state;
+    DFlash *draft;
+    int ids[PREFIX_LIMIT],count;
+} Prefix;
+static _Thread_local Prefix tools,conversation;
+
+static int restore(QGeneration *g,const Prefix *p,const int *ids,int n,int draft) {
+    if (!p->count || p->count>=n || (draft && !p->draft) ||
+        memcmp(p->ids,ids,p->count*sizeof(int))) return 0;
+    QState *state=q_clone_prefix(p->state,g->mtp);
+    if (!state) return 0;
+    if (draft) {
+        g->draft=dflash_clone_prefix(p->draft);
+        if (!g->draft) { q_free(state); return 0; }
+    }
+    g->state=state;
+    return p->count;
+}
+
+static void snapshot(Prefix *p,const QGeneration *g,const int *ids,int n) {
+    q_free(p->state);
+    dflash_free(p->draft);
+    p->state=q_clone_prefix(g->state,g->mtp);
+    p->draft=p->state && g->draft ? dflash_clone_prefix(g->draft) : NULL;
+    p->count=p->state ? n : 0;
+    if (p->count) memcpy(p->ids,ids,n*sizeof(int));
+}
 
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client) {
     if (n<1 || n>q_context) return -1;
@@ -60,14 +86,20 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     int speculate=cf_draft_enabled() && !sampling->guide && (dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
                   q_context-n>=minimum && (!sampling->temperature || sampling->top_k==1);
     g->mtp=speculate && q_mtp_enabled();
+    int draft=speculate && !g->mtp;
+    // A chat's last prompt tile must run again to predict the first
+    // answer with this request's vocabulary. Never save generated rows.
+    int edge=prefix ? (n-1)/Q_TILE*Q_TILE : 0;
+    if (edge>PREFIX_LIMIT) edge=PREFIX_LIMIT;
     prefix-=prefix%Q_TILE;
-    if (prefix<128 || prefix>8192 || prefix>=n) prefix=0;
+    if (prefix<128 || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
+    if (edge<prefix+2*Q_TILE) edge=0;
     g->state=NULL;
-    if (prefix && cached==prefix && (!speculate || g->mtp || draft_cache) &&
-        !memcmp(ids,cache_ids,prefix*sizeof(int)))
-        g->state=q_clone_prefix(cache,g->mtp);
-    g->cached=g->state ? prefix : 0;
+    g->draft=NULL;
+    g->cached=edge && conversation.count>prefix ? restore(g,&conversation,ids,n,draft) : 0;
+    if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft);
     if (!g->state) g->state=q_new();
+    if (draft && !g->draft) g->draft=dflash_new();
     g->batch=speculate && q_on_cuda();
     int width=q_vocab_limit ? q_vocab_limit : q_vocab();
     int lookup=!lookup_disabled && !speculate && q_on_cuda() && limit>2 && q_context-n>=2;
@@ -80,8 +112,6 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         else g->lookup.width=0;
     }
     g->scores=malloc((speculate || g->history ? Q_TILE : 1)*width*sizeof(float));
-    g->draft=NULL;
-    if (speculate && !g->mtp) g->draft=g->cached ? dflash_clone_prefix(draft_cache) : dflash_new();
     if (!g->state || !g->scores || (speculate && !g->mtp && !g->draft)) {
         q_end(g);
         return -2;
@@ -90,7 +120,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         q_end(g);
         return -2;
     }
-    if (g->mtp && (g->cached ? q_mtp_append(g->state,ids+prefix-Q_TILE+1,Q_TILE)
+    if (g->mtp && (g->cached ? q_mtp_append(g->state,ids+g->cached-Q_TILE+1,Q_TILE)
                              : q_mtp_start(g->state))) {
         q_end(g);
         return -2;
@@ -106,21 +136,17 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
             return -3;
         }
         int rows=n-i<Q_TILE ? n-i : Q_TILE;
-        // The reusable prefix must have a complete window of its own.
-        float *taps=dflash_prompt_taps(g->draft,rows,i<prefix ? prefix : n);
+        // Each checkpoint needs its own complete draft window, including
+        // when the next uncached suffix is longer than that window.
+        int end=i<prefix ? prefix : i<edge ? edge : n;
+        float *taps=dflash_prompt_taps(g->draft,rows,end);
         g->next=q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
         if (g->next<0 || (taps && dflash_append(g->draft,rows))) {
             q_end(g);
             return -2;
         }
-        if (i+rows==prefix) {
-            q_free(cache);
-            dflash_free(draft_cache);
-            cache=q_clone_prefix(g->state,g->mtp);
-            draft_cache=cache && g->draft ? dflash_clone_prefix(g->draft) : NULL;
-            cached=cache ? prefix : 0;
-            if (cache) memcpy(cache_ids,ids,prefix*sizeof(int));
-        }
+        if (i+rows==prefix) snapshot(&tools,g,ids,prefix);
+        if (i+rows==edge) snapshot(&conversation,g,ids,edge);
         // MTP input t consumes ID t+1. Cache before crossing the boundary.
         if (g->mtp && q_mtp_append(g->state,ids+i+1,rows-(i+rows==n))) {
             q_end(g);
@@ -277,7 +303,7 @@ void q_report(QGeneration *g,const char *label) {
     if (g->serial)
         fprintf(stderr,"%s %s: %d target steps in %.1f ms\n",method,
                 g->fallback ? "low acceptance" : "tail",g->serial,g->serial_time*1000);
-    if (g->cached) fprintf(stderr,"reused %d template tokens\n",g->cached);
+    if (g->cached) fprintf(stderr,"reused %d prompt tokens\n",g->cached);
     double prefill=g->first-g->start;
     const char *backend=q_backend();
     char decode[64]="n/a";
