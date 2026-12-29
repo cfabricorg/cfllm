@@ -82,25 +82,28 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
         unsigned both=*(const unsigned short *)(s+(g%4)+8);
         unsigned scales=g<4 ? sa&0x3f3f : (both&0x0f0f) | ((sa&0xc0c0)>>2);
         unsigned mins=g<4 ? sb&0x3f3f : ((both>>4)&0x0f0f) | ((sb&0xc0c0)>>2);
-        float scale=cf_cuda_from_f16(*(const unsigned short *)block);
-        float min=cf_cuda_from_f16(*(const unsigned short *)(block+2));
+        unsigned pair=*(const unsigned *)block;
+        float scale=cf_cuda_from_f16(pair);
+        float min=cf_cuda_from_f16(pair>>16);
         float r0=scale*GG_CODE(scales&255), r1=scale*GG_CODE(scales>>8);
-        float m0=min*GG_CODE(mins&255), m1=min*GG_CODE(mins>>8);
+        // All products have at most 11 + 6 + 5 significant bits. Fold
+        // the negative minimum into FMA without another rounding.
+        float m0=-min*GG_CODE(mins&255), m1=-min*GG_CODE(mins>>8);
 #ifdef GG_Q5
         unsigned q=((const unsigned *)(block+48))[lane];
         unsigned hi=((const unsigned *)(block+16))[lane%8]>>g;
         unsigned l=(q&0x0f0f0f0f)|((hi&0x01010101)<<4);
         unsigned h=((q>>4)&0x0f0f0f0f)|((hi&0x02020202)<<3);
-        float w0=r0*GG_CODE(l&31)-m0, w1=r0*GG_CODE((l>>8)&31)-m0;
-        float w2=r0*GG_CODE((l>>16)&31)-m0, w3=r0*GG_CODE(l>>24)-m0;
-        float w4=r1*GG_CODE(h&31)-m1, w5=r1*GG_CODE((h>>8)&31)-m1;
-        float w6=r1*GG_CODE((h>>16)&31)-m1, w7=r1*GG_CODE(h>>24)-m1;
+        float w0=r0*GG_CODE(l&31)+m0, w1=r0*GG_CODE((l>>8)&31)+m0;
+        float w2=r0*GG_CODE((l>>16)&31)+m0, w3=r0*GG_CODE(l>>24)+m0;
+        float w4=r1*GG_CODE(h&31)+m1, w5=r1*GG_CODE((h>>8)&31)+m1;
+        float w6=r1*GG_CODE((h>>16)&31)+m1, w7=r1*GG_CODE(h>>24)+m1;
 #else
         unsigned q=((const unsigned *)(block+16))[lane];
-        float w0=r0*GG_CODE(q&15)-m0, w1=r0*GG_CODE((q>>8)&15)-m0;
-        float w2=r0*GG_CODE((q>>16)&15)-m0, w3=r0*GG_CODE((q>>24)&15)-m0;
-        float w4=r1*GG_CODE((q>>4)&15)-m1, w5=r1*GG_CODE((q>>12)&15)-m1;
-        float w6=r1*GG_CODE((q>>20)&15)-m1, w7=r1*GG_CODE(q>>28)-m1;
+        float w0=r0*GG_CODE(q&15)+m0, w1=r0*GG_CODE((q>>8)&15)+m0;
+        float w2=r0*GG_CODE((q>>16)&15)+m0, w3=r0*GG_CODE((q>>24)&15)+m0;
+        float w4=r1*GG_CODE((q>>4)&15)+m1, w5=r1*GG_CODE((q>>12)&15)+m1;
+        float w6=r1*GG_CODE((q>>20)&15)+m1, w7=r1*GG_CODE(q>>28)+m1;
 #endif
         const float *p=x+j+32*g+4*(lane%8);
 #endif
