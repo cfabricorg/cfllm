@@ -26,7 +26,7 @@ reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/one" "$@"
 reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --resume "$tmp/one" --rank 4
 reject ./cfllm tune qwen3 "$model" "$tmp/pair" "$tmp/bad" --resume "$tmp/one"
 test ! -f "$tmp/bad"
-./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/two" --resume "$tmp/one" --threads 12 >"$tmp/resumed"
+./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/two" --resume "$tmp/one" --threads 8 >"$tmp/resumed"
 ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/full" "$@" --epochs 2 --eval "$tmp/pair" >"$tmp/report"
 cmp "$tmp/two" "$tmp/full"
 grep -q '"epochs":2,"steps":2,' "$tmp/report"

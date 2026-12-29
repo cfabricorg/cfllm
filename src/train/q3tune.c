@@ -22,9 +22,13 @@ struct Q3Adapter {
 };
 
 static const Id seed=14695981039346656037ULL;
+static inline Id hash_byte(Id h,unsigned char byte) {
+    return (h^byte)*1099511628211ULL;
+}
+
 Id q3_hash(Id h,const void *ptr,size_t bytes) {
     const unsigned char *p=ptr;
-    for (size_t i=0;i<bytes;i++) h=(h^p[i])*1099511628211ULL;
+    for (size_t i=0;i<bytes;i++) h=hash_byte(h,p[i]);
     return h;
 }
 
@@ -36,7 +40,20 @@ static void digest(void *ctx,int lane,int lanes) {
     for (int i=lane;i<32;i+=lanes) {
         const TensorFile *f=d->m->shards+i/16;
         long lo=f->size*(i%16)/16,hi=f->size*(i%16+1)/16;
-        d->sums[i]=q3_hash(seed,f->data+lo,hi-lo);
+        // Interleave two independent chunks from the same shard. Keep
+        // their original boundaries, order and any extra byte at the end.
+        if (i%16+lanes<16) {
+            long next=f->size*(i%16+lanes)/16,end=f->size*(i%16+lanes+1)/16;
+            long n=f->size/16;
+            Id a=seed,b=seed;
+            for (long j=0;j<n;j++) {
+                a=hash_byte(a,f->data[lo+j]);
+                b=hash_byte(b,f->data[next+j]);
+            }
+            d->sums[i]=q3_hash(a,f->data+lo+n,hi-lo-n);
+            i+=lanes;
+            d->sums[i]=q3_hash(b,f->data+next+n,end-next-n);
+        } else d->sums[i]=q3_hash(seed,f->data+lo,hi-lo);
     }
 }
 
