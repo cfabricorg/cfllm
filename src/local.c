@@ -280,8 +280,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         if (marker==Q_CALL) o->calling=1;
         if (marker==Q_CALL_END) {
             if (end_call(o,chat,id,1)) return;
-            // Qwen3 represents one call followed by one observation.
-            if (qwen3 && o->count) break;
+            if ((chat->serial && o->count) || o->count==64) break;
         }
     }
     if (o->calling && end_call(o,chat,id,0)) return;

@@ -174,6 +174,28 @@ static int generation(QTokens *t) {
         q_special(t,Q_THINK) || q_text(t,"\n\n") || q_special(t,Q_THINK_END) || q_text(t,"\n\n");
 }
 
+static int call_body(QTokens *t,Json *j,size_t fn) {
+    if (q_special(t,Q_CALL)) return 1;
+    char *text=NULL;
+    size_t len;
+    FILE *f=open_memstream(&text,&len);
+    if (!f) return 1;
+    fputs("\n{\"name\": ",f);
+    int bad=dump(f,j,json_get(j,fn,"name"));
+    fputs(", \"arguments\": ",f);
+    size_t args=json_get(j,fn,"arguments");
+    if (json_is(j,args,'"')) {
+        char *raw=json_string(j,args);
+        Json obj={0};
+        bad|=!raw || !json_parse(&obj,raw) || !json_is(&obj,1,'{') || dump(f,&obj,1);
+        json_free(&obj);
+        free(raw);
+    } else bad|=!json_is(j,args,'{') || dump(f,j,args);
+    fputs("}\n",f);
+    if (finish_text(t,f,&text,bad) || q_special(t,Q_CALL_END)) return 1;
+    return 0;
+}
+
 static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start) {
     if (start ? generation(t) : q_special(t,Q_START)) return 1;
     if (start) {
@@ -181,26 +203,12 @@ static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start
         content+=strspn(content,"\n");
     }
     if (body(t,start ? "" : "assistant\n",content,fn && *content ? "\n" : "")) return 1;
-    if (fn) {
-        if (q_special(t,Q_CALL)) return 1;
-        char *text=NULL;
-        size_t len;
-        FILE *f=open_memstream(&text,&len);
-        if (!f) return 1;
-        fputs("\n{\"name\": ",f);
-        int bad=dump(f,j,json_get(j,fn,"name"));
-        fputs(", \"arguments\": ",f);
-        size_t args=json_get(j,fn,"arguments");
-        if (json_is(j,args,'"')) {
-            char *raw=json_string(j,args);
-            Json obj={0};
-            bad|=!raw || !json_parse(&obj,raw) || !json_is(&obj,1,'{') || dump(f,&obj,1);
-            json_free(&obj);
-            free(raw);
-        } else bad|=!json_is(j,args,'{') || dump(f,j,args);
-        fputs("}\n",f);
-        if (finish_text(t,f,&text,bad) || q_special(t,Q_CALL_END)) return 1;
-    }
+    if (fn && json_is(j,fn,'[')) {
+        for (size_t call=json_first(j,fn);call;call=json_next(j,fn,call)) {
+            if (call_body(t,j,json_get(j,call,"function"))) return 1;
+            if (json_next(j,fn,call) && q_text(t,"\n")) return 1;
+        }
+    } else if (fn && call_body(t,j,fn)) return 1;
     return end(t);
 }
 
@@ -277,6 +285,7 @@ int q3_history(QTokens *t,QChat *chat,const char *json) {
     chat->tools=json_get(j,1,"tools");
     if (!json_first(j,chat->tools)) return q_history(t,json,text_turn) || generation(t);
     chat->json_calls=1;
+    chat->serial=json_is(j,json_get(j,1,"parallel_tool_calls"),'f');
     size_t messages=json_get(j,1,"messages"),i=json_first(j,messages);
     char *system=NULL;
     if (role_is(j,i,"system") || role_is(j,i,"developer")) {
@@ -286,7 +295,9 @@ int q3_history(QTokens *t,QChat *chat,const char *json) {
     }
     int bad=system_turn(t,j,system,chat->tools),last=0;
     free(system);
-    char *pending=NULL;
+    // The gateway has already matched tool_call_id values and put
+    // results in call order. Consecutive responses share one user turn.
+    int pending=0,group=0;
     for (;i && !bad;i=json_next(j,messages,i)) {
         size_t calls=json_get(j,i,"tool_calls"),call=json_first(j,calls);
         if (calls && !json_is(j,calls,'[')) { bad=1; break; }
@@ -294,28 +305,25 @@ int q3_history(QTokens *t,QChat *chat,const char *json) {
         char *text=json_string(j,c);
         last=0;
         if (pending) {
-            char *id=json_string(j,json_get(j,i,"tool_call_id"));
-            bad=!role_is(j,i,"tool") || call || !id || strcmp(id,pending) || !text || observation(t,text,1);
-            free(id);
-            free(pending);
-            pending=NULL;
-            last=1;
+            bad=!role_is(j,i,"tool") || call || !text ||
+                (group ? q_text(t,"\n") : q_special(t,Q_START) || q_text(t,"user\n")) ||
+                response(t,151665) || body(t,"\n",text,"\n") || response(t,151666);
+            group=1;
+            if (!--pending) {
+                if (!bad) bad=end(t);
+                group=0;
+                last=1;
+            }
         } else if (role_is(j,i,"user")) {
             bad=call || !text || observation(t,text,0);
             last=1;
         } else if (role_is(j,i,"assistant")) {
-            size_t fn=json_get(j,call,"function");
-            if (call) {
-                pending=json_string(j,json_get(j,call,"id"));
-                if (!c || json_is(j,c,'n')) text=strdup("");
-                bad=!fn || !pending || !*pending || json_next(j,calls,call) ||
-                    !json_is(j,json_get(j,fn,"name"),'"');
-            }
-            if (!bad) bad=!text || assistant(t,j,text,fn,NULL);
+            for (size_t k=call;k;k=json_next(j,calls,k)) pending++;
+            if (call && (!c || json_is(j,c,'n'))) text=strdup("");
+            bad=!text || assistant(t,j,text,call ? calls : 0,NULL);
         } else bad=1;
         free(text);
     }
-    free(pending);
     return bad || !last || generation(t);
 }
 

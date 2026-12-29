@@ -74,8 +74,11 @@ curl -sS http://127.0.0.1:8184/v1/chat/completions \
 `tool_choice` accepts `auto` (default), `none`, `required`, or a named
 function such as `{"type":"function","function":{"name":"build_status"}}`.
 The guided decoder emits one call per turn. Ordinary non-strict
-automatic requests use the native Qwen templates. Qwen3 returns one call
-per turn and expects a matching result. Qwen4 can return several calls.
+automatic requests use the native Qwen templates. Qwen3 and Qwen4 can
+return multiple calls. Set `parallel_tool_calls` to `false` to stop at the
+first valid call. Return a contiguous group of tool messages after the
+assistant, one per call ID. The gateway matches up to 64 results per turn
+in any order and rejects missing, duplicate and unknown IDs.
 
 ### Gemma 4 tool calls
 

@@ -345,9 +345,27 @@ int guide_accepts(const Guide *g,const char *object) {
 int guide_accepts_tool(Json *j,size_t function,const char *object) {
     Guide *g=calloc(1,sizeof(Guide));
     if (!g) return 0;
-    g->cursor.rule=parameters(g,j,json_get(j,function,"parameters"),
-                              json_is(j,json_get(j,function,"strict"),'t'));
-    int ok=g->cursor.rule && guide_accepts(g,object);
+    size_t schema=json_get(j,function,"parameters");
+    int strict=json_is(j,json_get(j,function,"strict"),'t');
+    Rule *r=parameters(g,j,schema,strict);
+    g->cursor.rule=r;
+    // Non-strict native tools may carry extra keys. Keep the declared
+    // types and required mask, and track extras for duplicate detection.
+    if (r && schema && !strict && !json_is(j,json_get(j,schema,"additionalProperties"),'f')) {
+        Json args={0};
+        if (!json_parse(&args,object) || !json_is(&args,1,'{')) r=NULL;
+        if (r) r->closed=1;
+        for (size_t i=2;r && i<args.tokens[1].next;i=args.tokens[i+1].next) {
+            char *key=raw(&args,i);
+            if (!key) { r=NULL; break; }
+            int k=0;
+            while (k<r->count && strcmp(r->key[k],key)) k++;
+            if (k<r->count) free(key);
+            else if (!add(r,key,&any)) r=NULL;
+        }
+        json_free(&args);
+    }
+    int ok=r && guide_accepts(g,object);
     guide_free(g);
     return ok;
 }
@@ -512,7 +530,78 @@ static char *rewrite(Json *j,const char *instruction,int stories,int guided) {
     return body;
 }
 
+// Qwen templates associate observations by position. Accept results in
+// completion order on the wire and render them in the original call order.
+static int order_results(Json *j,char **body) {
+    size_t messages=json_get(j,1,"messages");
+    char *updated=NULL;
+    size_t length=0,from=0;
+    FILE *f=NULL;
+    for (size_t m=json_first(j,messages);m;m=json_next(j,messages,m)) {
+        size_t calls=json_get(j,m,"tool_calls");
+        if (eq(j,json_get(j,m,"role"),"tool") || json_get(j,m,"tool_call_id")) goto bad;
+        if (!calls) continue;
+        if (!eq(j,json_get(j,m,"role"),"assistant") || !json_is(j,calls,'[')) goto bad;
+        size_t ids[OPTIONS],results[OPTIONS]={0};
+        int n=0;
+        for (size_t c=json_first(j,calls);c;c=json_next(j,calls,c)) {
+            size_t id=json_get(j,c,"id"),fn=json_get(j,c,"function"),name=json_get(j,fn,"name");
+            size_t args=json_get(j,fn,"arguments"),type=json_get(j,c,"type");
+            if (n==OPTIONS || !json_is(j,id,'"') || eq(j,id,"") ||
+                !json_is(j,name,'"') || eq(j,name,"") || (type && !eq(j,type,"function"))) goto bad;
+            if (!json_is(j,args,'{')) {
+                char *s=json_string(j,args);
+                Json parsed={0};
+                int ok=s && json_parse(&parsed,s) && json_is(&parsed,1,'{');
+                json_free(&parsed);
+                free(s);
+                if (!ok) goto bad;
+            }
+            ids[n++]=id;
+        }
+        size_t first=json_next(j,messages,m);
+        int reorder=0;
+        for (int i=0;i<n;i++) {
+            m=json_next(j,messages,m);
+            if (!m || !eq(j,json_get(j,m,"role"),"tool") || json_get(j,m,"tool_calls")) goto bad;
+            char *id=json_string(j,json_get(j,m,"tool_call_id"));
+            if (!id) goto bad;
+            int k=0;
+            while (k<n && !eq(j,ids[k],id)) k++;
+            free(id);
+            if (k==n || results[k]) goto bad;
+            results[k]=m;
+            if (i!=k) reorder=1;
+        }
+        if (!reorder) continue;
+        if (!f && !(f=open_memstream(&updated,&length))) goto bad;
+        fwrite(*body+from,1,j->tokens[first].start-from,f);
+        for (int i=0;i<n;i++) {
+            if (i) fputc(',',f);
+            json_raw(f,j,results[i]);
+        }
+        from=j->tokens[m].end;
+    }
+    if (f) {
+        fputs(*body+from,f);
+        if (fclose(f)) { free(updated); return 0; }
+        json_free(j);
+        free(*body);
+        *body=updated;
+        return json_parse(j,updated);
+    }
+    return 1;
+bad:
+    if (f) fclose(f);
+    free(updated);
+    return 0;
+}
+
 static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
+    size_t parallel=json_get(j,1,"parallel_tool_calls");
+    if (parallel && !json_is(j,parallel,'t') && !json_is(j,parallel,'f'))
+        return "Expected a boolean parallel_tool_calls";
+    if (!order_results(j,body)) return "Expected one matching tool result per function call (up to 64 per turn)";
     size_t tools=json_get(j,1,"tools"), choice=json_get(j,1,"tool_choice");
     size_t format=json_get(j,1,"response_format"), type=json_get(j,format,"type");
     size_t schema=json_get(j,json_get(j,format,"json_schema"),"schema");
@@ -597,7 +686,7 @@ const char *guide_prepare(Guide **out,char **body,int stories,int qwen) {
     *out=NULL;
     if (!strstr(*body,"\"tools\"") && !strstr(*body,"\"tool_choice\"") &&
         !strstr(*body,"\"response_format\"") && !strstr(*body,"\"tool_calls\"") &&
-        !strstr(*body,"\"tool_call_id\"")) return NULL;
+        !strstr(*body,"\"tool_call_id\"") && !strstr(*body,"\"parallel_tool_calls\"")) return NULL;
     Json j;
     if (!json_parse(&j,*body)) return "Invalid chat JSON";
     if (!json_is(&j,1,'{')) { json_free(&j); return "Expected a chat object"; }

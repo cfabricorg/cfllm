@@ -185,6 +185,7 @@ const char *q_chat(QChat *chat,QTokens *t,const char *body) {
     int level=effort(j);
     if (level<0) return "Unsupported or conflicting Qwen4 reasoning settings";
     chat->thinking=level>1;
+    chat->serial=json_is(j,json_get(j,1,"parallel_tool_calls"),'f');
     size_t tools=json_get(j,1,"tools"), choice=json_get(j,1,"tool_choice");
     if (tools && !json_is(j,tools,'[')) return "Expected an array of function tools";
     if (choice && !equal(j,choice,"auto") && !equal(j,choice,"none"))
@@ -319,7 +320,8 @@ char *q_tool_call(QChat *chat,char *body,long id,int index,int stream) {
     if (!f) return NULL;
     int bad=read_args(f,&chat->json,fn,body);
     if (fclose(f) || bad) { free(args); return NULL; }
-    char *call=serialize_call(name,args,id,index,stream);
+    char *call=guide_accepts_tool(&chat->json,fn,args) ?
+        serialize_call(name,args,id,index,stream) : NULL;
     free(args);
     return call;
 }
