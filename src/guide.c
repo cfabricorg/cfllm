@@ -39,7 +39,53 @@ struct Guide {
     char *data;
     size_t length, capacity;
     int tools, answer, automatic;
+    int labels,missing;
+    float *logits;
 };
+
+Guide *guide_decision(int count,float *logits) {
+    if (count<2 || count>26 || !logits) return NULL;
+    Guide *g=calloc(1,sizeof(Guide));
+    if (g) {
+        g->labels=count;
+        g->logits=logits;
+    }
+    return g;
+}
+
+int guide_missing_label(const Guide *g) { return g && g->missing; }
+
+// PieceAt resolves compact vocabulary rows and excludes control tokens.
+// Distinct single tokens such as "A" and " A" represent the same answer.
+static int decision_row(Guide *g,const float *scores,int rows,PieceAt piece,void *model) {
+    if (!piece || guide_done(g)) return -1;
+    int ids[26];
+    for (int i=0;i<g->labels;i++) ids[i]=-1;
+    for (int r=0;r<rows;r++) {
+        size_t len=0;
+        const char *s=piece(model,r,&len);
+        if (!s) continue;
+        if (len==2 && s[0]==' ') { s++; len--; }
+        if (len!=1 || *s<'A' || *s>='A'+g->labels) continue;
+        if (!isfinite(scores[r])) return -1;
+        int i=*s-'A';
+        if (ids[i]<0) {
+            ids[i]=r;
+            g->logits[i]=scores[r];
+        } else {
+            float a=g->logits[i],b=scores[r];
+            g->logits[i]=fmaxf(a,b)+log1pf(expf(-fabsf(a-b)));
+            if (b>scores[ids[i]]) ids[i]=r;
+        }
+    }
+    int best=0;
+    for (int i=0;i<g->labels;i++) {
+        if (ids[i]<0) { g->missing=1; return -1; }
+        if (g->logits[i]>g->logits[best]) best=i;
+    }
+    g->cursor.mode=DONE;
+    return ids[best];
+}
 
 void guide_free(Guide *g) {
     if (!g) return;
@@ -427,6 +473,7 @@ int guide_feed(Guide *g,const char *p,size_t n) {
 // test rows that can improve on the best admissible score seen so far.
 int sample_row(const Sampling *s,unsigned *rng,const float *scores,int rows,PieceAt piece,void *model) {
     Guide *g=s->guide;
+    if (g && g->labels) return decision_row(g,scores,rows,piece,model);
     int greedy=!s->temperature || s->top_k==1;
     int k=s->top_k && s->top_k<rows ? s->top_k : rows;
     Choice local[512];
