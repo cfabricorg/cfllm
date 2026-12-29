@@ -22,7 +22,7 @@ typedef struct {
 typedef struct CfMemory CfMemory;
 typedef struct {
     CfMemory *memory;
-    int width,trace,delay,available,cursor,learned,sampled;
+    int width,prompt_width,trace,delay,available,cursor,learned,sampled;
     int ids[CF_LEARN_ROWS],ready[CF_LEARN_ROWS];
     CfToolDraft copy;
 } CfLookup;

@@ -122,6 +122,13 @@ static int check_seed(void) {
     cf_lookup_init(&d,&s,8);
     cf_lookup_begin(&d,m,ids,8);
     if (cf_lookup_plan(&d,ids,9,8,32,-1,-1)!=4 || !d.learned || d.ids[1]!=29) return 1;
+    // A wide learned tile must not enlarge the backend's ordinary
+    // prompt-only guesses when a different request has no learned match.
+    int other[]={10,11,12,13};
+    cf_lookup_init(&d,&s,4);
+    cf_lookup_begin(&d,m,other,4);
+    d.width=CF_LEARN_ROWS;
+    if (cf_lookup_plan(&d,other,4,32,128,-1,-1)!=4 || d.learned) return 1;
     cf_memory_close(m);
     return 0;
 }

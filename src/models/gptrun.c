@@ -262,6 +262,7 @@ done:
 
 void gpt_learn_begin(CfMemory *memory) {
     cf_lookup_begin(&seq.lookup,memory,seq.tokens,seq.pos);
+    if (seq.lookup.memory) seq.lookup.width=TILE;
 }
 
 void gpt_learn_finish(void) { cf_lookup_finish(&seq.lookup); }
