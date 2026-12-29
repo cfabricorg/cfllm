@@ -664,32 +664,42 @@ static _Thread_local float cosine[Q_GROUP+Q_TILE][32], sine[Q_GROUP+Q_TILE][32];
 static double frequency[32];
 static _Thread_local int rotary_position[Q_GROUP+Q_TILE];
 
-static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,ExpertReads *reads) {
-    ExpertView *view=f->file ? NULL : &experts_by_layer[f->number][id];
+static int cold_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,
+                       ExpertReads *reads,ExpertView *view) {
     PackedBatch *batch[3]={first,first,down};
     int index[3]={2*slot,2*slot+1,slot};
-    if (!view || __atomic_load_n(&view->status,__ATOMIC_ACQUIRE)!=VIEW_READY) {
-        if (packed_weights(f,id,"gate",512,2048,first,index[0],reads) ||
-            packed_weights(f,id,"up",512,2048,first,index[1],reads) ||
-            packed_weights(f,id,"down",2048,512,down,index[2],reads)) return 1;
-        // The batch already has valid pointers. Losing the publication
-        // race costs no wait and never exposes a partially filled view.
-        int empty=VIEW_EMPTY;
-        if (!view || !__atomic_compare_exchange_n(&view->status,&empty,VIEW_WRITING,0,
-                                                  __ATOMIC_RELAXED,__ATOMIC_RELAXED)) return 0;
-        for (int j=0; j<3; j++) {
-            view->weights[j]=batch[j]->weights[index[j]];
-            view->scales[j]=batch[j]->scales[index[j]];
-            view->factors[j]=batch[j]->factors[index[j]];
-        }
-        __atomic_store_n(&view->status,VIEW_READY,__ATOMIC_RELEASE);
-    } else {
-        for (int j=0; j<3; j++) {
-            batch[j]->weights[index[j]]=view->weights[j];
-            batch[j]->scales[index[j]]=view->scales[j];
-            batch[j]->factors[index[j]]=view->factors[j];
-        }
+    if (packed_weights(f,id,"gate",512,2048,first,index[0],reads) ||
+        packed_weights(f,id,"up",512,2048,first,index[1],reads) ||
+        packed_weights(f,id,"down",2048,512,down,index[2],reads)) return 1;
+    // The batch already has valid pointers. Losing the publication
+    // race costs no wait and never exposes a partially filled view.
+    int empty=VIEW_EMPTY;
+    if (!view || !__atomic_compare_exchange_n(&view->status,&empty,VIEW_WRITING,0,
+                                              __ATOMIC_RELAXED,__ATOMIC_RELAXED)) return 0;
+    for (int j=0; j<3; j++) {
+        view->weights[j]=batch[j]->weights[index[j]];
+        view->scales[j]=batch[j]->scales[index[j]];
+        view->factors[j]=batch[j]->factors[index[j]];
     }
+    __atomic_store_n(&view->status,VIEW_READY,__ATOMIC_RELEASE);
+    return 0;
+}
+
+static int bind_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,ExpertReads *reads) {
+    ExpertView *view=f->file ? NULL : &experts_by_layer[f->number][id];
+    if (!view || __atomic_load_n(&view->status,__ATOMIC_ACQUIRE)!=VIEW_READY)
+        return cold_expert(f,id,slot,first,down,reads,view);
+    // The hot path needs just the two adjacent gate/up entries and one down entry.
+    int pair=2*slot;
+    first->weights[pair]=view->weights[0];
+    first->weights[pair+1]=view->weights[1];
+    first->scales[pair]=view->scales[0];
+    first->scales[pair+1]=view->scales[1];
+    first->factors[pair]=view->factors[0];
+    first->factors[pair+1]=view->factors[1];
+    down->weights[slot]=view->weights[2];
+    down->scales[slot]=view->scales[2];
+    down->factors[slot]=view->factors[2];
     return 0;
 }
 
