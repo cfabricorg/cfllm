@@ -69,6 +69,21 @@ precedence. For the Radeon plugin, build with `make hip`.
 ./cfllm --cuda -n 64 run gemma4:31b 'Explain why integer division can round down.'
 ```
 
+## Train and run text diffusion
+
+Try masked character generation on CPU, or run Qwen3 block diffusion
+with the packed CUDA path on a supported NVIDIA GPU.
+
+```sh
+./cfllm run mdlm:11m 'KING:' -n 64 --temperature 0.8
+./cfllm run qwen3-bd3lm:0.6b --auto --steps 32 -n 64 'Explain recursion.'
+./cfllm diffusion train train.txt build/tiny.safetensors --steps 500 --eval dev.txt
+```
+
+The [text diffusion guide](doc/diffusion.md) covers model downloads,
+infilling, CPU and CUDA training, adapter fitting, streaming and
+[matched benchmarks](doc/diffusion.md#measure-speed-and-quality).
+
 ## Measured generation speed
 
 <!-- ai-benchmark:start -->
