@@ -28,6 +28,7 @@ static __device__ inline float cf_cuda_warp_max(float x) {
 
 #include "cuda/linear.c"
 #include "cuda/kvattend.c"
+#include "cuda/ffstage.c"
 #include "cuda/peaks.c"
 #define GG_GRID __global__
 #define ggproject hip_q4

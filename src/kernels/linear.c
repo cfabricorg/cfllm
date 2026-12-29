@@ -25,7 +25,7 @@ static struct {
     Entry table[SLOTS];
     unsigned long room;
     int count;
-    Address slab,x,y,kv;
+    Address slab,x,y,z,kv;
     int cap,stride,layers,valid[64];
     float *tile;
 } state;
@@ -60,6 +60,65 @@ static int copy_matrix(Address dest,const unsigned char *w,const unsigned char *
     return state.driver.put(dest,w,bytes) || (extra && state.driver.put(dest+bytes,sc,extra));
 }
 
+static Entry *resident(const void *weights,const unsigned char *sc,long bytes,long extra) {
+    unsigned slot=(((Address)weights>>6)*0x9e3779b97f4a7c15UL >> 50);
+    Entry *e=state.table+slot;
+    while (e->host && (e->host!=weights || e->scales!=sc || e->bytes!=bytes || e->extra!=extra)) {
+        slot=(slot+1)%SLOTS;
+        e=state.table+slot;
+    }
+    if (!e->host && state.count<SLOTS*3/4 && bytes+extra<=state.room) {
+        Address addr;
+        if (state.driver.alloc(&addr,bytes+extra)) state.room=0;
+        else {
+            if (copy_matrix(addr,weights,sc,bytes,extra)) { state.driver.release(addr); return NULL; }
+            *e=(Entry){weights,sc,addr,bytes,extra};
+            state.count++;
+            state.room-=bytes+extra;
+        }
+    }
+    return e;
+}
+
+// No scratch pointer escapes the lock. The up projection can overwrite
+// the unnormalized input once both branches have read the normalized row.
+int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
+               const void *norm,int bf16,float eps,int gelu,float *out) {
+    LinearDriver *d=&state.driver;
+    if (!d->stage || n<1 || n>TILE || width<1 || width>WIDTH || hidden<1 ||
+        hidden>WIDTH || width%16 || hidden%16) return 0;
+    Address data[3],scales[3];
+    int result=-1;
+    pthread_mutex_lock(&lock);
+    if (d->activate()) goto done;
+    for (int i=0;i<3;i++) {
+        int rows=i==2 ? width : hidden,cols=i==2 ? hidden : width;
+        int nv=w[i].type==LINEAR_NVFP4;
+        int stride=nv ? cols/2 : gg_row_bytes(w[i].type,cols);
+        if (!w[i].data || !stride || nv!=!!w[i].scales || !(w[i].factor>0)) goto done;
+        Entry *e=resident(w[i].data,w[i].scales,(long)rows*stride,nv ? (long)rows*(cols/16) : 0);
+        if (!e) goto done;
+        if (!e->host) { result=0; goto done; }
+        data[i]=e->device;
+        scales[i]=nv ? e->device+e->bytes : 0;
+    }
+    unsigned long bytes=n*width*sizeof(float);
+    if (d->put(norm ? state.z : state.x,x,bytes)) goto done;
+    if (norm && (d->put(state.y,norm,width*(bf16 ? 2 : 4)) ||
+        d->stage(state.z,state.y,state.x,width,n,bf16,eps))) goto done;
+    for (int i=0;i<2;i++)
+        if (d->launch(w[i].type,data[i],scales[i],w[i].factor,hidden,width,
+                      state.x,i ? state.z : state.y,n)) goto done;
+    if (d->stage(state.y,state.z,state.y,hidden,n,gelu ? 3 : 2,0) ||
+        d->launch(w[2].type,data[2],scales[2],w[2].factor,width,hidden,state.y,state.x,n) ||
+        d->get(out,state.x,bytes)) goto done;
+    result=1;
+done:
+    pthread_mutex_unlock(&lock);
+    if (result>0) for (int i=0;i<n*width;i++) if (!isfinite(out[i])) return -1;
+    return result;
+}
+
 static int project_rows(int type,const void *weights,const unsigned char *sc,float factor,
                         int rows,int cols,const float *x,float *out,int n,int *best) {
     if (!weights || !x || (!out && !best) || rows<1 || rows>ROWS || cols<1 || cols>WIDTH ||
@@ -73,29 +132,13 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
     else stride=gg_row_bytes(type,cols);
     if (!stride) return 1;
     long bytes=(long)rows*stride, extra=(long)rows*scale;
-    unsigned slot=(((Address)weights>>6)*0x9e3779b97f4a7c15UL >> 50);
     int bad=1;
     // Qwen4 can dispatch experts from several host threads. No caller
     // releases the staging buffers before its device work has completed.
     pthread_mutex_lock(&lock);
     if (state.driver.activate()) goto done;
-    Entry *e=state.table+slot;
-    while (e->host && (e->host!=weights || e->scales!=sc || e->bytes!=bytes || e->extra!=extra)) {
-        slot=(slot+1)%SLOTS;
-        e=state.table+slot;
-    }
-    if (!e->host && state.count<SLOTS*3/4 && bytes+extra<=state.room) {
-        Address addr;
-        // Free memory can shrink after startup. Keep using the reserved
-        // slab if an optional resident allocation can no longer fit.
-        if (state.driver.alloc(&addr,bytes+extra)) state.room=0;
-        else {
-            if (copy_matrix(addr,weights,sc,bytes,extra)) { state.driver.release(addr); goto done; }
-            *e=(Entry){weights,sc,addr,bytes,extra};
-            state.count++;
-            state.room-=bytes+extra;
-        }
-    }
+    Entry *e=resident(weights,sc,bytes,extra);
+    if (!e) goto done;
     if (state.driver.put(state.x,x,n*cols*sizeof(float))) goto done;
     // Resident matrices do not use the upload slab. A single-token
     // vocabulary projection can use the entire output allocation.
@@ -221,6 +264,7 @@ void linear_close(void) {
     if (state.slab) state.driver.release(state.slab);
     if (state.x) state.driver.release(state.x);
     if (state.y) state.driver.release(state.y);
+    if (state.z) state.driver.release(state.z);
     free(state.tile);
     memset(&state,0,sizeof(state));
 }
@@ -231,7 +275,7 @@ Linear linear_open(int device,int share) {
     if (device==DEVICE_HIP) {
         void *lib=hip_library();
         if (!lib) return NULL;
-        int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v2");
+        int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v3");
         if (!init || init(d) || !d->peaks) {
             fprintf(stderr,"Cannot initialize HIP projections. Rebuild with make hip\n");
             return NULL;
@@ -239,7 +283,8 @@ Linear linear_open(int device,int share) {
     } else if (device!=DEVICE_CUDA || cuda_linear_driver(d)) return NULL;
     unsigned long size=TILE*WIDTH*sizeof(float);
     state.tile=malloc(size);
-    if (!state.tile || d->alloc(&state.slab,SLAB) || d->alloc(&state.x,size) || d->alloc(&state.y,size)) {
+    if (!state.tile || d->alloc(&state.slab,SLAB) || d->alloc(&state.x,size) || d->alloc(&state.y,size) ||
+        d->alloc(&state.z,size)) {
         linear_close();
         return NULL;
     }

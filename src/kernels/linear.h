@@ -25,7 +25,18 @@ typedef struct {
     int (*launch)(int,Address,Address,float,int,int,Address,Address,int);
     int (*attend)(Address,Address,Address,Address,Address,int,int,int);
     int (*peaks)(Address,Address,int);
+    int (*stage)(Address,Address,Address,int,int,int,float);
 } LinearDriver;
+// gate, up and down in order. A zero result requests the slabbed path.
+typedef struct {
+    int type;
+    const void *data;
+    const unsigned char *scales;
+    float factor;
+} LinearWeight;
+typedef int (*LinearFfn)(const LinearWeight *,int,int,int,const float *,const void *,int,float,int,float *);
+int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
+               const void *norm,int bf16,float eps,int gelu,float *out);
 // Returns 1 for a completed tile, 0 for host attention or -1 on failure.
 typedef int (*LinearAttention)(int layer,int pos,int n,const float *q,const float *keys,
                                const float *values,float *out,const float *sinks,int window);

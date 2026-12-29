@@ -335,7 +335,7 @@ $(BUILD)/qscore16.ptx $(BUILD)/qscoretile.ptx: src/kernels/cuda/qscore.h
 $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
-PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx kvattend.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
+PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx ffstage.ptx kvattend.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
        fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmerge.ptx \
        vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
        ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
@@ -537,7 +537,7 @@ hip: hip-plugin
 endif
 
 $(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc \
-    src/models/formats.h src/kernels/linear.h src/kernels/hip-wave.h src/kernels/ggml.h src/kernels/cuda/ggvalue.h src/kernels/cuda/linear.c src/kernels/cuda/kvattend.c src/kernels/cuda/peaks.c src/kernels/cuda/peaks.h src/kernels/cuda/ggproject.c src/kernels/cuda/stories.c
+    src/models/formats.h src/kernels/linear.h src/kernels/hip-wave.h src/kernels/ggml.h src/kernels/cuda/ggvalue.h src/kernels/cuda/linear.c src/kernels/cuda/ffstage.c src/kernels/cuda/kvattend.c src/kernels/cuda/peaks.c src/kernels/cuda/peaks.h src/kernels/cuda/ggproject.c src/kernels/cuda/stories.c
 	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
 
 $(BUILD)/gfx1030.h: $(BUILD)/embed-hsaco $(BUILD)/gfx1030.hsaco

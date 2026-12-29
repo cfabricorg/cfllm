@@ -135,10 +135,15 @@ static int reduce_head(Address scores,Address winners,int rows) {
     peaks<<<(warps+3)/4,128>>>((const float *)scores,(float *)winners,rows);
     return failed(hipGetLastError());
 }
-extern "C" int cfllm_hip_linear_v2(LinearDriver *driver) {
+static int ff_stage(Address x,Address extra,Address out,int width,int n,int op,float eps) {
+    int threads=n*(op<2 ? 32 : width);
+    ffstage<<<(threads+127)/128,128>>>((const float *)x,(const float *)extra,(float *)out,width,n,op,eps);
+    return failed(hipGetLastError());
+}
+extern "C" int cfllm_hip_linear_v3(LinearDriver *driver) {
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return 1;
-    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile,reduce_head};
+    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile,reduce_head,ff_stage};
     return 0;
 }
 
