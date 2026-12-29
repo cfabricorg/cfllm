@@ -1,5 +1,6 @@
 #include "cli.h"
 #include "environment.h"
+#include "router.h"
 #include "pull.h"
 #include "models/gguf.h"
 #include "models/g4profile.h"
@@ -80,6 +81,14 @@ static const Command commands[]={
         "  cfllm [options] run MODEL (--chat FILE | --chat-stream FILE)\n"
         "  cfllm run qwen3 MODEL_DIR [options] [--threads N] [--learn-from FILE] [--raw] PROMPT\n"
         "  For Qwen3 and Gemma 4, use - for chat input from stdin.",inference},
+    {"serve","Start one local inference server","serve PROFILE|SHORTCUT [options]\n"
+        "  cfllm serve gemma4:31b -p 8181\n"
+        "  Shortcuts include qwen4, qwen3-8b, inkling, stories260K and gpt-oss:20b.\n"
+        "  Uses Python 3.11+ to resolve shortcuts. See cfllm help options.",router_command},
+    {"router","Route requests across local and remote models","router [--supervise] [--check] [-p PORT] CONFIG.toml\n"
+        "  cfllm router --supervise etc/router.toml\n"
+        "  Attach to existing servers by default. --supervise manages local processes.\n"
+        "  Use --check for offline validation. Requires Python 3.11+.",router_command},
     {"pull","Download a model or list shortcuts","pull --list\n"
         "  cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
         "  cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"

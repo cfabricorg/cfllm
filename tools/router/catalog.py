@@ -157,7 +157,7 @@ class Provider:
         for entry in entries:
             if isinstance(entry, str):
                 entry = {"profile" if profile else "id": entry}
-            table(entry, "name tools auto capacity " + ("profile memory_mb autoload" if profile else "id decision_only"))
+            table(entry, "name tools auto capacity " + ("profile memory_mb autoload port" if profile else "id decision_only"))
             options = {}
             if profile:
                 path = profile_path(entry["profile"], base)
@@ -169,7 +169,8 @@ class Provider:
                 kind = kinds.pop()
                 upstream = NATIVE[kind]
                 listen = settings["inkling"] if kind == "inkling" else settings.get("server", {})
-                worker_port = number(listen.get("port", 8183 if kind == "flash" else 8181), 1, 65535)
+                default_port = 8183 if kind in ("flash", "snapshot") else 8181
+                worker_port = number(entry.get("port", listen.get("port", default_port)), 1, 65535)
                 require(supervise or worker_port != port, "worker points to this router")
                 endpoint = Endpoint(f"http://127.0.0.1:{worker_port}/v1")
                 options = dict(profile=path, kind=kind, memory_mb=number(entry.get("memory_mb", 0), 0),

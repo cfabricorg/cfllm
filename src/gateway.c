@@ -2,7 +2,6 @@
 #include "config.h"
 #include "cli.h"
 #include "providers.h"
-#include "router.h"
 #include "systemone.h"
 #include "pull.h"
 #include "models/gguf.h"
@@ -536,8 +535,6 @@ done:
 }
 
 int inference(int argc,char **argv) {
-    if (argc>1 && (!strcmp(argv[1],"router") || !strcmp(argv[1],"serve")))
-        return router_command(argc,argv);
     // Qwen3 has its own adapter and chat parser. Move leading run options
     // behind the model directory while leaving the prompt untouched.
     int first=1;

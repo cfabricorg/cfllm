@@ -297,10 +297,11 @@ def main():
     binary, command, *args = sys.argv[1:]
     parser = argparse.ArgumentParser(prog="cfllm " + command)
     if command == "serve":
-        parser.add_argument("profile", help="local TOML profile or model shortcut")
-        opts, flags = parser.parse_known_args(args)
-        profile = profile_path(opts.profile, Path.cwd())
-        os.execv(binary, [binary, *flags, profile])
+        if not args:
+            parser.error("expected a local profile or shortcut")
+        name = args.pop(-1 if args[0].startswith("-") else 0)
+        profile = profile_path(name, Path.cwd())
+        os.execv(binary, [binary, *args, profile])
     parser.add_argument("config", type=Path)
     parser.add_argument("-p", "--port", type=int)
     parser.add_argument("--supervise", action="store_true", help="manage local profile processes")
