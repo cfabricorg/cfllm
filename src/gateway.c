@@ -559,6 +559,7 @@ static void show_usage(void) {
          "    CFLLM_G4_LEARN=FILE      Learn drafts across runs. Keep FILE private\n"
          "                             It stores prompt, reply and tool token IDs\n"
          "    CFLLM_G4_PROFILE=FILE    Accumulate channel activity and token counts\n"
+         "    CFLLM_G4_ADAPT=1         Adjust CUDA assistant drafts in memory from target corrections\n"
          "    CFLLM_G4_TRACE=1         Log draft matches and pass timings to stderr\n"
          "\n"
          "  CUDA and HIP\n"

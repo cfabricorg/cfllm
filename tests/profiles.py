@@ -1,6 +1,7 @@
 """Parse GPU profiles without a checkpoint, GPU, external engine or network."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -18,6 +19,20 @@ def invoke(*args, ok=False):
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     env = dict(os.environ, HOME=tmp, PATH=tmp)
+    # Keep both help spellings in sync with literal runtime lookups, including
+    # the Strata launcher. Each provider chooses its own key_env at runtime.
+    help_text = invoke("-h", ok=True)
+    assert help_text == invoke("--help", ok=True)
+    documented = set(re.findall(r"^    ([A-Z][A-Z_0-9]+)(?=[ =])", help_text, re.M))
+    variables = {"PATH"}
+    sources = [p for p in (root/"src").rglob("*")
+               if p.suffix in (".c", ".h", ".m", ".inc", ".chpl", ".hip", ".cu")]
+    for source in [*sources, root/"tools/inkling.py"]:
+        variables.update(re.findall(r'(?:\bgetenv|os\.environ\.get)\s*\(\s*"([A-Z][A-Z0-9_]*)"', source.read_text()))
+    assert not variables - documented, sorted(variables - documented)
+    assert "key_env" in help_text
+    assert "CFLLM_G4_LEARN=:memory:" in help_text and "CFLLM_G4_LEARN=FILE" in help_text
+
     profile = work/"local.toml"
     # Record the launcher's argv, without starting an engine.
     stub = work/"python3"
