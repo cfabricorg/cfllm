@@ -7,6 +7,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 
 | Topic | Selected experiments |
 |---|---|
+| Sharing loads across tokens | [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
 | Recurrent state | [PLE residual](#test-silu-rounding-after-the-residual-additions) · [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
 | DFlash2 proposal cost | [Rescoring](#measure-the-accepted-prefix-when-rescoring-dflash-candidates) · [Shortlists](#count-the-verification-passes-saved-by-a-draft-shortlist) · [Two vocabulary heads](#count-both-vocabulary-heads-in-a-cuda-trace) |
@@ -18,6 +19,73 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Share the mixer weights only on full eight-row tiles
+
+On AGX Thor, CFLLM `5c9d3a4` uses 130 blocks of 128 threads for eight
+aligned FP32 rows. Each block reads two BF16 weight rows once and
+computes all eight tokens in the original reduction order. This saves
+260 × 8,192 × 2 logical weight bytes per launch, or 1,625 MiB over 400
+launches. Physical traffic depends on the cache. With CFabric `4e1247659`,
+`ptxas -arch=sm_110a -v` reports 64 registers and 8 KiB of shared memory
+versus 40 and 4 KiB, one barrier each and no spills.
+
+Keep the two four-token groups for five through seven tokens. Rotating
+through 24 matrices for 32 pairs after two warmups, a guarded eight-row
+loop with one stripe took 45.80, 50.16 and 58.26 µs respectively.
+The existing split took 41.12, 44.35 and 55.85 µs. Shifted inputs keep
+the scalar path. For a full tile, unroll two stripes with streaming
+weight loads. Unrolling one, four or eight took 14.09, 13.48 or 13.90 ms
+per decode versus 12.57 ms for two.
+
+In the grouped NVFP4 gate and up projection, load the two adjacent FP32
+factors as one aligned pair before selecting the active token slots
+(`34fc63e`). Static global loads fell from 79 to 68 at 64 registers.
+Computing the group from the block index removed 40 warp synchronizations
+and used 48 registers but took 58.86 ms. Keep warp indexing. Leave the
+down projection alone. In a separate sweep, moving its scalar load
+earlier raised its time from 30.79 to 31.85 ms.
+
+Profile each change separately against `87fb165`. Start the server with
+`nsys profile --sample=none --cpuctxsw=none --trace=cuda ./cfllm -j 1 -p 19816 etc/qwen4-exuo.toml`.
+Send 60 greedy `/v1/completions` requests for 48 tokens on
+`def fibonacci(n):` per sweep. Cycle through variants forward then
+backward in one process. All responses matched. Each trace captured
+58 complete windows from the prompt peak through the final replay.
+Drop two rounds per variant and incomplete rounds. Sum the median GPU
+durations at each matching position over seven gate or six mixer rounds.
+The route span runs from the end of the router projection through
+expert mixing and includes gaps and both expert projections.
+
+| Work | Calls | Original ms | New ms |
+|---|---:|---:|---:|
+| Grouped gate and up | 280 | 56.645 | 55.566 |
+| Route span | 280 | 100.228 | 98.651 |
+| Eight-row mixer | 400 | 17.332 | 12.572 |
+
+[Per-request sums](../thor-eight-rows.csv) also show the spread.
+The middle half of the mixer sums moved from 17.52–17.91 to
+12.69–13.24 ms. For gate and up it moved from 57.24–57.34 to
+56.20–56.35 ms.
+
+Without profiling, run `./cfllm -j 4 -p 19816 etc/qwen4-exuo.toml` and
+repeat with `-j 1`. Switch both kernels together at request boundaries in
+ABBA BAAB order. One client, 48 requests per worker setting, discard
+eight warmups. All responses matched with 40 of 45 proposals accepted in
+seven blocks. Other jobs shared the GPU. Use the [paired samples](../thor-eight-server.csv)
+to check variation before extrapolating these medians.
+
+| Workers | Decode tokens/s before → after | HTTP tokens/s before → after | Decode wins |
+|---:|---:|---:|---:|
+| 4 | 138.84 → 139.36 | 127.32 → 127.84 | 14/20 |
+| 1 | 142.32 → 145.95 | 130.96 → 134.15 | 16/20 |
+
+Keep the 142,742-row target for comparisons. In separate runs with
+`--vocab 32768` the target shrank to 32,662 rows. Median decode reached
+149.48 tokens/s with four workers and 152.48 with one on the same
+Fibonacci prompt. A four-client check across twelve prompts twice
+matched only 8 of 24 reference responses with the reduced vocabulary.
+The full target matched all 24.
 
 ## Share FP32 loads at four tokens and measure each launch shape
 
