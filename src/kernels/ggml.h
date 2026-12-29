@@ -36,6 +36,29 @@ float iq4_level(unsigned i) {
     return i==12 ? 53.f : i==13 ? 69.f : i==14 ? 89.f : 113.f;
 }
 
+#ifndef CFLLM_HIP_KERNELS
+static inline float gg_half(const unsigned char *src) {
+    unsigned h=src[0]+256u*src[1],e=(h>>10)&31,m=h&1023;
+    if (!e) return (h&32768 ? -0x1p-24f : 0x1p-24f)*m;
+    union { unsigned u; float f; } v;
+    v.u=((h&32768)<<16) | ((e==31 ? 255 : e+112)<<23) | (m<<13);
+    return v.f;
+}
+
+// Expand whole 34-byte Q8_0 blocks into 32 BF16 values each.
+static inline void gg_q8_bf16(const unsigned char *src,long bytes,unsigned short *dst) {
+    for (long i=0;i<bytes;i+=34) {
+        float scale=gg_half(src+i);
+        for (int j=0;j<32;j++) {
+            union { float f; unsigned u; } v;
+            v.f=scale*(signed char)src[i+2+j];
+            // Round to nearest BF16, ties to even.
+            *dst++=(v.u+0x7fff+((v.u>>16)&1))>>16;
+        }
+    }
+}
+
+#endif
 int gg_unpack(const unsigned char *src,int type,float *out,int width);
 // Encode exactly 256 values into one Q4_K or Q6_K block.
 int gg_pack_k(const float *x,int type,unsigned char *dst);

@@ -9,8 +9,7 @@ TinyStories 260K runs offline on CPU after a 1.2 MB download.
 Run the commands below from the CFLLM repository root. You need a C99
 compiler and Make to build [CFabric](https://github.com/lasarux/cfabric).
 Use CFabric `88f88be4d` or later for the native Chapel gfx1030 backend.
-On Apple silicon, install the Xcode command line tools. The TinyStories
-download uses `curl` and `sha256sum`.
+On Apple silicon, install the Xcode command line tools. The `pull` command uses `curl`.
 
 If you don't already have CFabric next to this checkout, clone it first.
 
@@ -42,8 +41,10 @@ make fetch-gguf
 
 With the default greedy settings this prints
 `Once upon a time, there was a little girl named Lily.` The `-n` limit
-counts new tokens. You can replace `etc/gguf.toml` with
-`build/models/stories260K.gguf` to load the file directly.
+counts new tokens. Use `./cfllm list --paths` to find the cached GGUF. The
+`make fetch-gguf` target installs `build/models/stories260K.gguf` for
+`etc/gguf.toml`. For a single command without a profile, use
+`./cfllm -n 11 run stories260K 'Once upon a time'`.
 
 Use `./cfllm -h` for commands and `./cfllm help run` for prompt options.
 Running `./cfllm` alone starts a [forwarding gateway](serving.md#forward-requests).

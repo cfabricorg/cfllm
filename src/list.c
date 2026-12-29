@@ -99,7 +99,9 @@ static int local_file(Inventory *inv,const char *path,const char *profile,int di
         Entry *e=inv->entries+i;
         if (*e->path && e->dev==st.st_dev && e->ino==st.st_ino) {
             // A symlink can precede its cache target in readdir order.
-            if (!e->pin && (cached || (e->state==LOCAL && strcmp(path,e->path)<0))) {
+            int shorter=strlen(path)<strlen(e->path) ||
+                (strlen(path)==strlen(e->path) && strcmp(path,e->path)<0);
+            if (!e->pin && (cached || (e->state==LOCAL && shorter))) {
                 if (cached) e->state=CACHED;
                 strcpy(e->path,path);
             }
@@ -199,7 +201,7 @@ static void printable(char *s) {
     for (;*s;s++) if ((unsigned char)*s<32 || *s==127) *s='?';
 }
 
-static void print_entry(Entry *e,int paths) {
+static void print_entry(Entry *e,int paths,int search) {
     if (cli_json) {
         fputs("{\"name\":",stdout); json_string(e->name);
         printf(",\"status\":\"%s\",\"format\":\"%s\",\"bytes\":",status[e->state],e->format);
@@ -208,6 +210,7 @@ static void print_entry(Entry *e,int paths) {
         fputs(",\"path\":",stdout); json_string(e->path);
         fputs(",\"profile\":",stdout); json_string(e->profile);
         fputs(",\"shortcut\":",stdout); json_string(e->pin ? e->name : "");
+        if (search) { fputs(",\"url\":",stdout); json_string(e->pin->url); }
         putchar('}');
     } else {
         char size[32]="-";
@@ -216,34 +219,62 @@ static void print_entry(Entry *e,int paths) {
         else if (e->bytes) snprintf(size,sizeof(size),"%ld B",e->bytes);
         printable(e->name); printable(e->path); printable(e->profile);
         printf("%-10s %-25s %9s  %-11s ",status[e->state],e->name,size,e->format);
-        if (e->state==AVAILABLE) printf("cfllm pull %s\n",e->name);
+        if (search) {
+            const char *repo=e->pin->url+strlen("https://huggingface.co/");
+            const char *rev=strstr(repo,"/resolve/");
+            printf("cfllm pull %-22s  %.*s\n",e->name,(int)(rev ? rev-repo : strlen(repo)),repo);
+        }
+        else if (e->state==AVAILABLE) printf("cfllm pull %s\n",e->name);
         else if (!paths && *e->profile && e->state!=INCOMPLETE) puts(e->profile);
         else if (!paths && e->pin && e->state==CACHED && !strcmp(e->format,"GGUF")) printf("cfllm inspect %s\n",e->name);
         else puts(e->path);
     }
 }
 
+static int contains(const char *text,const char *term) {
+    size_t n=strlen(term);
+    for (;*text;text++) if (!strncasecmp(text,term,n)) return 1;
+    return !n;
+}
+
+static int matches(const Entry *e,int argc,char **argv) {
+    if (strcmp(e->format,"GGUF")) return 0;
+    for (int i=2;i<argc;i++)
+        if (!contains(e->name,argv[i]) && !contains(e->pin->url,argv[i])) return 0;
+    return 1;
+}
+
+static int discover(Inventory *inv) {
+    if (scan(inv,"build/models",MODELS,0,0) || scan(inv,"models",MODELS,0,0)) return 1;
+    const char *home=getenv("HOME");
+    const char *hub=getenv("HF_HUB_CACHE"),*hf=getenv("HF_HOME"),*ollama=getenv("OLLAMA_MODELS");
+    const char *roots[]={home,home,hub,hf,ollama,home};
+    const char *tails[]={"models",".cache/huggingface/hub","","hub","blobs",".ollama/models/blobs"};
+    int modes[]={MODELS,HUB,HUB,HUB,BLOBS,BLOBS};
+    for (int i=0;i<6;i++) {
+        if (!roots[i] || !*roots[i]) continue;
+        char path[1024];
+        int n=snprintf(path,sizeof(path),"%s%s%s",roots[i],*tails[i] ? "/" : "",tails[i]);
+        if (n>0 && n<sizeof(path) && scan(inv,path,modes[i],0,0)) return 1;
+    }
+    return scan(inv,"etc",PROFILES,0,0);
+}
+
 int list_models(int argc,char **argv) {
     Inventory inv={0};
     int filter=0,bad=1,paths=0;
-    if (pinned(&inv) || scan(&inv,"build/models",MODELS,0,0)) goto done;
-    const char *home=getenv("HOME");
-    if (home && *home) {
-        const char *roots[]={"models",".cache/huggingface/hub",".ollama/models/blobs"};
-        int modes[]={MODELS,HUB,BLOBS};
-        for (int i=0;i<3;i++) {
-            char path[1024];
-            int n=snprintf(path,sizeof(path),"%s/%s",home,roots[i]);
-            if (n>0 && n<sizeof(path) && scan(&inv,path,modes[i],0,0)) goto done;
-        }
-    }
-    if (scan(&inv,"etc",PROFILES,0,0)) goto done;
+    int search=!strcmp(argv[1],"search");
+    if (pinned(&inv) || (!search && discover(&inv))) goto done;
     for (int i=2;i<argc;i++) {
+        if (search) {
+            if (*argv[i]=='-') { cli_usage("search"); goto done; }
+            continue;
+        }
         const char *path=argv[i];
         if (!strcmp(path,"--paths")) { paths=1; continue; }
-        if (!strcmp(path,"--local") || !strcmp(path,"--available")) {
+        if (!strcmp(path,"--local") || !strcmp(path,"--available") || !strcmp(path,"--all")) {
             if (filter) { cli_usage("list"); goto done; }
-            filter=!strcmp(path,"--local") ? 1 : 2;
+            filter=!strcmp(path,"--local") ? 1 : !strcmp(path,"--available") ? 2 : 3;
             continue;
         }
         if (*path=='-') { cli_usage("list"); goto done; }
@@ -258,12 +289,14 @@ int list_models(int argc,char **argv) {
     qsort(inv.entries,inv.count,sizeof(Entry),compare);
     int count=0;
     if (cli_json) fputs("{\"models\":[",stdout);
+    else if (search) puts("Status     Model                          Size  Format      Command                            Hugging Face repository");
     else puts("Status     Model                          Size  Format      Path or command");
     for (int i=0;i<inv.count;i++) {
         Entry *e=inv.entries+i;
-        if ((filter==1 && e->state>LOCAL) || (filter==2 && e->state!=AVAILABLE)) continue;
+        if (search) { if (!matches(e,argc,argv)) continue; }
+        else if ((!filter && e->state==AVAILABLE) || (filter==1 && e->state>LOCAL) || (filter==2 && e->state!=AVAILABLE)) continue;
         if (cli_json && count) putchar(',');
-        print_entry(e,paths);
+        print_entry(e,paths,search);
         count++;
     }
     if (cli_json) puts("]}");

@@ -2,16 +2,8 @@
 // for reuse by every input in the prompt tile.
 #include "ggml.h"
 
-static float half(const unsigned char *src) {
-    unsigned h=src[0]+256u*src[1],e=(h>>10)&31,m=h&1023;
-    if (!e) return (h&32768 ? -0x1p-24f : 0x1p-24f)*m;
-    union { unsigned u; float f; } v;
-    v.u=((h&32768)<<16) | ((e==31 ? 255 : e+112)<<23) | (m<<13);
-    return v.f;
-}
-
 static void q45_block(const unsigned char *p,float *out,int high) {
-    float scale=half(p),min=half(p+2);
+    float scale=gg_half(p),min=gg_half(p+2);
     const unsigned char *s=p+4;
     const unsigned char *q=p+16+32*high;
     for (int g=0;g<8;g+=2) {
@@ -48,7 +40,7 @@ static void q45_block(const unsigned char *p,float *out,int high) {
 }
 
 static void q6_block(const unsigned char *p,float *out) {
-    float scale=half(p+208);
+    float scale=gg_half(p+208);
     // Each high byte completes four weights spaced 32 columns apart.
     // Decode those together so both packed nibbles and all four pairs
     // of high bits are consumed without reloading or variable shifts.
@@ -73,11 +65,11 @@ int gg_unpack(const unsigned char *src,int type,float *out,int width) {
         for (int i=0;i<width;i++,src+=2) {
             union { unsigned u; float f; } v;
             v.u=((unsigned)src[0]<<16)|((unsigned)src[1]<<24);
-            out[i]=type==GG_F16 ? half(src) : v.f;
+            out[i]=type==GG_F16 ? gg_half(src) : v.f;
         }
     } else if (type==GG_Q1_0) {
         for (int i=0;i<width;i+=128,src+=18) {
-            float scale=half(src);
+            float scale=gg_half(src);
             for (int j=0;j<128;j++)
                 out[i+j]=src[2+j/8]&(1u<<(j%8)) ? scale : -scale;
         }
@@ -86,7 +78,7 @@ int gg_unpack(const unsigned char *src,int type,float *out,int width) {
         for (int i=0;i<width;i+=32) {
             int g=xs ? (i/32)%8 : 0;
             const unsigned char *p=src+(xs ? i/256*136 : i/32*18);
-            float scale=half(p);
+            float scale=gg_half(p);
             if (xs) {
                 int lo=(p[4+g/2]>>(4*(g%2)))&15;
                 int hi=(p[2+g/4]>>(2*(g%4)))&3;
@@ -103,7 +95,7 @@ int gg_unpack(const unsigned char *src,int type,float *out,int width) {
         int affine=type==GG_Q4_1 || type==GG_Q5_1;
         int stride=gg_row_bytes(type,32);
         for (int i=0;i<width;i+=32,src+=stride) {
-            float scale=half(src),min=affine ? half(src+2) : 0;
+            float scale=gg_half(src),min=affine ? gg_half(src+2) : 0;
             const unsigned char *p=src+2+2*affine;
             for (int j=0;j<32;j++) {
                 int v;

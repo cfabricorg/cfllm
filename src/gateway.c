@@ -68,8 +68,12 @@ static int metal_open(int warmup,int rows) {
         prepare_next=dlsym(lib,"gpt_metal_prepare");
         keep_warm=dlsym(lib,"gpt_metal_keep_warm");
     }
-    if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context,rows)) {
-        fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
+    if (!init || !metal_chat) {
+        fprintf(stderr,"Rebuild the GPT-OSS backend with make metal\n");
+        return 1;
+    }
+    if (init(cfg.weights,send_all,quiet,cfg.context,rows)) {
+        fprintf(stderr,"Cannot initialize GPT-OSS Metal for %s\n",cfg.weights);
         return 1;
     }
     if (output_allowed) {
@@ -1156,6 +1160,7 @@ int inference(int argc,char **argv) {
         if (inspect) {
             printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
                    info.arch,info.version,info.tensors,info.keys);
+            if (gpt) return inspect_gptoss(path);
             if (flash_candidate(&info)) return flash_inspect(path,context);
             return 0;
         }

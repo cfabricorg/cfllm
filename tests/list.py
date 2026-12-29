@@ -21,13 +21,23 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
 
     def run(*args, ok=True):
-        return cli(*args, ok=ok, cwd=root, env=dict(os.environ, HOME=tmp, PATH="")).stdout
+        return cli(*args, ok=ok, cwd=root, env=dict(os.environ, HOME=tmp, PATH="", HF_HOME=str(root/"hf"),
+                                                   HF_HUB_CACHE="", OLLAMA_MODELS="")).stdout
 
     def models(*args):
         return json.loads(run("list", *args, "--json"))["models"]
 
     assert run("list", "--help") == run("help", "list")
-    assert models("--local") == []
+    assert models() == models("--local") == []
+    assert run("search", "--help") == run("help", "search")
+    hits = json.loads(run("search", "GGML-org", "--json"))["models"]
+    assert {m["shortcut"] for m in hits} == {"gpt-oss:20b", "stories260K"}
+    assert all(m["url"].startswith("https://huggingface.co/ggml-org/") for m in hits)
+    assert json.loads(run("-j", "search", "ggml-org", "mxfp4"))["models"] == [hits[0]]
+    assert "cfllm pull gpt-oss:20b" in run("search", "gpt-oss")
+    assert "No matching" in run("search", "absent")
+    run("search", "--invalid", ok=False)
+    run("list", "--all", "--local", ok=False)
     pins = models("--available")
     assert {m["name"] for m in pins} == {line.split()[0] for line in run("pull", "--list").splitlines()[1:]}
     assert all(m["status"] == "available" and not m["path"] for m in pins)
@@ -74,7 +84,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "etc/local.toml" in run("list", "--local") and path.name in run("list", "--paths")
     entries = json.loads(run("-j", "list"))["models"]
     assert any(m["status"] == "incomplete" and m["shortcut"] == "gemma4:31b-assistant" for m in entries)
-    assert any(m["profile"] == "etc/download.toml" and m["status"] == "available" for m in entries)
+    assert all(m["status"] != "available" for m in entries)
+    assert any(m["profile"] == "etc/download.toml" and m["status"] == "available" for m in models("--all"))
+    custom = root/"hf/hub/models--custom--test/snapshots/123"
+    custom.mkdir(parents=True)
+    (custom/"test.gguf").write_bytes(gguf("Custom"))
+    assert any(m["name"] == "Custom" for m in models())
     assert run("list") == run("list")
 
 print("Offline catalog, cache, GGUF labels, profiles, paths and filters passed")

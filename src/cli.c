@@ -225,8 +225,12 @@ static const Command commands[]={
         "  See etc/router-requests.toml to learn from similar requests.\n"
         "  Attach to existing servers by default. --supervise manages local processes.\n"
         "  Use --check for offline validation. Requires Python 3.11+.",router_command},
-    {"list","Show local models and available downloads","list [--local|--available] [--paths] [--json] [PATH ...]\n"
+    {"search","Search recommended Hugging Face GGUFs","search [QUERY ...] [--json]\n"
+        "  Filter the bundled catalog by shortcut, repository or file name offline.\n"
+        "  Examples: cfllm search ggml-org, cfllm search qwen Q4_K_M.",list_models},
+    {"list","Show installed models","list [--local|--available|--all] [--paths] [--json] [PATH ...]\n"
         "  Scan the cache, profiles and local model directories offline.\n"
+        "  --local hides incomplete files. --all includes available downloads.\n"
         "  --paths shows full weight paths instead of profiles or shortcuts.\n"
         "  Add files or directories to search. Use pull --list for download URLs.",list_models},
     {"pull","Download a model or list shortcuts","pull --list\n"
@@ -355,7 +359,15 @@ static void command_help(const Command *c) {
 int cli_help(const char *topic) {
     if (!topic) {
         puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]   See cfllm help COMMAND, options, env or all.");
-        for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
+        for (const Command *c=commands;c->name;c++) {
+            printf("  %-10s %s",c->name,c->summary);
+            // Pair related commands so the index fits a 24-line terminal.
+            if (!strcmp(c->name,"search") || !strcmp(c->name,"split")) {
+                c++;
+                printf("    %-10s %s",c->name,c->summary);
+            }
+            putchar('\n');
+        }
         puts("  -p PORT -j N -n N -c N -q --json --system TEXT --learn[=FILE] --auto --cpu --cuda --hip --metal");
         environment(1);
         return 0;
@@ -455,7 +467,7 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
                  !strcmp(s,"--expert-top") || !strcmp(s,"--drop-experts") || !strcmp(s,"--drop-caps") ||
                  !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--chat") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
-        else if (cmd && (!strcmp(argv[cmd],"inspect") || !strcmp(argv[cmd],"list"))) continue;
+        else if (cmd && (!strcmp(argv[cmd],"inspect") || !strcmp(argv[cmd],"list") || !strcmp(argv[cmd],"search"))) continue;
         else if (*s!='-') { first_arg=i; break; }
         else if (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat")) break;
     }
@@ -514,7 +526,7 @@ int main(int argc,char **argv) {
     }
     const char *name=cmd ? argv[cmd] : "help";
     int help=cmd && cmd+1<argc && (!strcmp(argv[cmd+1],"-h") || !strcmp(argv[cmd+1],"--help"));
-    if (!help && (chat || !strcmp(name,"bench") || !strcmp(name,"list"))) return dispatch(argc,argv);
+    if (!help && (chat || !strcmp(name,"bench") || !strcmp(name,"list") || !strcmp(name,"search"))) return dispatch(argc,argv);
     if (!help && !strcmp(name,"inspect") && argc==3) return json_inspect(argc,argv);
     return json_text(argc,argv,dispatch);
 }

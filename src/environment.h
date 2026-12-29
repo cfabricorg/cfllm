@@ -37,6 +37,9 @@ static void environment(int brief) {
         {"STRATA_INKLING=FILE","Inkling executable for the selected GPU"},
         {"STRATA_INK_DFLASH2_FIXED=N","Fix the HIP DFlash2 draft window"},
         {NULL,"Paths and router credentials"},
+        {"HF_HOME=DIR","Scan DIR/hub for Hugging Face snapshots in list"},
+        {"HF_HUB_CACHE=DIR","Scan an additional Hugging Face Hub cache in list"},
+        {"OLLAMA_MODELS=DIR","Scan DIR/blobs for local GGUFs in list"},
         {"HOME","Expand ~/ in TOML paths"},
         {"PATH","Find curl for downloads and python3 for Strata"}
     };

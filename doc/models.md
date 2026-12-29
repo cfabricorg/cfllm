@@ -1,7 +1,11 @@
 # Recommended local models
 
-Start with `./cfllm pull --list` to see the pinned downloads and which are
-already cached. Each shortcut also works in `inspect`, `run` and `chat`.
+Use `./cfllm list` for installed files and `./cfllm search` for recommended
+Hugging Face GGUFs. Search matches all terms, ignoring case, against the
+shortcut and source URL. Try `./cfllm search ggml-org` or
+`./cfllm search qwen Q4_K_M --json`. Results come from the bundled catalog
+and include cached downloads. Check the backend requirements before pulling.
+Use `./cfllm pull --list` for all shortcuts including companion files.
 Use a local path or a direct GGUF URL in its place for another export.
 See [model files](getting-started.md#model-files) for supported layouts.
 
@@ -9,6 +13,7 @@ See [model files](getting-started.md#model-files) for supported layouts.
 
 | Shortcut | File (GB) | Use it for |
 |---|---:|---|
+| [gpt-oss:20b](gpt-oss.md) | 12.11 | Native Metal, CUDA or HIP chat with MXFP4 experts |
 | [glm-4.7-flash](flash.md) | 18.31 | General chat and coding with routed experts on a 32 GB machine |
 | [gemma4:31b](getting-started.md#gemma-4-31b) | 18.32 | Dense model baseline for comparing quality and speed |
 | [deepseek-v4-distill:9b](https://huggingface.co/Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF) | 5.63 | A community Qwen3.5 student trained on DeepSeek answers |

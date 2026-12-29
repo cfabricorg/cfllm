@@ -4,6 +4,7 @@
 #include <limits.h>
 #include "formats.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -203,7 +204,8 @@ static const GptField fields[]={
 
 static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g) {
     enum { PER_LAYER=19, GLOBAL=PER_LAYER*GPT_LAYERS, TOTAL=GLOBAL+3 };
-    long offsets[TOTAL], sizes[TOTAL];
+    long offsets[TOTAL], sizes[TOTAL], expanded=0;
+    unsigned char q8[TOTAL];
     if (tensors!=TOTAL || (g && g->tokens_offset<=0)) return 1;
     memset(sizes,0,sizeof(sizes));
     for (long i=0; i<tensors; i++) {
@@ -235,10 +237,14 @@ static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g
         if (j==stop) return 1;
         const GptField *d=fields+j;
         int idx=j<PER_LAYER ? layer*PER_LAYER+j : GLOBAL+j-PER_LAYER;
-        if (sizes[idx] || type!=d->type || rank!=(d->z ? 3 : d->y ? 2 : 1) ||
+        q8[idx]=type==GG_Q8_0 && d->type==GG_BF16;
+        if (sizes[idx] || (!q8[idx] && type!=d->type) || rank!=(d->z ? 3 : d->y ? 2 : 1) ||
             dims[0]!=d->x || (d->y && dims[1]!=d->y) || (d->z && dims[2]!=d->z)) return 1;
         offsets[idx]=offset;
-        sizes[idx]=type==39 ? GPT_ROW*GPT_WIDTH*GPT_EXPERTS :
+        if (q8[idx]) {
+            sizes[idx]=gg_row_bytes(type,d->x)*d->y;
+            expanded+=2L*d->x*d->y;
+        } else sizes[idx]=type==39 ? GPT_ROW*GPT_WIDTH*GPT_EXPERTS :
             (long)d->x*(d->y ? d->y : 1)*(type==30 ? 2 : 4);
     }
     long pos=ftell(f);
@@ -253,16 +259,37 @@ static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g
         }
     }
     if (!g) {
-        printf("GPT-OSS 20B layers=24 experts=32 MXFP4 tensors=72 expert_bytes=%ld\n",72*sizes[0]);
+        printf("GPT-OSS 20B layers=24 experts=32 MXFP4 tensors=72 expert_bytes=%ld expanded_bytes=%ld\n",72*sizes[0],expanded);
         return 0;
     }
     void *map=mmap(NULL,end,PROT_READ,MAP_PRIVATE,fileno(f),0);
     if (map==MAP_FAILED) return 1;
     g->mapping=map;
     g->size=end;
+    // ggml-org stores dense matrices as Q8_0. Keep the experts mapped
+    // and expand just these matrices once for the existing BF16 kernels.
+    unsigned short *dst=NULL;
+    if (expanded) {
+        g->expanded=malloc(expanded);
+        if (!g->expanded) {
+            fprintf(stderr,"Cannot allocate %ld bytes for Q8_0 expansion\n",expanded);
+            gpt_close(g);
+            return 1;
+        }
+        dst=g->expanded;
+    }
+    const void *data[TOTAL];
+    for (int i=0;i<TOTAL;i++) {
+        const unsigned char *src=(const unsigned char *)map+base+offsets[i];
+        data[i]=src;
+        if (q8[i]) {
+            gg_q8_bf16(src,sizes[i],dst);
+            data[i]=dst;
+            dst+=sizes[i]/34*32;
+        }
+    }
     for (int l=0;l<GPT_LAYERS;l++) {
-        const void *p[PER_LAYER];
-        for (int j=0;j<PER_LAYER;j++) p[j]=(const char *)map+base+offsets[l*PER_LAYER+j];
+        const void **p=data+l*PER_LAYER;
         GptMoe *m=&g->layers[l];
         m->gate=p[0]; m->up=p[1]; m->down=p[2];
         m->gate_bias=p[3]; m->up_bias=p[4]; m->down_bias=p[5];
@@ -271,10 +298,9 @@ static int expert_directory(FILE *f, long tensors, unsigned align, GptWeights *g
         a->q=p[9]; a->k=p[10]; a->v=p[11]; a->out=p[12];
         a->qb=p[13]; a->kb=p[14]; a->vb=p[15]; a->ob=p[16]; a->norm=p[17]; a->sinks=p[18];
     }
-    const char *data=(const char *)map+base;
-    g->embedding=(const void *)(data+offsets[GLOBAL]);
-    g->output=(const void *)(data+offsets[GLOBAL+1]);
-    g->norm=(const void *)(data+offsets[GLOBAL+2]);
+    g->embedding=data[GLOBAL];
+    g->output=data[GLOBAL+1];
+    g->norm=data[GLOBAL+2];
     return 0;
 }
 
@@ -323,6 +349,7 @@ static int read_gguf(const char *path, StoryPack *pack, int gptoss, GptWeights *
     if (!f) { perror(path); return 1; }
     int rc=load(f,pack,gptoss,g);
     fclose(f);
+    if (rc && gptoss) fprintf(stderr,"Cannot load %s as GPT-OSS 20B. Expected a complete MXFP4 GGUF with BF16 or Q8_0 dense weights.\n",path);
     return rc;
 }
 
@@ -340,6 +367,7 @@ int gpt_open(const char *path, GptWeights *weights) {
 }
 
 void gpt_close(GptWeights *weights) {
+    free(weights->expanded);
     if (weights->mapping) munmap(weights->mapping,weights->size);
     memset(weights,0,sizeof(*weights));
 }

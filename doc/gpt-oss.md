@@ -11,21 +11,39 @@ For slow replies check [reasoning limits](#reasoning-and-output-limits),
 ## Build and link the model
 
 Start with a [sibling CFabric checkout](getting-started.md#build-cfllm).
-You also need `jq` and access to the GPT-OSS 20B model in Ollama.
-Run these commands from the CFLLM repository root.
+From the CFLLM repository root, build the executable and Metal backend.
+Download the [ggml-org MXFP4 GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)
+directly from Hugging Face and open it in the terminal.
 
 ```sh
 make -C ../cfabric cfabric
 make
+model=$(./cfllm pull ggml-org/gpt-oss-20b-GGUF gpt-oss-20b-MXFP4.gguf)
+./cfllm inspect "$model"
+./cfllm -c 8192 chat "$model"
+```
+
+If you already downloaded the file, use `./cfllm list --paths` and pass
+its exact path to `chat`. A wildcard can expand to several models. The
+shortcut `./cfllm -c 8192 chat gpt-oss:20b` uses the same URL cache as the
+pull command above. Each new download is checked against its SHA-256 digest.
+
+The 12.1 GB GGUF stores MXFP4 experts and Q8_0 dense matrices. At load time
+CFLLM expands the latter into 3.59 GB of BF16 memory for the GPU kernels.
+The experts remain mapped from disk. GGUFs with BF16 dense matrices skip
+this conversion. The original file stays unchanged.
+
+To use the server profile below, link the cached model once.
+
+```sh
 make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
 ```
 
-The fetch target uses `jq` to find the model in `$OLLAMA_MODELS` (default
-`~/.ollama/models`). It calls `ollama pull gpt-oss:20b` if missing. It links
-the existing blob without copying it. Rerun after changing the tag.
-Once linked, the [native profile](../etc/gptoss.toml) maps the GGUF directly.
-Ollama can be stopped. Keep the model in its store while the link is in use.
+This target downloads the Hugging Face model if needed and preserves an
+existing `build/models/gpt-oss-20b.gguf`. To explicitly link an Ollama
+installation instead, use `make link-gpt-oss-ollama` with `jq` installed.
+That link depends on the blob remaining in the Ollama store.
 
 ## Start the server
 

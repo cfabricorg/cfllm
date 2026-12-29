@@ -130,6 +130,7 @@ cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
 cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/expert_reports.h src/digest.h src/capabilities.h
 SERVER += src/capabilities.c
 SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c src/list.c $(CFPKG)/sha256.c
+cfllm $(BUILD)/gptoss.dylib $(BUILD)/gptoss-test: src/kernels/ggml.h
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(DIFF) $(GPT_DRAFT)
 
@@ -348,8 +349,17 @@ FLASH_METAL_SHADERS := $(addprefix $(BUILD)/flash-,read.metal delta.metal swiglu
 link-tev1 link-ornith: link-%:
 	sh tools/link-qwen35.sh $*
 
-.PHONY: fetch-gpt-oss
-fetch-gpt-oss:
+.PHONY: fetch-gpt-oss link-gpt-oss-ollama
+fetch-gpt-oss: cfllm
+	@set -e; dest=build/models/gpt-oss-20b.gguf; \
+	if test -e "$$dest" || test -L "$$dest"; then \
+	    ./cfllm inspect etc/gptoss.toml; \
+	else \
+	    model=$$(./cfllm pull gpt-oss:20b); \
+	    ln -s "$${model##*/}" "$$dest"; \
+	fi
+
+link-gpt-oss-ollama:
 	./tools/fetch-gpt-oss.sh
 
 .PHONY: check-gpt-oss

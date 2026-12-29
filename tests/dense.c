@@ -77,6 +77,13 @@ static int mixed(void) {
     q8[1]=60; q8[2]=128; q8[33]=127; q8[171]=56; q8[203]=255;
     if (gg_unpack(q8,GG_Q8_0,out,192) || out[0]!=-128 || out[31]!=127 ||
         out[32] || out[191]!=-0.5f) return 1;
+    unsigned short bf[192];
+    gg_q8_bf16(q8,sizeof(q8),bf);
+    if (bf[0]!=0xc300 || bf[31]!=0x42fe || bf[32] || bf[191]!=0xbf00) return 1;
+    // Scales 1+4/1024 and 1+12/1024 lie halfway between BF16 values.
+    q8[0]=4; q8[2]=1; q8[34]=12; q8[35]=60; q8[36]=1;
+    gg_q8_bf16(q8,68,bf);
+    if (bf[0]!=0x3f80 || bf[32]!=0x3f82) return 1;
     q5[1]=60; q5[5]=128; q5[21]=240; q5[23]=56;
     if (gg_unpack(q5,GG_Q5_0,out,64) || out[15]!=-16 || out[31]!=15 || out[32]!=-8) return 1;
     k[1]=60; k[4]=1; k[15]=3; k[47]=129; k[48+127]=32;

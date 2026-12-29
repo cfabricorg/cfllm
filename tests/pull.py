@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory() as tmp, mock(Download) as http:
                                     offline=True, ok=False)
     assert rows["mdlm:11m"][1].endswith("/model.safetensors")
     assert rows["qwen3-diffusion:0.6b"][1].endswith("/qwen3-bd3lm-q4_0.gguf")
+    assert rows["gpt-oss:20b"] == ["12.11", "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf"]
+    assert rows["stories260K"][1].endswith("/tinyllamas/stories260K.gguf")
     assert rows["inkling:sq15"][0] == "14.35"
     cli("pull", "inkling:sq15", "--check", ok=False, offline=True)
     cli("pull", "inkling:sq15", "--unknown", ok=False, offline=True)

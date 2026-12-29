@@ -15,6 +15,7 @@ typedef struct {
 
 typedef struct {
     void *mapping;
+    void *expanded;  // Owned BF16 storage for Q8_0 matrices.
     long tokens_offset;
     const unsigned short *embedding, *output;
     const float *norm;

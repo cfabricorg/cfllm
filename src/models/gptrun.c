@@ -178,10 +178,11 @@ static int predict(int row) {
 }
 
 int gpt_start(const char *path,int device,int context,int rows) {
-    if (context<1 || context>131072 || (rows && rows<4096) || rows>GPT_VOCAB || gpt_open(path,&weights)) {
-        fprintf(stderr,"Expected a complete GPT-OSS 20B BF16/MXFP4 GGUF in %s\n",path);
+    if (context<1 || context>131072 || (rows && rows<4096) || rows>GPT_VOCAB) {
+        fprintf(stderr,"Invalid GPT-OSS context or vocabulary budget\n");
         return 1;
     }
+    if (gpt_open(path,&weights)) return 1;
     if (gpt_tokenizer(weights.mapping,weights.size,weights.tokens_offset)) {
         fprintf(stderr,"Invalid GPT-OSS o200k vocabulary or unavailable PCRE2 runtime\n");
         return 1;

@@ -14,27 +14,38 @@ build CFLLM and download the 1.2 MB TinyStories demo.
 
 ```sh
 ../cfabric/cfpkg build
-make fetch-gguf
-./cfllm -n 11 run etc/gguf.toml 'Once upon a time'
+model=$(./cfllm pull ggml-org/models tinyllamas/stories260K.gguf)
+./cfllm -n 11 run "$model" 'Once upon a time'
 ```
 
 > Once upon a time, there was a little girl named Lily.
 
-## Pull and inspect a model
+## Find models and chat
 
 ```sh
-./cfllm list --local
-./cfllm list --available
-./cfllm pull --list
-./cfllm pull sophon:4b
-./cfllm inspect sophon:4b
-./cfllm inspect --special sophon:4b
+./cfllm list
+./cfllm list --paths
+./cfllm search ggml-org
+./cfllm search qwen Q4_K_M
 ```
 
-`list --local` finds installed models and profiles. `list --available`
-shows downloads you can add. `pull --list` lists shortcut names, file
-sizes and sources offline. `pull` prints the local file name. `inspect`
-shows the layout and memory estimate. Add `--special` for tokenizer control IDs.
+`list` shows installed models and flags incomplete cache entries. Use
+`--paths` to see the file behind a profile or shortcut. `search` filters
+CFLLM's recommended Hugging Face GGUFs offline. Use `list --available`
+for missing downloads or `list --all` for the combined inventory.
+
+On Apple silicon, build Metal with `make` and try
+[GPT-OSS 20B](doc/gpt-oss.md) directly from Hugging Face (12.1 GB).
+
+```sh
+make
+model=$(./cfllm pull ggml-org/gpt-oss-20b-GGUF gpt-oss-20b-MXFP4.gguf)
+./cfllm inspect "$model"
+./cfllm -c 8192 chat "$model"
+```
+
+The shortcuts `gpt-oss:20b` and `stories260K` reuse the same downloads.
+For example, run `./cfllm -c 8192 chat gpt-oss:20b` to chat again.
 
 | Shortcut | Download | Try it for |
 |---|---:|---|

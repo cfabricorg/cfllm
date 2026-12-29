@@ -39,6 +39,11 @@ static const struct { const char *name,*sha; } tokenizer[]={
 #define MDLM_URL "https://huggingface.co/dllm-hub/Qwen3-0.6B-diffusion-mdlm-v0.1/resolve/c8d24a3f4adaeef46881b450e1bf7d1005203bd7/"
 #define BLOCK_URL "https://huggingface.co/dllm-hub/Qwen3-0.6B-diffusion-bd3lm-v0.1/resolve/60f77bba67ba94231c16f5fb29bc66c500b038f1/"
 static const ModelPin pins[]={
+    // Keep the same URL cache keys as explicit OWNER/REPO FILE pulls.
+    {"gpt-oss:20b","https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf",
+     "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901",12109566624L},
+    {"stories260K","https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf",
+     "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",1185376L},
     {"qwen3-mdlm:0.6b",MDLM_URL "model.safetensors",
      "3485d18016ce6c302e8973809b47aa6369d6612ef9978d0690b4575d1193e932",1503300328L},
     {"qwen3-bd3lm:0.6b",BLOCK_URL "model.safetensors",
