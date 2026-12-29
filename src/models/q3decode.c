@@ -247,6 +247,28 @@ static int final_prefix(Q3State *s,int n) {
     return 0;
 }
 
+typedef struct {
+    Q3State *s;
+    const float *dy;
+    int n;
+} Activation;
+
+static void activate_rows(void *ctx,int lane,int lanes) {
+    Activation *a=ctx;
+    int first=a->n*lane/lanes,last=a->n*(lane+1)/lanes;
+    if (first==last) return;
+    int off=first*Q3_FF,width=(last-first)*Q3_FF;
+    float *gate=a->s->gate+off,*up=a->s->up+off;
+    if (a->dy) cf_q3_swiglu_grad(gate,up,a->dy+off,width);
+    else cf_swiglu(gate,up,width);
+}
+
+static void activate(Q3State *s,const float *dy,int n) {
+    Activation a={s,dy,n};
+    if (n>=4) q_parallel(activate_rows,&a);
+    else activate_rows(&a,0,1);
+}
+
 // Supply the two raw rows only while replaying a block in reverse.
 static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     const Q3Block *b=s->model->layers+index;
@@ -307,7 +329,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
         norm(s->x,b->post,s->h,n);
         if (q3_project(s,&b->gate,s->h,s->gate,n) || q3_project(s,&b->up,s->h,s->up,n)) return 1;
         if (raw_q) return 0;
-        cf_swiglu(s->gate,s->up,n*Q3_FF);
+        activate(s,NULL,n);
         if (q3_project(s,&b->down,s->gate,s->h,n)) return 1;
     }
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
@@ -440,7 +462,7 @@ static int reverse_queries(Q3State *s,Tape *t,int index,int n,const float *input
     // dx is the residual skip and also the gradient at the down projection.
     memset(t->ff,0,n*Q3_FF*sizeof(float));
     if (pullback(s,&b->down,NULL,dx,t->ff,n)) return 1;
-    cf_q3_swiglu_grad(s->gate,s->up,t->ff,n*Q3_FF);
+    activate(s,t->ff,n);
     memset(s->h,0,n*Q3_D*sizeof(float));
     if (pullback(s,&b->gate,NULL,s->gate,s->h,n) || pullback(s,&b->up,NULL,s->up,s->h,n)) return 1;
     residual(s->x,b->post,s->h,dx,n);

@@ -193,6 +193,24 @@ done:
     return bad;
 }
 
+static int activation_check(void) {
+    enum { n=7, size=n*Q3_FF };
+    static Q3State s;
+    static float gate[size],up[size],dy[size];
+    for (int grad=0;grad<2;grad++) {
+        for (int i=0;i<size;i++) {
+            s.gate[i]=gate[i]=(i%113-56)/16.0f;
+            s.up[i]=up[i]=(i%73-36)/8.0f;
+            dy[i]=(i%67-33)/16.0f;
+        }
+        activate(&s,grad ? dy : NULL,n);
+        if (grad) cf_q3_swiglu_grad(gate,up,dy,size);
+        else cf_swiglu(gate,up,size);
+        if (memcmp(s.gate,gate,sizeof(gate)) || memcmp(s.up,up,sizeof(up))) return 1;
+    }
+    return 0;
+}
+
 // A tied peak must select the first ID before softmax overwrites it.
 static int targets_check(void) {
     static float batch[3*Q3_VOCAB],one[Q3_VOCAB];
@@ -218,7 +236,7 @@ int main(int argc,char **argv) {
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");
     if (projection(16) || projection(Q3_D) || projection(Q3_FF) || stripes() ||
-        attention_check() || adapter_check() || targets_check()) return 1;
+        attention_check() || adapter_check() || activation_check() || targets_check()) return 1;
     puts("Qwen3 packed rows, invalid scales and causal attention passed");
     if (argc>1) {
         if (snapshot(argv[1])) return 1;
