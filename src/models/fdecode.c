@@ -293,6 +293,27 @@ static void heads(void *arg,int lane,int lanes) {
     }
 }
 
+// Both prompt tiles and decode choose the span count from the visible
+// length, so the same position always has the same reduction order.
+static void glm_attend(FlashState *s,const float *latent,const float *q,
+                       unsigned short *cache,float *out,int visible) {
+    int schedule=fg_schedule(s->model->shape,visible);
+    int parts=schedule==2 ? 32 : schedule ? 16 : 1;
+    if (schedule==2) {
+        FAddr args[]={(FAddr)latent,(FAddr)q,(FAddr)cache,(FAddr)s->partial,
+                      visible,fg_float(0.0625f),parts};
+        fg_launch(s,FMLAPAIR,10*parts/4,128,args,sizeof(args));
+    } else {
+        FAddr args[]={(FAddr)latent,(FAddr)q,(FAddr)cache,(FAddr)(parts>1 ? s->partial : out),
+                      visible,20,1,512,512,fg_float(0.0625f),parts};
+        fg_launch(s,FMLA,5*parts,128,args,sizeof(args));
+    }
+    if (parts>1) {
+        FAddr merge[]={(FAddr)s->partial,0,(FAddr)out,parts,20,512,512};
+        fg_launch(s,FMERGE,80,128,merge,sizeof(merge));
+    }
+}
+
 static void attend(FlashState *s,unsigned short *cache) {
     const FlashShape *p=s->model->shape;
     FlashWork *w=s->w;
@@ -301,13 +322,17 @@ static void attend(FlashState *s,unsigned short *cache) {
     if (s->gpu) {
         FAddr store[]={(FAddr)(cache+(long)s->pos*stride),(FAddr)w->k,(FAddr)w->v,k,stride};
         fg_launch(s,FSTORE,(stride+255)/256,256,store,sizeof(store));
-        int d=mla ? 512 : p->head;
+        if (mla) {
+            glm_attend(s,w->tmp,w->q,cache,w->a,s->pos+1);
+            return;
+        }
+        int d=p->head;
         int parts=s->pos<fg_window(p) ? 1 : s->parts;
         int step=d*(p->family==FLASH_HYBRID ? 2 : 1);
-        FAddr args[]={(FAddr)(mla ? w->tmp : w->q),mla ? (FAddr)w->q : 0,(FAddr)cache,
+        FAddr args[]={(FAddr)w->q,0,(FAddr)cache,
                       (FAddr)(parts>1 ? s->partial : w->a),s->pos+1,p->heads,p->kv,d,step,
                       fg_float(1/sqrtf(p->head)),parts};
-        fg_launch(s,mla ? FMLA : FATTEND,(p->heads*parts+3)/4,128,args,sizeof(args));
+        fg_launch(s,FATTEND,(p->heads*parts+3)/4,128,args,sizeof(args));
         if (parts>1) {
             FAddr merge[]={(FAddr)s->partial,(FAddr)w->q,(FAddr)w->a,parts,p->heads,d,step};
             fg_launch(s,FMERGE,(p->heads*d+127)/128,128,merge,sizeof(merge));
@@ -458,17 +483,8 @@ static void four_attention(FlashState *s,FlashTile *w,const FlashLayer *b,unsign
     // All four keys can be written together. Query i reads only [0,pos+i].
     FAddr store[]={(FAddr)(cache+(long)s->pos*576),(FAddr)w->k,0,4*576,4*576};
     fg_launch(s,FSTORE,9,256,store,sizeof(store));
-    for (int i=0;i<4;i++) {
-        int parts=s->pos+i<8 ? 1 : s->parts;
-        float *a=w->att+i*10240;
-        FAddr args[]={(FAddr)(w->latent+i*10240),(FAddr)(w->q+i*5120),(FAddr)cache,
-                      (FAddr)(parts>1 ? s->partial : a),s->pos+i+1,20,1,512,512,fg_float(0.0625f),parts};
-        fg_launch(s,FMLA,5*parts,128,args,sizeof(args));
-        if (parts>1) {
-            FAddr merge[]={(FAddr)s->partial,0,(FAddr)a,parts,20,512,512};
-            fg_launch(s,FMERGE,80,128,merge,sizeof(merge));
-        }
-    }
+    for (int i=0;i<4;i++)
+        glm_attend(s,w->latent+i*10240,w->q+i*5120,cache,w->att+i*10240,s->pos+i+1);
     four_project(s,&b->v,w->att,w->heads,512);
     four_project(s,&b->o,w->heads,w->out,0);
     add(s,w->x,w->out,4*2048);

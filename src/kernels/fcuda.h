@@ -2,11 +2,17 @@
 #define CFLLM_FCUDA_H
 #include "../models/fdecode.h"
 
-enum { FPROJECT,FQ4,FQ5,FQ6,FBQ8,FDUAL,FNORM,FROPE,FSTORE,FATTEND,FMLA,FMERGE,FVEC,FROUTE,FPEAKS,FSQ4,FSQ5,FSQ6,FQ8,FCONV,FDELTA,
+enum { FPROJECT,FQ4,FQ5,FQ6,FBQ8,FDUAL,FNORM,FROPE,FSTORE,FATTEND,FMLA,FMLAPAIR,FMERGE,FVEC,FROUTE,FPEAKS,FSQ4,FSQ5,FSQ6,FQ8,FCONV,FDELTA,
        VLINEAR,VPATCH,VATTEND,VGRID,VPOST,FKERNELS };
 typedef unsigned long FAddr;
 static inline int fg_window(const FlashShape *p) {
     return p && p->family==FLASH_GLM ? 8 : 32;
+}
+// A change of attention kernel needs its own CUDA graph. The position
+// argument counts visible keys, including the current position.
+static inline int fg_schedule(const FlashShape *p,int visible) {
+    if (p && p->family==FLASH_GLM && visible>512) return 2;
+    return visible>fg_window(p);
 }
 int fg_vision(const FlashVision *v,const float *pixels,const float *angles,float *out);
 int fg_needs_staging(long weights,long work,int workers);

@@ -547,9 +547,12 @@ The final position and any short tail use the decode schedule.
 `fstore` one lane per GLM cache pair or ordinary cache channel and `fattend` one warp per head
 for the first 32 positions. Longer contexts split each head over 32–128
 warps. GLM uses `fmla` to group all 20 heads reading the same latent
-keys, splitting into 16 spans after eight positions. Four FP16 channels
-for the same lane share one aligned load. The rotary tail uses two. `fmerge` rescales
-partial softmax sums before gating. CUDA graphs
+keys, splitting into 16 spans after eight positions. From position
+513, `fmlapair` gives each warp two adjacent heads over one of 32 spans.
+Both heads reuse each key and maintain independent softmax accumulators.
+Four FP16 channels for the same lane share one aligned load. The rotary
+tail uses two. `fmerge` reads eight spans at a time and rescales partial
+softmax sums in order before gating. CUDA graphs
 are private to each worker and keyed by the launch sequence and sizes.
 `froute` uses one warp for deterministic selection across 64 or 128
 experts. `fvec` assigns one lane to each residual, activation or mixture

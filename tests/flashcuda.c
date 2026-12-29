@@ -7,8 +7,8 @@ typedef struct {
     unsigned char weights[3*2048*144];
     float x[4*10240],y[10240],bias[128],prob[16];
     int ids[16];
-    unsigned short cache[576*3];
-    float partial[20*16*514];
+    unsigned short cache[576*8192];
+    float partial[20*32*514],reference[20*32*514];
     float packed[10240],state[48*128*128],output[6144],a[48],dt[48];
 } Data;
 static Data *cpu,*gpu;
@@ -171,6 +171,39 @@ static int latent(void *fn) {
     return 0;
 }
 
+// Both implementations must agree at the same span count, including
+// the last rotary pair, uneven span lengths and every output channel.
+static int paired_attention(void) {
+    void *single,*pair,*merge;
+    if (LOAD_KERNEL(single,fmla) || LOAD_KERNEL(pair,fmlapair) || LOAD_KERNEL(merge,fmerge)) return 1;
+    FlashShape shape={0};
+    shape.family=FLASH_GLM;
+    if (fg_schedule(&shape,8)!=0 || fg_schedule(&shape,9)!=1 ||
+        fg_schedule(&shape,512)!=1 || fg_schedule(&shape,513)!=2) return 1;
+    for (int i=0;i<8192*576;i++)
+        cpu->cache[i]=0x3000+(i*17+i/37)%2048+(i%3 ? 0 : 0x8000);
+    for (int i=0;i<20*(512+256);i++) cpu->x[i]=(i%47-23)/64.0f;
+    const int lengths[]={513,2047,8192};
+    for (int i=0;i<3;i++) {
+        int n=lengths[i];
+        GRID(single,160,128,ADDR(x),ADDR(x+10240),ADDR(cache),ADDR(reference),
+             n,20,1,512,512,fg_float(0.0625f),32);
+        GRID(pair,80,128,ADDR(x),ADDR(x+10240),ADDR(cache),ADDR(partial),
+             n,fg_float(0.0625f),32);
+        if (memcmp(cpu->reference,cpu->partial,sizeof(cpu->partial))) {
+            fprintf(stderr,"Paired GLM partials differ at context %d\n",n);
+            return 1;
+        }
+        GRID(merge,80,128,ADDR(partial),0,ADDR(y),32,20,512,512);
+        // Compare with the former 16-span schedule after normalization.
+        GRID(single,80,128,ADDR(x),ADDR(x+10240),ADDR(cache),ADDR(reference),
+             n,20,1,512,512,fg_float(0.0625f),16);
+        GRID(merge,80,128,ADDR(reference),0,ADDR(packed),16,20,512,512);
+        for (int j=0;j<20*512;j++) if (close_value(cpu->y[j],cpu->packed[j])) return 1;
+    }
+    return 0;
+}
+
 static int routing(void *fn) {
     for (int i=0;i<64;i++) { cpu->x[i]=0; cpu->bias[i]=0; }
     cpu->x[55]=-2;
@@ -252,7 +285,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (adjacent_rows() || four_rows() || router_rows(proj) || latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
+    if (adjacent_rows() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }

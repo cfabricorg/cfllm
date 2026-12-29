@@ -359,7 +359,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return fg_drain(s) ? 1 : 2;
         // Preserve the last position for prediction. A tile never
         // crosses the switch to split attention, including on prefix hits.
-        if (tile && n-i>4 && (i<=4 || i>=8)) {
+        if (tile && n-i>4 && fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+4)) {
             memcpy(q->history+i,q->prompt+i,4*sizeof(int));
             if (flash_prompt4(s,q->prompt+i)) { fg_drain(s); s->pos=0; return 1; }
             i+=4;
