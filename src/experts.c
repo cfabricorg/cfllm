@@ -270,6 +270,38 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
     return !printed || ferror(stdout);
 }
 
+// A single retained token (including a control token) vetoes an exclusion.
+// Lack of observations never counts as evidence for removing an expert.
+static int suggest(const Layout *m,int layer,int expert,int minimum) {
+    if (trace.bad || !trace.n || !m->k) return 1;
+    int *counts=calloc(LAYERS*EXPERTS,sizeof(int));
+    if (!counts) return 1;
+    for (int i=0;i<trace.n;i++) {
+        Hit h=trace.hits[i];
+        if (trace.vocab->words[h.token].selected) counts[h.key]=-1;
+        else if (counts[h.key]>=0) counts[h.key]++;
+    }
+    if (cli_json) fputs("{\"drop_experts\":\"",stdout);
+    int n=0;
+    for (int l=0;l<LAYERS;l++) {
+        if (!m->width[l] || (layer>=0 && layer!=l)) continue;
+        Frequency candidates[EXPERTS];
+        int size=0;
+        for (int e=0;e<m->width[l];e++) {
+            int hits=counts[l*EXPERTS+e];
+            if (hits>=minimum && (expert<0 || expert==e))
+                candidates[size++]=(Frequency){e,hits};
+        }
+        qsort(candidates,size,sizeof(Frequency),by_count);
+        for (int i=0;i<size && i<m->width[l]-m->k;i++)
+            printf("%s%d:%d",n++ ? "," : "",l,candidates[i].token);
+    }
+    free(counts);
+    if (cli_json) printf("\",\"count\":%d,\"min_hits\":%d}",n,minimum);
+    putchar('\n');
+    return ferror(stdout);
+}
+
 static char *corpus(const char *file) {
     FILE *f=!strcmp(file,"-") ? stdin : fopen(file,"rb");
     if (!f) { perror(file); return NULL; }
@@ -283,7 +315,7 @@ static char *corpus(const char *file) {
 
 // IDs without a layer apply to every routed layer. Validate the entire
 // selection before inference, including nonuniform compact checkpoints.
-static int policy(const Layout *m,const char *drop,const char *top) {
+static int parse_policy(const Layout *m,const char *drop,const char *top) {
     if (!drop && !top) return 0;
     if (m->k<1 || (m->gpt && m->k!=4) || (m->snapshot && m->k!=8)) {
         fprintf(stderr,"Unsupported expert count for this router\n");
@@ -331,6 +363,17 @@ bad:
     return 1;
 }
 
+static int policy(const Layout *m,const char *drop,const char *top) {
+    if (!drop || *drop!='@') return parse_policy(m,drop,top);
+    char *list=corpus(drop+1);
+    if (!list) return 1;
+    size_t n=strlen(list);
+    while (n && (list[n-1]=='\n' || list[n-1]=='\r')) list[--n]=0;
+    int bad=parse_policy(m,list,top);
+    free(list);
+    return bad;
+}
+
 int expert_configure(const char *source,const char *drop,const char *top) {
     Layout m={0};
     if (layout(&m,source) || !m.k || (!m.snapshot && !m.gpt && !m.ink && m.k!=4 && m.k!=8)) {
@@ -343,7 +386,7 @@ int expert_configure(const char *source,const char *drop,const char *top) {
 }
 
 int inspect_experts(int argc,char **argv) {
-    int layer=-1,expert=-1,limit=-1,device=-1,sample=0;
+    int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1;
     const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL;
     for (int i=2;i<argc;i++) {
@@ -355,11 +398,13 @@ int inspect_experts(int argc,char **argv) {
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
         else if (!strcmp(s,"--file") && !file && !prompt && i+1<argc) file=argv[++i];
         else if (!strcmp(s,"--vocab") && !spec && i+1<argc) spec=argv[++i];
-        else if ((!strcmp(s,"--layer") || !strcmp(s,"--expert") || !strcmp(s,"--limit")) && i+1<argc) {
-            int *p=!strcmp(s,"--layer") ? &layer : !strcmp(s,"--expert") ? &expert : &limit;
+        else if ((!strcmp(s,"--layer") || !strcmp(s,"--expert") || !strcmp(s,"--limit") ||
+                  !strcmp(s,"--suggest-drop")) && i+1<argc) {
+            int *p=!strcmp(s,"--layer") ? &layer : !strcmp(s,"--expert") ? &expert :
+                   !strcmp(s,"--limit") ? &limit : &minimum;
             char *end;
             long n=strtol(argv[++i],&end,10);
-            if (*p>=0 || end==argv[i] || *end || n<0 || n>(p==&limit ? 1048576 : 255)) goto usage;
+            if (*p>=0 || end==argv[i] || *end || n<0 || n>(p==&limit || p==&minimum ? 1048576 : 255)) goto usage;
             *p=n;
         } else if (device<0 && !strcmp(s,"--cuda")) device=DEVICE_CUDA;
         else if (device<0 && !strcmp(s,"--cpu")) device=DEVICE_CPU;
@@ -368,6 +413,7 @@ int inspect_experts(int argc,char **argv) {
         else goto usage;
     }
     if (!source) goto usage;
+    if (minimum>=0 && (!minimum || !spec || (!file && !prompt) || top || drop || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
         fprintf(stderr,"No supported routed experts in %s\n",source);
@@ -388,7 +434,9 @@ int inspect_experts(int argc,char **argv) {
     trace.vocab=&v;
     expert_probe=observe;
     int bad=!prompt || !*prompt || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
-        probe(&model,prompt,device) || report(&model,layer,expert,limit>=0 ? limit : cli_json ? 0 : 6,1);
+        probe(&model,prompt,device);
+    if (!bad) bad=minimum>0 ? suggest(&model,layer,expert,minimum) :
+        report(&model,layer,expert,limit>=0 ? limit : cli_json ? 0 : 6,1);
     expert_probe=NULL;
     free(trace.hits);
     free(text);

@@ -114,6 +114,7 @@ static const Command commands[]={
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
         "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
         "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
+        "  cfllm inspect --experts MODEL --file PATH --vocab SPEC --suggest-drop MIN_HITS\n"
         "  cfllm inspect qwen3 MODEL_DIR\n"
         "  cfllm inspect PROFILE.stats [--keep FRACTION] [--replay FILE]",inspect},
     {"bench","Benchmark a model or local server","bench [options] MODEL [PROMPT]\n"
@@ -165,7 +166,7 @@ static void options(void) {
          "  -n N  -q                        Limit output tokens and silence timing reports\n"
          "  --system TEXT                   Override [chat] system for chat or plain run\n"
          "  --adapter FILE                  Apply an output adapter\n"
-         "  --drop-experts LIST             Exclude [layer:]id[-id] entries (comma separated)\n"
+         "  --drop-experts LIST|@FILE       Exclude [layer:]id[-id] entries (comma separated)\n"
          "  --expert-top N                  Cap routed experts per token (Qwen4 4, 6 or 8)\n"
          "  --vocab N|SPEC                  Row budget or ID/script list (see help inspect)");
     printf("  -c N  --context N               Context limit, Qwen4 up to %d (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);

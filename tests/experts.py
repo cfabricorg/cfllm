@@ -23,7 +23,9 @@ with tempfile.TemporaryDirectory() as tmp:
     expected = [dict(layer=l, count=w, experts=list(range(w))) for l,w in ((1,4), (3,6))]
     assert inspect(path) == dict(top_k=2, layers=expected)
     assert inspect("--layer", "3", path)["layers"] == expected[1:]
-    for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1")):
+    for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1"),
+                  ("--suggest-drop", "1"), ("--suggest-drop", "1", "--vocab", "han"),
+                  ("--suggest-drop", "0", "--vocab", "han", "--prompt", "test")):
         cli("inspect", path, "--experts", *flags, ok=False)
     for spec in ("1:0-3", "1:2-1", "3:6", "0:1", "1:1,1:1", "1:1,", "-1", "2x"):
         assert "Invalid --drop-experts" in cli("inspect", "--experts", "--drop-experts", spec, path, ok=False).stderr
@@ -49,4 +51,14 @@ if len(sys.argv)>1:
     assert pruned["top_k"]==4 and sum(t["hits"] for t in pruned["experts"])==hits[0]//2
     assert not any(t["hits"] for t in pruned["experts"][:128])
     assert hits[0]%report["top_k"]==0 and any(row["selected"]<row["hits"] for row in report["experts"])
+    args = [sys.argv[1], "--cuda", "--prompt", "Hello 汉字 мир नमस्ते"]
+    suggested = inspect(*args, "--vocab", "latin", "--suggest-drop", "1")
+    expected = {f"{r['layer']}:{r['expert']}" for r in report["experts"] if r["hits"] and not r["selected"]}
+    assert suggested["count"] == len(expected) > 0
+    assert set(suggested["drop_experts"].split(",")) == expected
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"drop"
+        path.write_text(suggested["drop_experts"]+"\n")
+        masked = inspect(*args, "--drop-experts", "@"+str(path))
+        assert not any(r["hits"] for r in masked["experts"] if f"{r['layer']}:{r['expert']}" in expected)
 print("Expert inventory and layer selection passed")

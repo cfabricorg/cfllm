@@ -87,6 +87,22 @@ A token can take different routes in different contexts. An unobserved
 expert has no evidence in this sample. Compare multiple representative
 texts before excluding experts and check answer quality on held-out text.
 
+## Find candidates for removal
+
+```sh
+./cfllm inspect --experts etc/qwen4.toml --file sample.txt --vocab 'all,!han' --suggest-drop 10 > drops.txt
+cat drops.txt
+./cfllm --drop-experts @drops.txt run etc/qwen4.toml 'Hello'
+```
+
+`--suggest-drop N` needs an explicit corpus or prompt and a vocabulary
+selection. An expert qualifies only with at least N observed hits and zero
+kept hits. A single observed special token rules it out. Within each layer
+the list starts with the most hits, breaking ties by ID, and leaves at least
+the model's normal top-k available. An empty line means no candidates.
+Review the list before applying it to the same checkpoint. Use plain output
+for the file, or read the `drop_experts` string from JSON.
+
 ## Trim routing during inference
 
 ```sh
