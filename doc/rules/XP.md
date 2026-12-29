@@ -1,5 +1,33 @@
 # XP — lessons from inference experiments
 
+## Time the full projection before trading registers for shared memory
+
+On Thor, one warp in `split8` holds eight partial sums per dot for
+two channels and four tokens. Splitting the work across four warps
+reduced the register count from 128 to 40 with no spills in either
+sm_110 assembly. The block then had to exchange 1,024 FP32 sums through
+shared memory and synchronize before reducing. The same 811 projections
+took 81.20 ms instead of 57.53 ms. Unrolling the four-warp loop twice
+or four times took 84.56 or 84.45 ms. Keep the warp reduction local.
+
+Check packed Chapel projections for the same tradeoff. Issuing four
+sets of weight and activation loads before four ordered MMA instructions
+still used 40 registers. In the assembled code, weight loads for the
+next tile still followed the preceding HMMA. Across 210 joined QKV and
+Z projections the original took 47.295 ms and the four-tile loop took
+47.236 ms. Two, six and eight tiles took 47.323, 47.390 and 47.260 ms.
+These differences give little reason to expand the loop.
+
+Both comparisons used CFLLM `711af8f`, CFabric `464249bde` and one
+Exuo worker completing `def fibonacci(n):` greedily for 48 tokens.
+Rotate the kernels inside one server, reversing order each round.
+Match the 5,295 launches between the prompt peak and the final replay.
+Sum the median GPU duration at each launch position. For the split
+test use complete rounds three through five, and for packed projections
+use rounds two through seven. All 30 and 40 responses respectively
+matched the reference. Other GPU workloads overlapped these traces.
+Compare within each run and measure HTTP throughput separately.
+
 ## Keep the packed Qwen4 mixer gates in the block
 
 In the default Exuo Tensor Core path, each block owns 16 channels from
