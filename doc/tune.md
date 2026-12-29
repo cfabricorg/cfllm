@@ -335,13 +335,17 @@ with `source=learned` or `source=prompt`.
 
 A learned draft can occupy up to 31 of 32 rows in a single forward pass.
 The last prompt tile can also verify guesses alongside the new prompt
-tokens. For tool calls, two distinct examples can teach the proposer to
-copy a variable value, such as a city, from a matching prompt. This
-requires one short change between matching spans, one occurrence of the
-old value in the call and agreement on the new call. The replacement is
-tokenized again, so a different number of tokens can fit. Ambiguity
-disables this shortcut. Use whole-response latency when comparing these
-runs. HTTP decode statistics exclude tokens verified during prefill.
+tokens. Qwen3, Gemma and Qwen4 can also copy up to three changed values
+into a new tool call. Two distinct examples must agree on the candidate.
+The learner looks for spans of 1–8 tokens, at least two unchanged tokens
+between spans and eight matching tokens on either side of the edited
+region. Each old value must occur once, without overlap. Re-encoding
+under the model's tokenizer allows a different token count or ASCII
+lowercasing, such as `Celsius` to `celsius`. Ambiguity disables the
+shortcut. Up to 128 tokens can be proposed over several passes.
+
+Use whole-response latency when comparing these runs. HTTP decode
+statistics exclude tokens verified during prefill.
 
 The model checks each draft and can replace a guessed city, function
 name or any other token. Its weights stay frozen. Use

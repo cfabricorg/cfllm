@@ -167,6 +167,18 @@ Q4_K, Q5_K, Q6_K and Q8_0 kernels and a shared unpack for other
 supported formats. CPU and staged execution can verify with a bounded
 host buffer. With insufficient scratch they keep single-token decoding.
 
+CPU prompt and verification tiles share unpacked weights over four
+positions. Only the positions that need predictions use the output head.
+Run `make check-flash-cpu` for the synthetic checks. For a cached model use
+`./build/flash-parity-test --cpu FILE.gguf` to compare with serial
+evaluation, including state after a rejected draft.
+
+With a private `--cpu --learn etc/sophon-flash.toml` worker on Thor, an
+initial 29-token list took 11.3 seconds. Two repeats took 4.3 and 4.8
+seconds with learning, against 6.6 and 6.8 seconds with `--no-learn`.
+All returned the same numbers. The [worker test](../tests/worker-learn.py)
+also checks a changed prompt, truncation and sampled requests.
+
 For each Qwen3.5 recurrent layer, the verifier rotates through four
 copies of the convolution history and DeltaNet state. The fourth row
 can overwrite the starting state because verification always commits

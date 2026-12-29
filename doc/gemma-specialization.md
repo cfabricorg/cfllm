@@ -342,15 +342,16 @@ path. A miss emits the target correction. New contexts fall back to prompt
 lookup, the installed assistant or ordinary decoding. Batched and single-row
 arithmetic differ, so a change of verification width can affect close calls.
 
-For short tool calls the learner can also propose a new argument. After
-two distinct examples of the same operation, a changed prompt span such
-as a city can replace its single occurrence in the draft. The tokenizer
-encodes the replacement in the call's context. Ambiguous changes and
-disagreement between examples fall back to ordinary lookup. Gemma still
-checks the result and the caller remains responsible for executing tools.
+After two distinct tool examples, changes to a city, forecast duration
+and temperature unit can all appear in one draft. The shared
+[tool argument learner](tune.md#learn-verified-qwen3-drafts-in-memory)
+checks agreement and re-encodes each replacement. A proposal can span
+up to 128 tool tokens, verified in successive batches. The caller stays
+responsible for executing tools.
 
 For greedy CUDA Tensor Core requests, the last prompt tile can check
-three or more learned tokens in its spare rows. It reuses the matching
+3–31 learned tokens alongside as many as 32 new prompt rows. An earlier
+prompt batch can cover up to 64 rows. The worker reuses the matching
 KV prefix up to the changed argument, retaining at least two prompt
 rows for batched arithmetic. A ring wrap can shorten reuse. Look for
 `Gemma prefill source=learned` in the trace.
@@ -416,8 +417,22 @@ digests, the example count and the distinct prompt count. The original
 GGUF is read-only.
 
 During a build, two short-context CUDA workers process the same recorded
-tokens, including prompt context, in 32-row tiles. At each layer compare
-the normalized feed-forward contribution before the residual add. For each
+tokens, including prompt context. Tensor Cores can process 64 rows per
+batch. Consecutive examples can share whole 32-row prompt tiles. Each
+checkpoint retains its own KV. Keeping both sets of matching features
+costs up to 315 MiB of extra host memory at 128 shared tokens. Failure to
+allocate that buffer disables reuse. CPU workers accumulate disjoint
+layers in the original token order, assigning every observation to the
+current example's split.
+
+On Thor, six forecast examples shared 96 reusable tokens. With the
+16,128-channel student, fitting 614 training and 306 validation tokens
+took 17.0 s with independent forwards, 9.2 s with prefix reuse and 8.0 s
+with parallel CPU accumulation as well. These warm measurements exclude
+file export and end-to-end evaluation. All fitted weights matched.
+
+At each layer compare the normalized feed-forward contribution before
+the residual add. For each
 dimension, the compact contribution is `y` and the parent contribution is
 `t`. Fit a fractional change `d` to the compact RMSNorm weight by minimizing
 `sum((t - (1+d)*y)^2) + ridge*d^2`. The ridge is one quarter of mean
