@@ -28,7 +28,7 @@ typedef struct {
     GgufInfo info;
     long size;
     void *map;
-    int context,hist[31];
+    int context,hist[42];
     FlashMatrix embed,final,out;
     FlashLayer layer[96];
     FlashMatrix freqs;
@@ -37,6 +37,7 @@ typedef struct {
     int chatml,think_tags,chat_bos;
     const char *chat;
     float local_base,rope_scale;
+    double yarn_gain,yarn_freq[64];
 } Flash;
 // GLM-4.6V native grid. Patch groups contain four contiguous patches.
 enum { FV_SIDE=336, FV_PATCHES=576, FV_TOKENS=144, FV_WIDTH=4096 };

@@ -848,7 +848,15 @@ static int text_position(const FlashState *s,int pos) {
     return s->image && pos>=s->image_start+FV_TOKENS ? pos-(FV_TOKENS-12) : pos;
 }
 
-
+static void angles_at(const Flash *m,int pos,int j,float *angle) {
+    const FlashShape *p=m->shape;
+    double gain=m->yarn_gain ? m->yarn_gain : 1;
+    double a=pos*(m->yarn_gain ? m->yarn_freq[j] : pow(p->base,-2.0*j/p->rot));
+    if (p->family==FLASH_GEMMA3) a/=m->rope_scale;
+    if (m->freqs.data) a/=((const float *)m->freqs.data)[j];
+    angle[j]=gain*cos(a);
+    angle[j+p->rot/2]=gain*sin(a);
+}
 
 static int dense_verify(FlashState *s,const int *tokens,int *best) {
     const Flash *m=s->model;
@@ -865,16 +873,12 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         else if (gg_unpack(src,m->embed.type,input+i*d,d)) return 1;
         if (gemma) for (int j=0;j<d;j++) input[i*d+j]*=sqrtf(d);
         for (int j=0;j<p->rot/2;j++) {
-            double a=text_position(s,s->pos+i)*pow(p->base,-2.0*j/p->rot);
+            angles_at(m,text_position(s,s->pos+i),j,s->angle+i*p->rot);
             if (gemma) {
                 double b=(s->pos+i)*pow(m->local_base,-2.0*j/p->rot);
                 local[i*p->rot+j]=cos(b);
                 local[i*p->rot+j+p->rot/2]=sin(b);
-                a/=m->rope_scale;
             }
-            if (m->freqs.data) a/=((const float *)m->freqs.data)[j];
-            s->angle[i*p->rot+j]=cos(a);
-            s->angle[i*p->rot+j+p->rot/2]=sin(a);
         }
     }
     if (s->gpu) {
@@ -1030,16 +1034,12 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
         else if (gg_unpack(src,m->embed.type,ws.x+i*d,d)) return 1;
         if (gemma) for (int j=0;j<d;j++) ws.x[i*d+j]*=sqrtf(d);
         for (int j=0;j<p->rot/2;j++) {
-            double a=(start+i)*pow(p->base,-2.0*j/p->rot);
+            angles_at(m,start+i,j,ws.global+i*p->rot);
             if (gemma) {
                 double b=(start+i)*pow(m->local_base,-2.0*j/p->rot);
                 ws.local[i*p->rot+j]=cos(b);
                 ws.local[i*p->rot+j+p->rot/2]=sin(b);
-                a/=m->rope_scale;
             }
-            if (m->freqs.data) a/=((const float *)m->freqs.data)[j];
-            ws.global[i*p->rot+j]=cos(a);
-            ws.global[i*p->rot+j+p->rot/2]=sin(a);
         }
     }
     long stride=2L*p->kv*p->head*s->cap;
@@ -1187,14 +1187,11 @@ int flash_step(FlashState *s,int token,int *best) {
     for (int i=0;i<p->rot/2;i++) {
         int pos=text_position(s,s->pos);
         if (visual) pos=s->image_start+(i<8 ? 0 : i<20 ? patch/12 : patch%12);
-        double a=pos*pow(p->base,-2.0*i/p->rot);
+        angles_at(m,pos,i,s->angle);
         if (p->family==FLASH_GEMMA3) {
             double b=pos*pow(m->local_base,-2.0*i/p->rot);
             local[i]=cos(b); local[i+p->rot/2]=sin(b);
-            a/=m->rope_scale;
         }
-        if (m->freqs.data) a/=((const float *)m->freqs.data)[i];
-        s->angle[i]=cos(a); s->angle[i+p->rot/2]=sin(a);
     }
     float global[256];
     if (p->family==FLASH_GEMMA3) memcpy(global,s->angle,4*p->rot);

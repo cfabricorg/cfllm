@@ -31,6 +31,7 @@ static int projections(void *fn,int type,int cols) {
     for (int i=0;i<21*stride;i++) cpu->weights[i]=i*79+i/11;
     int block=gg_row_bytes(type,1);
     if (!block) block=gg_row_bytes(type,32);
+    if (!block) block=gg_row_bytes(type,128);
     if (!block) block=gg_row_bytes(type,256);
     for (int i=0;i<21*stride;i+=block) {
         unsigned char *p=cpu->weights+i;
@@ -324,7 +325,7 @@ int main(void) {
     cpu=host;
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K,
-                 GG_Q4_0,GG_Q4_1,GG_Q5_1,GG_IQ4_NL,GG_IQ4_XS};
+                 GG_Q4_0,GG_Q4_1,GG_Q5_1,GG_IQ4_NL,GG_IQ4_XS,GG_Q1_0};
     for (int i=0;i<sizeof(types)/sizeof(*types);i++)
         if (projections(proj,types[i],types[i]==GG_Q8_0 ? 192 : 512)) return 1;
     if (adjacent_rows() || expert_products() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;

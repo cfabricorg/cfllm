@@ -75,6 +75,12 @@ int gg_unpack(const unsigned char *src,int type,float *out,int width) {
             v.u=((unsigned)src[0]<<16)|((unsigned)src[1]<<24);
             out[i]=type==GG_F16 ? half(src) : v.f;
         }
+    } else if (type==GG_Q1_0) {
+        for (int i=0;i<width;i+=128,src+=18) {
+            float scale=half(src);
+            for (int j=0;j<128;j++)
+                out[i+j]=src[2+j/8]&(1u<<(j%8)) ? scale : -scale;
+        }
     } else if (type==GG_IQ4_NL || type==GG_IQ4_XS) {
         int xs=type==GG_IQ4_XS;
         for (int i=0;i<width;i+=32) {

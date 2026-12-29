@@ -11,6 +11,11 @@ static int packed(void) {
     if (gg_row_bytes(GG_Q4_K,512)!=288 || gg_row_bytes(GG_Q6_K,512)!=420 ||
         gg_row_bytes(GG_Q4_K,255) || gg_row_bytes(99,256) || !gg_unpack(q4,GG_F32,out,256) ||
         !gg_unpack(q4,GG_Q4_K,out,257)) return 1;
+    unsigned char binary[36]={0,60,0x81,2};
+    binary[17]=128; binary[19]=56; binary[20]=1;
+    if (gg_row_bytes(GG_Q1_0,256)!=36 || gg_row_bytes(GG_Q1_0,127) ||
+        gg_unpack(binary,GG_Q1_0,out,256) || out[0]!=1 || out[1]!=-1 || out[7]!=1 ||
+        out[8]!=-1 || out[9]!=1 || out[127]!=1 || out[128]!=0.5f || out[255]!=-0.5f) return 1;
     q4[1]=0x38; // 0.5
     q4[3]=0x34; // 0.25
     q6[209]=0xbc; // -1

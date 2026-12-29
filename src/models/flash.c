@@ -2,6 +2,7 @@
 #include "flash.h"
 #include "../kernels/ggml.h"
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,7 +22,7 @@ static const FlashShape shapes[]={
 // may either tie the output to token_embd or store an output matrix.
 static int dense_qwen(const GgufInfo *g) {
     int per=!strcmp(g->arch,"qwen3") ? 11 : !strcmp(g->arch,"qwen2") ? 12 : 0;
-    if (!per || (g->vocab!=151936 && g->vocab!=152064)) return 0;
+    if (!per || (g->vocab!=151936 && g->vocab!=152064 && !(per==11 && g->vocab==151669))) return 0;
     long n=g->tensors-2;
     return n>=per && n<=64*per+1 && n%per<=1 ? per : 0;
 }
@@ -87,7 +88,7 @@ static int meta(FILE *f,const char *key,unsigned type,void *arg) {
     if (!strcmp(key,"qwen3moe.rope.scaling.type") || !strcmp(key,"qwen3.rope.scaling.type") || !strcmp(key,"qwen2.rope.scaling.type")) {
         char scaling[64];
         if (type!=8 || gguf_string(f,scaling,sizeof(scaling))) return -1;
-        if (strcmp(scaling,"none")) d->scaled=1;
+        if (strcmp(scaling,"none")) d->scaled=!strcmp(scaling,"yarn") ? 2 : 1;
         return 1;
     }
     if (d->vision && !strcmp(key,"clip.projector_type"))
@@ -146,8 +147,24 @@ static const FlashShape *qwen_shape(Flash *m,Directory *d,int per) {
     if (!width || width%32 || !ff || ff%32 || !heads || !kv || heads%kv ||
         (head!=64 && head!=128) || (per==12 && heads*head!=width) ||
         (eos!=151643 && eos!=151645) || !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) ||
-        d->scaled || field(d,a,"attention.sliding_window")>0) return NULL;
+        field(d,a,"attention.sliding_window")>0) return NULL;
     const char *name=per==11 ? "Qwen3" : "Qwen2";
+    if (d->scaled || m->info.vocab==151669) {
+        // Bonsai uses the standard YaRN fast/slow cutoffs (32 and 1 turns).
+        double factor=field(d,a,"rope.scaling.factor");
+        double original=field(d,a,"rope.scaling.original_context_length");
+        if (d->scaled!=2 || m->info.vocab!=151669 || factor!=4 || original!=16384 ||
+            width!=4096 || layers!=36 || heads!=32 || kv!=8 || head!=128 ||
+            base!=1e6 || ff!=12288 || m->info.tensors!=399) return NULL;
+        name="Bonsai-8B";
+        double low=floor(head*log(original/(32*6.283185307179586))/(2*log(base)));
+        double high=ceil(head*log(original/6.283185307179586)/(2*log(base)));
+        m->yarn_gain=1+0.1*log(factor);
+        for (int j=0;j<head/2;j++) {
+            double ramp=j<=low ? 0 : j>=high ? 1 : (j-low)/(high-low);
+            m->yarn_freq[j]=pow(base,-2.0*j/head)*(1-ramp+ramp/factor);
+        }
+    }
     if (per==11 && width==2560 && layers==36 && ff==9728 && m->info.tensors==398) name="Sophon-4B";
     if (per==12 && width==5120 && layers==64 && ff==27648 && m->info.tensors==771) name="Sky-T1-Flash";
     m->dense=(FlashShape){a,name,"qwen2",per==11 ? FLASH_Q3 : FLASH_SKY,
@@ -538,12 +555,12 @@ long flash_cache(const FlashShape *s,int context) {
 int flash_inspect(const char *path,int context) {
     Flash m;
     if (flash_open(&m,path)) return 1;
-    const char *names[31]={[0]="F32",[1]="F16",[2]="Q4_0",[3]="Q4_1",[6]="Q5_0",[7]="Q5_1",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[20]="IQ4_NL",[23]="IQ4_XS",[30]="BF16"};
+    const char *names[42]={[0]="F32",[1]="F16",[2]="Q4_0",[3]="Q4_1",[6]="Q5_0",[7]="Q5_1",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[20]="IQ4_NL",[23]="IQ4_XS",[30]="BF16",[GG_Q1_0]="Q1_0"};
     long cache=flash_cache(m.shape,context);
     printf("family=%s layers=%d context=%d weights=%ld cache[%d]=%ld estimated_bytes=%ld\n",
            m.shape->name,m.shape->layers,m.context,m.size,context,cache,m.size+cache+4000000000L);
     printf("tokenizer=%s chat=%s\n",m.scores ? "sentencepiece-bpe" : m.shape->pre,m.chat);
-    for (int i=0;i<31;i++) if (m.hist[i]) printf("%s=%d ",names[i],m.hist[i]);
+    for (int i=0;i<42;i++) if (m.hist[i]) printf("%s=%d ",names[i],m.hist[i]);
     putchar('\n');
     flash_close(&m);
     return 0;
