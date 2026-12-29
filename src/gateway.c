@@ -412,7 +412,7 @@ static void *worker(void *gpu) {
         flash_session=gpu;
         if (fs_bind(flash_session)) exit(1);
     }
-    if ((cfg.gptoss || cfg.snapshot) && cfg.learn[0] && local_learn()) exit(1);
+    if ((cfg.gptoss || cfg.snapshot || cfg.flash) && cfg.learn[0] && local_learn()) exit(1);
     int story=!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && !cfg.profile;
     Story *state = story ? calloc(1,sizeof(Story)) : NULL;
     if (story && !state) exit(1);
@@ -495,6 +495,15 @@ static int auto_device(int gpt) {
         if (dlsym(lib,"cfllm_hip_linear_v4") && devices && !devices(&count) && count>0) return DEVICE_HIP;
     }
     return gpt ? DEVICE_METAL : DEVICE_CPU;
+}
+
+static int memory_override(const char *learn) {
+    if (*learn && strcmp(learn,":memory:")) {
+        fprintf(stderr,"File replay requires Gemma 4. Use --learn for in-memory drafts.\n");
+        return 1;
+    }
+    strcpy(cfg.learn,learn);
+    return 0;
 }
 
 static int serve_flash(const char *path,int warmup) {
@@ -825,7 +834,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (warmup>=0 && (inspect || run)) { fprintf(stderr,"Warmup options require a server\n"); return 1; }
-    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4 or local GPT-OSS generation\n"); return 1; }
+    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4, Flash or local GPT-OSS generation\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -861,8 +870,9 @@ int main(int argc, char **argv) {
         fprintf(stderr,"--learn-from requires Qwen3 NVFP4 generation without --no-learn\n");
         return 1;
     }
-    if (learn && !gguf && !cfg.gptoss && !cfg.snapshot && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
-        fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4 or local GPT-OSS generation\n");
+    if (learn && !gguf && !cfg.gptoss && !cfg.snapshot && !cfg.flash &&
+        cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
+        fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4, Flash or local GPT-OSS generation\n");
         return 1;
     }
     if (profile) {
@@ -944,7 +954,8 @@ int main(int argc, char **argv) {
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
         int gpt=!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss");
-        if ((chat_mode || (learn && !gpt) || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
+        if ((chat_mode || (learn && !gpt && !flash_candidate(&info)) ||
+             cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
             fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
             return 1;
         }
@@ -964,6 +975,7 @@ int main(int argc, char **argv) {
             if (device>=0) cfg.device=device;
         }
         if (flash_candidate(&info)) {
+            if (learn && memory_override(learn)) return 1;
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
                 mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
@@ -1046,13 +1058,7 @@ int main(int argc, char **argv) {
         strcpy(cfg.tokenizer+dir,"tok512.bin");
     }
     if (workers) cfg.workers=workers;
-    if ((cfg.gptoss || cfg.snapshot) && learn) {
-        if (*learn && strcmp(learn,":memory:")) {
-            fprintf(stderr,"File replay requires Gemma 4. Use --learn for in-memory drafts.\n");
-            return 1;
-        }
-        strcpy(cfg.learn,learn);
-    }
+    if ((cfg.gptoss || cfg.snapshot || cfg.flash) && learn && memory_override(learn)) return 1;
     if (cfg.flash) {
         if (device>=0) cfg.device=device;
         if (cfg.device==DEVICE_AUTO && !inspect) cfg.device=auto_device(0);

@@ -427,9 +427,8 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     return rc;
 }
 
-// Include the committed token in the lookup history. The draft uses
-// only this request's tokens. None of its guesses can reach the caller
-// before the target verifies the corresponding causal prefix.
+// Include the committed token in lookup history. Prompt and learned
+// guesses both require target verification of the causal prefix.
 static int next_verified(FlashSession *q,int remaining) {
     FlashState *s=&q->state;
     CfLookup *d=&q->lookup;
@@ -472,8 +471,9 @@ static int next_verified(FlashSession *q,int remaining) {
     int wait=cf_draft_delay(q->cost,4,used,(int)(elapsed*1e6));
     if ((used<4 || prior>0) && wait>d->delay) d->delay=wait;
     if (d->trace)
-        fprintf(stderr,"%s lookup position=%d proposed=3 matched=%d verify_ms=%.3f backoff=%d\n",
-                p->family==FLASH_GLM ? "GLM" : p->name,start,used-1,elapsed*1000,d->delay);
+        fprintf(stderr,"%s lookup position=%d proposed=3 matched=%d verify_ms=%.3f backoff=%d source=%s\n",
+                p->family==FLASH_GLM ? "GLM" : p->name,start,used-1,elapsed*1000,d->delay,
+                d->learned ? "learned" : "prompt");
     return 0;
 }
 

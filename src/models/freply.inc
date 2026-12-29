@@ -139,6 +139,8 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
         if (status==1) fail(client,500,"Flash evaluation failed");
         goto done;
     }
+    if (worker_memory && !q->state.image)
+        cf_lookup_begin(&q->lookup,worker_memory,q->prompt,prompt);
     double first=seconds(),last=first;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME,&now);
@@ -150,12 +152,13 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     FlashTokens *t=q->engine->tokens;
     int f=q->engine->model.shape->family;
     o.thinking=think && (f==FLASH_GLM || f==FLASH_HYBRID);
-    int generated=0,reason=0,pending=0;
+    int generated=0,reason=0,pending=0,complete=0;
     char tail[129]={0},held[16]={0};
     FlashTurn turn={0};
     const char *finish="\"length\"";
     while (generated<limit) {
-        if (ft_stop(t,q->token)) { finish="\"stop\""; break; }
+        if (ft_stop(t,q->token)) { finish="\"stop\""; complete=1; break; }
+        cf_lookup_emit(&q->lookup,q->token);
         generated++;
         last=seconds();
         int mark=chat ? ft_think(t,q->token) : 0;
@@ -180,7 +183,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
             if (f==FLASH_REKA) piece=ft_reka_turn(&turn,piece);
             if (flash_tagged(&o,piece,f==FLASH_REKA,held,tail,&pending)) goto done;
             if (before || o.thinking) reason++;
-            if (turn.stop) { finish="\"stop\""; break; }
+            if (turn.stop) { finish="\"stop\""; complete=1; break; }
         } else {
             if (o.thinking) reason++;
             if (flash_emit(&o,ft_piece(t,q->token),tail,&pending,0)) goto done;
@@ -192,7 +195,8 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     if (flash_emit(&o,held,tail,&pending,0) || flash_emit(&o,turn.held,tail,&pending,1)) goto done;
     GenerationTiming timing;
     generation_timing(&timing,prompt,q->cached,generated,0,start,first,last);
-    finish_reply(&o,prompt,generated,reason,finish,usage,&timing);
+    if (!finish_reply(&o,prompt,generated,reason,finish,usage,&timing) && complete)
+        cf_lookup_finish(&q->lookup);
     goto done;
 invalid:
     fail(client,400,"Invalid Flash request, unsupported input or context exceeded");

@@ -273,7 +273,9 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         const char *name=cfpkg_toml_table_get_string(flash,"device",&len);
         if (device && (!name || len!=strlen(name) || (strcmp(name,"auto") && strcmp(name,"cpu") && strcmp(name,"cuda") && strcmp(name,"hip")))) return 1;
         cfg->device=name && !strcmp(name,"auto") ? DEVICE_AUTO : name && !strcmp(name,"cuda") ? DEVICE_CUDA : name && !strcmp(name,"hip") ? DEVICE_HIP : DEVICE_CPU;
-        if (!cfg->context || flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)) return 1;
+        if (memory_option(flash,cfg) || !cfg->context ||
+            flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)+cfg->learn_set)
+            return 1;
         const char *w=cfpkg_toml_table_get_string(flash,"weights",&len);
         if (!w || !len || strlen(w)!=len || len>=sizeof(cfg->weights)) return 1;
         if (!strncmp(w,"https://",8) || !strncmp(w,"http://",7) || !strcmp(w,"glm-4.7-flash") ||

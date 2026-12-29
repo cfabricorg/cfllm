@@ -6,6 +6,8 @@ device = "cuda"
 context = 8192
 memory_bytes = 32000000000
 thinking = false
+# Learn private, verified drafts from complete greedy replies in each worker.
+# learn = true
 
 [server]
 port = 8183
