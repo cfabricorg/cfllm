@@ -271,7 +271,7 @@ int cli_help(const char *topic) {
     if (!topic) {
         puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
         for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
-        puts("  -p PORT -j N -n TOKENS -c N -q -j --system TEXT --auto --cpu --cuda --hip --metal\n"
+        puts("  -p PORT -j N -n N -c N -q --json --system TEXT --learn[=FILE] --auto --cpu --cuda --hip --metal\n"
              "Run cfllm alone to start a server. See cfllm help COMMAND, options, env or all.");
         environment(1);
         return 0;
