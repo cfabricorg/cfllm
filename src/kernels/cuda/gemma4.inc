@@ -297,7 +297,7 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     if (!g || pos<0 || pos>g->pos || n<1 || n>G4_BATCH || n>g->cap-pos ||
         outputs>G4_TILE || !x || !local || !global) return 1;
     if (n>G4_TILE) {
-        if (!g->pack || g->energy || g->mapped_features) return 1;
+        if (!g->pack || g->energy) return 1;
         if ((!g->long4 && LOAD_KERNEL(g->long4,g4long4)) ||
             (!g->long6 && LOAD_KERNEL(g->long6,g4long6))) return 1;
     }
@@ -367,7 +367,8 @@ const float *cuda_g4_features(G4Cuda *g,int pos,int n,const float *x,const float
                               const float *global) {
     if (!g) return NULL;
     if (!g->mapped_features) {
-        size_t bytes=G4_TILE*G4_LAYERS*G4_D*sizeof(float);
+        int rows=g->pack ? G4_BATCH : G4_TILE;
+        size_t bytes=rows*G4_LAYERS*G4_D*sizeof(float);
         unsigned long addr;
         void *host;
         if (check(alloc_host(&host,bytes,CU_MEMHOSTALLOC_DEVICEMAP),"allocate Gemma training features")) return NULL;

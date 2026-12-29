@@ -2,20 +2,23 @@
 // normalized FFN contributions before the residual add and layer scale.
 #include "g4fit.h"
 #include "../kernels/g4cuda.h"
+#include "../speculative.h"
 #include <stdlib.h>
 
 typedef struct {
     G4Moment stats[2][G4_LAYERS];
-    float x[G4_TILE*G4_D],local[G4_TILE*256],global[G4_TILE*512];
+    float x[G4_BATCH*G4_D],local[G4_BATCH*256],global[G4_BATCH*512];
     int tokens[2];
 } Fit;
 
 static int observe(Fit *fit,G4Cuda *teacher,G4Cuda *student,const G4Model *parent,
                    const G4Example *e,int split) {
     // Embeddings and rotary frequencies are copied verbatim by compact.
-    for (int pos=0;pos<e->n;pos+=G4_TILE) {
+    int wide=cuda_g4_uses_mma(teacher) && cuda_g4_uses_mma(student);
+    for (int pos=0;pos<e->n;) {
         int n=e->n-pos;
-        if (n>G4_TILE) n=G4_TILE;
+        if (wide) n=cf_g4_batch(pos,n,G4_TILE,G4_WINDOW);
+        else if (n>G4_TILE) n=G4_TILE;
         if (g4_inputs(parent,e->ids+pos,pos,n,fit->x,fit->local,fit->global)) return 1;
         const float *t=cuda_g4_features(teacher,pos,n,fit->x,fit->local,fit->global);
         const float *y=cuda_g4_features(student,pos,n,fit->x,fit->local,fit->global);
@@ -25,6 +28,7 @@ static int observe(Fit *fit,G4Cuda *teacher,G4Cuda *student,const G4Model *paren
             if (g4_fit_observe(&fit->stats[split][l],t+offset,y+offset,n)) return 1;
         }
         fit->tokens[split]+=n;
+        pos+=n;
     }
     return 0;
 }
