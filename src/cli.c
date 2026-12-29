@@ -153,19 +153,28 @@ typedef struct {
     int (*run)(int,char **);
 } Command;
 
+static int diffusion_cli(int argc,char **argv) {
+    if (argc>2 && !strcmp(argv[2],"train")) {
+        for (int i=3;i<argc && strcmp(argv[i],"--");i++)
+            if (!strcmp(argv[i],"--cuda")) return python_tool("tools/diffusion_train.py",argc,argv);
+    }
+    return diffusion_command(argc,argv);
+}
+
 static const Command commands[]={
     {"diffusion","Train and run masked or block diffusion models","diffusion run MODEL PROMPT [-n N] [--steps N] [--block-size N] [--raw]\n"
         "  cfllm diffusion infill MODEL 'left <mask> right' [-n N]\n"
         "  cfllm diffusion serve MODEL [-p PORT] [-n N] [--steps N]\n"
         "  cfllm diffusion train TEXT NEW.safetensors [-n N] [--dim N] [--layers N]\n"
         "      [--batch N] [--lr F] [--steps N] [--eval TEXT] [--seed N]\n"
+        "      [--cuda for BF16 pretraining with PyTorch and safetensors]\n"
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
         "  MODEL can be mdlm:11m, a character SafeTensors file, qwen3-diffusion:0.6b (Q4),\n"
         "  qwen3-mdlm:0.6b or qwen3-bd3lm:0.6b (BF16), or an A2D directory\n"
         "  (use --mode mdlm|block for directories). Qwen3 accepts --cuda or --cuda-pack.\n"
         "  Generation supports --threshold F, --temperature F, --seed N, --adapter FILE.\n"
-        "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_command},
+        "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_cli},
     {"chat","Chat with a local model","[options] chat MODEL [MESSAGE]\n"
         "  cfllm [options] chat qwen3 MODEL_DIR [MESSAGE]\n"
         "  cfllm chat --system 'Keep replies short.' sophon:4b\n"
@@ -460,7 +469,7 @@ int main(int argc,char **argv) {
             args[0]=argv[0]; args[1]="diffusion"; args[2]=argv[cmd];
             int n=3;
             for (int i=1;i<argc;i++) if (i!=cmd && (!explicit || i!=cmd+1)) args[n++]=argv[i];
-            int result=cli_json ? json_text(n,args,dispatch) : diffusion_command(n,args);
+            int result=cli_json ? json_text(n,args,dispatch) : diffusion_cli(n,args);
             free(args);
             return result;
         }
