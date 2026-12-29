@@ -1214,10 +1214,10 @@ int inference(int argc,char **argv) {
                 g4_set_assistant(cfg.draft[0] ? cfg.draft : GEMMA_ASSISTANT_PATH,
                                  mtp==1 || cfg.draft[0]);
             }
-            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort ||
+            if ((device>DEVICE_CUDA && device!=DEVICE_HIP && device!=DEVICE_METAL) || adapter || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || dflash>=0 || expert_mass>=0 ||
                 thinking>=0 || flash_budget) {
-                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q, -c and -n for text generation\n");
+                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, --metal, -q, -c and -n for text generation\n");
                 return 1;
             }
             if (chat_mode) return g4_chat_cli(path,argv[3],limit ? limit : 128,

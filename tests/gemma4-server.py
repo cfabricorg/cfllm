@@ -1,10 +1,13 @@
-"""Exercise the CUDA server with the cached gemma4:31b checkpoint."""
+"""Exercise the CUDA or Metal server with the cached gemma4:31b checkpoint."""
 import json
 import os
+import sys
 from functools import partial
 from support import events, request as http, server
 
-with server("--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")) as port:
+metal = sys.argv[1:] == ["--metal"]
+device = "--metal" if metal else "--cuda"
+with server(device, "--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")) as port:
     request = partial(http, port)
     assert json.loads(request("/health"))["gateway"] == "ready"
     model = json.loads(request("/v1/models"))["data"][0]
@@ -47,7 +50,7 @@ with server("--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")) as por
     # The short user prompt shares only the template with the prior chat.
     assert fresh["timings"]["prompt_n"] > fresh["usage"]["prompt_tokens"] // 2
     repeated = json.loads(request(chat, body))
-    assert repeated["timings"]["prompt_n"] == 2
+    assert repeated["timings"]["prompt_n"] == (1 if metal else 2)
     assert repeated["choices"] == fresh["choices"]
     assert fresh["choices"] == reply["choices"]
-    print("Gemma 4 CUDA warmup, chat, history, streaming and request validation passed")
+    print(f"Gemma 4 {device} warmup, chat, history, streaming and request validation passed")

@@ -107,7 +107,7 @@ $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
-cfllm: src/models/g4profile.h src/models/g4snapshot.h
+cfllm: src/kernels/g4-metal.h src/models/g4profile.h src/models/g4snapshot.h
 SERVER += src/models/g4snapshot.c
 SERVER += src/train/g4learn.c src/train/g4seed.c src/train/continuation.c
 SERVER += src/train/g4adapt.c
@@ -655,7 +655,7 @@ run:
 $(FLASH_METAL_SHADERS): $(BUILD)/flash-%.metal: src/kernels/flash_delta.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=flash_$* $< -o $@.new && mv $@.new $@
 
-$(BUILD)/flash-metal.dylib: src/kernels/flash-metal.m src/kernels/flash-metal.h src/models/flash.h src/models/gguf.h src/kernels/ggml.h src/kernels/linear.h | $(FLASH_METAL_SHADERS)
+$(BUILD)/flash-metal.dylib: src/kernels/flash-metal.m src/kernels/g4-metal.inc src/kernels/g4-metal.h src/models/gemma4.h src/kernels/flash-metal.h src/models/flash.h src/models/gguf.h src/kernels/ggml.h src/kernels/linear.h | $(FLASH_METAL_SHADERS)
 	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $<
 
 $(BUILD)/qscore.metal: src/kernels/qwen4.chpl $(CF) | $(BUILD)
@@ -896,6 +896,10 @@ $(BUILD)/g4chat-test: tests/g4chat.c src/models/g4chat.c src/models/g4chat.h src
 .PHONY: check-gemma4-chat
 check-gemma4-chat: $(BUILD)/g4chat-test
 	./$< "$(GEMMA4)"
+
+.PHONY: check-gemma4-metal
+check-gemma4-metal: cfllm $(BUILD)/flash-metal.dylib
+	python3 tests/gemma4-server.py --metal
 
 .PHONY: check-gemma4-load
 check-gemma4-load: $(BUILD)/gemma4-test

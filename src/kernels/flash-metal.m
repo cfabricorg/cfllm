@@ -404,35 +404,22 @@ static void close_model(void) {
     size=0;
 }
 
-const FlashMetal *flash_metal_open_v8(const Flash *model) {
-    // The checked 32-layer layouts have six FP32 tensors per recurrent
-    // layer, four per attention layer and one final norm. Every other
-    // tensor is a matrix with whole superblocks.
-    const FlashShape *s=model->shape;
-    if (s->family!=FLASH_HYBRID || s->layers!=32 || s->heads!=16 ||
-        s->width>4096 || model->info.alignment<16 ||
-        model->hist[GG_Q8_0]+model->hist[GG_Q4_K]+model->hist[GG_Q6_K]!=
-            model->info.tensors-(24*6+8*4+1)) return NULL;
-    void *map=model->map;
-    long bytes=model->size;
-    static FlashMetal api={project,qkv,feed,recurrent,layers,workspace,release_workspace,close_model,NULL};
-    const char *trace=getenv("CFLLM_METAL_TRACE");
-    api.profile=trace ? profile : NULL;
+static int open_packed(void *map,long bytes,const int *hist) {
     @autoreleasepool {
         gpu=MTLCreateSystemDefaultDevice();
         queue=[gpu newCommandQueue];
-        if (!queue || !map || bytes<=0) return NULL;
+        if (!queue || !map || bytes<=0) return 0;
         NSError *err=nil;
         NSMutableString *src=[NSMutableString stringWithString:@"#define CFABRIC_MLX 1\n"];
         int index=0;
         for (NSString *name in @[@"read",@"delta",@"swiglu",@"conv"]) {
             NSString *file=[NSString stringWithFormat:@"build/flash-%@.metal",name];
             NSString *code=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:&err];
-            if (!code) { NSLog(@"%@",err); return NULL; }
+            if (!code) { NSLog(@"%@",err); return 0; }
             if (index<2) {
                 if (![code containsString:@"CFABRIC_MLX_THREAD_ARGS"]) {
                     NSLog(@"Rebuild CFabric and regenerate the Chapel Metal kernels");
-                    return NULL;
+                    return 0;
                 }
                 [src appendString:@"#define CFABRIC_MLX_THREAD_ARGS 1\n"];
             }
@@ -442,19 +429,19 @@ const FlashMetal *flash_metal_open_v8(const Flash *model) {
         }
         NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/flash.metal"
             encoding:NSUTF8StringEncoding error:&err];
-        if (!code) { NSLog(@"%@",err); return NULL; }
+        if (!code) { NSLog(@"%@",err); return 0; }
         [src appendFormat:@"#define FLASH_METAL_ROWS %d\n%@",FLASH_METAL_ROWS,code];
         id<MTLLibrary> lib=[gpu newLibraryWithSource:src options:nil error:&err];
-        if (!lib) { NSLog(@"%@",err); return NULL; }
+        if (!lib) { NSLog(@"%@",err); return 0; }
         for (unsigned type=0;type<=14;type++) {
-            if (!model->hist[type] || (type!=GG_Q8_0 && type!=GG_Q4_K && type!=GG_Q6_K)) continue;
+            if (!hist[type] || (type!=GG_Q8_0 && type!=GG_Q4_K && type!=GG_Q6_K)) continue;
             for (unsigned n=1;n<=FLASH_METAL_ROWS;n++) {
                 MTLFunctionConstantValues *values=[MTLFunctionConstantValues new];
                 [values setConstantValue:&type type:MTLDataTypeUInt atIndex:0];
                 [values setConstantValue:&n type:MTLDataTypeUInt atIndex:1];
                 id<MTLFunction> fn=[lib newFunctionWithName:@"packed_rows" constantValues:values error:&err];
                 Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
-                if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return NULL; }
+                if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return 0; }
                 packed[type][n]=p;
             }
         }
@@ -463,7 +450,7 @@ const FlashMetal *flash_metal_open_v8(const Flash *model) {
         for (int i=0;i<names.count;i++) {
             id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
             Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
-            if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return NULL; }
+            if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return 0; }
             *pipes[i]=p;
         }
         start=(uintptr_t)map;
@@ -486,6 +473,23 @@ const FlashMetal *flash_metal_open_v8(const Flash *model) {
             }
         }
         views=[NSMutableDictionary dictionary];
-        return &api;
+        return 1;
     }
 }
+
+const FlashMetal *flash_metal_open_v8(const Flash *model) {
+    // The checked 32-layer layouts have six FP32 tensors per recurrent
+    // layer, four per attention layer and one final norm. Every other
+    // tensor is a matrix with whole superblocks.
+    const FlashShape *s=model->shape;
+    if (s->family!=FLASH_HYBRID || s->layers!=32 || s->heads!=16 ||
+        s->width>4096 || model->info.alignment<16 ||
+        model->hist[GG_Q8_0]+model->hist[GG_Q4_K]+model->hist[GG_Q6_K]!=
+            model->info.tensors-(24*6+8*4+1)) return NULL;
+    static FlashMetal api={project,qkv,feed,recurrent,layers,workspace,release_workspace,close_model,NULL};
+    const char *trace=getenv("CFLLM_METAL_TRACE");
+    api.profile=trace ? profile : NULL;
+    return open_packed(model->map,model->size,model->hist) ? &api : NULL;
+}
+
+#include "g4-metal.inc"

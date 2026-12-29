@@ -1,6 +1,7 @@
 // Gemma 4 31B. Local layers use a rolling KV cache and every sixth layer
 // attends to all prior positions. Both use absolute positions for RoPE.
 #include "gemma4.h"
+#include "../kernels/g4-metal.h"
 #include "g4chat.h"
 #include "g4profile.h"
 #include "../train/g4learn.h"
@@ -15,6 +16,7 @@
 #include "../kernels/ggdot.h"
 #include "../timing.h"
 #include "../prediction.h"
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +33,7 @@ typedef struct {
     Sampling sampling;
     unsigned rng;
     G4Cuda *gpu;
+    const G4Metal *metal;
     G4Profile *profile;
     G4Learn *learn;
     CfCopyDraft copy;
@@ -247,6 +250,15 @@ static int draw_target(State *s,float *row) {
     return sample_row(&s->sampling,&s->rng,row,G4_VOCAB,NULL,NULL);
 }
 
+static int greedy_target(const float *row) {
+    int best=0;
+    for (int i=0;i<G4_VOCAB;i++) {
+        if (!isfinite(row[i])) return -1;
+        if (row[i]>row[best]) best=i;
+    }
+    return best;
+}
+
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
     if (n<1 || n>s->cap-s->pos || n>G4_WIDE ||
         (n>G4_TILE && (!cuda_g4_uses_mma(s->gpu) || s->profile))) return 1;
@@ -254,7 +266,9 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
     if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
     int sample=best && (output_allowed || (s->sampling.temperature>0 && s->sampling.top_k!=1));
     float *scores=s->logits;
-    if (s->gpu) {
+    if (s->metal) {
+        if (s->metal->forward(m,s->pos,n,s->x,s->local,s->global,outputs,&scores)) return 1;
+    } else if (s->gpu) {
         if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? &scores : NULL,outputs)) return 1;
     } else {
         float *kv=s->cache;
@@ -278,23 +292,16 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
                 if (linear_greedy(w->type,w->data,w->rows,w->cols,s->h,best+r)) return 1;
             } else {
                 if (project(s,&m->embed,s->h,s->logits,1)) return 1;
-                if (sample) {
-                    best[r]=draw_target(s,s->logits);
-                    if (best[r]<0) return 1;
-                } else {
-                    best[r]=0;
-                    for (int i=0;i<G4_VOCAB;i++) {
-                        if (!isfinite(s->logits[i])) return 1;
-                        if (s->logits[i]>s->logits[best[r]]) best[r]=i;
-                    }
-                }
+                best[r]=sample ? draw_target(s,s->logits) : greedy_target(s->logits);
+                if (best[r]<0) return 1;
             }
             if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
     }
-    if (sample && s->gpu) {
+    if (s->metal || (sample && s->gpu)) {
         for (int r=0;r<outputs;r++) {
-            best[r]=draw_target(s,scores+r*G4_VOCAB);
+            float *row=scores+r*G4_VOCAB;
+            best[r]=sample ? draw_target(s,row) : greedy_target(row);
             if (best[r]<0) return 1;
             if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
@@ -357,7 +364,15 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
                     cuda_g4_uses_mma(s->gpu) ? "FP16 Tensor Core / FP32 accumulation" : "FP32",
                     s->lookup ? ", prompt lookup" : "");
     }
-    if (!s->gpu) {
+    if (device==DEVICE_METAL) {
+        static void *lib;
+        if (!lib) lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
+        const G4Metal *(*open_metal)(const G4Model *,int)=lib ? dlsym(lib,"g4_metal_open_v1") : NULL;
+        if (!open_metal || !(s->metal=open_metal(m,cap))) {
+            fprintf(stderr,"Gemma Metal requires the Metal plugin and Q4_K/Q6_K weights\n");
+            return 1;
+        }
+    } else if (!s->gpu) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
         long cpus=sysconf(_SC_NPROCESSORS_ONLN);
         q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
@@ -386,6 +401,10 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
     }
     const char *profile=getenv("CFLLM_G4_PROFILE");
     if (profile && *profile) {
+        if (s->metal) {
+            fprintf(stderr,"Gemma activation profiling requires CPU, CUDA or HIP\n");
+            return 1;
+        }
         s->profile=g4_profile_read(m,profile,1);
         if (!s->profile || (s->gpu && cuda_g4_profile(s->gpu,s->profile->energy[0]))) return 1;
     }
@@ -394,6 +413,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
 
 static void release(State *s) {
     if (!s) return;
+    if (s->metal) s->metal->close();
     if (s->linear) linear_close();
     g4_profile_free(s->profile);
     g4_learn_close(s->learn);
@@ -457,7 +477,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         reuse=n;
         s->best=first;
     } else if (wide) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_WINDOW);
-    else reuse-=reuse%G4_TILE;
+    else reuse-=reuse%(s->metal ? G4_METAL_TILE : G4_TILE);
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
     if (cached) *cached=reuse;
@@ -488,6 +508,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         if (wide && (count>G4_BATCH || n%G4_TILE==1 ||
                      s->pos/G4_WINDOW!=(n-1)/G4_WINDOW))
             count=cf_g4_batch(s->pos,count,G4_TILE,G4_WINDOW);
+        else if (s->metal && count>G4_METAL_TILE) count=G4_METAL_TILE;
         else if (!wide && count>G4_TILE) count=G4_TILE;
         int contiguous=G4_RING-s->pos%G4_RING;
         if (count>contiguous) count=contiguous;
@@ -685,7 +706,7 @@ int g4_start(const char *path,int device,int cap) {
         return 1;
     }
     if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d tokens\n",
-                        worker->gpu ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",cap);
+                        worker->metal ? "Metal" : worker->gpu ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",cap);
     return 0;
 }
 
@@ -752,7 +773,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     }
     if (putchar('\n')==EOF || fflush(stdout)) return 1;
     bench_verified(n,cached,generated,verified,start,first,seconds());
-    report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
+    report_rate(s->metal ? "Gemma 4 Metal including prompt" : s->gpu ? "Gemma 4 CUDA including prompt" :
                 device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
                 s->linear ? "Gemma 4 GPU projections including prompt" : "Gemma 4 CPU including prompt",start,generated);
     int bad=g4_learn_save(s->learn,s->prompt,s->count,s->emitted);
@@ -760,7 +781,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
 }
 
 int g4_run(const char *path,const char *prompt,int limit,int device,int cap) {
-    const char *name=device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU";
+    const char *name=device==DEVICE_METAL ? "Metal" : device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU";
     if (limit<1 || limit>cap) {
         fprintf(stderr,"Gemma 4 %s context limit is %d tokens\n",name,cap);
         return 1;

@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for model, before, after in [
         ("qwen3", "threads = 8", "threads = 0"),
         ("qwen3", "raw = false", "raw = 0"),
-        ("gemma4", 'device = "cuda"', 'device = "metal"'),
+        ("gemma4", 'device = "cuda"', 'device = "hybrid"'),
         ("inkling", "context = 8192", "context = -1"),
         ("inkling", "port = 8181", "port = 8102"),
         ("inkling", "dflash = false", 'dflash = "no"'),
@@ -86,6 +86,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Invalid settings" in invoke("inspect", profile)
 
     gemma = (root/"etc/gemma4.toml").read_text().replace("gemma4:31b", "missing.gguf")
+    profile.write_text(gemma.replace('device = "cuda"', 'device = "metal"'))
+    assert "Invalid settings" not in invoke("inspect", profile)
     assert 'assistant = "auto"' in gemma
     for value in ('"auto"', '"weights/draft.safetensors"', 'true', '1'):
         profile.write_text(gemma.replace('assistant = "auto"', 'assistant = ' + value))

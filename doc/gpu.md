@@ -128,7 +128,7 @@ compare outputs with your own weights and seed.
 | Target | Available verification path |
 |---|---|
 | [Flash GGUF](flash.md#implementation-and-coverage) | Four positions on CUDA, CPU and staged GPU, including GLM, Llama, dense and MoE Qwen, Qwen3.5 hybrids with spare memory and staged Gemma 3 |
-| Gemma 4 31B | CPU, staged GPU and full CUDA. Compatible CUDA profiles can also use the Gemma assistant |
+| Gemma 4 31B | CPU, Metal, staged GPU and full CUDA. Compatible CUDA profiles can also use the Gemma assistant |
 | Qwen3 8B NVFP4 | Up to eight prompt lookup positions on CPU or GPU, including the configured adapter when scoring. Optional learned continuations can use wider batches |
 | Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback unless learning or seed examples are enabled |
 | GPT-OSS 20B | Up to four prompt lookup positions or 32 learned positions on CUDA or HIP using grouped experts. Metal retains its own verifier |
@@ -315,6 +315,19 @@ projections cover dense layers, attention projections, selected expert
 slices and the vocabulary head. KV, attention, routing and sampling stay
 on the host. Use `CFLLM_CUDA_STAGED=1` for the same split on NVIDIA GPUs.
 The GLM image projector still requires full CUDA.
+
+On Apple silicon, build with `make cfllm` and select Gemma Metal explicitly
+with `--metal` or `device = "metal"` in the `[gemma4]` profile. The Metal
+decoder uses Q4_K and Q6_K matrices directly from the mapped GGUF. It runs
+all 60 layers and the tied vocabulary head on the GPU. Sampling stays on
+the CPU. The FP32 KV cache uses about 4.38 GiB at 8192 tokens. Use a smaller
+context for chat if memory is tight. Activation profiling and the CUDA
+assistant are unavailable on Metal.
+
+```sh
+./cfllm --metal -c 2048 chat gemma4:31b
+./cfllm bench --metal -n 64 gemma4:31b 'Explain how a compiler works.'
+```
 
 The dense Gemma 4 31B loader accepts mixed F32, F16, BF16, Q4_0, Q4_1,
 Q5_0, Q5_1, Q8_0, IQ4_NL, IQ4_XS, Q4_K, Q5_K and Q6_K matrices with the same tensor shapes

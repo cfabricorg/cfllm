@@ -1,0 +1,144 @@
+// Gemma uses the same packed GGUF projections and mapped weight views
+// as Flash. One worker owns all 60 KV buffers for the model lifetime.
+#include "g4-metal.h"
+_Static_assert(G4_METAL_TILE<=FLASH_METAL_ROWS,"Metal batch too large");
+
+static Pipeline g4Prepare,g4Attention,g4Post,g4Geglu,g4Q4,g4Prompt;
+static Buffer g4Cache[G4_LAYERS];
+
+static FlashMatrix g4_matrix(const G4Matrix *m) {
+    return (FlashMatrix){m->data,m->type,m->cols,m->rows,1,m->stride};
+}
+
+static FlashMatrix g4_vector(const float *p,int n) {
+    return (FlashMatrix){(const unsigned char *)p,GG_F32,n,1,1,n*4};
+}
+
+static int g4_project(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix **mat,int count) {
+    if (n!=1 && n!=24) return projections(enc,x,out,n,mat,count);
+    int dst=0;
+    for (int i=0;i<count;i++) {
+        const FlashMatrix *w=mat[i];
+        if (w->type==GG_Q4_K) {
+            if (bind_weight(enc,w,0)) return 1;
+            [enc setBuffer:x offset:0 atIndex:1];
+            [enc setBuffer:out offset:dst*4 atIndex:2];
+            unsigned shape[]={w->cols,w->rows};
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            // Gemma rows are multiples of 256, including compact FFNs.
+            [enc setComputePipelineState:n==1 ? g4Q4 : g4Prompt];
+            [enc dispatchThreadgroups:MTLSizeMake(w->rows/8,1,1) threadsPerThreadgroup:MTLSizeMake(n==1 ? 64 : 32,1,1)];
+        } else if (encode_rows_at(enc,w,x,out,n,0,dst)) return 1;
+        dst+=w->rows*n;
+    }
+    return 0;
+}
+
+static int g4_post(Encoder enc,Buffer x,Buffer h,const float *w,float gain,int n) {
+    FlashMatrix weight=g4_vector(w,G4_D);
+    [enc setBuffer:x offset:0 atIndex:0];
+    [enc setBuffer:h offset:0 atIndex:1];
+    if (bind_weight(enc,&weight,2)) return 1;
+    [enc setBytes:&gain length:4 atIndex:3];
+    launch(enc,g4Post,n*128);
+    return 0;
+}
+
+static int g4_layer(Encoder enc,const G4Layer *b,Buffer cache,Buffer x,Buffer h,
+                    Buffer tmp,Buffer a,Buffer angles,int pos,int n) {
+    FlashMatrix input=g4_vector(b->input,G4_D),ffn=g4_vector(b->ffn,G4_D);
+    FlashMatrix q=g4_matrix(&b->q),k=g4_matrix(&b->k),v=g4_matrix(&b->v),o=g4_matrix(&b->o);
+    FlashMatrix qn=g4_vector(b->qnorm,b->width),kn=g4_vector(b->knorm,b->width);
+    const FlashMatrix *qkv[]={&q,&k,&v};
+    if (add_norm(enc,x,x,h,&input,G4_D,n,0) ||
+        g4_project(enc,h,tmp,n,qkv,b->v.data ? 3 : 2)) return 1;
+
+    unsigned cfg[]={b->width,b->kv,n,g4_slot(b,pos)};
+    [enc setBuffer:tmp offset:0 atIndex:0];
+    [enc setBuffer:cache offset:0 atIndex:1];
+    if (bind_weight(enc,&qn,2) || bind_weight(enc,&kn,3)) return 1;
+    [enc setBuffer:angles offset:0 atIndex:4];
+    [enc setBytes:cfg length:sizeof(cfg) atIndex:5];
+    launch(enc,g4Prepare,n*(G4_HEADS+2*b->kv/b->width)*32);
+    cfg[2]=pos;
+    [enc setBuffer:a offset:0 atIndex:2];
+    [enc setBytes:cfg length:sizeof(cfg) atIndex:3];
+    launch(enc,g4Attention,n*G4_HEADS*128);
+
+    FlashMatrix gate=g4_matrix(&b->gate),up=g4_matrix(&b->up),down=g4_matrix(&b->down);
+    const FlashMatrix *pair[]={&gate,&up};
+    if (g4_project(enc,a,h,n,(const FlashMatrix *[]){&o},1) || g4_post(enc,x,h,b->post,1,n) ||
+        add_norm(enc,x,x,h,&ffn,G4_D,n,0) || g4_project(enc,h,tmp,n,pair,2)) return 1;
+    unsigned count=gate.rows*n/4;
+    [enc setBuffer:tmp offset:0 atIndex:0];
+    [enc setBytes:&count length:4 atIndex:1];
+    launch(enc,g4Geglu,count);
+    return g4_project(enc,tmp,h,n,(const FlashMatrix *[]){&down},1) || g4_post(enc,x,h,b->out,*b->scale,n);
+}
+
+static int g4_forward(const G4Model *m,int pos,int n,float *rows,const float *local,
+                      const float *global,int outputs,float **scores) {
+    if (n<1 || n>G4_METAL_TILE || outputs>G4_METAL_OUTPUTS || outputs>n) return 1;
+    @autoreleasepool {
+        Buffer x=scratch(@"g4.x",n*G4_D*4),h=scratch(@"g4.h",n*G4_D*4);
+        Buffer tmp=scratch(@"g4.tmp",n*2*G4_FF*4),a=scratch(@"g4.a",n*G4_HEADS*512*4);
+        Buffer near=scratch(@"g4.local",n*256*4),far=scratch(@"g4.global",n*512*4);
+        if (!x || !h || !tmp || !a || !near || !far) return 1;
+        memcpy(x.contents,rows,n*G4_D*4);
+        memcpy(near.contents,local,n*256*4);
+        memcpy(far.contents,global,n*512*4);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        Encoder enc=[cmd computeCommandEncoder];
+        for (int i=0;i<G4_LAYERS;i++) {
+            const G4Layer *b=m->layers+i;
+            if (g4_layer(enc,b,g4Cache[i],x,h,tmp,a,b->width==256 ? near : far,pos,n)) return 1;
+        }
+        if (outputs) {
+            Buffer logits=scratch(@"g4.logits",outputs*G4_VOCAB*4);
+            FlashMatrix norm=g4_vector(m->norm,G4_D),embed=g4_matrix(&m->embed);
+            if (add_norm(enc,x,x,h,&norm,G4_D,n,0) ||
+                encode_rows_at(enc,&embed,h,logits,outputs,n-outputs,0)) return 1;
+            *scores=logits.contents;
+        }
+        if (finish(cmd,enc)) return 1;
+        if (!outputs) memcpy(rows+(n-1)*G4_D,(float *)x.contents+(n-1)*G4_D,G4_D*4);
+        return 0;
+    }
+}
+
+static void g4_close_metal(void) {
+    for (int i=0;i<G4_LAYERS;i++) g4Cache[i]=nil;
+    close_model();
+}
+
+const G4Metal *g4_metal_open_v1(const G4Model *m,int cap) {
+    static const G4Metal api={g4_forward,g4_close_metal};
+    if (m->staged || cap<1 || cap>G4_CONTEXT) return NULL;
+    @autoreleasepool {
+        NSError *err=nil;
+        NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/g4.metal"
+            encoding:NSUTF8StringEncoding error:&err];
+        if (!code) { NSLog(@"%@",err); return NULL; }
+        int hist[15]={[GG_Q4_K]=1,[GG_Q6_K]=1};
+        if (!open_packed(m->mapping,m->size,hist)) return NULL;
+        id<MTLLibrary> lib=[gpu newLibraryWithSource:code options:nil error:&err];
+        Pipeline __strong *pipes[]={&g4Prepare,&g4Attention,&g4Post,&g4Geglu,&g4Q4,&g4Prompt};
+        NSArray *names=@[@"g4_prepare",@"g4_attention",@"g4_post",@"g4_geglu",@"g4_q4",@"g4_prompt_q4"];
+        for (int i=0;i<names.count;i++) {
+            id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
+            Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
+            if (p.threadExecutionWidth!=32) {
+                NSLog(@"Gemma Metal: %@",err);
+                g4_close_metal();
+                return NULL;
+            }
+            *pipes[i]=p;
+        }
+        for (int i=0;i<G4_LAYERS;i++) {
+            long bytes=8*g4_span(m->layers+i,cap);
+            g4Cache[i]=[gpu newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+            if (!g4Cache[i]) { g4_close_metal(); return NULL; }
+        }
+        return &api;
+    }
+}

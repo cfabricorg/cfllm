@@ -70,6 +70,7 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         if (!name || strlen(name)!=n) return 1;
         if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
         else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
+        else if (cfg->profile==PROFILE_GEMMA4 && !strcmp(name,"metal")) cfg->device=DEVICE_METAL;
         else if ((cfg->profile==PROFILE_INKLING && !cfg->native_ink) || strcmp(name,"cpu")) return 1;
         keys++;
     } else if (cfg->profile==PROFILE_INKLING) return 1;
