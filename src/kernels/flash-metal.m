@@ -96,21 +96,67 @@ static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
     return 0;
 }
 
-static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n,int first) {
+static int rows_per_simd(int type,int n) {
+    return type==GG_Q8_0 || (type==GG_Q4_K && n>1) ? 4 : 2;
+}
+
+static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n,int first,int dst) {
     if (!x || !out || m->type<0 || m->type>14 || !packed[m->type][n] ||
         m->cols%256 || bind_weight(enc,m,0)) return 1;
-    unsigned shape[4]={m->rows,m->cols,m->stride,n};
+    unsigned shape[4]={m->rows,m->cols,m->stride,1};
     [enc setBuffer:x offset:first*m->cols*4 atIndex:1];
-    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBuffer:out offset:dst*4 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    int group=m->type==GG_Q8_0 || (m->type==GG_Q4_K && n>1) ? 4 : 2;
+    int group=rows_per_simd(m->type,n);
     if (m->rows%group) return 1;
     launch(enc,packed[m->type][n],m->rows/group*32);
     return 0;
 }
 
 static int encode_rows(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n) {
-    return encode_rows_at(enc,m,x,out,n,0);
+    return encode_rows_at(enc,m,x,out,n,0,0);
+}
+
+// Consecutive projections share one dispatch when their GGUF format
+// matches. Mixed formats and per-matrix Metal views retain separate jobs.
+static int projections(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix **mat,int count) {
+    if (!x || !out || count<1 || count>4) return 1;
+    int dst=0;
+    for (int i=0;i<count;) {
+        const FlashMatrix *m=mat[i];
+        int end=i+1;
+        while (mapped && end<count && mat[end]->type==m->type &&
+               mat[end]->cols==m->cols && mat[end]->stride==m->stride) end++;
+        if (end==i+1) {
+            if (encode_rows_at(enc,m,x,out,n,0,dst)) return 1;
+            dst+=m->rows*n;
+        } else {
+            if (m->type<0 || m->type>14 || !packed[m->type][n] || m->cols%256) return 1;
+            unsigned jobs[5][4]={{0,m->cols,m->stride,end-i}};
+            int group=rows_per_simd(m->type,n);
+            unsigned groups=0;
+            for (int j=i;j<end;j++) {
+                const FlashMatrix *p=mat[j];
+                NSUInteger off;
+                if (p->rows%group || !weights(p->data,(size_t)p->stride*p->rows,&off) ||
+                    off%16 || off/16>UINT32_MAX) return 1;
+                unsigned *job=jobs[j-i+1];
+                job[1]=groups;
+                groups+=p->rows/group;
+                job[0]=groups;
+                job[2]=off/16;
+                job[3]=dst;
+                dst+=p->rows*n;
+            }
+            [enc setBuffer:mapped offset:0 atIndex:0];
+            [enc setBuffer:x offset:0 atIndex:1];
+            [enc setBuffer:out offset:0 atIndex:2];
+            [enc setBytes:jobs length:(end-i+1)*sizeof(jobs[0]) atIndex:3];
+            launch(enc,packed[m->type][n],groups*32);
+        }
+        i=end;
+    }
+    return 0;
 }
 
 static Buffer stage(const float *x,int count) {
@@ -152,20 +198,20 @@ static int qkv(const FlashLayer *b,const float *x,float *q,float *k,float *v,int
     }
 }
 
-static void activate(Encoder enc,Buffer gate,Buffer up,Buffer hidden,int count) {
-    [enc setBuffer:gate offset:0 atIndex:0];
-    [enc setBuffer:up offset:0 atIndex:1];
+static void activate(Encoder enc,Buffer gate,int offset,Buffer up,int upOffset,Buffer hidden,int count) {
+    [enc setBuffer:gate offset:offset atIndex:0];
+    [enc setBuffer:up offset:upOffset atIndex:1];
     [enc setBuffer:hidden offset:0 atIndex:2];
     launch(enc,swiglu,count);
 }
 
 static int encode_feed(Encoder enc,const FlashLayer *b,Buffer input,Buffer result,int n) {
     int count=n*b->gate.rows;
-    Buffer gate=scratch(@"cfllm.flash.gate",count*4);
-    Buffer up=scratch(@"cfllm.flash.up",count*4);
+    Buffer pair=scratch(@"cfllm.flash.pair",count*8);
     Buffer hidden=scratch(@"cfllm.flash.hidden",count*4);
-    if (!hidden || encode_rows(enc,&b->gate,input,gate,n) || encode_rows(enc,&b->up,input,up,n)) return 1;
-    activate(enc,gate,up,hidden,count);
+    const FlashMatrix *mat[]={&b->gate,&b->up};
+    if (!hidden || projections(enc,input,pair,n,mat,2)) return 1;
+    activate(enc,pair,0,pair,count*4,hidden,count);
     return encode_rows(enc,&b->down,hidden,result,n);
 }
 
@@ -223,21 +269,19 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
             if (pos) memcpy(banks.contents,history,bankBytes);
             else memset(banks.contents,0,bankBytes);
         }
-        Buffer q=scratch(@"cfllm.flash.q",n*8192*4);
-        Buffer gate=scratch(@"cfllm.flash.gate",n*4096*4);
-        Buffer beta=scratch(@"cfllm.flash.beta",n*32*4),alpha=scratch(@"cfllm.flash.alpha",n*32*4);
+        Buffer q=scratch(@"cfllm.flash.q",n*(8192+4096+64)*4);
         Buffer pred=scratch(@"cfllm.flash.pred",n*4096*4),params=scratch(@"cfllm.flash.params",n*128*4);
         Buffer up=scratch(@"cfllm.flash.up",n*4096*4),hidden=scratch(@"cfllm.flash.hidden",n*4096*4);
         if (!pred || !params || !up || !hidden) return 1;
-        if (encode_rows(enc,&b->q,input,q,n) || encode_rows(enc,&b->z,input,gate,n) ||
-            encode_rows(enc,&b->beta,input,beta,n) || encode_rows(enc,&b->alpha,input,alpha,n)) return 1;
+        const FlashMatrix *mat[]={&b->q,&b->z,&b->beta,&b->alpha};
+        if (projections(enc,input,q,n,mat,4)) return 1;
         [enc setBuffer:q offset:0 atIndex:0];
         [enc setBuffer:banks offset:0 atIndex:1];
         [enc setBytes:plan length:sizeof(plan) atIndex:2];
         if (bind_weight(enc,&b->conv,3)) return 1;
         launch(enc,conv,8192);
-        [enc setBuffer:beta offset:0 atIndex:1];
-        [enc setBuffer:alpha offset:0 atIndex:2];
+        [enc setBuffer:q offset:n*12288*4 atIndex:1];
+        [enc setBuffer:q offset:n*(12288+32)*4 atIndex:2];
         if (bind_weight(enc,&b->dt,3) || bind_weight(enc,&b->decay,4)) return 1;
         [enc setBuffer:params offset:0 atIndex:5];
         launch(enc,coefficients,n*1024);
@@ -252,7 +296,7 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
         if (bind_weight(enc,&b->qn,1)) return 1;
         [enc setBuffer:params offset:0 atIndex:2];
         launch(enc,normalize,n*1024);
-        activate(enc,gate,up,hidden,n*4096);
+        activate(enc,q,n*8192*4,up,0,hidden,n*4096);
         return encode_rows(enc,&b->o,hidden,result,n);
     }
 }
@@ -292,15 +336,13 @@ static int encode_attention(Encoder enc,const FlashLayer *b,Buffer h,Buffer delt
                             Buffer banks,unsigned short *kv,Buffer angles,int pos,int n) {
     NSUInteger offset=(uintptr_t)kv-(uintptr_t)banks.contents;
     if (offset>banks.length || (pos+n)*4096UL>banks.length-offset) return 1;
-    Buffer query=scratch(@"cfllm.flash.q",n*b->q.rows*4);
-    Buffer key=scratch(@"cfllm.flash.k",n*b->k.rows*4);
-    Buffer value=scratch(@"cfllm.flash.v",n*b->v.rows*4);
+    Buffer query=scratch(@"cfllm.flash.q",n*(8192+2048)*4);
     Buffer a=scratch(@"cfllm.flash.attn",n*4096*4);
-    if (!a || encode_rows(enc,&b->q,h,query,n) || encode_rows(enc,&b->k,h,key,n) ||
-        encode_rows(enc,&b->v,h,value,n)) return 1;
+    const FlashMatrix *mat[]={&b->q,&b->k,&b->v};
+    if (!a || projections(enc,h,query,n,mat,3)) return 1;
     [enc setBuffer:query offset:0 atIndex:0];
-    [enc setBuffer:key offset:0 atIndex:1];
-    [enc setBuffer:value offset:0 atIndex:2];
+    [enc setBuffer:query offset:n*8192*4 atIndex:1];
+    [enc setBuffer:query offset:n*9216*4 atIndex:2];
     [enc setBuffer:banks offset:offset+pos*4096UL atIndex:3];
     if (bind_weight(enc,&b->qn,4) || bind_weight(enc,&b->kn,5)) return 1;
     [enc setBuffer:angles offset:0 atIndex:6];
@@ -345,7 +387,7 @@ static int layers(const Flash *model,const FlashMetalState *states,float *x,
             int first=n-predictions;
             int size=predictions*model->out.rows*4;
             Buffer logits=scratch(@"cfllm.flash.logits",size);
-            if (encode_rows_at(enc,&model->out,h,logits,predictions,first) || finish(cmd,enc)) return 1;
+            if (encode_rows_at(enc,&model->out,h,logits,predictions,first,0) || finish(cmd,enc)) return 1;
             memcpy(hidden,(char *)h.contents+first*d*4,predictions*d*4);
             memcpy(scores,logits.contents,size);
         } else {

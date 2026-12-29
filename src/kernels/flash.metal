@@ -25,9 +25,22 @@ inline float4x4 q4_pair(device const uchar *p,uint lane,bool wide) {
 constant uint format [[function_constant(0)]];
 constant uint batch [[function_constant(1)]];
 kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *x [[buffer(1)]],
-    device float *out [[buffer(2)]],constant uint3 &shape [[buffer(3)]],
+    device float *out [[buffer(2)]],constant uint4 *jobs [[buffer(3)]],
     uint tid [[thread_position_in_grid]]) {
     uint row=tid/32,lane=tid%32;
+    uint4 shape=jobs[0];
+    if (shape.w>1) {
+        // Matrices with the same input, stride and quantization share a
+        // grid. A SIMD group always stays within a single matrix.
+        uint group=format==8 || (format==12 && batch>1) ? 4 : 2;
+        uint index=1;
+        while (index<shape.w && row>=jobs[index].x) index++;
+        uint4 job=jobs[index];
+        row-=job.y;
+        shape.x=(job.x-job.y)*group;
+        w+=ulong(job.z)*16;
+        out+=job.w;
+    }
     // A SIMD group shares each activation vector across four output
     // rows. All Qwen projections here have a multiple of four rows.
     if (format==8) {
