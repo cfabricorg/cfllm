@@ -258,6 +258,9 @@ without a CPU wait per layer. Profiling names are the pipeline variables.
 The standard grid uses 32-lane SIMD reductions. Within-group barriers only
 synchronize that group. The final prompt tile pays for one prediction,
 interior tiles skip the head, and verification predicts every live row.
+On the host, `draft_width` checks cooldowns from longest to shortest.
+`gpt_winner` scans Metal's winners in vocabulary order, preserving the
+first index on ties.
 
 | Kernel or algorithm | Parallel work and limiting dependency | Next test |
 |---|---|---|
@@ -630,6 +633,18 @@ gradient and accumulates key and value gradients across those queries.
 The two probability scratch rows are private to the worker.
 
 ## Flash GGUF
+
+On Metal, `packed_rows` keeps each SIMD group inside one matrix and
+shares input channels across neighboring rows. `convolve` runs
+`flash_conv` independently per channel before shifting its history.
+`coefficients` reduces each head in a SIMD group. `recurrent_row`
+sequences `flash_read` and `flash_delta` within each state row, processing
+tokens in order. `normalize_delta` reduces the head and calls
+`flash_swiglu` on four channels per lane. `residual_norm` reduces one
+updated row per threadgroup. `prepare_qkv` normalizes and rotates one
+head per SIMD group, caching K and V in half precision.
+`causal_attention` splits a head's visible prefix across eight SIMD
+groups before merging the online softmax sums.
 
 Each worker queues up to eight prompt positions using a pinned host
 ring. The stream orders the copies to a single device argument table,
