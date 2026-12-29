@@ -498,6 +498,12 @@ and expert or head slice. A single input uses the sliced projection
 kernels for dense and routed K matrices. For four prompt rows, `ggq4`,
 `ggq5`, `ggq6` and `fbq8` share a decoded block across four accumulators.
 The Q8 kernel also handles one independent input and matrix per head.
+GLM groups four prompt positions when dense weights support these kernels
+and both per-head matrices use Q8. Each layer stores four latent keys
+together, then uses a separate causal bound for each query. Four routing
+warps select experts independently and the grouped expert grid retains
+the 16 selections in token order. Two tiles fit in one stream interval.
+The final position and any short tail use the decode schedule.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
 `fstore` one lane per cache channel and `fattend` one warp per head
 for the first 32 positions. Longer contexts split each head over 32–128

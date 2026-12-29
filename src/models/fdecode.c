@@ -34,24 +34,29 @@ static void rows(void *arg,int lane,int lanes) {
     }
 }
 
+static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,const int *ids) {
+    FAddr data=fg_weight(s,m->data);
+    if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,n,(FAddr)ids,step};
+        int op=m->type==GG_Q8_0 ? FQ8 : m->type==GG_Q4_K ? FSQ4 : m->type==GG_Q5_K ? FSQ5 : FSQ6;
+        fg_launch(s,op,(m->rows*n+3)/4,128,a,sizeof(a));
+    } else {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->type,m->rows,m->cols,m->stride,step,n,
+                   (FAddr)ids};
+        fg_launch(s,FPROJECT,(m->rows*n+3)/4,128,a,sizeof(a));
+    }
+}
+
 static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,int routed) {
+    const int *ids=routed ? s->w->ids : NULL;
     if (s->gpu) {
-        FAddr data=fg_weight(s,m->data);
-        if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
-            FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,n,routed ? (FAddr)s->w->ids : 0,step};
-            int op=m->type==GG_Q8_0 ? FQ8 : m->type==GG_Q4_K ? FSQ4 : m->type==GG_Q5_K ? FSQ5 : FSQ6;
-            fg_launch(s,op,(m->rows*n+3)/4,128,a,sizeof(a));
-        } else {
-            FAddr a[]={data,(FAddr)x,(FAddr)out,m->type,m->rows,m->cols,m->stride,step,n,
-                       routed ? (FAddr)s->w->ids : 0};
-            fg_launch(s,FPROJECT,(m->rows*n+3)/4,128,a,sizeof(a));
-        }
+        project_gpu(s,m,x,out,n,step,ids);
         return;
     }
     if (s->linear) {
         // Here n counts different matrix slices, not prompt rows.
         for (int i=0;i<n;i++) {
-            int slice=routed ? s->w->ids[i] : i;
+            int slice=ids ? ids[i] : i;
             if (s->failed || slice<0 || slice>=m->slices ||
                 s->linear(m->type,m->data+(long)slice*m->rows*m->stride,NULL,1,
                           m->rows,m->cols,x+i*step,out+i*m->rows,1)) {
@@ -62,7 +67,7 @@ static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out
         }
         return;
     }
-    Rows r={m,x,out,routed ? s->w->ids : NULL,n,step};
+    Rows r={m,x,out,ids,n,step};
     q_parallel(rows,&r);
 }
 
@@ -206,7 +211,7 @@ static unsigned short narrow(float x) {
 static void rotate(FlashState *s,float *x,int count,int step,int adjacent) {
     if (s->gpu) {
         int half=s->model->shape->rot/2;
-        FAddr a[]={(FAddr)x,(FAddr)s->angles,half,count,step,adjacent};
+        FAddr a[]={(FAddr)x,(FAddr)s->angles,half,count,step,adjacent,0};
         fg_launch(s,FROPE,(half*count+127)/128,128,a,sizeof(a));
         return;
     }
@@ -370,6 +375,129 @@ static void recurrent(FlashState *s,const FlashLayer *b,float *history) {
     norm(s,w->a,&b->qn,w->a,n,128);
     activate(s,gate,w->a,n*128);
     project(s,&b->o,gate,w->out,1,0,0);
+}
+
+// Four consecutive GLM prompt positions share the decode workspace.
+// Cache layout and attention visibility stay identical to four steps.
+typedef struct {
+    float x[4*2048],h[4*2048],out[4*2048];
+    float q[4*5120],k[4*576],latent[4*10240],att[4*10240],heads[4*5120];
+    float gate[4*10240],up[4*10240],experts[16*2048],scores[4*64],prob[16];
+    int ids[16];
+} FlashTile;
+typedef char TileFits[sizeof(FlashTile)<=sizeof(FlashWork) ? 1 : -1];
+
+static int four_matrix(const FlashMatrix *m) {
+    return m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K || m->type==GG_Q8_0;
+}
+
+int flash_can_tile(const FlashState *s) {
+    if (!s->gpu || s->model->shape->family!=FLASH_GLM) return 0;
+    for (int l=0;l<s->model->shape->layers;l++) {
+        const FlashLayer *b=s->model->layer+l;
+        if (!four_matrix(&b->qa) || !four_matrix(&b->q) || !four_matrix(&b->ka) ||
+            b->k.type!=GG_Q8_0 || b->v.type!=GG_Q8_0 || !four_matrix(&b->o) ||
+            !four_matrix(&b->gate) || !four_matrix(&b->up) || !four_matrix(&b->down)) return 0;
+    }
+    return 1;
+}
+
+static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
+    FAddr data=fg_weight(s,m->data);
+    if (m->type==GG_Q8_0) {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,m->slices,step ? step : m->cols};
+        fg_launch(s,FBQ8,(m->rows*m->slices+3)/4,128,a,sizeof(a));
+    } else {
+        FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,4};
+        int op=m->type==GG_Q4_K ? FQ4 : m->type==GG_Q5_K ? FQ5 : FQ6;
+        fg_launch(s,op,(m->rows+3)/4,128,a,sizeof(a));
+    }
+}
+
+static void four_attention(FlashState *s,FlashTile *w,const FlashLayer *b,unsigned short *cache) {
+    norm(s,w->x,&b->norm,w->h,4,2048);
+    four_project(s,&b->qa,w->h,w->latent,0);
+    norm(s,w->latent,&b->qn,w->latent,4,768);
+    four_project(s,&b->q,w->latent,w->q,0);
+    four_project(s,&b->ka,w->h,w->k,0);
+    norm(s,w->k,&b->kn,w->k,4,576);
+    FAddr q[]={(FAddr)(w->q+192),(FAddr)s->angles,32,80,256,1,20};
+    FAddr k[]={(FAddr)(w->k+512),(FAddr)s->angles,32,4,576,1,1};
+    fg_launch(s,FROPE,20,128,q,sizeof(q));
+    fg_launch(s,FROPE,1,128,k,sizeof(k));
+    four_project(s,&b->k,w->q,w->latent,256);
+
+    // All four keys can be written together. Query i reads only [0,pos+i].
+    FAddr store[]={(FAddr)(cache+(long)s->pos*576),(FAddr)w->k,0,4*576,4*576};
+    fg_launch(s,FSTORE,9,256,store,sizeof(store));
+    for (int i=0;i<4;i++) {
+        int parts=s->pos+i<8 ? 1 : s->parts;
+        float *a=w->att+i*10240;
+        FAddr args[]={(FAddr)(w->latent+i*10240),(FAddr)(w->q+i*5120),(FAddr)cache,
+                      (FAddr)(parts>1 ? s->partial : a),s->pos+i+1,20,1,512,512,fg_float(0.0625f),parts};
+        fg_launch(s,FMLA,5*parts,128,args,sizeof(args));
+        if (parts>1) {
+            FAddr merge[]={(FAddr)s->partial,0,(FAddr)a,parts,20,512,512};
+            fg_launch(s,FMERGE,80,128,merge,sizeof(merge));
+        }
+    }
+    four_project(s,&b->v,w->att,w->heads,512);
+    four_project(s,&b->o,w->heads,w->out,0);
+    add(s,w->x,w->out,4*2048);
+}
+
+static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
+    norm(s,w->x,&b->ffn,w->h,4,2048);
+    four_project(s,&b->gate,w->h,w->gate,0);
+    four_project(s,&b->up,w->h,w->up,0);
+    activate(s,w->gate,w->up,4*b->gate.rows);
+    four_project(s,&b->down,w->gate,w->out,0);
+    if (b->router.data) {
+        for (int i=0;i<4;i++) project_gpu(s,&b->router,w->h+i*2048,w->scores+i*64,1,0,NULL);
+        FAddr route[]={(FAddr)w->scores,fg_weight(s,b->bias.data),(FAddr)w->ids,(FAddr)w->prob,64,4};
+        fg_launch(s,FROUTE,4,32,route,sizeof(route));
+        // Reuse the expert output buffer until the down projection.
+        FAddr expand[]={(FAddr)w->experts,(FAddr)w->h,16*2048,4,0,4,2048};
+        fg_launch(s,FVEC,128,256,expand,sizeof(expand));
+        project_gpu(s,&b->eg,w->experts,w->gate,16,2048,w->ids);
+        project_gpu(s,&b->eu,w->experts,w->up,16,2048,w->ids);
+        activate(s,w->gate,w->up,16*1536);
+        project_gpu(s,&b->ed,w->gate,w->experts,16,1536,w->ids);
+        for (int i=0;i<4;i++) {
+            FAddr mix[]={(FAddr)(w->out+i*2048),(FAddr)(w->experts+i*8192),2048,2,(FAddr)(w->prob+i*4),4,1};
+            fg_launch(s,FVEC,8,256,mix,sizeof(mix));
+        }
+    }
+    add(s,w->x,w->out,4*2048);
+}
+
+int flash_prompt4(FlashState *s,const int *tokens) {
+    const Flash *m=s->model;
+    FlashTile *w=(FlashTile *)s->w;
+    float input[4*2048];
+    if (!s->gpu || m->shape->family!=FLASH_GLM || s->pos+4>s->cap) return 1;
+    for (int i=0;i<4;i++) {
+        if (tokens[i]<0 || tokens[i]>=m->shape->vocab) return 1;
+        const unsigned char *p=m->embed.data+(long)tokens[i]*m->embed.stride;
+        if (m->embed.type==GG_F32) memcpy(input+2048*i,p,2048*sizeof(float));
+        else if (gg_unpack(p,m->embed.type,input+2048*i,2048)) return 1;
+        for (int j=0;j<32;j++) {
+            double a=(s->pos+i)*pow(m->shape->base,-2.0*j/64);
+            s->angle[64*i+j]=cos(a);
+            s->angle[64*i+j+32]=sin(a);
+        }
+    }
+    s->tile=1;
+    fg_begin(s,input);
+    for (int l=0;l<m->shape->layers;l++) {
+        const FlashLayer *b=m->layer+l;
+        four_attention(s,w,b,s->w->cache+(long)l*s->cap*576);
+        four_feed(s,w,b);
+    }
+    s->pos+=4;
+    int bad=fg_finish(s,NULL);
+    s->tile=0;
+    return bad;
 }
 
 static int choose(FlashState *s,int *best) {

@@ -16,7 +16,7 @@ typedef struct {
 typedef struct {
     const Flash *model;
     FlashWork *w;
-    int pos,cap,sampling;
+    int pos,cap,sampling,tile;
     const float *image;
     int image_start;
     float angle[256];
@@ -26,6 +26,9 @@ typedef struct {
     Linear linear;
     int failed;
 } FlashState;
+// Check the model once per prompt before using flash_prompt4.
+int flash_can_tile(const FlashState *s);
+int flash_prompt4(FlashState *s,const int *tokens);
 int flash_step(FlashState *s,int token,int *best);
 void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count);
 #endif

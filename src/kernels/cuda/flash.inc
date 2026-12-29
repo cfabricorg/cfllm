@@ -2,9 +2,9 @@
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
-enum { FLASH_QUEUE=8, FLASH_PLANS=6 };
+enum { FLASH_QUEUE=8, FLASH_PLANS=8 };
 typedef struct {
-    float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[6144];
+    float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[8192];
     FAddr args[2048][12];
 } FlashControl;
 
@@ -100,6 +100,8 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             LOAD_KERNEL(g->fn[FSTORE],fstore) || LOAD_KERNEL(g->fn[FATTEND],fattend) ||
             LOAD_KERNEL(g->fn[FMLA],fmla) || LOAD_KERNEL(g->fn[FMERGE],fmerge) ||
             LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
+        if (s->model->shape && s->model->shape->family==FLASH_GLM &&
+            (LOAD_KERNEL(g->fn[FQ5],ggq5) || LOAD_KERNEL(g->fn[FBQ8],fbq8))) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_HYBRID &&
             (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
     }
@@ -159,8 +161,9 @@ void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int
 
 void fg_begin(FlashState *s,const float *x) {
     struct FlashGpu *g=s->gpu;
-    int n=s->model->shape->width;
-    memcpy(g->host[g->pending].angle,s->angle,s->model->shape->rot*sizeof(float));
+    int rows=s->tile ? 4 : 1;
+    int n=rows*s->model->shape->width;
+    memcpy(g->host[g->pending].angle,s->angle,rows*s->model->shape->rot*sizeof(float));
     memcpy(g->host[g->pending].input,x,n*sizeof(float));
     FAddr args[]={(FAddr)s->w->x,(FAddr)((FlashControl *)g->params)->input,n,3,0,0,0};
     fg_launch(s,FVEC,(n+255)/256,256,args,sizeof(args));
@@ -216,14 +219,16 @@ int fg_finish(FlashState *s,int *best) {
     FlashControl *h=&g->host[g->pending];
     size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
     if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
-    // Prefill, greedy and sampling each have short and split attention graphs.
-    int mode=sample ? 2 : best ? 1 : 0;
-    g->bad=fg_submit(g,d,&g->plan[mode+3*(s->pos>fg_window(s->model->shape))]);
+    // Separate graphs for short and split attention in each schedule.
+    int mode=s->tile ? 3 : sample ? 2 : best ? 1 : 0;
+    g->bad=fg_submit(g,d,&g->plan[mode+4*(s->pos>fg_window(s->model->shape))]);
     if (sample && !g->bad)
         g->bad=check(g->get(fg_scores(s),(FAddr)s->w->logits,vocab*sizeof(float),WORKER_STREAM),"Flash sampling");
     g->used=0;
     g->pending++;
-    if (!best && !g->bad && g->pending<FLASH_QUEUE) return 0;
+    // Retain a bounded cancellation interval even when each launch
+    // consumes four positions from a long prompt.
+    if (!best && !g->bad && g->pending<(s->tile ? FLASH_QUEUE/4 : FLASH_QUEUE)) return 0;
     if (fg_drain(s) || g->bad) return 1;
     if (best && !sample) {
         float *scores=g->host->winners;

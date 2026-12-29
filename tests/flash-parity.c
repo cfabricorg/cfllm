@@ -9,7 +9,7 @@ typedef struct {
 } Block;
 static Block ref[47];
 static float max_error,max_prob;
-static int swapped;
+static int swapped,skip;
 
 static float relative(const float *a,const float *b,int n) {
     double sum=0,square=0;
@@ -22,6 +22,7 @@ static float relative(const float *a,const float *b,int n) {
 }
 
 int flash_observe(FlashState *s,int l) {
+    if (skip) return 0;
     Block *r=ref+l;
     FlashWork *w=s->w;
     if (!s->gpu) {
@@ -59,6 +60,42 @@ int flash_observe(FlashState *s,int l) {
     return 0;
 }
 
+// Compare all stored keys including the first split-attention tile,
+// its graph replay and the continuation immediately after a tile.
+static int tile_parity(FlashState *parent) {
+    const Flash *m=parent->model;
+    FlashState serial={0},batch={0};
+    serial.model=batch.model=m;
+    serial.cap=batch.cap=17;
+    size_t cache=flash_cache(m->shape,17),bytes=sizeof(FlashWork)+cache;
+    size_t row=m->shape->vocab*sizeof(float);
+    int input[]={154822,154824,154827,2507,504,220,16,311,220,20,1667,75994,13,154828,154842,16,11};
+    int a,b,bad=1;
+    unsigned char *x=malloc(cache),*y=malloc(cache);
+    if (!x || !y || fg_open(&serial,bytes,parent) || fg_open(&batch,bytes,parent)) goto done;
+    if (!flash_can_tile(&batch)) { bad=0; goto done; }
+    skip=1;
+    for (int i=0;i<16;i++) if (flash_step(&serial,input[i],NULL)) goto done;
+    if (flash_step(&serial,input[16],&a)) goto done;
+    for (int i=0;i<16;i+=4) if (flash_prompt4(&batch,input+i)) goto done;
+    if (flash_step(&batch,input[16],&b) || a!=b) goto done;
+    if (serial.gpu->read(x,(FAddr)serial.w->cache,cache) ||
+        batch.gpu->read(y,(FAddr)batch.w->cache,cache) || memcmp(x,y,cache)) {
+        fprintf(stderr,"GLM prompt cache changed across four-row tiles\n");
+        goto done;
+    }
+    if (serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
+        batch.gpu->read(y,(FAddr)batch.w->logits,row) || memcmp(x,y,row)) goto done;
+    puts("GLM tiled and serial CUDA caches and next logits match exactly");
+    bad=0;
+done:
+    fg_close(&batch);
+    fg_close(&serial);
+    free(x);
+    free(y);
+    return bad;
+}
+
 int main(int argc,char **argv) {
     Flash m;
     if (argc!=2 || flash_open(&m,argv[1])) return 1;
@@ -90,7 +127,7 @@ int main(int argc,char **argv) {
         if (flash_step(&gpu,prompt[i],&b) || memcmp(fg_scores(&gpu),scores,size)) goto done;
         gpu.sampling=0;
     }
-    bad=0;
+    bad=tile_parity(&gpu);
 done:
     fg_close(&gpu);
     free(cpu.w);

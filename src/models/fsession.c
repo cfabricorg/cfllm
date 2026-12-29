@@ -121,10 +121,20 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
     if (s->model->shape->family==FLASH_HYBRID && i<s->pos) i=0;
     s->pos=q->cached=i;
-    for (;i<n;i++) {
+    int tile=n-i>4 && flash_can_tile(s);
+    while (i<n) {
         struct pollfd fd={client,0,0};
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return fg_drain(s) ? 1 : 2;
-        if (advance(q,q->prompt[i],i==n-1)) { fg_drain(s); s->pos=0; return 1; }
+        // Preserve the last position for prediction. A tile never
+        // crosses the switch to split attention, including on prefix hits.
+        if (tile && n-i>4 && (i<=4 || i>=8)) {
+            memcpy(q->history+i,q->prompt+i,4*sizeof(int));
+            if (flash_prompt4(s,q->prompt+i)) { fg_drain(s); s->pos=0; return 1; }
+            i+=4;
+        } else {
+            if (advance(q,q->prompt[i],i==n-1)) { fg_drain(s); s->pos=0; return 1; }
+            i++;
+        }
     }
     return 0;
 }

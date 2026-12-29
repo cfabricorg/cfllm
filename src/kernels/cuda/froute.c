@@ -4,6 +4,8 @@
 // globally by the lowest ID. Only the original probability enters the sum.
 void froute(const float *scores,const float *bias,int *ids,float *prob,unsigned n,unsigned count) {
     unsigned lane=cf_cuda_lane(),first=lane*(n/32);
+    unsigned token=cf_cuda_block();
+    scores+=token*n; ids+=token*count; prob+=token*count;
     float high=-1e30f;
     for (unsigned j=0;j<n/32;j++) {
         float a=scores[first+j];

@@ -4,7 +4,10 @@
 void fvec(float *x,const float *y,unsigned width,unsigned op,const float *prob,unsigned count,unsigned shared) {
     unsigned i=__cf_tid();
     if (i>=width) return;
-    if (op==3) x[i]=y[i];
+    // Replicate one activation row per selected expert before the
+    // grouped gate and up projections. "shared" holds the input width.
+    if (op==4) x[i]=y[i/(count*shared)*shared+i%shared];
+    else if (op==3) x[i]=y[i];
     else if (!op) x[i]+=y[i];
     else if (op==1) {
         float a=x[i];
