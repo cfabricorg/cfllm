@@ -3492,7 +3492,12 @@ lost end-to-end on the 7950X3D, and were reverted:
   matrix. Quantization overhead was excluded by measurement
   (~1ms/token); the kernel loses specifically when distinct weights
   stream from DRAM at 16 threads. Do not integrate integer dots on
-  hot-cache evidence alone.
+  hot-cache evidence alone. A third formulation (int8: eight
+  activations, weights expanded once, eight independent accumulator
+  chains) reached only parity on the streaming bench as well
+  (299 vs 314 GMAC/s threaded against the FP dot8 kernel), below
+  the 1.3x integration gate that was set in advance. On this CPU
+  the FP32 FMA path is the ceiling for Q4_K streaming dots.
 - Hoisting the FP16 cache expansion into an FP32 scratch slice
   (unpack once per attend call instead of once per query head)
   regressed a 613-token prompt from 50.1 to 41.5 tok/s prefill: the
