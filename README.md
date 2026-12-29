@@ -106,14 +106,95 @@ Both examples use incognito mode. To use project context and tools,
 run the second command without `-i` in a trusted working directory.
 Review proposed file changes and shell commands before approving them.
 
-## Training and distillation
+## Learn from live requests
 
-To [distill a local chat teacher into a smaller model](doc/tune.md#distill-a-chat-teacher-into-a-smaller-model),
-collect private training pairs with `cfllm distill`, then use `cfllm tune`.
-For local Qwen3-8B NVFP4 and TinyStories experiments, see
-[CPU inference, tool conversations and LoRA training](doc/tune.md).
-Use [Qwen3 attention LoRA](doc/tune.md#tune-qwen3-query-and-value-projections)
-to train query and value adapters through the frozen decoder.
+Use `--learn` for repeated coding tasks. The worker proposes text from
+past replies and the current prompt. The model checks each proposed
+token and corrects mistakes. This can speed up edits and repeated tool
+calls. It leaves the weights unchanged.
+
+| Setting | What the worker keeps |
+|---|---|
+| `--learn` | Completed replies in memory until the worker exits |
+| `--learn-from FILE` | Read-only drafts from reviewed chat JSONL, encoded by the serving model |
+| `--learn=FILE` | Gemma prompt, reply and tool token IDs saved between runs |
+| `--no-learn` | Disables live learning and imported examples |
+
+For a [coding worker](doc/coding.md), set `weights` in
+[the Qwen3 profile](etc/gpu/qwen3-code.toml) to a local
+[Qwen3-8B NVFP4 directory](doc/tune.md#inspect-the-qwen3-reference-checkpoint).
+Start the worker and run the checks in a second terminal.
+
+```sh
+./cfllm etc/gpu/qwen3-code.toml
+```
+
+```sh
+python3 tests/coding.py -p 8183
+python3 tests/coding.py -p 8183 --code --instructions
+```
+
+This profile combines two settings in `[qwen3]`. Paths are relative to the
+TOML file. The same keys work in `[gemma4]`. Use greedy generation and
+one worker per trusted client. See [model support and privacy](doc/tune.md#learn-from-completed-server-replies).
+
+```toml
+learn_from = "../../tests/data/coding-tools.jsonl"
+learn = true
+```
+
+## Train a small adapter on CPU
+
+With the TinyStories demo above, train on one example and load the new
+adapter. The expected continuation is `strlen`. This checks memorization.
+Use separate examples to measure how well a student generalizes.
+
+```sh
+demo=$(mktemp -d build/demo.XXXXXX)
+printf '%s\n' '{"messages":[{"role":"user","content":"Length of a C string?"},{"role":"assistant","content":"strlen"}]}' > "$demo/pair.jsonl"
+./cfllm tune etc/gguf.toml "$demo/pair.jsonl" "$demo/demo.adapter" --epochs 50
+./cfllm --adapter "$demo/demo.adapter" -n 8 run etc/gguf.toml 'Length of a C string?'
+```
+
+## Distill Gemma into a smaller coding model
+
+Leave the Gemma server on port 8181 running. In another terminal, ask it
+to label [20 C library questions](tests/data/distill-prompts.jsonl).
+`distill` can collect from any local Chat Completions teacher. Review
+the answers before training. Each run needs a fresh output path.
+
+```sh
+work=$(mktemp -d build/student.XXXXXX)
+./cfllm distill gemma4:31b tests/data/distill-prompts.jsonl "$work/answers.jsonl" -p 8181 -n 64
+cat "$work/answers.jsonl"
+```
+
+Stop the teacher to reclaim GPU memory. In the same shell that defined
+`work`, set `QWEN3` to your NVFP4 directory. Hold out a quarter of the
+questions and train a rank-eight output adapter for the existing 8B model.
+
+```sh
+QWEN3="$HOME/tensorrt-edgellm-workspace/qwen3-8b"
+./cfllm split "$work/answers.jsonl" "$work/train.jsonl" "$work/dev.jsonl" --percent 25
+./cfllm prepare qwen3 "$QWEN3" "$work/train.jsonl"
+./cfllm tune qwen3 "$QWEN3" "$work/train.jsonl" "$work/code.adapter" \
+  --cuda --tensor-cores --epochs 4 --eval "$work/dev.jsonl"
+./cfllm eval qwen3 "$QWEN3" "$work/dev.jsonl" --cuda --tensor-cores --adapter "$work/code.adapter"
+```
+
+Compare held-out loss and exact turns with the base model. To serve the
+student, point [this profile](etc/gpu/qwen3.toml) at the same weights and
+free port 8183. The adapter can change answers. The reviewed examples
+and live drafts can speed up verification.
+
+```sh
+./cfllm --tensor-cores --adapter "$work/code.adapter" --learn-from "$work/train.jsonl" --learn etc/gpu/qwen3.toml
+```
+
+See [training and evaluation](doc/tune.md) for CPU training, resuming a
+checkpoint and [query/value LoRA](doc/tune.md#tune-qwen3-query-and-value-projections).
+The [project test example](doc/coding.md#train-the-student-to-choose-a-project-test)
+uses `--teacher-system` to give only the teacher a repository-specific test map.
 
 ## More examples
 
