@@ -138,16 +138,20 @@ int main(void) {
     // candidates. A duplicate token adds mass, and IDs need not be ordered.
     const char *labels[]={"AA","B"," A","A","Z"};
     float raw[]={900,100,99.5,99.5,500},logits[2];
-    s.guide=guide_decision(2,logits);
+    s.guide=guide_decision(2,logits,0);
     s.top_k=1;
     CHECK(s.guide && sample_row(&s,&rng,raw,5,candidate,labels)==2);
     CHECK(guide_done(s.guide) && !guide_missing_label(s.guide));
     CHECK(logits[1]==100 && logits[0]>100.19 && logits[0]<100.20);
     guide_free(s.guide);
-    s.guide=guide_decision(2,logits);
+    s.guide=guide_decision(2,logits,0);
     CHECK(sample_row(&s,&rng,raw,2,candidate,labels)==-1 && guide_missing_label(s.guide));
     guide_free(s.guide);
-    CHECK(!guide_decision(1,logits) && !guide_decision(27,logits));
+    s.guide=guide_decision(2,logits,30);
+    CHECK(sample_row(&s,&rng,raw,3,candidate,labels)==1);
+    CHECK(logits[1]<30 && logits[1]>29 && logits[0]<logits[1]);
+    guide_free(s.guide);
+    CHECK(!guide_decision(1,logits,0) && !guide_decision(27,logits,0));
     puts("Guided decoding: token boundaries, nested types, enums, masks and invalid prefixes passed");
     return 0;
 }

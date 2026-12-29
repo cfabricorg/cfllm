@@ -1,7 +1,6 @@
-// Adapt System One questions to constrained, single-token Gemma decisions.
+// Adapt System One questions to constrained, single-token decisions.
 #include "systemone.h"
 #include "local.h"
-#include "models/g4profile.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,7 +182,7 @@ int systemone_answers(const Json *j,const Json *r) {
     return 1;
 }
 
-static void decide(int client,const Json *j) {
+static void decide(int client,const Json *j,const DecisionBackend *backend) {
     Question fields[QUESTIONS]={0};
     int count=questions(j,fields);
     if (!count || json_get(j,1,"images")) {
@@ -195,22 +194,24 @@ static void decide(int client,const Json *j) {
     size_t bytes;
     FILE *f=open_memstream(&data,&bytes);
     if (!f) { fail(client,503,"No response memory"); return; }
-    fprintf(f,"{\"model\":\"%s\",\"answers\":{",local_name(LOCAL_GEMMA4));
+    fprintf(f,"{\"model\":\"%s\",\"answers\":{",backend->name);
     int tokens=0,n=0;
     for (int i=0;i<count;i++) {
         char *text=prompt(j,state,&fields[i]);
         float logits[OPTIONS];
-        n=text ? g4_decision(text,fields[i].n,logits) : -2;
+        n=text ? backend->score(backend->context,text,fields[i].n,logits) : -2;
         free(text);
+        if (n>0) for (int k=0;k<fields[i].n;k++) if (!isfinite(logits[k])) n=-2;
         if (n<1) break;
         tokens+=n;
         if (i) fputc(',',f);
         answer(f,j,&fields[i],logits);
     }
-    g4_profile_flush();
+    if (backend->finish) backend->finish();
     fprintf(f,"},\"usage\":{\"input_tokens\":%d,\"output_tokens\":0}}\n",tokens);
     int bad=ferror(f);
-    if (fclose(f) || bad || n==-2) fail(client,500,"Gemma decision failed");
+    if (fclose(f) || bad || n==-2) fail(client,500,"Model decision failed");
+    else if (n==-3) fail(client,400,"Output vocabulary lacks decision labels. Increase --vocab");
     else if (n<1) fail(client,400,"Decision exceeds model context");
     else {
         const char *header="HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
@@ -219,7 +220,7 @@ static void decide(int client,const Json *j) {
     free(data);
 }
 
-void systemone_gemma(int client,const char *body,int length,int show) {
+void systemone_reply(int client,const char *body,int length,int show,const DecisionBackend *backend) {
     Json j={0};
     if (length>65536) { fail(client,413,"Decision request too large"); return; }
     if (body && (memchr(body,0,length) || !json_parse(&j,body) || !unique(&j))) {
@@ -227,20 +228,21 @@ void systemone_gemma(int client,const char *body,int length,int show) {
         json_free(&j);
         return;
     }
-    const char *name=local_name(LOCAL_GEMMA4);
+    const char *name=backend->name;
     size_t model=body ? json_get(&j,1,"model") : 0;
     if (body && !json_is(&j,model,'"')) fail(client,400,"Expected model name");
-    else if (body && !equal(&j,model,name) && !equal(&j,model,"gemma4"))
+    else if (body && !equal(&j,model,name) && !(backend->alias && equal(&j,model,backend->alias)))
         fail(client,404,"System One model not supported by this server");
-    else if (body && !show) decide(client,&j);
+    else if (body && !show) decide(client,&j,backend);
     else {
         char data[512];
         int n=snprintf(data,sizeof(data),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-            "%s{\"name\":\"%s\",\"model\":\"%s\",\"details\":{\"format\":\"gguf\"},"
+            "%s{\"name\":\"%s\",\"model\":\"%s\",\"details\":{\"format\":\"%s\"},"
             "\"capabilities\":[\"completion\",\"tools\",\"decision\"]}%s\n",
-            show ? "" : "{\"models\":[",name,name,show ? "" : "]}");
-        send_all(client,data,n);
+            show ? "" : "{\"models\":[",name,name,backend->format,show ? "" : "]}");
+        if (n>0 && (size_t)n<sizeof(data)) send_all(client,data,n);
+        else fail(client,500,"Cannot format decision model");
     }
     json_free(&j);
 }

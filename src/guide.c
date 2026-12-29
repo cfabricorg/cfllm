@@ -40,14 +40,16 @@ struct Guide {
     size_t length, capacity;
     int tools, answer, automatic;
     int labels,missing;
+    float softcap;
     float *logits;
 };
 
-Guide *guide_decision(int count,float *logits) {
+Guide *guide_decision(int count,float *logits,float softcap) {
     if (count<2 || count>26 || !logits) return NULL;
     Guide *g=calloc(1,sizeof(Guide));
     if (g) {
         g->labels=count;
+        g->softcap=softcap;
         g->logits=logits;
     }
     return g;
@@ -68,14 +70,15 @@ static int decision_row(Guide *g,const float *scores,int rows,PieceAt piece,void
         if (len==2 && s[0]==' ') { s++; len--; }
         if (len!=1 || *s<'A' || *s>='A'+g->labels) continue;
         if (!isfinite(scores[r])) return -1;
+        float value=g->softcap ? g->softcap*tanhf(scores[r]/g->softcap) : scores[r];
         int i=*s-'A';
         if (ids[i]<0) {
             ids[i]=r;
-            g->logits[i]=scores[r];
+            g->logits[i]=value;
         } else {
-            float a=g->logits[i],b=scores[r];
+            float a=g->logits[i],b=value;
             g->logits[i]=fmaxf(a,b)+log1pf(expf(-fabsf(a-b)));
-            if (b>scores[ids[i]]) ids[i]=r;
+            if (scores[r]>scores[ids[i]]) ids[i]=r;
         }
     }
     int best=0;

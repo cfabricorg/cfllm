@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import socket
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import time
 
 
 @contextlib.contextmanager
-def serve(config):
+def serve(config, *args):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -28,7 +29,9 @@ max_body_bytes=1048576
 idle_seconds=120
 {config}
 """)
-        proc = subprocess.Popen(["./cfllm", "-q", path])
+        if isinstance(config, Path):
+            path = config
+        proc = subprocess.Popen(["./cfllm", "-q", "-p", str(port), *args, path])
         try:
             for _ in range(3000):
                 if proc.poll() is not None:
@@ -122,10 +125,13 @@ def gemma_checks(port, model):
     assert call(port, chat, "/v1/chat/completions")["choices"]
 
 
-def check(answer):
+def check(answer, semantic=True):
     fields = answer["answers"]
     assert list(fields) == ["department", "refund", "sentiment"]
-    assert fields["department"]["choice"] == "billing" and fields["refund"]["noul"] > .5, fields
+    assert 0 <= fields["refund"]["noul"] <= 1
+    assert fields["department"]["choice"] in ("billing", "shipping")
+    if semantic:
+        assert fields["department"]["choice"] == "billing" and fields["refund"]["noul"] > .5, fields
     for name in ("department", "sentiment"):
         a = fields[name]
         assert 0 <= a["confidence"] <= 1
@@ -134,6 +140,47 @@ def check(answer):
     assert score["legend"]["2"] == "happy"
     assert abs(sum(int(i)*p for i, p in score["probabilities"].items()) - score["score"]) < 1e-5
     assert answer["usage"]["input_tokens"] > 0 and answer["usage"]["output_tokens"] >= 0
+
+
+def local_checks(port):
+    entry = call(port, route="/v1/models")["data"][0]
+    name = entry["id"]
+    assert "decision" in entry["capabilities"]
+    info = call(port, {"model": name}, "/api/show")
+    assert info == call(port, route="/api/tags")["models"][0]
+    assert info["model"] == name and "decision" in info["capabilities"]
+    call(port, ticket("wrong-model"), status=404)
+    call(port, dict(ticket(name), stream=True), status=400)
+    call(port, dict(ticket(name), questions={}), status=400)
+    answer = call(port, ticket(name))
+    check(answer, semantic=False)
+    assert answer["model"] == name and answer["usage"]["output_tokens"] == 0
+    chat = dict(model=name, messages=[dict(role="user", content="Hello")], max_tokens=2)
+    assert call(port, chat, "/v1/chat/completions")["choices"]
+    return answer
+
+
+def fixture_checks():
+    # A zero-weight Stories model has uniform candidate scores. Its tokenizer
+    # supplies A..Z as byte tokens, with no external model files required.
+    with tempfile.TemporaryDirectory() as tmp:
+        weights = Path(tmp) / "model.bin"
+        tokenizer = Path(tmp) / "vocab.bin"
+        weights.write_bytes(struct.pack("<7i", 64, 172, 5, 8, 4, 512, 512) + bytes(1056540 - 28))
+        tokenizer.write_bytes(struct.pack("<i", 7) + struct.pack("<fi1s", 0, 1, b" ") * 512)
+        config = f'[local]\nweights="{weights}"\ntokenizer="{tokenizer}"'
+        with serve(config) as port:
+            answer = local_checks(port)
+            assert answer["answers"]["refund"]["noul"] == .5
+            assert answer["answers"]["sentiment"]["score"] == 1
+            assert answer["answers"]["department"]["confidence"] == 0
+            req = tool(answer["model"])
+            req["questions"]["tool"]["criteria"] = {str(i): None for i in range(26)}
+            req["state"] = "x"
+            req["questions"]["tool"]["instructions"] = "Pick a letter"
+            a = call(port, req)["answers"]["tool"]
+            assert len(a["probabilities"]) == 26 and a["confidence"] < 1e-6
+            call(port, dict(req, state="x"*800), status=400)
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -208,6 +255,7 @@ fallback=true
 
 
 def main():
+    fixture_checks()
     with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as backend:
         threading.Thread(target=backend.serve_forever, daemon=True).start()
         try:
@@ -223,7 +271,10 @@ def main():
             router_checks(backend.server_port)
         finally:
             backend.shutdown()
-    if len(sys.argv) > 1:
+    if sys.argv[1:2] == ["--profile"]:
+        with serve(Path(sys.argv[2]), *sys.argv[3:]) as port:
+            print(local_checks(port))
+    elif len(sys.argv) > 1:
         model = sys.argv[1]
         gemma = model == "gemma4:31b"
         config = ('[gemma4]\nweights="gemma4:31b"\ndevice="cuda"\ncontext=4096'

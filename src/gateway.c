@@ -6,6 +6,7 @@
 #include "models/gguf.h"
 #include "models/fsession.h"
 #include "models/gemma4.h"
+#include "models/g4profile.h"
 #include "train/tune.h"
 #include "train/chat.h"
 #include "train/qwen3.h"
@@ -45,6 +46,7 @@ static Config cfg;
 static int ink_context;
 static int (*metal_chat)(int,const char *,int,Guide *);
 static int (*metal_warmup)(void);
+static int (*metal_decision)(const char *,Guide *);
 static int (*prepare_next)(void);
 static int (*keep_warm)(int);
 
@@ -54,6 +56,7 @@ static int metal_open(int warmup,int rows) {
     int (*init)(const char *,int (*)(int,const char *,int),int,int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_request");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
+    metal_decision=dlsym(lib,"gpt_metal_decision");
     if (warmup) {
         prepare_next=dlsym(lib,"gpt_metal_prepare");
         keep_warm=dlsym(lib,"gpt_metal_keep_warm");
@@ -243,9 +246,10 @@ static void serve(int client, Story *state) {
     }
     int metrics=cfg.strategy && !strcmp(buf,"GET /v1/router/stats HTTP/1.1");
     int gemma=cfg.profile==PROFILE_GEMMA4;
-    int tags=(cfg.ollama || gemma) && !strcmp(buf,"GET /api/tags HTTP/1.1");
-    int show=(cfg.ollama || gemma) && !strcmp(buf,"POST /api/show HTTP/1.1");
-    int decision=(gemma || cfg.count) && !strcmp(buf,"POST /v1/systemone HTTP/1.1");
+    int local=!cfg.count;
+    int tags=(cfg.ollama || local) && !strcmp(buf,"GET /api/tags HTTP/1.1");
+    int show=(cfg.ollama || local) && !strcmp(buf,"POST /api/show HTTP/1.1");
+    int decision=!strcmp(buf,"POST /v1/systemone HTTP/1.1");
     int get = metrics || tags || !strcmp(buf, "GET /v1/models HTTP/1.1");
     if (!get && !decision && !show && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
         strcmp(buf, "POST /v1/completions HTTP/1.1") && strcmp(buf, "POST /v1/responses HTTP/1.1")) {
@@ -259,16 +263,22 @@ static void serve(int client, Story *state) {
         return;
     }
     if (cfg.strategy && get) { providers_list(client,&cfg,metrics); return; }
-    int local=!cfg.count;
-    if (gemma && tags) { systemone_gemma(client,NULL,0,0); return; }
     int qwen3=cfg.profile==PROFILE_QWEN3;
-    int model=ink_context ? LOCAL_INK : qwen3 ? LOCAL_QWEN3 : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
+    int model=cfg.flash ? LOCAL_FLASH : ink_context ? LOCAL_INK : qwen3 ? LOCAL_QWEN3 : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
+    LocalScorer scorer={model,client,cfg.flash ? (void *)flash_session : (void *)state,metal_decision};
+    DecisionBackend backend={
+        .name=local_name(model),.alias=gemma ? "gemma4" : NULL,
+        .format=ink_context ? "strata" : qwen3 || cfg.snapshot ? "safetensors" :
+                model==LOCAL_STORY && !strstr(cfg.weights,".gguf") ? "bin" : "gguf",
+        .context=&scorer,.score=local_decision,.finish=gemma ? g4_profile_flush : NULL
+    };
+    if (local && tags) { systemone_reply(client,NULL,0,0,&backend); return; }
     if (local && get) {
         char models[384];
         int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
-            "\"max_model_len\":%d}]}\n",cfg.flash ? "flash" : local_name(model),
+            "\"capabilities\":[\"completion\",\"tools\",\"decision\"],\"max_model_len\":%d}]}\n",backend.name,
             ink_context ? ink_context : qwen3 ? Q3_CONTEXT : gemma ? cfg.context : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
@@ -288,8 +298,9 @@ static void serve(int client, Story *state) {
             have += n;
         }
         chat[length] = 0;
-        if (gemma && (decision || show)) {
-            systemone_gemma(client,chat,length,show);
+        if (local && (decision || show)) {
+            if (metal_chat && !metal_decision) fail(client,503,"Run make metal to update the GPT-OSS backend");
+            else systemone_reply(client,chat,length,show,&backend);
             free(chat);
             return;
         }

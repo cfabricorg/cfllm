@@ -796,7 +796,7 @@ static int sample_metal(Sampling *sampling,unsigned *rng) {
 }
 
 static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort,
-        int reasoningLimit,Sampling *sampling) {
+        int reasoningLimit,Sampling *sampling,int *decisionTokens) {
     Guide *guide=sampling ? sampling->guide : NULL;
     BOOL custom=guide || (sampling && sampling->temperature>0 && sampling->top_k!=1);
     unsigned rng=custom && sampling->seed<0 ? arc4random() : sampling ? sampling->seed : 0;
@@ -900,6 +900,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (next>=0 && (!plan || planning.temperature>0)) next=sample_metal(plan ? &planning : sampling,&rng);
     } else next=prefill(tokens,split,&cached);
     if (next<0) return 500;
+    if (decisionTokens) { *decisionTokens=pos; return 0; }
     double decode=NSProcessInfo.processInfo.systemUptime;
     NSDictionary *base=@{@"id":[@"chatcmpl-" stringByAppendingString:NSUUID.UUID.UUIDString],
         @"model":@"gpt-oss:20b",@"created":@((long)NSDate.date.timeIntervalSince1970),
@@ -1114,12 +1115,23 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     return 0;
 }
 
+int gpt_metal_decision(const char *prompt,Guide *guide) {
+    @autoreleasepool {
+        NSString *text=[NSString stringWithUTF8String:prompt];
+        if (!text || !guide) return -1;
+        Sampling sampling={.top_p=1,.guide=guide};
+        int n=0;
+        int rc=generate(-1,@[@{@"role":@"user",@"content":text}],1,NO,NO,@"none",0,&sampling,&n);
+        return rc ? (rc==400 ? -1 : -2) : n;
+    }
+}
+
 int gpt_metal_request(int fd,const char *body,int limit,Guide *guide) {
     @autoreleasepool {
         if (fd<0) {
             NSString *text=[NSString stringWithUTF8String:body];
             return text ? generate(fd,@[@{@"role":@"user",@"content":text}],limit,NO,NO,
-                defaultEffort,defaultReasoningLimit,NULL) : 400;
+                defaultEffort,defaultReasoningLimit,NULL,NULL) : 400;
         }
         NSData *data=[NSData dataWithBytesNoCopy:(void *)body length:strlen(body) freeWhenDone:NO];
         id req=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -1150,6 +1162,6 @@ int gpt_metal_request(int fd,const char *body,int limit,Guide *guide) {
             CFGetTypeID((__bridge CFTypeRef)cap)==CFBooleanGetTypeID() ||
             [cap doubleValue]!=[cap intValue] || [cap intValue]<0 || [cap intValue]>context)) return 400;
         return generate(fd,req[@"messages"],[n intValue],[stream boolValue],
-            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit,&sampling);
+            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit,&sampling,NULL);
     }
 }

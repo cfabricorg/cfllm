@@ -410,3 +410,74 @@ void ink_reply(int client,char *json,int chat,int context,const Sampling *defaul
 }
 
 #include "models/freply.inc"
+
+// Use the same non-thinking templates and first prediction as chat. A
+// decision guide consumes the logits before sampling and no text is emitted.
+static int decision_chat(LocalScorer *s,const char *body,const Sampling *sampling) {
+    const char *piece;
+    int n=-1;
+    if (s->model==LOCAL_INK) {
+        n=ink_begin(body,1);
+        int marker=-1;
+        if (n>0 && ink_next(&piece,&marker,sampling)<0) n=-2;
+    } else if (s->model==LOCAL_QWEN3) {
+        n=q3_begin(NULL,body,1,sampling);
+        if (n>0 && q3_next(&piece)<0) n=-2;
+    } else if (s->model==LOCAL_QWEN) {
+        QChat chat={0};
+        QTokens t={0};
+        QGeneration g={0};
+        if (q_tokens(&t,q_context)) return -2;
+        if (!q_chat(&chat,&t,body)) {
+            n=q_begin(&g,t.ids,t.count,chat.prefix,1,sampling,s->client);
+            if (n>0) {
+                if (q_next(&g,&piece)<0) n=-2;
+                q_end(&g);
+            } else if (n==-3) n=-2;
+        }
+        q_tokens_free(&t);
+        json_free(&chat.json);
+    }
+    return n;
+}
+
+int local_decision(void *context,const char *prompt,int choices,float *logits) {
+    LocalScorer *s=context;
+    if (s->model==LOCAL_GEMMA4) return g4_decision(prompt,choices,logits);
+    Sampling sampling={.guide=guide_decision(choices,logits,s->model==LOCAL_INK ? 30 : 0),.top_p=1};
+    if (!sampling.guide) return -2;
+    int n=-2;
+    if (s->metal) n=s->metal(prompt,sampling.guide);
+    else if (s->model==LOCAL_STORY) {
+        Story *story=s->worker;
+        story->sampling=sampling;
+        story->limit=1;
+        story->stream=0;
+        n=stories_begin(story,prompt);
+        story->sampling.guide=NULL;
+    } else if (s->model==LOCAL_FLASH) {
+        FlashSession *q=s->worker;
+        n=ft_prompt(q->engine->tokens,prompt,0,q->prompt,q->state.cap);
+        if (n>0 && fs_begin(q,n,&sampling,s->client)) n=-2;
+        q->sampling.guide=NULL;
+    } else if (s->model==LOCAL_GPT) {
+        n=gpt_begin(prompt,0,1,&sampling);
+        gpt_finish();
+    } else {
+        char *body=NULL;
+        size_t bytes;
+        FILE *f=open_memstream(&body,&bytes);
+        if (f) {
+            fputs("{\"messages\":[{\"role\":\"user\",\"content\":",f);
+            json_quote(f,prompt);
+            fputs("}],\"reasoning_effort\":\"none\"}",f);
+            int bad=ferror(f);
+            if (!fclose(f) && !bad) n=decision_chat(s,body,&sampling);
+        }
+        free(body);
+    }
+    if (guide_missing_label(sampling.guide)) n=-3;
+    else if (n>0 && !guide_done(sampling.guide)) n=-2;
+    guide_free(sampling.guide);
+    return n;
+}

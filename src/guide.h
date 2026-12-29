@@ -13,7 +13,7 @@ const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
 Guide *guide_parameters(const char *schema);
 // Collect the next-token scores of A..Z before sampling or truncation.
 // The caller owns logits[count] until the first prediction completes.
-Guide *guide_decision(int count,float *logits);
+Guide *guide_decision(int count,float *logits,float softcap);
 int guide_missing_label(const Guide *g);
 int guide_accepts(const Guide *g,const char *object);
 // Native Qwen calls follow the advertised strictness of the function.
