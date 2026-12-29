@@ -33,17 +33,22 @@ typedef int (*LinearWide)(unsigned long *,int,int,int,int,int,const float *,cons
                           const float *,const int *,float *);
 int linear_wide(unsigned long *stamp,int layer,int context,int stride,int pos,int n,
                 const float *q,const float *keys,const float *values,const int *selected,float *out);
-// gate, up and down in order. A zero result requests the slabbed path.
 typedef struct {
     int type;
     const void *data;
     const unsigned char *scales;
     float factor;
 } LinearWeight;
+// Accumulate dY [n,rows] times W into dX [n,cols]. A zero result
+// requests host computation, a negative result signals an error.
+typedef int (*LinearGrad)(const LinearWeight *,int,int,const float *,float *,int);
+int linear_grad(const LinearWeight *w,int rows,int cols,const float *dy,float *dx,int n);
+int cuda_linear_grad(Address w,Address scales,float factor,int rows,int cols,Address dy,Address dx,int n);
 // Three NVFP4 projections share the input and read back Q, K, V in
 // consecutive matrices. Returns 0 to use individual staged projections.
 typedef int (*LinearQkv)(const LinearWeight *,int,int,int,const float *,float *);
 int linear_qkv(const LinearWeight *w,int width,int kv,int n,const float *x,float *out);
+// Gate, up and down in order. A zero result requests the slabbed path.
 typedef int (*LinearFfn)(const LinearWeight *,int,int,int,const float *,const void *,int,float,int,float *);
 int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
                const void *norm,int bf16,float eps,int gelu,float *out);

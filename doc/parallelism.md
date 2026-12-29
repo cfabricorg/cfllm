@@ -381,6 +381,12 @@ with BF16 pairs. Preserve both FP32 accumulation steps. `linearpeaks`
 assigns one warp per row and vocabulary slice. Check invalid scores,
 ties and the final slice before selecting a token on the host.
 
+For Qwen3 backward passes, `rowgrad` accumulates a transposed BF16 or
+NVFP4 projection. A lane owns one column or one packed pair and visits
+the weight rows in order. Four sequence positions share each load.
+Run `make check-linear-cuda` to check residual accumulation, partial
+groups and a head wider than the gradient upload buffer.
+
 On integrated CUDA devices with host page table access, the cache
 can borrow aligned immutable weights directly. Keep each mapping alive
 until all work on it has drained and the cache is released. Compare

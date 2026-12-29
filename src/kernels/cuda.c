@@ -1219,6 +1219,16 @@ int cuda_linear_tensor(LinearDriver *d,Address scratch) {
     return 0;
 }
 
+int cuda_linear_grad(Address w,Address sc,float factor,int rows,int cols,Address dy,Address dx,int n) {
+    static void *grad;
+    if (!grad && LOAD_KERNEL(grad,rowgrad)) return 1;
+    unsigned bits;
+    memcpy(&bits,&factor,4);
+    Address args[]={w,sc,bits,rows,cols,dy,dx,n};
+    int threads=(sc ? cols/2 : cols)*((n+3)/4);
+    return enqueue_values(grad,args,(threads+127)/128,128,NULL);
+}
+
 static int linear_ffstage(Address x,Address extra,Address out,int width,int n,int op,float eps) {
     unsigned bits;
     memcpy(&bits,&eps,4);

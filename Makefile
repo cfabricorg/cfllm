@@ -373,7 +373,9 @@ PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx linearpeaks.ptx ffstage.ptx 
        ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4energy.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4long4.ptx g4long6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
 NV_PTX := $(addprefix $(BUILD)/,nvone.ptx nvrows.ptx $(if $(SM110),nvone110.ptx nvrows110.ptx))
 NV_MMA_PTX := $(addprefix $(BUILD)/,nvmma.ptx nvpack.ptx bfmma.ptx $(if $(SM110),nvmma110.ptx))
-PTX += $(NV_PTX) $(NV_MMA_PTX)
+PTX += $(NV_PTX) $(NV_MMA_PTX) $(BUILD)/rowgrad.ptx
+$(BUILD)/rowgrad.ptx: src/kernels/cuda/rowgrad.c src/kernels/cuda/nvfp4.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=rowgrad $< -o $@
 $(BUILD)/nvpack.ptx: src/kernels/cuda/nvpack.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvpack $< -o $@
 $(BUILD)/nvmma.ptx $(BUILD)/nvmma110.ptx $(BUILD)/bfmma.ptx: src/kernels/cuda/nvmma.c src/kernels/cuda/nvfp4.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
@@ -430,7 +432,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx wideattend.ptx hctiled.ptx tiled.ptx split4.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx wideattend.ptx hctiled.ptx tiled.ptx split4.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 

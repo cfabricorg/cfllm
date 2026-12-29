@@ -107,6 +107,37 @@ static Entry *resident(const void *weights,const unsigned char *sc,long bytes,lo
     return e;
 }
 
+// dX += dY W. Reuse resident forward weights without transposing the
+// checkpoint. Slice sequence positions when dY spans the vocabulary.
+int linear_grad(const LinearWeight *w,int rows,int cols,const float *dy,float *dx,int n) {
+    if (!state.cuda || !w || !w->data || !dy || !dx || rows<1 || rows>ROWS || rows%4 ||
+        cols<1 || cols>WIDTH || cols%16 || (long)rows*cols>0xffffffffUL ||
+        n<1 || n>TILE) return 0;
+    int nv=w->type==LINEAR_NVFP4;
+    if ((!nv && w->type!=LINEAR_BF16) || nv!=!!w->scales || !(w->factor>0)) return 0;
+    int result=-1;
+    LinearDriver *d=&state.driver;
+    pthread_mutex_lock(&lock);
+    if (d->activate()) goto done;
+    long cells=(long)rows*cols;
+    Entry *e=resident(w->data,w->scales,nv ? cells/2 : cells*2,nv ? cells/16 : 0);
+    if (!e) goto done;
+    if (!e->host) { result=0; goto done; }
+    int step=(TILE*WIDTH/rows)/4*4;
+    if (d->put(state.y,dx,n*cols*sizeof(float))) goto done;
+    for (int i=0;i<n;i+=step) {
+        int count=n-i<step ? n-i : step;
+        if (d->put(state.x,dy+i*rows,count*rows*sizeof(float)) ||
+            cuda_linear_grad(e->device,e->scale_device,w->factor,rows,cols,
+                             state.x,state.y+i*cols*sizeof(float),count)) goto done;
+    }
+    if (!d->get(dx,state.y,n*cols*sizeof(float))) result=1;
+done:
+    pthread_mutex_unlock(&lock);
+    if (result>0) for (int i=0;i<n*cols;i++) if (!isfinite(dx[i])) return -1;
+    return result;
+}
+
 // A resident attention block needs one input upload and one host
 // synchronization, even when the checkpoint stores three matrices.
 int linear_qkv(const LinearWeight *w,int width,int kv,int n,const float *x,float *out) {
