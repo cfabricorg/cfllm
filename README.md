@@ -49,16 +49,17 @@ and [memory requirements](doc/models.md) before downloading large weights.
 ## Chat or run a single prompt
 
 ```sh
-./cfllm --cpu -n 32 run sophon:4b 'What does git status show?'
-./cfllm --cpu -n 32 chat --system 'Keep replies short.' sophon:4b
+./cfllm --auto run sophon:4b 'What does git status show?'
+./cfllm --auto chat sophon:4b
 ```
 
 In [interactive chat](doc/getting-started.md#chat-in-the-terminal), type
 `/clear` to start over or `/bye` to exit. You can also save a default
 system prompt under `[chat]` in a TOML profile.
 
-On NVIDIA, use `--cuda`. On AMD, build with `make hip` and use `--hip`
-with a [supported GPU profile](doc/gpu.md).
+[`--auto`](doc/gpu.md#automatic-selection) picks a device for the model
+and the hardware you have. Explicit flags like `--cpu` or `--cuda` take
+precedence. For the Radeon plugin, build with `make hip`.
 
 ```sh
 ./cfllm --cuda -n 64 run glm-4.7-flash 'Write a C function to reverse a list.'

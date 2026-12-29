@@ -22,6 +22,12 @@ if ./cfllm --hybrid run etc/stories.toml hi 2>/dev/null; then exit 1; fi
 if ./cfllm --cpu --cuda run etc/stories.toml hi 2>/dev/null; then exit 1; fi
 sed 's/"cuda"/"hip"/' "$tmp/cuda.toml" >"$tmp/hip.toml"
 export CFLLM_HIP_LIBRARY="$PWD/$tmp/missing.so"
+./cfllm --auto -q run "$tmp/hip.toml" hi >"$tmp/auto" 2>"$tmp/error"
+test ! -s "$tmp/error"
+cmp "$tmp/default" "$tmp/auto"
+./cfllm -q --cpu run etc/stories.toml --auto >"$tmp/literal"
+./cfllm run --auto -q "$tmp/cuda.toml" --auto >"$tmp/auto"
+cmp "$tmp/literal" "$tmp/auto"
 ./cfllm --cpu -q run "$tmp/hip.toml" hi >"$tmp/cpu"
 cmp "$tmp/default" "$tmp/cpu"
 if ./cfllm -q run "$tmp/hip.toml" hi 2>"$tmp/error"; then exit 1; fi

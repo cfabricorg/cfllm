@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # the Strata launcher. Each provider chooses its own key_env at runtime.
     help_text = invoke("-h", ok=True)
     assert help_text == invoke("--help", ok=True)
+    assert "--auto" in help_text and "--auto" in invoke("help", "options", ok=True)
     index_names = set(re.findall(r"\b[A-Z][A-Z_0-9]+\b", help_text))
     assert len(help_text.splitlines()) <= 24
     for cmd in ("run", "chat", "pull", "list", "inspect", "inkling", "bench", "compact", "quantize",
@@ -176,6 +177,26 @@ with tempfile.TemporaryDirectory() as tmp:
 
     if sys.platform == "linux":
         env.update(CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1", ROCR_VISIBLE_DEVICES="-1")
+        # A GPU profile is portable with --auto. A forced device still wins
+        # in either order, even when the host has no visible devices.
+        exuo = root/"etc/qwen4-exuo.toml"
+        for args in ((exuo,), ("run", exuo, "hi"), ("chat", exuo)):
+            log = invoke("--auto", *args)
+            assert "Auto device: CPU" in log and "Cannot load Qwen4 target" in log, log
+            assert "Tensor Cores:" not in log and "82%" in log
+        for flags in (("--auto", "--cuda"), ("--cuda", "--auto")):
+            log = invoke(*flags, "--no-expert-mass", exuo)
+            assert "Tensor Cores:" in log and "82%" not in log
+            assert "Tensor Cores:" not in invoke(*flags, "--no-tensor-cores", exuo)
+        assert "requires a local model" in invoke("--auto", root/"etc/cfllm.toml")
+        assert "requires generation" in invoke("--auto", "inspect", exuo)
+        assert "Specify --auto once" in invoke("--auto", "--auto", exuo)
+        assert "device option" in invoke("--auto", "--cpu", "--cuda", exuo)
+        for model in ((gpu/"qwen3.toml",), ("qwen3", "absent")):
+            log = invoke("run", "--auto", *model, "--chat", "absent.json")
+            assert "Auto device: CPU" in log and "absent.json" in log, log
+        assert "Auto device: CPU" in invoke("inkling", "--auto", "missing.strata", "hi")
+        assert "No CUDA or HIP GPU" in invoke("--auto", gpu/"gptoss.toml")
         source = (root/"etc/gptoss.toml").read_text().replace("../build/models/", "missing/")
         for setting in ("", 'device = "auto"'):
             profile.write_text(source + "\n" + setting + "\n")

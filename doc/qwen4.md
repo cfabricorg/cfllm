@@ -73,6 +73,28 @@ override TOML. Use `-p PORT` to run a second server on a different port.
 ./cfllm --cpu --no-dflash --no-expert-mass -p 8184 etc/qwen4.toml
 ```
 
+## Measure inference speed
+
+Keep the model loaded for multiple prompts with `./cfllm --auto chat etc/qwen4-exuo.toml`
+or start the API with `./cfllm serve qwen4 --auto`. With `--auto`, native
+CUDA servers warm the expert weights before listening. Terminal runs
+load experts on demand. CFLLM uses a compatible DFlash2 checkpoint
+on native CUDA for eligible greedy generation and skips loading it
+for short or sampled single prompts. Explicit overrides still apply.
+
+To include the cost of starting and stopping the process, run
+
+```sh
+./cfllm bench --auto -n 16 etc/qwen4-exuo.toml 'The capital of France is'
+```
+
+`wall_tok_s` includes the whole process. `load_s` measures model setup
+before prompt processing. `decode_tok_s` measures generation after the
+first token. The [roughly 140 tok/s Thor result](rules/XP.md#compare-the-startup-thread-with-a-serving-thread-on-the-same-core)
+measured decode for 48 greedy tokens after `def fibonacci(n):`, with
+eight warmup requests. Draft acceptance varies by prompt. Sampling
+can disable speculation, and other GPU jobs can slow decode.
+
 ## Chat with pmai
 
 With the server running, open a second terminal.

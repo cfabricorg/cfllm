@@ -78,5 +78,5 @@ Linear linear_open(int device,int share);
 int linear_tensor_cores(void);
 void linear_close(void);
 int hip_plugin_present(void);
-void *hip_library(void);
+void *hip_library(int required);
 #endif

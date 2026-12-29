@@ -13,6 +13,14 @@
 // rejection can skip the second half of a seven-token draft.
 #define VERIFY_ROWS 4
 
+// Prefill supplies token one. Reserve a full verification tile
+// including the possible target bonus before paying for the draft.
+int q_can_speculate(const Sampling *sampling,int limit,int room) {
+    int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? VERIFY_ROWS : 1);
+    return cf_draft_enabled() && !sampling->guide && limit>minimum && room>=minimum &&
+           (!sampling->temperature || sampling->top_k==1);
+}
+
 static const char *guided_piece(void *state,int row,size_t *len) {
     int id=q_output_token(q_target_vocab(state),row);
     if (id==q_eos() || id==q_eos()+2) return NULL;
@@ -80,11 +88,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->draft_time=g->verify_time=g->serial_time=0;
     g->tile_tokens=g->fallback=g->serial=0;
     g->queued=g->delivered=g->tiles=0;
-    // Prefill supplies token one. Reserve a full verification tile
-    // including the possible target bonus before paying for the draft.
-    int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? VERIFY_ROWS : 1);
-    int speculate=cf_draft_enabled() && !sampling->guide && (dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
-                  q_context-n>=minimum && (!sampling->temperature || sampling->top_k==1);
+    int speculate=(dflash_enabled() || q_mtp_enabled()) && q_can_speculate(sampling,limit,q_context-n);
     g->mtp=speculate && q_mtp_enabled();
     int draft=speculate && !g->mtp;
     // A chat's last prompt tile must run again to predict the first

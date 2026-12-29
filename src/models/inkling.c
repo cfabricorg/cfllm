@@ -698,22 +698,26 @@ static int text_channel(QTokens *t) {
 }
 
 int ink_main(int argc,char **argv) {
-    InkOptions opts={.device=DEVICE_HIP,.context=8192,.limit=32,.threads=8};
-    int i=2;
+    InkOptions opts={.device=DEVICE_AUTO,.context=8192,.limit=32,.threads=8};
+    int i=2,automatic=0,threads_set=0;
     while (i<argc && argv[i][0]=='-') {
         const char *arg=argv[i++];
-        if (!strcmp(arg,"--cpu")) opts.device=DEVICE_CPU;
+        if (!automatic && !strcmp(arg,"--auto")) automatic=1;
+        else if (!strcmp(arg,"--cpu")) opts.device=DEVICE_CPU;
         else if (!strcmp(arg,"--hip")) opts.device=DEVICE_HIP;
         else if (!strcmp(arg,"--cuda")) opts.device=DEVICE_CUDA;
         else if (!strcmp(arg,"--raw")) opts.raw=1;
         else if (i<argc && !strcmp(arg,"--port")) opts.port=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"--context")) opts.context=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"-n")) opts.limit=atoi(argv[i++]);
-        else if (i<argc && !strcmp(arg,"--threads")) opts.threads=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--threads")) { opts.threads=atoi(argv[i++]); threads_set=1; }
         else if (i<argc && !strcmp(arg,"--tokenizer")) opts.tokenizer=argv[i++];
         else goto usage;
     }
-    if (argc-i==(opts.port ? 1 : 2)) return ink_run(argv[i],opts.port ? NULL : argv[i+1],&opts);
+    if (argc-i!=(opts.port ? 1 : 2)) goto usage;
+    if (opts.device<0) opts.device=automatic ? cli_auto_device(LOCAL_INK,1) : DEVICE_HIP;
+    if (automatic && !threads_set) opts.threads=cli_auto_threads(opts.threads,1);
+    return ink_run(argv[i],opts.port ? NULL : argv[i+1],&opts);
 usage:
     return cli_usage("inkling");
 }

@@ -23,6 +23,7 @@ typedef struct {
 } QGeneration;
 
 void q_disable_lookup(void);
+int q_can_speculate(const Sampling *sampling,int limit,int room);
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client);
 int q_next(QGeneration *g, const char **piece);
 void q_report(QGeneration *g, const char *label);

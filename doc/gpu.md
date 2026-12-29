@@ -17,6 +17,29 @@ make hip HIP_ARCH=gfx1030
 ./cfllm --hip -n 8 run etc/gpu/stories.toml 'Once upon a time'
 ```
 
+## Automatic selection
+
+Use `--auto` with local inference to override a profile's device choice.
+
+```sh
+./cfllm --auto run etc/gpu/stories.toml 'Once upon a time'
+./cfllm --auto chat etc/qwen4-exuo.toml
+./cfllm serve qwen4 --auto
+```
+
+CFLLM checks the first visible CUDA device, then HIP support for the
+model. On macOS it can use Metal for GPT-OSS or a built Qwen4 index
+scorer. Otherwise it falls back to CPU where supported. GPT-OSS and
+external Strata engines still require an accelerator. Selection uses
+hardware capabilities and the profile, without benchmarking each device.
+
+For Qwen3 NVFP4, Qwen4 and native Inkling, automatic selection caps
+CPU threads at the online CPU count and shares that budget across
+Qwen4 CPU workers. It preserves the profile's sampling, expert routing
+and target vocabulary. Explicit flags such as `--cpu`, `--no-dflash`
+or `--no-warmup` win. See [Qwen4 timing](qwen4.md#measure-inference-speed)
+for draft selection and startup costs.
+
 ## Choose a profile
 
 The table covers `etc/gpu/`. For CPU defaults, Metal and four-worker

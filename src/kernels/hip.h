@@ -10,6 +10,8 @@ typedef int (*HipProject)(int,const float *,const CudaOutput *,int);
 extern "C"
 #endif
 HipProject cfllm_hip_init(void);
+int hip_runtime_available(void);
+int hip_native_available(void);
 // Each projection reads one of up to eight consecutive input rows.
 int hip_project_rows(const float *x,int rows,const CudaOutput *ops,int count,const unsigned char *indices);
 // Indexed projections use already resident device pointers. Bit i of

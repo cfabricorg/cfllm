@@ -404,7 +404,7 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
 
 int q3_run(int argc,char **argv) {
     int chat=!strcmp(argv[1],"chat");
-    int limit=chat ? 512 : 128,threads=8,raw=0,json=0,device=-1,tensor_cores=-1;
+    int limit=chat ? 512 : 128,threads=0,raw=0,json=0,device=-1,tensor_cores=-1,automatic=0;
     const char *path=NULL,*learn=NULL,*examples=NULL,*system=NULL,*selection=NULL;
     const char *initial=chat ? NULL : argv[argc-1];
     if (argc<5 && !chat) goto usage;
@@ -419,6 +419,7 @@ int q3_run(int argc,char **argv) {
         else if (!learn && !strncmp(argv[i],"--learn=",8) && argv[i][8]) learn=argv[i]+8;
         else if (tensor_cores<0 && !strcmp(argv[i],"--tensor-cores")) tensor_cores=1;
         else if (tensor_cores<0 && !strcmp(argv[i],"--no-tensor-cores")) tensor_cores=0;
+        else if (!automatic && !strcmp(argv[i],"--auto")) automatic=1;
         else if (device<0 && !strcmp(argv[i],"--cuda")) device=DEVICE_CUDA;
         else if (device<0 && !strcmp(argv[i],"--hip")) device=DEVICE_HIP;
         else if (device<0 && !strcmp(argv[i],"--cpu")) device=DEVICE_CPU;
@@ -438,6 +439,8 @@ int q3_run(int argc,char **argv) {
     if ((chat || system) && (raw || json)) goto usage;
     if (threads>16 || limit>Q3_CONTEXT) goto usage;
     if (learn && !*learn && examples) goto usage;
+    if (automatic && device<0) device=cli_auto_device(LOCAL_QWEN3,1);
+    if (!threads) threads=automatic ? cli_auto_threads(8,1) : 8;
     if (tensor_cores==1 && device!=DEVICE_CUDA) {
         fprintf(stderr,"Qwen3 Tensor Cores require CUDA\n");
         return 1;

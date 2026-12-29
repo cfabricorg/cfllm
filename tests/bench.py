@@ -27,6 +27,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row["mode"] for row in rows[:-2]] == ["auto", "off", "off", "auto"]
     assert all(row["sha256"] == hashlib.sha256(b"xxxx\n").hexdigest() for row in rows[:-2])
     assert all(row["matching_output"] and row["tokens"] == 6 for row in rows[-2:])
+    automatic = bench("--auto", "--cpu", "-n", "3", profile, "x")
+    assert automatic[0]["sha256"] == rows[0]["sha256"]
+    leading = cli("--auto", "bench", "--cpu", "-n", "3", profile, "x")
+    assert json.loads(leading.stdout.splitlines()[0])["sha256"] == rows[0]["sha256"]
     cli("bench", "--require-draft", profile, "x", ok=False)
 
 

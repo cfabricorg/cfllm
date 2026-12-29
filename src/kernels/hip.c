@@ -140,15 +140,36 @@ int hip_expert_upload(const void *src,size_t bytes,void **device) {
     return hip_error(set_device(0),"expert device") || hip_upload(src,bytes,device);
 }
 
+static void *hip_runtime(void) {
+    static void *lib;
+    if (!lib) lib=dlopen("libamdhip64.so",RTLD_NOW);
+    if (!lib) lib=dlopen("libamdhip64.so.7",RTLD_NOW);
+    if (!lib) lib=dlopen("libamdhip64.so.6",RTLD_NOW);
+    return lib;
+}
+
+int hip_runtime_available(void) {
+    void *lib=hip_runtime();
+    int (*devices)(int *)=lib ? dlsym(lib,"hipGetDeviceCount") : NULL;
+    int count=0;
+    return devices && !devices(&count) && count>0;
+}
+
+// Native Inkling and plugin-free Qwen4 need the embedded gfx1030
+// module. Check it on the actual device and reuse it during startup.
+int hip_native_available(void) {
+    return hip_object && hip_runtime_available() && cfllm_hip_init()!=NULL;
+}
+
 #define HIP_BIND(fn,name) if (!(fn=dlsym(lib,name))) { fprintf(stderr,"Missing %s\n",name); return NULL; }
 HipProject cfllm_hip_init(void) {
+    static int ready;
+    if (ready) return hip_project;
     if (!hip_object) {
         fprintf(stderr,"Native gfx1030 requires CFabric with indexed projection support. Rebuild CFLLM after updating CFabric.\n");
         return NULL;
     }
-    void *lib=dlopen("libamdhip64.so",RTLD_NOW);
-    if (!lib) lib=dlopen("libamdhip64.so.7",RTLD_NOW);
-    if (!lib) lib=dlopen("libamdhip64.so.6",RTLD_NOW);
+    void *lib=hip_runtime();
     if (!lib) { fprintf(stderr,"Cannot load HIP runtime: %s\n",dlerror()); return NULL; }
     HIP_BIND(error_text,"hipGetErrorString")
     HIP_BIND(set_device,"hipSetDevice")
@@ -176,5 +197,6 @@ HipProject cfllm_hip_init(void) {
     // Leave another 384 MiB for scratch, the driver and allocation rounding.
     size_t reserve=2560ULL<<20;
     expert_capacity=available>reserve ? available-reserve : 0;
+    ready=1;
     return hip_project;
 }

@@ -19,6 +19,16 @@ compare() {
     }
     cat "$dir/times"
     cmp "$dir/base" "$dir/spec"
+    if [ "$device" = "--cuda" ]; then
+        ./cfllm --auto "$@" -n "$limit" run "$profile" "$prompt" >"$dir/auto" 2>"$dir/setup"
+        cmp "$dir/base" "$dir/auto"
+        grep -q '^Auto device: CUDA' "$dir/setup"
+        if [ "$limit" -le 4 ]; then
+            grep -q '^Qwen4 setup: .*no draft model' "$dir/setup"
+        else
+            grep -Eq '^DFlash2 blocks=[1-9]' "$dir/setup"
+        fi
+    fi
     if [ "$device" = "--cuda" ] && [ "$limit" -le 4 ]; then
         if grep -q 'DFlash2 blocks=' "$dir/times"; then exit 1; fi
     else

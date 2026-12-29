@@ -183,7 +183,7 @@ static const Command commands[]={
         "  Writes JSON Lines. Defaults to 48 tokens, one round and one client.",benchmark},
     {"inkling","Run or serve native SQ15","inkling [options] MODEL PROMPT\n"
         "  cfllm inkling [options] --port PORT MODEL\n"
-        "  --hip | --cuda | --cpu   --raw   --threads N   -n N   --context N   --tokenizer DIR",ink_main},
+        "  --auto | --hip | --cuda | --cpu   --raw   --threads N   -n N   --context N   --tokenizer DIR",ink_main},
     {"quantize","Convert GGUF weights","quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]",quantize},
     {"compact","Reduce Gemma width or prune Qwen4 weights","compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n"
         "  cfllm compact --drop-experts LIST|@FILE QWEN4.toml NEW_DIR   (Python 3.11+)\n"
@@ -220,6 +220,8 @@ int cli_usage(const char *name) {
 static void options(void) {
     puts("Options override the TOML profile. MODEL accepts a path, shortcut or GGUF URL.\n"
          "Use etc/gpu/inkling.toml for Strata. Direct SQ15 packs run natively.\n"
+         "  --auto                          Pick a local device and tune inference for it\n"
+         "                                  Explicit generation flags take precedence\n"
          "  --cpu  --cuda  --hip  --metal   Select a local device\n"
          "  --hybrid                        Serve Stories on CPU and CUDA with 2+ workers\n"
          "  -j  --json                      JSON output (use -j N for workers or clients)\n"
@@ -267,7 +269,7 @@ int cli_help(const char *topic) {
     if (!topic) {
         puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
         for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
-        puts("  -p PORT -j N -n TOKENS -c N -q -j --system TEXT --cpu --cuda --hip --metal\n"
+        puts("  -p PORT -j N -n TOKENS -c N -q -j --system TEXT --auto --cpu --cuda --hip --metal\n"
              "Run cfllm alone to start a server. See cfllm help COMMAND, options, env or all.");
         environment(1);
         return 0;
@@ -332,6 +334,15 @@ static int json_inspect(int argc,char **argv) {
 }
 
 int main(int argc,char **argv) {
+    // These parsers expect their subcommand first. Keep a leading --auto
+    // usable here as it is for run and chat, without scanning prompt text.
+    if (argc>2 && !strcmp(argv[1],"--auto") &&
+        (!strcmp(argv[2],"bench") || !strcmp(argv[2],"inkling") || !strcmp(argv[2],"serve"))) {
+        int at=!strcmp(argv[2],"serve") && argc>3 && argv[3][0]!='-' ? 3 : 2;
+        char *flag=argv[1];
+        memmove(argv+1,argv+2,(at-1)*sizeof(*argv));
+        argv[at]=flag;
+    }
     // Only scan options, never reinterpret a literal run prompt or the
     // value of --system as an output flag. Numeric -j keeps its old meaning.
     int cmd=0;

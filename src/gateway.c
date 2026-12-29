@@ -550,23 +550,72 @@ static int start_server(int story_gpu) {
     return 0;
 }
 
-// A driver library can be installed on a host with no accessible GPU.
-// Probe actual device counts, and require the HIP plugin for Radeon.
-static int auto_device(int fallback) {
-    int count=0;
+// A driver library alone does not imply a usable GPU. The embedded PTX
+// starts at SM 70. Packed BF16 projections additionally need SM 80.
+static int cuda_major(void) {
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
-    if (lib) {
-        int (*init)(unsigned)=dlsym(lib,"cuInit");
-        int (*devices)(int *)=dlsym(lib,"cuDeviceGetCount");
-        int ok=init && devices && !init(0) && !devices(&count) && count>0;
-        dlclose(lib);
-        if (ok) return DEVICE_CUDA;
-    }
-    if (hip_plugin_present() && (lib=hip_library())) {
-        int (*devices)(int *)=dlsym(lib,"hipGetDeviceCount");
-        if (dlsym(lib,"cfllm_hip_linear_v4") && devices && !devices(&count) && count>0) return DEVICE_HIP;
-    }
-    return fallback;
+    if (!lib) return 0;
+    int (*init)(unsigned)=dlsym(lib,"cuInit");
+    int (*devices)(int *)=dlsym(lib,"cuDeviceGetCount");
+    int (*get)(int *,int)=dlsym(lib,"cuDeviceGet");
+    int (*attribute)(int *,int,int)=dlsym(lib,"cuDeviceGetAttribute");
+    int count=0,device,major=0;
+    int ok=init && devices && get && attribute && !init(0) && !devices(&count) &&
+           count>0 && !get(&device,0) && !attribute(&major,75,device);
+    dlclose(lib);
+    return ok ? major : 0;
+}
+
+static int hip_available(int model) {
+    if (model==LOCAL_STRATA) return hip_runtime_available();
+    if (model==LOCAL_INK || (model==LOCAL_QWEN && !hip_plugin_present()))
+        return hip_native_available();
+    void *lib=hip_plugin_present() ? hip_library(0) : NULL;
+    if (!lib) return 0;
+    int count=0;
+    int (*devices)(int *)=dlsym(lib,"hipGetDeviceCount");
+    return devices && !devices(&count) && count>0 &&
+           dlsym(lib,model==LOCAL_STORY ? "cfllm_hip_stories" : "cfllm_hip_linear_v4") &&
+           (model!=LOCAL_QWEN || dlsym(lib,"cfllm_hip_init"));
+}
+
+int cli_auto_device(int model,int automatic) {
+    int major=cuda_major();
+    int device=model==LOCAL_GPT || model==LOCAL_STRATA ? DEVICE_AUTO : DEVICE_CPU;
+    if (major>=7) device=DEVICE_CUDA;
+    else if (hip_available(model)) device=DEVICE_HIP;
+#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
+    else if (model==LOCAL_GPT || (model==LOCAL_QWEN &&
+             !access("build/qscore.dylib",R_OK) && !access("build/qscore.metal",R_OK))) device=DEVICE_METAL;
+#endif
+    // An explicit --tensor-cores still goes through normal validation.
+    if (automatic && major<8 && (model==LOCAL_QWEN || model==LOCAL_QWEN3)) cfg.tensor_cores=0;
+    if (automatic && !quiet && device>=0)
+        fprintf(stderr,"Auto device: %s\n",device==DEVICE_CUDA ? "CUDA" :
+                device==DEVICE_HIP ? "HIP" : device==DEVICE_METAL ? "Metal" : "CPU");
+    return device;
+}
+
+// Each CPU decoder has its own pool, including the calling thread.
+int cli_auto_threads(int threads,int workers) {
+    long cpus=sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus<=0) return threads;
+    long available=cpus/(workers>0 ? workers : 1);
+    return available<1 ? 1 : available<threads ? (int)available : threads;
+}
+
+// A server can receive greedy requests even if the default is sampling.
+// In a CLI process the sampling settings and output bound are already fixed.
+static int auto_dflash(int run,int limit) {
+    if (!q_on_cuda() || cfg.learn[0] || worker_examples || !cf_draft_enabled()) return 0;
+    if (run && !q_can_speculate(&cfg.sampling,limit,q_context-1)) return 0;
+    char path[1100];
+    snprintf(path,sizeof(path),"%s/model.safetensors",cfg.draft);
+    if (access(path,R_OK)) return 0;
+    // Use the shipped full and compact proposal budgets. The target still
+    // scores its entire selected vocabulary.
+    if (!cfg.draft_vocab) cfg.draft_vocab=q_vocab()==248320 ? 65536 : 32768;
+    return 1;
 }
 
 static int memory_override(const char *learn) {
@@ -634,7 +683,7 @@ int inference(int argc,char **argv) {
     while (first<argc) {
         if (!command && (!strcmp(argv[first],"run") || !strcmp(argv[first],"chat")))
             command=first++;
-        else if (!strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
+        else if (!strcmp(argv[first],"--auto") || !strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
             !strcmp(argv[first],"--hip") || !strcmp(argv[first],"-q") ||
             !strcmp(argv[first],"--tensor-cores") || !strcmp(argv[first],"--no-tensor-cores") ||
             !strcmp(argv[first],"--learn") || !strcmp(argv[first],"--no-learn") ||
@@ -662,12 +711,16 @@ int inference(int argc,char **argv) {
     long flash_budget=0;
     const char *image=NULL,*projector=NULL;
     int thinking=-1;
-    int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
+    int args=1, automatic=0, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
             return cli_help(NULL);
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!strcmp(argv[i],"--auto")) {
+            if (automatic) { fprintf(stderr,"Specify --auto once\n"); return 1; }
+            automatic=1;
+        }
         else if (!strcmp(argv[i],"--system")) {
             if (system || !argv[++i]) { fprintf(stderr,"Specify --system once with text\n"); return 1; }
             system=argv[i];
@@ -842,13 +895,14 @@ int inference(int argc,char **argv) {
     if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4, Flash or local GPT-OSS generation\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
-    if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
+    if (inspect && (device>=0 || automatic)) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
     char cache[1024];
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
     char projector_path[1024];
     if (image || projector) {
         GgufInfo probe;
+        if (automatic && device<0) device=cli_auto_device(LOCAL_FLASH,1);
         if (!image || !projector || !run || device!=DEVICE_CUDA || !gguf_magic(path) ||
             gguf_probe(path,&probe,0) || strcmp(probe.arch,"glm4") || !flash_candidate(&probe)) {
             fprintf(stderr,"Use --cuda --image FILE --mmproj FILE run with a GLM-4.6V-Flash GGUF\n");
@@ -875,6 +929,11 @@ int inference(int argc,char **argv) {
         !cfg.profile && gguf_magic(cfg.weights)) {
         gguf=1;
         path=cfg.weights;
+    }
+    double setup_start=cfg.snapshot ? seconds() : 0;
+    if (automatic && cfg.count) {
+        fprintf(stderr,"--auto requires a local model\n");
+        return 1;
     }
     if (caps && (!cfg.snapshot || inspect)) {
         fprintf(stderr,"--drop-caps requires a Qwen4 snapshot for local generation\n");
@@ -938,8 +997,10 @@ int inference(int argc,char **argv) {
             fprintf(stderr,"Use a Qwen3 or Gemma 4 profile with --chat or --chat-stream\n");
             return 1;
         }
-        if (cfg.profile && device<0) device=cfg.device;
+        if (cfg.profile && device<0 && !automatic) device=cfg.device;
         if (cfg.profile==PROFILE_QWEN3) {
+            if (automatic && device<0) device=cli_auto_device(LOCAL_QWEN3,1);
+            if (automatic) cfg.threads=cli_auto_threads(cfg.threads,1);
             if ((device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
                 context || vocab || draft_vocab || effort || reasoning_cap>=0 || mtp>=0 ||
                 dflash>=0 || expert_mass>=0 || (inspect && tensor_cores>=0) || thinking>=0 || flash_budget) {
@@ -1000,7 +1061,9 @@ int inference(int argc,char **argv) {
             fprintf(stderr,"Use -c, -n, -p and a supported device for Inkling\n");
             return 1;
         }
-        if (cfg.native_ink || (!profile && dflash<=0)) {
+        int native=cfg.native_ink || (!profile && dflash<=0);
+        if (automatic && device<0) device=cli_auto_device(native ? LOCAL_INK : LOCAL_STRATA,1);
+        if (native) {
             if (!profile) {
                 if (device<0) device=DEVICE_CPU;
                 if (!context) context=8192;
@@ -1011,6 +1074,7 @@ int inference(int argc,char **argv) {
                 fprintf(stderr,"Native Inkling does not use a draft model or Flash options\n");
                 return 1;
             }
+            if (automatic) cfg.threads=cli_auto_threads(cfg.threads,1);
             InkOptions opts={.device=device,.port=port,.context=context,.limit=limit ? limit : 32,.console=console,
                              .threads=cfg.threads,.inspect=inspect};
             return ink_run(path,run ? session.initial : NULL,&opts);
@@ -1040,8 +1104,10 @@ int inference(int argc,char **argv) {
             if (flash_candidate(&info)) return flash_inspect(path,context);
             return 0;
         }
-        if (device<0 && (flash_candidate(&info) || !strcmp(info.arch,"gemma4")))
-            device=auto_device(DEVICE_CPU);
+        if (device<0 && !gpt) {
+            if (flash_candidate(&info)) device=cli_auto_device(LOCAL_FLASH,automatic);
+            else if (!strcmp(info.arch,"gemma4")) device=cli_auto_device(LOCAL_GEMMA4,automatic);
+        }
         if (!run && !cfg.profile) {
             cfg.port=port ? port : 8187;
             cfg.workers=workers ? workers : 1;
@@ -1142,7 +1208,8 @@ int inference(int argc,char **argv) {
     if ((cfg.gptoss || cfg.snapshot || cfg.flash) && learn && memory_override(learn)) return 1;
     if (cfg.flash) {
         if (device>=0) cfg.device=device;
-        if (cfg.device==DEVICE_AUTO && !inspect) cfg.device=auto_device(DEVICE_CPU);
+        else if (!inspect && (automatic || cfg.device==DEVICE_AUTO))
+            cfg.device=cli_auto_device(LOCAL_FLASH,automatic);
         if (port) cfg.port=port;
         if (context) cfg.context=context;
         if (thinking>=0) cfg.thinking=thinking;
@@ -1162,7 +1229,9 @@ int inference(int argc,char **argv) {
         fprintf(stderr,"Thinking and memory overrides require a Flash profile\n");
         return 1;
     }
-    if (warmup<0) warmup=!run && !inspect && cfg.warmup;
+    if (automatic && device<0 && !cfg.gptoss)
+        device=cli_auto_device(cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY,1);
+    if (warmup<0 && !cfg.snapshot) warmup=!run && !inspect && cfg.warmup;
     if (warmup && cfg.count) {
         fprintf(stderr,"--warmup requires a local model\n");
         return 1;
@@ -1199,14 +1268,13 @@ int inference(int argc,char **argv) {
     }
     if (device>=0) cfg.device=device;
     if (cfg.gptoss && !inspect && (run || !cfg.count)) {
-#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
-        if (cfg.device==DEVICE_AUTO) cfg.device=auto_device(DEVICE_METAL);
-#else
+        if (automatic && device<0) cfg.device=DEVICE_AUTO;
+        if (cfg.device==DEVICE_AUTO) cfg.device=cli_auto_device(LOCAL_GPT,automatic);
+#if !defined(__APPLE__) && !defined(__CF_TARGET_DARWIN__)
         if (cfg.device==DEVICE_METAL) {
             fprintf(stderr,"GPT-OSS Metal requires macOS. Use --cuda or --hip on this platform.\n");
             return 1;
         }
-        if (cfg.device==DEVICE_AUTO) cfg.device=auto_device(DEVICE_AUTO);
         if (cfg.device==DEVICE_AUTO) {
             fprintf(stderr,"No CUDA or HIP GPU detected for GPT-OSS. Check GPU access and run make hip for Radeon.\n");
             return 1;
@@ -1250,7 +1318,11 @@ int inference(int argc,char **argv) {
         return 1;
     }
     int use_mtp=mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp);
-    int use_dflash=!use_mtp && (dflash<0 ? cfg.dflash : dflash);
+    // Resolve the optional draft after CUDA selects native or staged
+    // execution. An explicit draft or row budget requires a valid checkpoint.
+    if (automatic && draft_vocab && dflash<0) dflash=1;
+    int auto_draft=automatic && !use_mtp && dflash<0;
+    int use_dflash=!use_mtp && !auto_draft && (dflash<0 ? cfg.dflash : dflash);
     if (cfg.snapshot && (cfg.learn[0] || worker_examples) && !inspect &&
         (cfg.device!=DEVICE_CUDA || use_mtp || use_dflash)) {
         fprintf(stderr,"Qwen4 learning requires CUDA without MTP or DFlash2\n");
@@ -1282,13 +1354,6 @@ int inference(int argc,char **argv) {
     }
     if (cfg.snapshot) {
         if (q_output_allowed && q_filter_pages()) return 1;
-        if (use_dflash && (draft_vocab || cfg.draft_vocab)) {
-            int target=q_vocab_limit ? q_vocab_limit : q_vocab();
-            int rows=vocab_budget(draft_vocab ? draft_vocab : cfg.draft_vocab,q_vocab());
-            q_draft_vocab_limit=rows<target ? rows : target;
-            if (!quiet) fprintf(stderr,"DFlash2 vocabulary: %d rows, target: %d rows\n",
-                               q_draft_vocab_limit,target);
-        }
         if (qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
             return 1;
@@ -1310,7 +1375,6 @@ int inference(int argc,char **argv) {
                 fprintf(stderr,"Cannot prepare CUDA BF16 tiles. Use --no-tensor-cores for FP32 inputs.\n");
                 return 1;
             }
-            q_threads(cfg.threads);
             if (!quiet && !rc) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else {
             if (cfg.device==DEVICE_HIP) {
@@ -1319,7 +1383,7 @@ int inference(int argc,char **argv) {
                 HipProject (*init)(void)=cfllm_hip_init;
                 Linear packed=NULL;
                 if (hip_plugin_present()) {
-                    void *lib=hip_library();
+                    void *lib=hip_library(1);
                     if (!lib) return 1;
                     init=dlsym(lib,"cfllm_hip_init");
                     packed=linear_open(DEVICE_HIP,1);
@@ -1342,19 +1406,39 @@ int inference(int argc,char **argv) {
                 }
                 if (!quiet) fprintf(stderr,"Qwen4 CPU with Metal index scoring from 65536 tokens\n");
             }
-            q_threads(cfg.threads);
         }
+        if (automatic) cfg.threads=cli_auto_threads(cfg.threads,run || q_on_cuda() ? 1 : cfg.workers);
+        q_threads(cfg.threads);
+        if (auto_draft && (mtp!=0 || cfg.dflash))
+            use_dflash=auto_dflash(run,limit ? limit : 16);
         if (use_mtp) {
             if (q_mtp_load()) {
                 fprintf(stderr,"MTP requires the full Qwen4 target with one BF16 prediction layer\n");
                 return 1;
             }
         } else if (use_dflash && dflash_load(cfg.draft)) {
-            fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
-            return 1;
+            if (!auto_draft) {
+                fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
+                return 1;
+            }
+            if (!quiet) fprintf(stderr,"Auto: incompatible DFlash2 checkpoint, continuing without it\n");
+            use_dflash=0;
         }
+        if (use_dflash && (draft_vocab || cfg.draft_vocab)) {
+            int target=q_vocab_limit ? q_vocab_limit : q_vocab();
+            int rows=vocab_budget(draft_vocab ? draft_vocab : cfg.draft_vocab,q_vocab());
+            q_draft_vocab_limit=rows<target ? rows : target;
+            if (!quiet) fprintf(stderr,"DFlash2 vocabulary: %d rows, target: %d rows\n",
+                               q_draft_vocab_limit,target);
+        }
+        double setup=seconds()-setup_start;
+        if (bench_stats) bench_stats->load_s=setup;
+        if (automatic && !quiet)
+            fprintf(stderr,"Qwen4 setup: %.3f s before prefill, %s, up to %d CPU threads, %s\n",
+                    setup,q_backend(),cfg.threads,use_mtp ? "MTP" : use_dflash ? "DFlash2" : "no draft model");
         if (console) return converse(console,LOCAL_QWEN,16);
         if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
+        if (warmup<0) warmup=automatic ? q_on_cuda() : cfg.warmup;
     }
     if (cfg.gptoss) {
         if (inspect) return inspect_gptoss(cfg.weights);
@@ -1400,7 +1484,7 @@ int inference(int argc,char **argv) {
     if (adapter && load_story_adapter(adapter)) return 1;
     int local_story=!cfg.snapshot && !cfg.gptoss && !cfg.count;
     if (local_story && cfg.device==DEVICE_HIP) {
-        void *lib=hip_library();
+        void *lib=hip_library(1);
         if (!lib) return 1;
         HipStory (*init)(void)=dlsym(lib,"cfllm_hip_stories");
         HipStory run_story=init ? init() : NULL;

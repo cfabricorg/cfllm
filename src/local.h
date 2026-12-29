@@ -1,7 +1,7 @@
 #ifndef CFLLM_LOCAL_H
 #define CFLLM_LOCAL_H
 #include "models/stories.h"
-enum { LOCAL_STORY, LOCAL_QWEN, LOCAL_GPT, LOCAL_GEMMA4, LOCAL_QWEN3, LOCAL_INK, LOCAL_FLASH };
+enum { LOCAL_STORY, LOCAL_QWEN, LOCAL_GPT, LOCAL_GEMMA4, LOCAL_QWEN3, LOCAL_INK, LOCAL_FLASH, LOCAL_STRATA };
 typedef struct {
     Sampling sampling;
     char *prompt;

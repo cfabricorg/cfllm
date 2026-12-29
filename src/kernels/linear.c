@@ -59,12 +59,12 @@ int hip_plugin_present(void) {
     return (plugin && *plugin) || !access(hip_path(),F_OK);
 }
 
-void *hip_library(void) {
+void *hip_library(int required) {
     static void *handle;
     if (handle) return handle;
     const char *plugin=getenv("CFLLM_HIP_LIBRARY");
     handle=dlopen(plugin && *plugin ? plugin : hip_path(),RTLD_NOW);
-    if (!handle) fprintf(stderr,"Cannot load HIP backend (make hip): %s\n",dlerror());
+    if (!handle && required) fprintf(stderr,"Cannot load HIP backend (make hip): %s\n",dlerror());
     return handle;
 }
 
@@ -515,7 +515,7 @@ Linear linear_open(int device,int share) {
     LinearDriver *d=&state.driver;
     if (state.slab) return NULL;
     if (device==DEVICE_HIP) {
-        void *lib=hip_library();
+        void *lib=hip_library(1);
         if (!lib) return NULL;
         int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v4");
         if (!init || init(d) || !d->peaks) {
