@@ -725,13 +725,41 @@ static int packed_groups(Layer *f,int n,int count,const int *widths,const int *i
 
 int q_expert_mass;
 
-static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
-                  const void *shared,float *hidden,const float *up,const float *gate) {
+static int gpu_routed(int n,Layer *f,float *x,float *out,const void *shared,
+                      const int *ids,const int *widths,const float *weights,
+                      float *hidden,const float *up,const float *gate) {
     PackedBatch local_first,local_down;
     PackedBatch *first=f->queued ? &f->queued->first : &local_first;
     PackedBatch *down=f->queued ? &f->queued->down : &local_down;
     ExpertReads reads;
     reads.count=0;
+    ExpertLaunch local;
+    ExpertMix mix={weights,hidden,gate,out,shared,widths,up,up ? cf_swiglu : NULL};
+    if (f->queued) mix.launch=&f->queued->launch;
+    mix.ids=ids;
+    ExpertLaunch *plan=mix.launch ? mix.launch : &local;
+    if (cuda_expert_plan(n,x,&mix,plan)) return 1;
+    // A group decodes each gate/up/down stripe once for up to four
+    // tokens. Bind just its leader, including a new leader on hit five.
+    if (plan->groups) {
+        for (int g=0; g<plan->groups; g++) {
+            int slot=plan->routes[g]&255;
+            if (bind_expert(f,ids[slot],slot,first,down,&reads)) return 1;
+        }
+    } else {
+        for (int t=0; t<n; t++) for (int k=0; k<widths[t]; k++) {
+            int slot=t*8+k;
+            if (bind_expert(f,ids[slot],slot,first,down,&reads)) return 1;
+        }
+    }
+    if (reads.count>=24) q_parallel(warm_experts,&reads);
+    else if (reads.count) warm_experts(&reads,0,1);
+    return cuda_expert_launch(n,first,down,x,NULL,&mix,plan);
+}
+
+static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
+                  const void *shared,float *hidden,const float *up,const float *gate) {
+    PackedBatch first,down;
     int widths[Q_TILE], ids[Q_TILE*8];
     float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
     float *weights=f->queued ? f->queued->weights : local_weights;
@@ -753,31 +781,8 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
             for (int k=0; k<keep; k++) if (experts.bad[k]) return 1;
         }
     }
-    if (gpu) {
-        ExpertLaunch local;
-        ExpertMix mix={weights,hidden,gate,out,shared,widths,up,cf_swiglu};
-        if (f->queued) mix.launch=&f->queued->launch;
-        mix.ids=ids;
-        ExpertLaunch *plan=mix.launch ? mix.launch : &local;
-        if (cuda_expert_plan(n,x,&mix,plan)) return 1;
-        // A group decodes each gate/up/down stripe once for up to four
-        // tokens. Bind just its leader, including a new leader on hit five.
-        if (plan->groups) {
-            for (int g=0; g<plan->groups; g++) {
-                int slot=plan->routes[g]&255;
-                if (bind_expert(f,ids[slot],slot,first,down,&reads)) return 1;
-            }
-        } else {
-            for (int t=0; t<n; t++) for (int k=0; k<widths[t]; k++) {
-                int slot=t*8+k;
-                if (bind_expert(f,ids[slot],slot,first,down,&reads)) return 1;
-            }
-        }
-        if (reads.count>=24) q_parallel(warm_experts,&reads);
-        else if (reads.count) warm_experts(&reads,0,1);
-        return cuda_expert_launch(n,first,down,x,NULL,&mix,plan);
-    }
-    if (offload && packed_groups(f,n,count,widths,ids,x,output,first,down)) return 1;
+    if (gpu) return gpu_routed(n,f,x,out,shared,ids,widths,weights,hidden,up,gate);
+    if (offload && packed_groups(f,n,count,widths,ids,x,output,&first,&down)) return 1;
     memset(out,0,n*2048*sizeof(float));
     for (int t=0; t<n; t++) {
         float *row=out+t*2048;
@@ -891,6 +896,12 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
+    if (gpu && f->mixer && f->number!=MTP_LAYER && cuda_routing()) {
+        CudaRoutes r;
+        if (cuda_route_project(n,f->mixer,x,router.data,router.shape[0],shared.data,
+                               gate.data,up.data,q_expert_mass,&r)) return 1;
+        return gpu_routed(n,f,x,out,down.data,r.ids,r.widths,r.weights,r.hidden,NULL,r.gate);
+    }
     float scores[Q_TILE*256], local[Q_TILE*512], b[Q_TILE*512], gates[Q_TILE];
     float *a=f->queued ? f->queued->hidden : local;
     float *logit=f->queued ? f->queued->gate : gates;

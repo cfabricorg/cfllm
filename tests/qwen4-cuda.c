@@ -1,6 +1,8 @@
 #include "../src/kernels/cuda.h"
 #include "../src/kernels/qwen4.h"
 #include "../src/kernels/draft.h"
+#include "../src/models/qroute.h"
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -371,6 +373,50 @@ static void copy_matrix(PackedBatch *dst,int to,const PackedBatch *src,int from)
     dst->weights[to]=src->weights[from];
     dst->scales[to]=src->scales[from];
     dst->factors[to]=src->factors[from];
+}
+
+// Copy back only in this test. Production consumes the device pointers
+// in the expert grids without materializing these arrays on the host.
+static int router(void) {
+    void *lib=dlopen("libcuda.so.1",RTLD_NOW);
+    int (*download)(void *,unsigned long,size_t)=lib ? dlsym(lib,"cuMemcpyDtoH_v2") : NULL;
+    if (!download || !cuda_routing()) return 1;
+    static unsigned short w[512*2048], shared[2048];
+    static float x[8*2048];
+    for (int i=0; i<512; i++) w[2048*i+i]=0x3f80;
+    shared[0]=0x3f80;
+    for (int t=0; t<8; t++) for (int i=0; i<512; i++)
+        x[2048*t+i]=t ? ((i*11+t*7)%29-14)/4.0f : 0;
+    CudaRoutes r;
+    if (!cuda_route_project(1,NULL,x,w,7,shared,w,w,0,&r) ||
+        !cuda_route_project(1,NULL,x,w,257,shared,w,w,0,&r) ||
+        !cuda_route_project(1,NULL,x,w,8,shared,w,w,101,&r)) return 1;
+    int pct[]={0,50,51,75,76,82,99,0};
+    for (int n=1; n<=8; n++) {
+        int count=n==8 ? 256 : 8+(n-1)*31;
+        if (cuda_route_project(n,NULL,x,w,count,shared,w,w,pct[n-1],&r)) return 1;
+        float weights[64], hidden[8*512], gate[8];
+        if (download(weights,(unsigned long)r.weights,n*8*sizeof(float)) ||
+            download(hidden,(unsigned long)r.hidden,n*512*sizeof(float)) ||
+            download(gate,(unsigned long)r.gate,n*sizeof(float))) return 1;
+        for (int t=0; t<n; t++) {
+            int top[8];
+            float ref[8], *row=x+2048*t;
+            int k=select_experts(pct[n-1],count,row,top,ref);
+            if (r.widths[t]!=k || !k || different(gate[t],1.0/(1.0+exp(-row[0])))) return 1;
+            for (int i=0; i<k; i++)
+                if (r.ids[t*8+i]!=top[i] || different(weights[t*8+i],ref[i])) return 1;
+            for (int i=0; i<512; i++) {
+                float v=row[i];
+                if (different(hidden[t*512+i],v*v/(1+exp(-v)))) return 1;
+            }
+        }
+    }
+    w[0]=0x7fc0;
+    if (!cuda_route_project(1,NULL,x,w,256,shared,w,w,0,&r)) return 1;
+    dlclose(lib);
+    puts("CUDA top eight, adaptive widths, shared gate and SwiGLU matched host references");
+    return 0;
 }
 
 static int experts(void) {
@@ -871,6 +917,7 @@ static int head(int vocab,int n,int bench) {
 
 int main(int argc,char **argv) {
     if (cuda_start()) return 1;
+    if (argc==2 && !strcmp(argv[1],"--router")) return router();
     if (argc==2 && !strcmp(argv[1],"--bench-head"))
         return head(142742,1,1) || head(142742,4,1) || head(142742,7,1) || head(248320,1,1) || head(248320,2,1);
     for (int n=1; n<=HEAD_ROWS; n++)

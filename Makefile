@@ -364,6 +364,10 @@ PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx ffstage.ptx kvattend.ptx wid
        fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fglu.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmlapair.ptx fmerge.ptx \
        vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
        ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4energy.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
+ifneq ($(wildcard $(dir $(CF))include/cf_cuda_route.h),)
+PTX += $(BUILD)/qroute.ptx
+$(BUILD)/qroute.ptx: $(dir $(CF))include/cf_cuda_route.h
+endif
 $(BUILD)/fsq4.ptx $(BUILD)/fsq5.ptx $(BUILD)/fsq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DGG_SLICED $(if $(filter %/fsq5.ptx,$@),-DGG_Q5) $(if $(filter %/fsq6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=ggproject $< -o $@
 
@@ -409,7 +413,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(addprefix $(BUILD)/,linear.ptx ffstage.ptx kvattend.ptx wideattend.ptx hctiled.ptx tiled.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(addprefix $(BUILD)/,qroute.ptx linear.ptx ffstage.ptx kvattend.ptx wideattend.ptx hctiled.ptx tiled.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 
@@ -443,6 +447,12 @@ $(BUILD)/qwen4-tuned-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda-
 
 check-qwen4-tuned: $(BUILD)/qwen4-tuned-test
 	$<
+
+.PHONY: check-qwen4-router
+check-qwen4-router: $(BUILD)/qwen4-cuda-test
+	CFLLM_CUDA_ROUTE=1 $< --router
+
+$(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-tuned-test: src/models/qroute.h
 
 .PHONY: check-qwen4-cuda
 check-qwen4-cuda: $(BUILD)/qwen4-cuda-test $(BUILD)/attention-test

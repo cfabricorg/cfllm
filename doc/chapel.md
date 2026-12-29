@@ -224,6 +224,27 @@ CFLLM_DISABLE_TILE_PROFILE=1 build/cfllm-tuned --cuda --dflash -n 48 run etc/qwe
 build/cfllm-tuned --cuda --dflash -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
 ```
 
+## Optional Qwen4 CUDA routing
+
+Set `CFLLM_CUDA_ROUTE=1` for Qwen4 CUDA inference to select experts and
+normalize their weights on the GPU. This switch works independently of
+tile tuning. It requires CFabric's `cf_cuda_route.h` and SM 80 or newer.
+The default uses the host router. MTP and diagnostic calls use their
+existing path.
+
+After residual normalization and mixing, the worker projects the router,
+shared gate and two shared inputs together. The warp router keeps weights
+and the sigmoid gate on device. The [Chapel SwiGLU](../src/kernels/qwen4.chpl)
+kernel consumes the shared inputs in place. Only the selected expert IDs
+and widths return to the host for binding checkpoint views. Repeated IDs
+share a gate, up and down view across up to four verification rows.
+
+`make check-qwen4-router` checks 1–8 rows, pruned and full routers, ties,
+adaptive widths and shared activations. GPU exponentials and FP32 softmax
+can change scores, decisions near a mass cutoff and generated text.
+Use `--no-expert-mass` to always retain eight experts. This still uses the
+GPU's floating-point operations.
+
 ## Qwen4 value cache
 
 The [Chapel value scan](../src/kernels/qwen4.chpl) takes the logits, their

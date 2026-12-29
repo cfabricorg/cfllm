@@ -202,6 +202,16 @@ typedef struct {
     // matrices, scales and factors in all three projections.
     const int *ids;
 } ExpertMix;
+// Host metadata and borrowed device arrays. Consume these in the next
+// expert launch on the same worker, before reusing its route workspace.
+typedef struct {
+    int ids[EXPERT_ROWS*8], widths[EXPERT_ROWS];
+    float *weights, *hidden, *gate;
+} CudaRoutes;
+int cuda_routing(void);
+int cuda_route_project(int n,const CudaMixer *mix,const float *x,const void *router,int count,
+                       const void *shared,const void *gate,const void *up,int percent,CudaRoutes *result);
+
 // With a mix, NULL scratch keeps the routed outputs on device.
 // Build the same route list for binding and launching. For a grouped
 // launch only the low byte of each route needs a packed weight view.

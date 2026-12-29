@@ -41,6 +41,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define WORKER_STREAM ((void *)2)
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
+static void *qroute;
 static void *packer, *tiled, *hctiled, *split8, *qrope;
 static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
@@ -53,12 +54,15 @@ static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attn
 typedef struct {
     union {
         float partial[8*16*MAX_SPLITS*ATTENTION_PARTIAL];
+        // Selection and the shared activation finish before the expert grid.
+        struct { float scores[8*256], up[8*512]; } router;
         float routed[EXPERT_ROWS*8*2048];
         struct { float gates[8*8192], normalized[8*8192]; } hc;
         float draft[2][8*6144];
     } work;
     float hidden[8*4096];
     float mixed[8*2048];
+    float shared_hidden[8*512], shared_gate[8], route_weights[8*8];
 } CudaScratch;
 static _Thread_local CudaScratch *scratch;
 
@@ -235,6 +239,16 @@ int cuda_start(void) {
     }
     unsigned invalid=0x7fc00000u;
     for (int i=127; i<256; i++) memcpy(fp8+i,&invalid,4);
+    const char *route=getenv("CFLLM_CUDA_ROUTE");
+    if (route && !strcmp(route,"1")) {
+#ifdef CFLLM_PTX_qroute
+        if (LOAD_KERNEL(qroute,qroute)) return 1;
+        fprintf(stderr,"Qwen4 CUDA routing enabled (FP32 softmax and shared activation)\n");
+#else
+        fprintf(stderr,"Qwen4 CUDA routing requires CFabric with cf_cuda_route.h\n");
+        return 1;
+#endif
+    }
     return LOAD_KERNEL(peaks,peaks) ||
            LOAD_KERNEL(mtpbank,mtpbank) ||
            LOAD_KERNEL(qscore16,qscore16) ||
@@ -761,7 +775,24 @@ int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) 
 }
 
 // Keep pointer arguments live until the last consumer drains the stream.
-int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) {
+static int route_group(int n,const float *x,const CudaOutput *ops,int percent,CudaRoutes *r) {
+    int count=ops[0].rows;
+    // The mixer consumes work.hc before the group reuses it for scores
+    // and up. Keep batch and activation arguments live through finish().
+    ProjectionBatch batch;
+    unsigned long select[]={(unsigned long)ops[0].out,(unsigned long)r->ids,
+                            (unsigned long)r->weights,(unsigned long)r->widths,
+                            n,count,percent,(unsigned long)r->gate};
+    unsigned long activate[]={(unsigned long)r->hidden,(unsigned long)ops[3].out,n*512};
+    int failed=enqueue_group(n,x,ops,4,&batch);
+    if (finish(failed || enqueue_values(qroute,select,(n+3)/4,128,WORKER_STREAM) ||
+               enqueue(swiglu,activate,n*4,128,WORKER_STREAM))) return 1;
+    for (int t=0; t<n; t++) if (!r->widths[t]) return 1;
+    return 0;
+}
+
+static int hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count,
+                      int percent,CudaRoutes *routes) {
     if (n<1 || n>8 || !mix || (!mix->block && !mix->normalized) || !mix->rows || !mix->scales ||
         !valid_dense(mix->down,256,8192) || !valid_dense(mix->inject,4,8192) ||
         !valid_dense(mix->up,8192,256)) return 1;
@@ -823,7 +854,28 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
         ops+=2;
         count-=2;
     }
+    if (routes) return route_group(n,rows,ops,percent,routes);
     return count ? project_group(n,rows,ops,count) : finish(0);
+}
+
+int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) {
+    return hc_project(n,mix,ops,count,0,NULL);
+}
+
+int cuda_routing(void) { return qroute!=NULL; }
+
+int cuda_route_project(int n,const CudaMixer *mix,const float *x,const void *router,int count,
+                       const void *shared,const void *gate_weights,const void *up,int percent,CudaRoutes *r) {
+    if (!qroute || !r || !scratch || percent<0 || percent>100 || count<8 || count>256 ||
+        (mix && (mix->rows!=x || mix->tiled_qkv || mix->async_qkv))) return 1;
+    r->hidden=scratch->shared_hidden;
+    r->gate=scratch->shared_gate;
+    r->weights=scratch->route_weights;
+    CudaOutput ops[]={{router,scratch->work.router.scores,count,2048},{shared,r->gate,1,2048},
+                      {gate_weights,r->hidden,512,2048},{up,scratch->work.router.up,512,2048}};
+    if (!valid_group(n,x,ops,4)) return 1;
+    if (!mix) return route_group(n,x,ops,percent,r);
+    return hc_project(n,mix,ops,4,percent,r);
 }
 
 int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
