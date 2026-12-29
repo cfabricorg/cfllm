@@ -766,7 +766,16 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         }
         return ink_listen(port,context);
     }
-    int bad=raw ? q_text(&t,prompt) :
+    int bad=0;
+    if (expert_probe) limit=0;
+    if (expert_probe && options->probe_ids) {
+        if (options->probe_count<1 || options->probe_count>context) return 1;
+        for (int i=0;i<options->probe_count;i++) {
+            int id=options->probe_ids[i];
+            if (id<0 || id>=INK_V) return 1;
+            t.ids[t.count++]=id;
+        }
+    } else bad=raw ? q_text(&t,prompt) :
         message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt) || text_channel(&t);
     if (bad || t.count<1 || t.count+limit>context) goto usage;
     if (!quiet) fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",device==DEVICE_CPU ? "CPU" : device==DEVICE_CUDA ? "CUDA" : "gfx1030",threads,t.count);

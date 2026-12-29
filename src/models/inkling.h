@@ -39,6 +39,8 @@ typedef struct {
     int device,port,context,limit,threads,raw,inspect;
     const char *tokenizer;
     struct Console *console;
+    const int *probe_ids;
+    int probe_count;
 } InkOptions;
 int ink_run(const char *path,const char *prompt,const InkOptions *options);
 int ink_main(int argc,char **argv);

@@ -136,7 +136,32 @@ static void observe(int layer,int token,const int *ids,int count) {
     }
 }
 
-static int probe(const Layout *m,const char *prompt,int device) {
+// An explicit probe is a sequence. Preserve duplicates and ordering,
+// and insert no template markers, even for GPT-OSS.
+static int sequence(const Vocabulary *v,const char *s,int *ids) {
+    int n=0;
+    for (;;) {
+        if (*s<'0' || *s>'9') return 0;
+        char *end;
+        long a=strtol(s,&end,10),b=a;
+        if (*end=='-' && end[1]>='0' && end[1]<='9') b=strtol(end+1,&end,10);
+        if (b<a || b>=v->size || b-a>=CONTEXT-n || (*end && *end!=',')) return 0;
+        for (long i=a;i<=b;i++) {
+            if (!v->words[i].spelling) return 0;
+            ids[n++]=i;
+        }
+        if (!*end) return n;
+        s=end+1;
+    }
+}
+
+static int probe(const Layout *m,const char *prompt,const char *input,int device) {
+    int ids[CONTEXT];
+    int n=input ? sequence(trace.vocab,input,ids) : 0;
+    if (input && !n) {
+        fprintf(stderr,"Use --ids with up to %d valid IDs or inclusive ranges separated by commas\n",CONTEXT);
+        return 1;
+    }
     if (device<0) device=m->gpt ? DEVICE_CUDA : m->cfg.device;
     if (device<0 || device==DEVICE_METAL) device=DEVICE_CPU;
     int threads=m->cfg.threads ? m->cfg.threads : 8;
@@ -150,16 +175,17 @@ static int probe(const Layout *m,const char *prompt,int device) {
         QTokens t={0};
         QState *s=q_new();
         float *logits=malloc(q_vocab()*sizeof(float));
-        int bad=!s || !logits || q_tokens(&t,CONTEXT) || q_text(&t,prompt) ||
-                q_prefill(s,t.ids,t.count,logits)<0;
+        int bad=!s || !logits || (!input && (q_tokens(&t,CONTEXT) || q_text(&t,prompt))) ||
+                q_prefill(s,input ? ids : t.ids,input ? n : t.count,logits)<0;
         q_tokens_free(&t);
         free(logits);
         q_free(s);
         return bad;
     }
     if (m->ink) {
-        InkOptions o={.device=device,.context=CONTEXT,.threads=threads,.limit=1,.raw=1};
-        return ink_run(m->path,prompt,&o);
+        InkOptions o={.device=device,.context=CONTEXT,.threads=threads,.limit=1,.raw=1,
+                      .probe_ids=input ? ids : NULL,.probe_count=n};
+        return ink_run(m->path,input ? "" : prompt,&o);
     }
     if (m->gpt) {
         if (device!=DEVICE_CUDA && device!=DEVICE_HIP) {
@@ -167,15 +193,15 @@ static int probe(const Layout *m,const char *prompt,int device) {
         }
         Sampling greedy={0};
         if (gpt_start(m->path,device,CONTEXT,0)) return 1;
-        int n=gpt_begin(prompt,0,1,&greedy);
+        if (input) return gpt_probe_ids(ids,n);
+        n=gpt_begin(prompt,0,1,&greedy);
         gpt_end();
         return n<1;
     }
     FlashEngine engine;
     FlashSession session={0};
     if (fs_load(&engine,m->path,CONTEXT,device,m->cfg.memory_bytes,1)) return 1;
-    int ids[CONTEXT];
-    int n=ft_raw(engine.tokens,prompt,ids,CONTEXT);
+    if (!input) n=ft_raw(engine.tokens,prompt,ids,CONTEXT);
     int bad=n<1 || fs_allocate(&session,&engine,n,NULL) || fs_bind(&session);
     for (int i=0;!bad && i<n;i++) bad=flash_step(&session.state,ids[i],NULL);
     fs_free(&session);
@@ -388,7 +414,7 @@ int expert_configure(const char *source,const char *drop,const char *top) {
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1;
     const char *drop=NULL,*top=NULL;
-    const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL;
+    const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL,*input=NULL;
     for (int i=2;i<argc;i++) {
         const char *s=argv[i];
         if (!strcmp(s,"--experts")) continue;
@@ -397,6 +423,7 @@ int inspect_experts(int argc,char **argv) {
         else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
         else if (!strcmp(s,"--file") && !file && !prompt && i+1<argc) file=argv[++i];
+        else if (!strcmp(s,"--ids") && !input && i+1<argc) input=argv[++i];
         else if (!strcmp(s,"--vocab") && !spec && i+1<argc) spec=argv[++i];
         else if ((!strcmp(s,"--layer") || !strcmp(s,"--expert") || !strcmp(s,"--limit") ||
                   !strcmp(s,"--suggest-drop")) && i+1<argc) {
@@ -412,8 +439,8 @@ int inspect_experts(int argc,char **argv) {
         else if (!source && *s!='-') source=s;
         else goto usage;
     }
-    if (!source) goto usage;
-    if (minimum>=0 && (!minimum || !spec || (!file && !prompt) || top || drop || limit>=0)) goto usage;
+    if (!source || (input && (prompt || file))) goto usage;
+    if (minimum>=0 && (!minimum || !spec || (!file && !prompt && !input) || top || drop || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
         fprintf(stderr,"No supported routed experts in %s\n",source);
@@ -424,17 +451,17 @@ int inspect_experts(int argc,char **argv) {
     }
     if (policy(&model,drop,top)) return 1;
     if (expert_policy.top) model.k=expert_policy.top;
-    if (!prompt && !file && (sample || expert>=0 || spec || top || drop))
+    if (!input && !prompt && !file && (sample || expert>=0 || spec || top || drop))
         prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
-    if (!prompt && !file) return report(&model,layer,expert,0,0);
+    if (!input && !prompt && !file) return report(&model,layer,expert,0,0);
     char *text=file ? corpus(file) : NULL;
     if (file) prompt=text;
     Vocabulary v={0};
     trace.model=&model;
     trace.vocab=&v;
     expert_probe=observe;
-    int bad=!prompt || !*prompt || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
-        probe(&model,prompt,device);
+    int bad=(!input && (!prompt || !*prompt)) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
+        probe(&model,prompt,input,device);
     if (!bad) bad=minimum>0 ? suggest(&model,layer,expert,minimum) :
         report(&model,layer,expert,limit>=0 ? limit : cli_json ? 0 : 6,1);
     expert_probe=NULL;

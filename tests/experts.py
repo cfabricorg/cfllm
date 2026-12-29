@@ -34,11 +34,18 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg = dict(num_hidden_layers=2, num_experts=8, num_experts_per_tok=2, exuo_experts_per_layer=[4,6])
     (folder/"config.json").write_text(json.dumps(dict(text_config=cfg)))
     assert [r["count"] for r in inspect(folder)["layers"]] == [4,6]
+    (folder/"vocab.json").write_text(json.dumps({"A": 0, "B": 1, "C": 8192}))
+    for spec in ("", "1-", "-2", "0x1", "0,1,", "9-3", "0-8192", "2", "8193"):
+        assert "Use --ids" in cli("inspect", "--experts", "--ids", spec, folder, ok=False).stderr
     cfg["exuo_experts_per_layer"] = [3]
     (folder/"config.json").write_text(json.dumps(cfg))
     cli("inspect", "--experts", folder, ok=False)
 
 if len(sys.argv)>1:
+    special = json.loads(cli("inspect", "-j", "--special", sys.argv[1]).stdout)["tokens"][0]["id"]
+    probe = inspect(sys.argv[1], "--cuda", "--ids", f"{special},32-33,{special}", "--vocab", "id:35", "--layer", "0")
+    assert sum(r["hits"] for r in probe["experts"]) == 4*probe["top_k"]
+    assert sum(r["selected"] for r in probe["experts"]) == 2*probe["top_k"]
     report = inspect(sys.argv[1], "--cuda", "--prompt", "Hello 汉字 мир नमस्ते", "--vocab", "latin")
     hits = {}
     for row in report["experts"]:

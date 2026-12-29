@@ -125,6 +125,7 @@ static const Command commands[]={
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
         "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
         "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
+        "  cfllm inspect --experts MODEL --ids 32-35,42   Probe exact IDs including controls\n"
         "  cfllm inspect --experts MODEL --file PATH --vocab SPEC --suggest-drop MIN_HITS\n"
         "  cfllm inspect qwen3 MODEL_DIR\n"
         "  cfllm inspect PROFILE.stats [--keep FRACTION] [--replay FILE]",inspect},

@@ -105,6 +105,7 @@ or leave no visible text.
 ./cfllm inspect --experts etc/qwen4-exuo.toml
 ./cfllm inspect --expert-vocab etc/qwen4.toml --layer 2 --limit 4
 ./cfllm inspect --experts etc/qwen4.toml --prompt 'Hello 汉字 мир नमस्ते' --layer 0
+./cfllm inspect --experts etc/qwen4.toml --ids 248045,32-35,248046 --layer 0
 ./cfllm -j inspect --experts etc/qwen4.toml --file sample.txt --vocab 'all,!han'
 ```
 
@@ -118,6 +119,13 @@ prompt. A probe takes up to 8192 tokens and reads at most 1 MiB of text.
 Use `--layer N` and `--expert N` to narrow the report. The text view shows
 the six most frequent pieces per expert, with ties in ID order.
 `--limit 0` or JSON shows all observed pieces.
+
+Use `--ids` to feed an exact sequence of token IDs, including controls
+from `inspect --special`. Commas preserve order and repeats. Ranges expand
+in ascending order. The probe treats the sequence as one context and adds
+no chat template. The example uses Qwen4's start and end markers. Check
+their IDs first on another checkpoint. `--vocab` still decides which hits
+count as kept.
 
 **Hits** counts input positions routed to each expert. **Kept** counts
 hits whose token survives the optional `--vocab` selection, including
@@ -140,7 +148,7 @@ cat drops.txt
 ./cfllm --drop-experts @drops.txt run etc/qwen4.toml 'Hello'
 ```
 
-`--suggest-drop N` needs an explicit corpus or prompt and a vocabulary
+`--suggest-drop N` needs an explicit corpus, prompt or ID sequence and a vocabulary
 selection. An expert qualifies only with at least N observed hits and zero
 kept hits. A single observed special token rules it out. Within each layer
 the list starts with the most hits, breaking ties by ID, and leaves at least

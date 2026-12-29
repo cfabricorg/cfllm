@@ -265,6 +265,22 @@ int gpt_seed_example(CfMemory *memory,TrainChat *row,int index) {
     return bad;
 }
 
+static int prefill_ids(const int *ids,int count) {
+    int last=-1;
+    while (seq.pos<count) {
+        int n=count-seq.pos;
+        if (n>TILE) n=TILE;
+        if (forward(ids+seq.pos,n)) return -1;
+        last=n-1;
+    }
+    return last;
+}
+
+int gpt_probe_ids(const int *ids,int count) {
+    if (!expert_probe || seq.pos || count<1 || count>capacity || reserve(count,0)) return 1;
+    return prefill_ids(ids,count)<0;
+}
+
 int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
     QTokens t={0};
     int result=-1;
@@ -284,14 +300,8 @@ int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
     result=-2;
     if (reserve(t.count+limit-1,keep)) goto done;
     seq.cached=seq.pos=keep;
-    int last=0;
-    while (seq.pos<t.count) {
-        int n=t.count-seq.pos;
-        if (n>TILE) n=TILE;
-        if (forward(t.ids+seq.pos,n)) goto done;
-        last=n-1;
-    }
-    if (!predict(last)) result=t.count;
+    int last=prefill_ids(t.ids,t.count);
+    if (last>=0 && !predict(last)) result=t.count;
 done:
     q_tokens_free(&t);
     if (result<0) gpt_end();
