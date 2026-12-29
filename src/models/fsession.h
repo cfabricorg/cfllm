@@ -16,7 +16,7 @@ typedef struct {
     struct FlashBatch *batch;
 } FlashEngine;
 
-typedef struct {
+typedef struct FlashSession {
     FlashState state;
     FlashEngine *engine;
     int *prompt,*history;

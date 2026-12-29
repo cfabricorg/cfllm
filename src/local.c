@@ -1,6 +1,7 @@
 #include "models/inkling.h"
 #include "local.h"
 #include "models/g4chat.h"
+#include "models/fsession.h"
 #include "models/g4profile.h"
 #include "models/gptrun.h"
 #include "models/qwen3.h"
@@ -16,9 +17,52 @@
 // Each local HTTP worker serves a single checkpoint. Keep the bounded
 // history private to this worker and skip all non-generation requests.
 static _Thread_local CfMemory *worker_memory;
-int local_learn(void) {
-    worker_memory=cf_memory_open(1);
-    return !worker_memory;
+
+static int flash_seed(FlashSession *q,TrainChat *row,int turn) {
+    const char *roles[]={"system","user","assistant","tool"};
+    FlashMessage *messages=malloc(turn*sizeof(FlashMessage));
+    if (!messages) return 1;
+    for (int i=0;i<turn;i++) {
+        const TrainMessage *m=row->items+i;
+        messages[i]=(FlashMessage){roles[m->role],m->content};
+    }
+    FlashTokens *tokens=q->engine->tokens;
+    int cap=q->state.cap;
+    int start=ft_messages(tokens,messages,turn,0,q->prompt,cap);
+    free(messages);
+    if (start<1 || start>=cap) return 1;
+    int n=ft_continuation(tokens,row->items[turn].content,q->prompt+start,cap-start);
+    if (n<1) return 1;
+    cf_memory_seed(worker_memory,q->prompt,start,n);
+    return 0;
+}
+
+typedef struct { int model; FlashSession *flash; } WorkerSeed;
+
+static int seed_reply(void *ctx,TrainChat *row,int turn) {
+    WorkerSeed *seed=ctx;
+    if (seed->model==LOCAL_QWEN) {
+        QTokens t={0};
+        int start;
+        int bad=q_tokens(&t,q_context) || q_chat_example(&t,row->j.text,turn,&start);
+        if (!bad) cf_memory_seed(worker_memory,t.ids,start,t.count-start);
+        q_tokens_free(&t);
+        return bad;
+    }
+    // These workers receive tool requests after gateway rewriting.
+    // Plain text uses their own templates and never a teacher token ID.
+    if (row->tool || row->calls || row->results) {
+        fprintf(stderr,"Flash and GPT-OSS imports require text-only conversations\n");
+        return 1;
+    }
+    if (seed->model==LOCAL_GPT) return gpt_seed_example(worker_memory,row,turn);
+    return flash_seed(seed->flash,row,turn);
+}
+
+int local_learn(int model,FlashSession *flash,int online,const char *examples) {
+    WorkerSeed seed={model,flash};
+    worker_memory=cf_memory_open(online);
+    return !worker_memory || (examples && train_examples(examples,seed_reply,&seed));
 }
 
 static int send_text(int fd, const char *s) {

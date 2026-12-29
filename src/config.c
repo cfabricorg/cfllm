@@ -39,7 +39,9 @@ int set_gpt_effort(Config *cfg,const char *level) {
 
 // Shared server learners are process-local. Only Gemma supports a
 // writable file, which is parsed separately in checkpoint().
-static int memory_option(CfPkgTomlValue *model,Config *cfg) {
+static int memory_option(CfPkgTomlValue *model,Config *cfg,const char *config) {
+    if (cfpkg_toml_table_get(model,"learn_from") &&
+        file_path(model,"learn_from",cfg->learn_from,config)) return 1;
     CfPkgTomlValue *v=cfpkg_toml_table_get(model,"learn");
     if (!v) return 0;
     if (v->kind!=CFPKG_TOML_BOOL) return 1;
@@ -273,8 +275,8 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         const char *name=cfpkg_toml_table_get_string(flash,"device",&len);
         if (device && (!name || len!=strlen(name) || (strcmp(name,"auto") && strcmp(name,"cpu") && strcmp(name,"cuda") && strcmp(name,"hip")))) return 1;
         cfg->device=name && !strcmp(name,"auto") ? DEVICE_AUTO : name && !strcmp(name,"cuda") ? DEVICE_CUDA : name && !strcmp(name,"hip") ? DEVICE_HIP : DEVICE_CPU;
-        if (memory_option(flash,cfg) || !cfg->context ||
-            flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)+cfg->learn_set)
+        if (memory_option(flash,cfg,config) || !cfg->context ||
+            flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)+cfg->learn_set+(cfg->learn_from[0]!=0))
             return 1;
         const char *w=cfpkg_toml_table_get_string(flash,"weights",&len);
         if (!w || !len || strlen(w)!=len || len>=sizeof(cfg->weights)) return 1;
@@ -318,8 +320,8 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (mtp && mtp->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->mtp=mtp && mtp->as.boolean;
         if (cfg->mtp && cfg->dflash) return 1;
-        if (memory_option(snapshot,cfg)) return 1;
-        int keys=4+device+cfg->learn_set+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
+        if (memory_option(snapshot,cfg,config)) return 1;
+        int keys=4+device+cfg->learn_set+(cfg->learn_from[0]!=0)+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
                  (wait!=NULL)+(budget!=NULL)+(mass!=NULL)+(tiles!=NULL);
         if (!cfg->context || snapshot->as.table.count!=keys) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");
@@ -358,8 +360,8 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
             size_t len=0;
             const char *level=cfpkg_toml_table_get_string(gptoss,"reasoning_effort",&len);
             if (level && (strlen(level)!=len || set_gpt_effort(cfg,level))) return 1;
-            if (memory_option(gptoss,cfg)) return 1;
-            return gptoss->as.table.count!=1+device+(ctx!=NULL)+(cap!=NULL)+(level!=NULL)+cfg->learn_set;
+            if (memory_option(gptoss,cfg,config)) return 1;
+            return gptoss->as.table.count!=1+device+(ctx!=NULL)+(cap!=NULL)+(level!=NULL)+cfg->learn_set+(cfg->learn_from[0]!=0);
         }
         if (ctx || device || gptoss->as.table.count!=2) return 1;
         int port = number(cfpkg_toml_table_get(gptoss,"ollama_port"),65535);
