@@ -267,3 +267,14 @@ model won on code and prose. The example routes only short verbatim
 requests to the specialist and leaves broader tool handling to the parent.
 These are small, machine-specific trials on a shared host. Recheck both
 speed and quality before expanding eligibility.
+
+## Diagnose speculation
+
+Set `CFLLM_G4_TRACE=1` on a local server to log each decode pass to stderr.
+The trace omits token IDs and text. Count the passes between `Gemma decode
+begin` markers. Each target pass advances by `matched + 1` rows, including
+the target correction or bonus prediction, which can be a stop token.
+Compare the sum of `draft_ms` and `target_ms` against the number of emitted
+tokens. A narrower network can lose if it needs more target passes or
+spends more time drafting tokens it rejects. Try `--no-mtp` to remove the
+assistant while keeping prompt lookup.

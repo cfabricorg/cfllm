@@ -23,7 +23,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
-    int assistant,draft_width;
+    int assistant,draft_width,trace;
     int ready[G4_TILE],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
@@ -246,6 +246,8 @@ void g4_set_assistant(const char *path,int required) {
 void g4_set_tensor_cores(int enabled) { tensor_cores=enabled; }
 
 static int prepare(const G4Model *m,State *s,int cap,int device) {
+    const char *trace=getenv("CFLLM_G4_TRACE");
+    s->trace=trace && !strcmp(trace,"1");
     s->cap=cap;
     s->prompt=malloc(cap*sizeof(int));
     if (!s->prompt) return 1;
@@ -315,6 +317,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     s->pos=reuse;
     s->pending=0;
     s->remaining=limit;
+    if (s->trace) fprintf(stderr,"Gemma decode begin\n");
     s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
     while (s->pos<n) {
@@ -354,6 +357,7 @@ static int next_token(const G4Model *m,State *s) {
         if (start>=s->cap) return -1;
         int *ids=s->prompt+start;
         ids[0]=s->best;
+        double before=s->trace ? seconds() : 0;
         int rows=1,mtp=0;
         int room=G4_RING-start%G4_RING;
         if (room>G4_TILE) room=G4_TILE;
@@ -373,6 +377,7 @@ static int next_token(const G4Model *m,State *s) {
                 mtp=1;
             }
         }
+        double verify=s->trace ? seconds() : 0;
         if (forward(m,s,ids,rows,s->ready,rows)) {
             s->count=0;
             return -1;
@@ -380,6 +385,10 @@ static int next_token(const G4Model *m,State *s) {
         // Only matched inputs have valid K/V. Emit the target's first
         // correction (or the bonus token) as the next unconsumed anchor.
         s->available=cf_verified_rows(ids+1,s->ready,rows,1,106);
+        if (s->trace)
+            fprintf(stderr,"Gemma decode source=%s proposed=%d matched=%d draft_ms=%.3f target_ms=%.3f\n",
+                    mtp ? "mtp" : rows>1 ? "lookup" : "single",rows-1,s->available-1,
+                    (verify-before)*1000,(seconds()-verify)*1000);
         s->pos=start+s->available;
         s->cursor=0;
         if (mtp) {
