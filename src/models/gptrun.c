@@ -8,6 +8,7 @@
 #include "../config.h"
 #include "../guide.h"
 #include "../timing.h"
+#include "../speculative.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@ static LinearAttention gpu_attend;
 static int capacity,vocab;
 static struct {
     int pos,cap,next,pending,cached;
+    int remaining;
+    CfLookup lookup;
     int tokens[131072];
     unsigned rng;
     Sampling sampling;
@@ -135,7 +138,6 @@ static int forward(const int *tokens,int n) {
         for (int i=0;i<n;i++) for (int j=0;j<D;j++) seq.x[i*D+j]+=seq.out[i*D+j]+a->ob[j];
         if (experts(weights.layers+l,n)) return 1;
     }
-    if (n>1) memcpy(seq.x,seq.x+(n-1)*D,D*sizeof(float));
     memcpy(seq.tokens+seq.pos,tokens,n*sizeof(int));
     seq.pos+=n;
     return 0;
@@ -148,8 +150,8 @@ static const char *piece_at(void *unused,int row,size_t *len) {
     return s;
 }
 
-static int predict(void) {
-    cf_rms_row(seq.x,weights.norm,seq.norm,D,1e-5f);
+static int predict(int row) {
+    cf_rms_row(seq.x+row*D,weights.norm,seq.norm,D,1e-5f);
     if (!seq.sampling.guide && (!seq.sampling.temperature || seq.sampling.top_k==1))
         return linear_greedy(LINEAR_BF16,weights.output,vocab,D,seq.norm,&seq.next);
     if (project(LINEAR_BF16,weights.output,NULL,1,vocab,D,seq.norm,seq.logits,1)) return 1;
@@ -233,6 +235,9 @@ int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
         marker(&t,200005) || q_text(&t,"final") || marker(&t,200008) ||
         limit<1 || limit>capacity-t.count+1) goto done;
     seq.sampling=*sampling;
+    seq.remaining=limit;
+    const char *disable=getenv("CFLLM_GPT_NO_DRAFT");
+    cf_lookup_init(&seq.lookup,sampling,disable || getenv("CFLLM_GPT_SERIAL") ? 0 : 4);
     seq.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
     int keep=0;
     // Replay the last prompt row even on a full match for fresh logits.
@@ -241,25 +246,54 @@ int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
     result=-2;
     if (reserve(t.count+limit-1,keep)) goto done;
     seq.cached=seq.pos=keep;
+    int last=0;
     while (seq.pos<t.count) {
         int n=t.count-seq.pos;
-        if (forward(t.ids+seq.pos,n>TILE ? TILE : n)) goto done;
+        if (n>TILE) n=TILE;
+        if (forward(t.ids+seq.pos,n)) goto done;
+        last=n-1;
     }
-    if (!predict()) result=t.count;
+    if (!predict(last)) result=t.count;
 done:
     q_tokens_free(&t);
     if (result<0) gpt_end();
     return result;
 }
 
+static int advance_gpt(void) {
+    CfLookup *d=&seq.lookup;
+    int id=cf_lookup_take(d);
+    if (id>=0) { seq.next=id; return 0; }
+    int start=seq.pos,room=seq.remaining;
+    if (gpu_attend) room=linear_verify_room(start,room);
+    seq.tokens[start]=seq.next;
+    int rows=cf_lookup_plan(d,seq.tokens,start+1,room,vocab<199998 ? vocab : 199998,-1,-1);
+    if (rows==1) return forward(&seq.next,1) || predict(0);
+    if (forward(d->ids,rows)) return 1;
+    for (int i=0;i<rows;i++) {
+        if (predict(i)) return 1;
+        d->ready[i]=seq.next;
+        if (i+1<rows && seq.next!=d->ids[i+1]) break;
+    }
+    // All special IDs end generation and are excluded from proposals.
+    // Invalid suffixes are outside pos on both host and device mirrors.
+    int used=cf_lookup_commit(d,rows,-1,-1);
+    seq.pos=start+used;
+    seq.next=cf_lookup_take(d);
+    if (d->trace) fprintf(stderr,"GPT-OSS lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
+    return 0;
+}
+
 int gpt_next(const char **piece) {
-    if (seq.pending && (forward(&seq.next,1) || predict())) {
+    if (!seq.remaining) return 0;
+    if (seq.pending && advance_gpt()) {
         gpt_end();
         return -1;
     }
     int id=seq.next;
     if (id>=199998) return 0;
     *piece=q_piece(id);
+    seq.remaining--;
     seq.pending=1;
     return 1;
 }
