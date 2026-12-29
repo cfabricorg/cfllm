@@ -1,6 +1,7 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
 #include "providers.h"
+#include "systemone.h"
 #include "pull.h"
 #include "models/gguf.h"
 #include "models/fsession.h"
@@ -241,9 +242,10 @@ static void serve(int client, Story *state) {
         return;
     }
     int metrics=cfg.strategy && !strcmp(buf,"GET /v1/router/stats HTTP/1.1");
-    int tags=cfg.ollama && !strcmp(buf,"GET /api/tags HTTP/1.1");
-    int show=cfg.ollama && !strcmp(buf,"POST /api/show HTTP/1.1");
-    int decision=cfg.count && !cfg.strategy && !strcmp(buf,"POST /v1/systemone HTTP/1.1");
+    int gemma=cfg.profile==PROFILE_GEMMA4;
+    int tags=(cfg.ollama || gemma) && !strcmp(buf,"GET /api/tags HTTP/1.1");
+    int show=(cfg.ollama || gemma) && !strcmp(buf,"POST /api/show HTTP/1.1");
+    int decision=(gemma || (cfg.count && !cfg.strategy)) && !strcmp(buf,"POST /v1/systemone HTTP/1.1");
     int get = metrics || tags || !strcmp(buf, "GET /v1/models HTTP/1.1");
     if (!get && !decision && !show && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
         strcmp(buf, "POST /v1/completions HTTP/1.1") && strcmp(buf, "POST /v1/responses HTTP/1.1")) {
@@ -258,7 +260,7 @@ static void serve(int client, Story *state) {
     }
     if (cfg.strategy && get) { providers_list(client,&cfg,metrics); return; }
     int local=!cfg.count;
-    int gemma=cfg.profile==PROFILE_GEMMA4;
+    if (gemma && tags) { systemone_gemma(client,NULL,0,0); return; }
     int qwen3=cfg.profile==PROFILE_QWEN3;
     int model=ink_context ? LOCAL_INK : qwen3 ? LOCAL_QWEN3 : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
     if (local && get) {
@@ -286,6 +288,11 @@ static void serve(int client, Story *state) {
             have += n;
         }
         chat[length] = 0;
+        if (gemma && (decision || show)) {
+            systemone_gemma(client,chat,length,show);
+            free(chat);
+            return;
+        }
         if (cfg.strategy) {
             providers_chat(client,&cfg,chat,length);
             free(chat);

@@ -108,8 +108,8 @@ cfllm: src/train/g4adapt.h
 SERVER += src/train/g4distill.c src/train/g4fit.c
 cfllm: src/train/g4fit.h
 cfllm: src/train/g4learn.h
-cfllm: src/providers.h
-SERVER += src/providers.c
+cfllm: src/providers.h src/systemone.h
+SERVER += src/providers.c src/systemone.c
 SERVER += src/models/g4compact.c src/models/g4profile.c src/models/quantize.c src/kernels/requant.c
 cfllm: src/models/g4chat.h
 SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c

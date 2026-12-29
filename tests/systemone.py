@@ -1,10 +1,12 @@
-"""Loopback System One transport tests. Pass a model ID to exercise real Ollama."""
+"""Pass tev1:0.8b or gemma4:31b for live checks and a repetition count to time them."""
 import contextlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 from pathlib import Path
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -68,6 +70,58 @@ def ticket(model):
                                       criteria=["unhappy", "neutral", "happy"])})
 
 
+def tool(model, i=0):
+    city = ["London", "Rome", "Paris", "Madrid", "Beijing"][i % 5]
+    return dict(model=model, state=f"Latest user request: What's the weather today in {city}? Request {i}",
+                questions={"tool": dict(type="choice",
+                    instructions="Select the single tool needed next. Select none when no tool is needed.",
+                    criteria=dict(none="No tool required", tool_0="weather: Get the latest weather in a city",
+                                  tool_1="calculator: Compute arithmetic expressions",
+                                  tool_2="calendar: List scheduled events"))})
+
+
+def benchmark(port, model, count):
+    for single in (True, False):
+        samples = []
+        for i in range(count):
+            request = tool(model, i) if single else ticket(model)
+            if not single:
+                request["state"]["order_id"] = i
+            start = time.perf_counter()
+            result = call(port, request)
+            samples.append(1000 * (time.perf_counter() - start))
+            if single:
+                assert result["answers"]["tool"]["choice"] == "tool_0", result
+            else:
+                check(result)
+        p95 = sorted(samples)[math.ceil(.95 * count) - 1]
+        print(f"{model} {'tool' if single else 'ticket'} n={count} "
+              f"median={statistics.median(samples):.2f}ms p95={p95:.2f}ms")
+
+
+def gemma_checks(port, model):
+    call(port, ticket("another-model"), status=404)
+    call(port, {"model": "other"}, "/api/show", 404)
+    for state in ("", "   ", None, 1, "too long " * 3000):
+        call(port, dict(tool(model), state=state), status=400)
+    call(port, dict(ticket(model), questions={}), status=400)
+    call(port, dict(ticket(model), stream=True), status=400)
+    for kind, criteria in (("bad", {}), ("choice", {"one": None}), ("noul", {"invalid": "yes"}),
+                           ("score", [1, 2]), ("score", ["x"] * 11), ("choice", {str(i): "" for i in range(27)})):
+        call(port, dict(model=model, state="abc",
+             questions={"q": dict(type=kind, instructions="test", criteria=criteria)}), status=400)
+    call(port, json.dumps(tool(model)).replace('"none":', '"none":null,"n\\u006fne":'), status=400)
+    req = tool("gemma4")
+    req["state"] = ["What is the capital of Italy?"]
+    question = req["questions"].pop("tool")
+    question["criteria"] = {'no "tool"': "No tool required", "weather": "Look up current weather"}
+    req["questions"]['escaped "key"'] = question
+    result = call(port, req)
+    assert result["answers"]['escaped "key"']["choice"] == 'no "tool"', result
+    chat = dict(model=model, messages=[dict(role="user", content="Hello")], max_tokens=2)
+    assert call(port, chat, "/v1/chat/completions")["choices"]
+
+
 def check(answer):
     fields = answer["answers"]
     assert list(fields) == ["department", "refund", "sentiment"]
@@ -116,12 +170,23 @@ def main():
             backend.shutdown()
     if len(sys.argv) > 1:
         model = sys.argv[1]
-        with serve("[ollama]\nupstream_ports=[11434]") as port:
+        gemma = model == "gemma4:31b"
+        config = ('[gemma4]\nweights="gemma4:31b"\ndevice="cuda"\ncontext=4096'
+                  if gemma else "[ollama]\nupstream_ports=[11434]")
+        with serve(config) as port:
             assert model in [entry["name"] for entry in call(port, route="/api/tags")["models"]]
             assert "decision" in call(port, {"model": model}, "/api/show")["capabilities"]
+            start = time.perf_counter()
+            selected = call(port, tool(model))
+            print(f"First tool request {(time.perf_counter()-start)*1000:.2f}ms")
+            assert selected["answers"]["tool"]["choice"] == "tool_0", selected
             answer = call(port, ticket(model))
             check(answer)
             print(answer)
+            if gemma:
+                gemma_checks(port, model)
+            if len(sys.argv) > 2:
+                benchmark(port, model, int(sys.argv[2]))
     print("System One transport and discovery passed")
 
 
