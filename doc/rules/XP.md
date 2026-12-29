@@ -69,6 +69,71 @@ prompts on four simultaneous clients. CUDA memcheck reported zero
 errors for `cf_ple` in the CUDA kernel test. These checks do not establish
 the cause of the driver timeout.
 
+Run `python3 tools/thor-codegen.py` after rebuilding. The PLE adapter
+compiles the same loop and warp ballot with NVCC. Both offline kernels
+used 40 registers without spills. The CFabric and NVCC versions had
+197 and 261 non-NOP instructions respectively, with different unrolling.
+Use timings for a speed comparison.
+
+Switch binding, selection and PLE together between the original and
+`d79d2d4` + `b7158b9` + `912d21d` on that same base. In the combined
+trace, all 40 replies matched. Over 17 complete warm rounds per variant,
+PLE took 4.090 → 1.370 ms and the host interval before grouped experts
+took 2.504 → 2.338 ms. Together they saved **2.886 ms** across a decode.
+This includes the cost of seven additional launches and stream waits.
+
+For the [unprofiled HTTP runs](../thor-ple-server.csv), use one client
+and switch variants at request boundaries in ABBA BAAB order. Skip
+eight warmups per run. Pair consecutive requests and subtract the
+baseline in each pair. The table shows median decode tokens/s and
+paired differences. GPU and CPU traffic changed during the tests.
+
+| Run | Workers | Before | After | Median paired change | Wins |
+|---|---:|---:|---:|---:|---:|
+| Busy | 1 | 18.03 | 16.80 | +0.49 | 12/20 |
+| Busy | 4 | 123.76 | 116.85 | −0.63 | 9/20 |
+| Repeat | 1 | 103.80 | 112.77 | −0.91 | 15/32 |
+| Repeat | 4 | 85.43 | 92.34 | +3.48 | 17/32 |
+| Later | 1 | 125.39 | 126.42 | +1.09 | 16/24 |
+| Later | 4 | 129.45 | 131.05 | +1.29 | 14/24 |
+
+The later runs had paired interquartile ranges of −1.45 to +5.77 and
+−1.69 to +3.93 tokens/s. The standalone server without the comparison
+switch measured 132.20 and 124.04 decode tokens/s for one and four
+workers respectively over 48 warm requests each. All 464 HTTP replies
+matched and each accepted 40 of 45 proposals. These measurements do
+not establish sustained 150 tokens/s.
+
+## Check expert load changes against end to end time
+
+Use the [same one-worker trace](#include-the-host-fallback-in-ple-timing)
+on the original base. Sum position medians across the 280 grouped
+gate/up and 280 down projections. Compare variants within each run.
+Every output matched in the following sweeps.
+
+- Across 48 requests, replacing two aligned 64-bit activation loads with
+  one 128-bit load reduced gate/up register use from 64 to 56 and static
+  load count from 68 to 53. Gate/up time rose from 64.72 to 77.70 ms,
+  down from 31.33 to 32.61 ms. Combining two E4M3 scale conversions
+  without changing activation loads took 65.08 and 32.42 ms.
+- Across 68 requests, bypassing L1 with `.cg` raised gate/up time from
+  64.57 to 112.18 ms and down from 31.28 to 49.74 ms. Read-only loads,
+  eviction hints and 128 or 256 byte L2 prefetches gave no win.
+- Across 40 requests, interleaving gate/up weights by pairs and down
+  weights by fours reduced projection time from 86.63 to 84.96 ms.
+  The sum over all kernels rose from 290.00 to 293.33 ms and median
+  decode fell from 142.09 to 140.23 tokens/s. Keep the mapped weights.
+- Across 65 requests, the seven full vocabulary heads took 24.67 ms
+  at 128 threads, 28.23 at 64 and 32.87 at 256. Across another 66
+  requests the eight-token split projections took 56.64 ms at two
+  warps per block and 56.49 at one. Keep the 128-channel strip and
+  two warps. At 512 and 1,024 channels the times rose to 66.95 and
+  74.04 ms.
+- Raising the packed DFlash wide-tile survival threshold from 0.3 to
+  0.4 added one target pass over twelve worker prompts and three over
+  sixteen additional prompts. Both accepted 867 of 2,656 proposals.
+  Keep 0.3 and compare verification passes alongside acceptance.
+
 ## Count full vocabulary heads when replay is optional
 
 On AGX Thor the seven Exuo verification passes now launch just three
