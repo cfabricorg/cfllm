@@ -14,6 +14,7 @@ import uuid
 
 from catalog import Catalog, NETWORK_ERRORS, number, profile_path, read_json, require, table
 from decision import score
+from learning import Lesson
 from policy import History, Policy, Refused
 from workers import Busy, Workers
 
@@ -46,7 +47,7 @@ class Router:
     def __init__(self, args):
         self.binary = args.binary
         with args.config.open("rb") as f:
-            config = table(tomllib.load(f), "server provider router workers")
+            config = table(tomllib.load(f), "server provider router workers distill")
         base = args.config.resolve().parent
         server = table(config.get("server", {}), "port max_body_bytes workers idle_seconds")
         settings = config.get("router", {})
@@ -62,6 +63,15 @@ class Router:
         path = base / settings["history"] if "history" in settings and not args.check else None
         self.history = History(path)
         self.policy = Policy(settings, self.catalog, self.pool, self.history)
+
+        self.lessons = {}
+        for item in config.get("distill", []):
+            lesson = Lesson(item, base, self.policy)
+            require(lesson.task not in self.lessons and
+                    all(t.student != lesson.student and t.path != lesson.path for t in self.lessons.values()),
+                    "use distinct distillation tasks, students and paths")
+            self.lessons[lesson.task] = lesson
+            self.policy.students.add(lesson.student)
 
     def classify(self, judge, payload):
         start = time.monotonic()
@@ -163,6 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send({"gateway": "ready", "discovery_errors": r.catalog.errors()})
         elif self.path == "/v1/router/stats":
             self.send(dict(data=r.history.snapshot(), workers=r.pool.snapshot(),
+                           distill=[t.stats() for t in r.lessons.values()],
                            discovery_errors=r.catalog.errors(), history_error=r.history.error))
         elif self.path in ("/v1/models", "/api/tags"):
             data = [dict(id=name, object="model", owned_by="cfllm",
@@ -239,6 +250,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def forward(self, r, route, body, private):
         task, models, pinned = r.policy.routes(route, body, private, r.classify)
+        lesson = r.lessons.get(task) if (route == "chat/completions" and not pinned and
+                                          not private and not r.policy.local_only) else None
+        if lesson:
+            lesson.delegate(models, body, r.catalog)
         request_id = uuid.uuid4().hex
         failure = (503, {"error": {"message": "worker unavailable or busy"}})
         for i, model in enumerate(models):
@@ -258,7 +273,10 @@ class Handler(BaseHTTPRequestHandler):
                             result = read_json(response)
                     if status == 200 and valid(route, body, result):
                         r.history.observe(model.name, task, start, request_id=request_id)
-                        return self.send(result, **headers)
+                        self.send(result, **headers)
+                        if lesson and model.name == lesson.teacher:
+                            lesson.capture(body, result)
+                        return
                     if 400 <= status < 500 and status not in (408, 429):
                         return self.send(result, status, **headers)
                     if status >= 400:

@@ -118,6 +118,7 @@ class Policy:
         self.local_only = flag(config, "local_only")
         self.auto_remote = flag(config, "auto_remote")
         self.tasks = {}
+        self.students = set()
         self.turn = defaultdict(int)
         self.catalog = catalog
         self.pool = pool
@@ -187,7 +188,7 @@ class Policy:
             if decision:
                 if name != preferred and (not m.auto or not m.decision_only):
                     continue
-            elif not m.auto or m.decision_only or (body.get("tools") and not m.tools):
+            elif m.name in self.students or not m.auto or m.decision_only or (body.get("tools") and not m.tools):
                 continue
             pool.append(m)
         if not pool:
