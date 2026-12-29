@@ -15,7 +15,7 @@ import uuid
 
 from catalog import Catalog, NETWORK_ERRORS, number, profile_path, read_json, require, table
 from decision import score
-from grading import StreamReply, unique
+from grading import StreamReply, answer, unique
 from shadow import compare_loop
 from learning import Lesson
 from policy import History, Policy, Refused
@@ -294,6 +294,11 @@ class Handler(BaseHTTPRequestHandler):
                                 r.history.observe(model.name, task, start, request_id=request_id)
                                 return
                             result = read_json(response)
+                    if lesson and model.name == lesson.student:
+                        # Reject invalid student output while it is still possible
+                        # to retry the teacher without replaying a stream.
+                        if status != 200 or answer(body, result, lesson.grader) is None:
+                            raise ValueError("unusable student reply")
                     if status == 200 and valid(route, body, result):
                         elapsed = time.monotonic() - inference
                         # Register feedback before writing the last byte to the client.

@@ -108,6 +108,7 @@ class Trainer:
         if state["active"] != old["active"]:
             self.lesson.shadow.revision += 1
             self.lesson.shadow.results.clear()
+            self.lesson.shadow.consecutive_errors = 0
             self.lesson.credit = 0
             self.pool.activate(self.model.name, self.active())
         obsolete = old["previous"]
@@ -119,10 +120,17 @@ class Trainer:
         if not self.active():
             return False
         startup_error = self.pool.snapshot()[self.model.name]["adapter_error"]
-        regression = len(shadow.results) >= shadow.minimum and not shadow.approved()
-        if not (startup_error or regression):
+        metrics = shadow.metrics()
+        if startup_error:
+            reason = "startup"
+        elif shadow.consecutive_errors >= 3:
+            reason = "shadow_errors"
+        elif len(shadow.results) < shadow.minimum or shadow.approved():
             return False
+        else:
+            reason = "agreement" if metrics["agreement"] < self.lesson.quality else "latency"
         self.publish(active=self.state["previous"], previous=None, status="rolled_back",
+                     last_rollback=dict(reason=reason, adapter=self.state["active"], **metrics),
                      rollbacks=self.state["rollbacks"] + 1)
         return True
 
@@ -192,6 +200,8 @@ class Trainer:
             with self.lesson.lock:
                 if self.pool.closed.is_set():
                     return
+                if self.rollback():
+                    return
                 if not passed:
                     self.publish(rows=count, status="rejected", rejected=self.state["rejected"]+1,
                                  validation=metrics)
@@ -210,7 +220,8 @@ class Trainer:
                     if self.rollback() or time.monotonic() < retry:
                         continue
                     count = self.lesson.rows
-                    if count - self.state["rows"] < self.every:
+                    pending = count - self.state["rows"]
+                    if pending <= 0 or (pending < self.every and count < self.lesson.limit):
                         continue
                 with self.pool.training(self.model):
                     self.busy = True

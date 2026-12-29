@@ -73,6 +73,8 @@ def grading():
     call = dict(type="function", id="a", function=dict(name="add", arguments='{"n":1}'))
     result = reply(None, "tool_calls")
     result["choices"][0]["message"]["tool_calls"] = [call]
+    assert not answer(dict(body, tool_choice="required"), reply("no tool"))
+    assert not answer(dict(body, tool_choice="none"), result)
     expected = answer(body, result)
     assert expected and training_row(body, result)["messages"][1]["tool_calls"][0]["function"]["arguments"] == {"n": 1}
     stream = StreamReply()
@@ -151,6 +153,8 @@ directory="private"
         job.lesson.shadow.results.extend([(True, 1), (False, 1)])
         assert job.rollback() and not job.active()
         assert not trainer().active() and job.state["rollbacks"] == 1
+        assert job.state["last_rollback"]["reason"] == "agreement"
+        assert job.state["last_rollback"]["agreement"] == .5
         examples.write_text(row("one", "wrong"))
         try:
             trainer()

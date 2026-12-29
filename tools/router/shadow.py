@@ -20,7 +20,7 @@ class Shadow:
         require(type(self.slowdown) in (float, int) and 0 < self.slowdown <= 100, "invalid max_slowdown")
         self.results = deque(maxlen=max(32, self.minimum))
         self.credit = self.completed = self.skipped = self.errors = 0
-        self.revision = 0
+        self.revision = self.consecutive_errors = 0
 
     # These methods run under lesson.lock.
     def sample(self, jobs, body, reference, elapsed):
@@ -38,11 +38,12 @@ class Shadow:
         quality = sum(ok for ok, _ in self.results) / n if n else None
         ratio = statistics.median(x for _, x in self.results) if n else None
         return dict(checks=n, agreement=quality, median_slowdown=ratio,
-                    completed=self.completed, skipped=self.skipped, errors=self.errors)
+                    completed=self.completed, skipped=self.skipped, errors=self.errors,
+                    consecutive_errors=self.consecutive_errors)
 
     def approved(self):
         m = self.metrics()
-        return (m["checks"] >= self.minimum and m["agreement"] >= self.lesson.quality and
+        return (self.consecutive_errors < 3 and m["checks"] >= self.minimum and m["agreement"] >= self.lesson.quality and
                 m["median_slowdown"] <= self.slowdown)
 
     def compare(self, version, body, reference, teacher_seconds):
@@ -64,11 +65,14 @@ class Shadow:
         except NETWORK_ERRORS:
             with lesson.lock:
                 self.errors += 1
+                if version == self.revision:
+                    self.consecutive_errors += 1
             return
         with lesson.lock:
             if version != self.revision:
                 self.skipped += 1
                 return
+            self.consecutive_errors = 0
             self.results.append((ok, ratio))
             self.completed += 1
 

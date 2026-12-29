@@ -67,7 +67,14 @@ def answer(body, result, grader="auto"):
         msg = choice["message"]
         require(msg.get("role", "assistant") == "assistant" and not msg.get("refusal"), "not an answer")
         calls = msg.get("tool_calls")
+        selection = body.get("tool_choice")
+        if selection == "required" or isinstance(selection, dict):
+            require(calls, "required tool missing")
         if calls:
+            require(selection != "none", "unexpected tool call")
+            if isinstance(selection, dict):
+                require(all(c["function"]["name"] == selection["function"]["name"] for c in calls),
+                        "wrong tool")
             require(choice["finish_reason"] in ("stop", "tool_calls"), "incomplete tool call")
             return "tools", normalized([function(c, body["tools"]) for c in calls])
         text = msg["content"].strip()
