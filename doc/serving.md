@@ -9,6 +9,9 @@ never forwards a prompt.
 | Model | Profile | Default port | Default device |
 |---|---|---:|---|
 | [Gemma 4 31B](getting-started.md#gemma-4-31b) | [etc/gemma4.toml](../etc/gemma4.toml) | 8181 | CUDA |
+| [Gemma 3 text](flash.md) | [etc/gpu/gemma3.toml](../etc/gpu/gemma3.toml) | 8188 | Auto |
+| [Llama 3](flash.md) | [etc/gpu/llama3.toml](../etc/gpu/llama3.toml) | 8189 | Auto |
+| [Qwen3 MoE](flash.md) | [etc/gpu/qwen3-moe.toml](../etc/gpu/qwen3-moe.toml) | 8190 | Auto |
 | [TinyStories 260K](getting-started.md#generate-a-story) | [etc/gguf.toml](../etc/gguf.toml) or [etc/stories.toml](../etc/stories.toml) | 8182 | CPU |
 | [GPT-OSS 20B](gpt-oss.md) | [etc/gptoss.toml](../etc/gptoss.toml) | 8184 | Apple Metal |
 | [Qwen4 Exuo](qwen4.md) | [etc/qwen4-exuo.toml](../etc/qwen4-exuo.toml) | 9999 | CUDA |
@@ -42,10 +45,12 @@ to inspect the [linked GPT-OSS weights](gpt-oss.md#build-and-link-the-model).
 
 ## Server workers
 
-The server defaults to four workers. Set `workers` in `[server]` or use
+A direct GGUF server starts with one worker on port 8187. Flash uses
+model ID `flash` and supports [shared prompt caching and staged GPU
+batching](flash.md#server-and-images). Set `workers` in `[server]` or use
 `-j COUNT` to override the profile for one launch. Both accept 1 through
 64. Each worker handles one request at a time. The flag applies only
-to the server. Gemma 4 and native GPT-OSS on Metal require one worker.
+to the server. Gemma 4, local GPT-OSS and Qwen3 NVFP4 require one worker.
 TinyStories hybrid mode needs at least two workers.
 
 ```sh

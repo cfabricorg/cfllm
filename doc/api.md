@@ -8,6 +8,8 @@ model ID and context length.
 | Local model ID | `POST /v1/chat/completions` | `POST /v1/completions` |
 |---|---|---|
 | [`gemma4:31b`](getting-started.md#gemma-4-31b) | Text chat with history, [tools](#gemma-4-tool-calls) and streaming | No |
+| [`flash`](flash.md) | GGUF chat with guided tools, history and streaming | Yes |
+| [`inkling-2-mini-sq-15-abliterated`](gpu.md) | Native SQ15 chat with guided tools and streaming | Yes |
 | [`stories260K`](getting-started.md) | One user message or short guided tool history | Yes |
 | [`qwen3-8b`](gpu.md) | Text chat with history, tools and streaming | No |
 | [`gpt-oss:20b`](gpt-oss.md) | Yes | No |
@@ -83,6 +85,23 @@ return multiple calls. Set `parallel_tool_calls` to `false` to stop at the
 first valid call. Return a contiguous group of tool messages after the
 assistant, one per call ID. The gateway matches up to 64 results per turn
 in any order and rejects missing, duplicate and unknown IDs.
+
+For parallel calls, append the complete assistant message once. A client
+can run independent functions concurrently. It must return a text result
+for every ID, including any tool error, before continuing the conversation.
+
+```python
+messages.append(reply)
+for call in reply.get("tool_calls", []):
+    messages.append({"role": "tool", "tool_call_id": call["id"],
+                     "content": results_by_id[call["id"]]})
+```
+
+The native parsers can remove trailing commas outside strings and unwrap
+one extra JSON string around structured arguments. Recovered calls still
+need to pass the declared function and schema checks. Tool history may
+contain the same recoverable formatting errors. The gateway never runs
+a function on the client's behalf.
 
 ### Gemma 4 tool calls
 
@@ -186,17 +205,17 @@ To require a boolean `ok` field, include this object in the chat request.
 
 ### Schema and streaming limits
 
-GPT-OSS, Qwen3, Qwen4 and TinyStories share a token filter for guided requests.
+Flash, native Inkling, GPT-OSS, Qwen3, Qwen4 and TinyStories share a token filter for guided requests.
 It enforces object roots, declared properties, required keys, nested
 arrays with `items`, primitive types, type lists, scalar `enum` and
 `const`. Objects with declared fields use only those fields. Limits
-are 64 fields or choices per rule (63 automatic tools plus the answer
-option), 32 JSON levels and two consecutive whitespace bytes outside
+are 64 fields or choices per rule (63 automatic tools, or 62 when
+parallel calls are enabled), 32 JSON levels and two consecutive whitespace bytes outside
 strings. Strict tools and response schemas reject unsupported constraints
 such as references, patterns and numeric bounds. Non-strict tools may
 include extra hints that the decoder does not enforce.
 
-For guided requests, SSE sends a complete validated call or answer before
+For guided requests, SSE sends complete validated calls or an answer before
 the finish event. Reaching the token limit mid-object returns `length`
 without a partial call.
 Allow room for the tool definitions, history and reply. TinyStories has
