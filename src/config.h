@@ -30,6 +30,11 @@ typedef struct {
     char weights[1024], tokenizer[1024];
     char system[16384];
 } Config;
+typedef struct {
+    char output[1024],flags[7][16],values[7][32];
+    int count;
+} DiffProfile;
+int read_diffusion_profile(const char *file,DiffProfile *profile);
 int read_model_profile(const char *file,Config *cfg);
 int read_config(const char *file, Config *cfg);
 int set_gpt_effort(Config *cfg, const char *level);

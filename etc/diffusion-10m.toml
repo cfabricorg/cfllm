@@ -1,0 +1,10 @@
+# Native 10,988,160-parameter character model. Output is relative to this file.
+[diffusion]
+output = "../build/diffusion-10m.safetensors"
+dim = 384
+layers = 6
+length = 128
+batch = 32
+steps = 5000
+lr = 0.0003
+seed = 42

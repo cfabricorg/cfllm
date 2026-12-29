@@ -153,7 +153,7 @@ typedef struct {
     int (*run)(int,char **);
 } Command;
 
-static int diffusion_cli(int argc,char **argv) {
+static int diffusion_backend(int argc,char **argv) {
     if (argc>2 && (!strcmp(argv[2],"gemma") || !strcmp(argv[2],"nemotron")))
         return python_tool("tools/diffusion_backends.py",argc,argv);
     if (argc>2 && !strcmp(argv[2],"train")) {
@@ -163,6 +163,25 @@ static int diffusion_cli(int argc,char **argv) {
     return diffusion_command(argc,argv);
 }
 
+static int diffusion_cli(int argc,char **argv) {
+    if (argc>2 && !strcmp(argv[2],"serve") && cli_json) return cli_usage("diffusion");
+    const char *ext=argc>3 ? strrchr(argv[3],'.') : NULL;
+    if (argc<5 || strcmp(argv[2],"train") || !ext || strcmp(ext,".toml"))
+        return diffusion_backend(argc,argv);
+    DiffProfile p;
+    if (read_diffusion_profile(argv[3],&p)) return 1;
+    char **args=calloc(argc+15,sizeof(*args));
+    if (!args) return 1;
+    memcpy(args,argv,3*sizeof(*args));
+    args[3]=argv[4]; args[4]=p.output;
+    int n=5;
+    for (int i=0;i<p.count;i++) { args[n++]=p.flags[i]; args[n++]=p.values[i]; }
+    for (int i=5;i<argc;i++) args[n++]=argv[i];
+    int result=diffusion_backend(n,args);
+    free(args);
+    return result;
+}
+
 static const Command commands[]={
     {"diffusion","Train and run masked or block diffusion models","diffusion run MODEL PROMPT [-n N] [--steps N] [--block-size N] [--raw]\n"
         "  cfllm diffusion infill MODEL 'left <mask> right' [-n N]\n"
@@ -170,6 +189,7 @@ static const Command commands[]={
         "  cfllm diffusion train TEXT NEW.safetensors [-n N] [--dim N] [--layers N]\n"
         "      [--batch N] [--lr F] [--steps N] [--eval TEXT] [--seed N]\n"
         "      [--cuda for BF16 pretraining with PyTorch and safetensors]\n"
+        "  cfllm train diffusion etc/diffusion-10m.toml TEXT [--cuda] [--steps N]\n"
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
         "  cfllm diffusion gemma DIR PROMPT [-n N] [--steps N] [--entropy F] [--cpu|--cuda]\n"

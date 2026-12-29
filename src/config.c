@@ -415,7 +415,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     return 0;
 }
 
-static int parse_config(const char *file,Config *cfg,FILE *diagnostic) {
+static int read_toml(const char *file,CfPkgTomlValue **root,FILE *diagnostic) {
     char text[16384];
     FILE *f = fopen(file, "rb");
     if (!f) { if (diagnostic) perror(file); return 1; }
@@ -423,12 +423,51 @@ static int parse_config(const char *file,Config *cfg,FILE *diagnostic) {
     int bad = ferror(f) || n == sizeof(text);
     fclose(f);
     if (bad) { if (diagnostic) fprintf(diagnostic,"Cannot read configuration or file exceeds 16383 bytes\n"); return 1; }
-    CfPkgTomlValue *root;
     CfPkgTomlError error;
-    if (cfpkg_toml_parse_config(text, n, &root, &error)) {
+    if (cfpkg_toml_parse_config(text, n, root, &error)) {
         if (diagnostic) fprintf(diagnostic,"%s line %d: %s\n", file, error.line, error.message);
         return 1;
     }
+    return 0;
+}
+
+// Expand numeric defaults before explicit options so the two trainers
+// share one profile and use their usual command line range checks.
+int read_diffusion_profile(const char *file,DiffProfile *profile) {
+    CfPkgTomlValue *root;
+    if (read_toml(file,&root,stderr)) return 1;
+    CfPkgTomlValue *table=cfpkg_toml_table_get(root,"diffusion");
+    int bad=1;
+    if (root->as.table.count!=1 || !table || table->kind!=CFPKG_TOML_TABLE ||
+        file_path(table,"output",profile->output,file) || *profile->output=='-') goto done;
+    profile->count=0;
+    for (int i=0;i<table->as.table.count;i++) {
+        const CfPkgTomlEntry *e=table->as.table.entries+i;
+        const CfPkgTomlValue *v=e->value;
+        const char *names[]={"dim","layers","length","batch","steps","seed","lr"};
+        if (strlen(e->key)!=e->key_len) goto done;
+        if (!strcmp(e->key,"output")) continue;
+        int j=0;
+        while (j<7 && strcmp(e->key,names[j])) j++;
+        if (j==7 || profile->count>=7) goto done;
+        int k=profile->count++;
+        snprintf(profile->flags[k],16,j==2 ? "-n" : "--%s",names[j]);
+        if (v->kind==CFPKG_TOML_INTEGER)
+            snprintf(profile->values[k],32,"%lld",(long long)v->as.integer);
+        else if (j==6 && v->kind==CFPKG_TOML_FLOAT)
+            snprintf(profile->values[k],32,"%.17g",v->as.real);
+        else goto done;
+    }
+    bad=0;
+done:
+    cfpkg_toml_free(root);
+    if (bad) fprintf(stderr,"Invalid [diffusion] training profile %s\n",file);
+    return bad;
+}
+
+static int parse_config(const char *file,Config *cfg,FILE *diagnostic) {
+    CfPkgTomlValue *root;
+    if (read_toml(file,&root,diagnostic)) return 1;
     int rc = settings(root, cfg, file);
     if (rc && diagnostic) fprintf(diagnostic,"Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [router], [local], [gptoss], [strata], [qwen4] or [ollama]\n", file);
     cfpkg_toml_free(root);

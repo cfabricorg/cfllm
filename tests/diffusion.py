@@ -115,5 +115,14 @@ with tempfile.TemporaryDirectory() as root:
     for threads in (1, 3):
         run("train", text, base / str(threads), *parallel, "--threads", threads)
     assert (base / "1").read_bytes() == (base / "3").read_bytes()
+    profile = base / "train.toml"
+    settings = Path("etc/diffusion-10m.toml").read_text().replace("../build/", "")
+    profile.write_text(settings)
+    subprocess.run(["./cfllm", "train", "diffusion", profile, text, "--steps", "2",
+                    "--layers", "1", "--dim", "32", "--batch", "2", "-n", "13"],
+                   timeout=15, check=True, capture_output=True)
+    run("run", base / "diffusion-10m.safetensors", "x", "-n", "2")
+    profile.write_text(settings + "typo = 1\n")
+    run("train", profile, text, fail=True)
     serve(model)
 print("Diffusion training, sampling, adapters and HTTP passed")
