@@ -249,7 +249,7 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     } else if (f==FLASH_REKA) TEXT(" assistant:");
     else {
         ID(b+1); TEXT("assistant\n");
-        if ((f==FLASH_Q3 || f==FLASH_HYBRID) && !think) {
+        if ((f==FLASH_Q3 || !strcmp(t->s->arch,"qwen3moe") || f==FLASH_HYBRID) && !think) {
             ID(b+24); TEXT("\n\n"); ID(b+25); TEXT("\n\n");
         } else if (f==FLASH_HYBRID) { ID(b+24); TEXT("\n"); }
     }

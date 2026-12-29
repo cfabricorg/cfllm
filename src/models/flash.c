@@ -12,6 +12,7 @@ static const FlashShape shapes[]={
     {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f,523},
     {"llama","Reka-Flash-3","dbrx",FLASH_REKA,44,6144,19648,64,8,96,96,100352,100257,8e6f,1e-5f,399},
     {"qwen3vl","Sophon-32B","qwen2",FLASH_VL,64,5120,25600,64,8,128,128,151936,151645,5e6f,1e-6f,707},
+    {"qwen3moe","Qwen3 MoE 30B-A3B","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,1e6f,1e-6f,579},
     {"qwen3vlmoe","Salience-Flash","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,5e6f,1e-6f,579},
     {"qwen35","CoPaw-Flash","qwen35",FLASH_HYBRID,32,4096,12288,16,4,256,64,248320,248046,1e7f,1e-6f,427},
     {"qwen35","Micius-Flash","qwen35",FLASH_HYBRID,64,5120,17408,24,4,256,64,248320,248046,1e7f,1e-6f,755}
@@ -165,6 +166,8 @@ static int identify(Flash *m,Directory *d) {
         EXPECT("attention.key_length",s->head)
         EXPECT("attention.value_length",s->head)
     }
+    if (!strcmp(a,"qwen3moe") && (field(d,a,"expert_shared_count")>0 ||
+        field(d,a,"leading_dense_block_count")>0 || field(d,a,"attention.sliding_window")>0)) return 1;
     if (s->family==FLASH_GLM || s->family==FLASH_MOE) {
         EXPECT("expert_count",s->family==FLASH_GLM ? 64 : 128)
         EXPECT("expert_used_count",s->family==FLASH_GLM ? 4 : 8)
