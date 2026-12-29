@@ -69,6 +69,19 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         cfg->context=ctx ? number(ctx,G4_CONTEXT) : G4_DEFAULT;
         if (!cfg->context) return 1;
         keys+=ctx!=NULL;
+        CfPkgTomlValue *learn=cfpkg_toml_table_get(model,"learn");
+        if (learn) {
+            cfg->learn_set=1;
+            if (learn->kind==CFPKG_TOML_BOOL)
+                strcpy(cfg->learn,learn->as.boolean ? ":memory:" : "");
+            else {
+                const char *path=cfpkg_toml_table_get_string(model,"learn",&n);
+                if (!path || strlen(path)!=n) return 1;
+                if (!strcmp(path,":memory:")) strcpy(cfg->learn,path);
+                else if (file_path(model,"learn",cfg->learn,config)) return 1;
+            }
+            keys++;
+        }
         if (cfpkg_toml_table_get(model,"assistant")) {
             const char *name=cfpkg_toml_table_get_string(model,"assistant",&n);
             if (!name || strlen(name)!=n) return 1;

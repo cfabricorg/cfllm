@@ -49,6 +49,8 @@ int g4_compact(const char *path,const char *profile,const char *dest,int width,i
 int g4_open(G4Model *m,const char *path);
 void g4_close(G4Model *m);
 int g4_chat_cli(const char *path,const char *input,int limit,int device,int stream,int cap);
+// NULL inherits the environment. An empty string explicitly disables replay.
+void g4_set_learn(const char *path);
 void g4_set_tensor_cores(int enabled);
 void g4_set_assistant(const char *path,int required);
 int g4_run(const char *path,const char *prompt,int limit,int device,int cap);

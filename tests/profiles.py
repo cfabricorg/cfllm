@@ -73,6 +73,20 @@ with tempfile.TemporaryDirectory() as tmp:
         log = invoke("inspect", profile)
         assert ("Invalid settings" in log) == (value in ("true", "1")), log
 
+    for value in ('true', 'false', '":memory:"', '"state/replay"', '"~/replay"'):
+        profile.write_text(gemma + "\nlearn = " + value + "\n")
+        log = invoke("inspect", profile)
+        assert "Invalid settings" not in log, log
+    for value in ('1', '""', '[]', '"' + 'x'*1024 + '"'):
+        profile.write_text(gemma + "\nlearn = " + value + "\n")
+        assert "Invalid settings" in invoke("inspect", profile)
+    for flags in (("--learn=",), ("--learn", "--no-learn"), ("--learn=a", "--learn=b")):
+        assert "Specify one" in invoke(*flags, profile)
+    assert "requires Gemma 4" in invoke("--learn", "inspect", profile)
+    assert "requires Gemma 4" in invoke("--learn", gpu/"qwen3.toml")
+    assert "requires Gemma 4" in invoke("--learn=state", "run", gpu/"stories.toml", "hi")
+    assert not (work/"state").exists()
+
     assert "one worker" in invoke("-j", "2", gpu/"qwen3.toml")
     assert "absent.json" in invoke("--hip", "run", gpu/"qwen3.toml", "--chat", "absent.json")
     for name in ("qwen3", "gemma4"):

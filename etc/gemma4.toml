@@ -11,3 +11,7 @@ device = "cuda"
 context = 8192
 # Use the local draft model after ./cfllm pull gemma4:31b-assistant
 assistant = "auto"
+# Optional replay for verified CUDA drafts. Use true for memory only, false to
+# override CFLLM_G4_LEARN, or a private file relative to this configuration.
+# learn = true
+# learn = "../build/personal/parent.replay"

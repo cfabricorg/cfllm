@@ -246,6 +246,9 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
 }
 
 static int tensor_cores=-1;
+static const char *learn_path;
+void g4_set_learn(const char *path) { learn_path=path; }
+
 static const char *assistant_path;
 static int assistant_required;
 void g4_set_assistant(const char *path,int required) {
@@ -302,7 +305,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
             if (!s->adapter) return 1;
         } else if (!quiet) fprintf(stderr,"Skipping online adapter without Gemma CUDA assistant\n");
     }
-    const char *learn=getenv("CFLLM_G4_LEARN");
+    const char *learn=learn_path ? learn_path : getenv("CFLLM_G4_LEARN");
     if (learn && *learn) {
         s->learn=g4_learn_open(m,learn);
         if (!s->learn) return 1;

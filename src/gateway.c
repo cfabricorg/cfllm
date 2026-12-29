@@ -535,7 +535,10 @@ static void show_usage(void) {
          "  --effort LEVEL           low, medium, high, none or off\n"
          "  --max-reasoning-tokens N Limit reasoning before the answer (0 skips it)\n"
          "\n"
-         "Gemma 4 31B CUDA options\n"
+         "Gemma 4 31B options\n"
+         "  --learn                  Learn verified draft continuations in memory\n"
+         "  --learn=FILE             Keep private replay across runs (prompt, reply and tool IDs)\n"
+         "  --no-learn               Disable replay, overriding TOML and CFLLM_G4_LEARN\n"
          "  --mtp                    Require the draft model from cfllm pull gemma4:31b-assistant\n"
          "  --no-mtp                 Disable the assistant, keep greedy prompt lookup\n"
          "  --tensor-cores           Require FP16 inputs for batched projections\n"
@@ -651,7 +654,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (argc>1 && !strcmp(argv[1],"prepare")) return prepare_qwen3(argc,argv);
-    const char *adapter=NULL;
+    const char *adapter=NULL,*learn=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -705,6 +708,16 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Specify --max-reasoning-tokens once with 0 to 131072 tokens\n");
                 return 1;
             }
+        }
+        else if (!strcmp(argv[i],"--learn") || !strncmp(argv[i],"--learn=",8) ||
+                 !strcmp(argv[i],"--no-learn")) {
+            if (learn || (!strncmp(argv[i],"--learn=",8) && !argv[i][8])) {
+                fprintf(stderr,"Specify one of --learn, --learn=FILE or --no-learn\n");
+                return 1;
+            }
+            // Only an explicit filename opts in to storing prompt data on disk.
+            learn=!strcmp(argv[i],"--no-learn") ? "" :
+                  !strcmp(argv[i],"--learn") ? ":memory:" : argv[i]+8;
         }
         else if (!strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--draft-vocab")) {
             const char *option=argv[i];
@@ -793,6 +806,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (warmup>=0 && (inspect || run)) { fprintf(stderr,"Warmup options require a server\n"); return 1; }
+    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4 generation\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -822,8 +836,13 @@ int main(int argc, char **argv) {
     int inkling=packaged || (ext && !strcmp(ext,".strata"));
     int gguf=(ext && !strcmp(ext,".gguf")) || gguf_magic(path);
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
-    if (!inkling && !gguf && !story_file) {
-        if (read_config(path,&cfg)) return 1;
+    int profile=!inkling && !gguf && !story_file;
+    if (profile && read_config(path,&cfg)) return 1;
+    if (learn && !gguf && cfg.profile!=PROFILE_GEMMA4) {
+        fprintf(stderr,"--learn requires Gemma 4 generation\n");
+        return 1;
+    }
+    if (profile) {
         if (chat_mode && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
             fprintf(stderr,"Use a Qwen3 or Gemma 4 profile with --chat or --chat-stream\n");
             return 1;
@@ -894,7 +913,7 @@ int main(int argc, char **argv) {
     if (gguf) {
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
-        if ((chat_mode || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
+        if ((chat_mode || learn || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
             fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
             return 1;
         }
@@ -940,6 +959,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Gemma Tensor Cores require --cuda\n");
                 return 1;
             }
+            g4_set_learn(learn ? learn : cfg.learn_set ? cfg.learn : NULL);
             g4_set_tensor_cores(tensor_cores);
             int cached=cfg.mtp && device==DEVICE_CUDA && tensor_cores!=0 &&
                        !access(GEMMA_ASSISTANT_PATH,F_OK);
