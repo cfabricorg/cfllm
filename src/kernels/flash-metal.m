@@ -240,7 +240,7 @@ static void close_model(void) {
     size=0;
 }
 
-const FlashMetal *flash_metal_open(const Flash *model) {
+const FlashMetal *flash_metal_open_v2(const Flash *model) {
     // The checked 32-layer layouts have six FP32 tensors per recurrent
     // layer, four per attention layer and one final norm. Every other
     // tensor is a matrix with whole superblocks.

@@ -13,5 +13,5 @@ typedef struct {
     void (*release)(void *);
     void (*close)(void);
 } FlashMetal;
-const FlashMetal *flash_metal_open(const Flash *model);
+const FlashMetal *flash_metal_open_v2(const Flash *model);
 #endif

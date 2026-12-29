@@ -58,7 +58,7 @@ SCALAR := $(QWEN4)
 $(BUILD)/bench-scalar: SCALAR_FLAGS := --no-simd
 LINK_FLAGS := --grow-buffers -I$(BUILD)
 cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
-cfllm: $(CFPKG)/toml.h
+cfllm: $(CFPKG)/toml.h | $(BUILD)/flash-metal.dylib
 metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal $(BUILD)/flash-metal.dylib
 endif
 
