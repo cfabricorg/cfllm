@@ -92,21 +92,29 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     }
 }
 
-// Chapel provides the row reductions and the coefficient update. Direct
-// buffer bindings let Metal order all three passes in one command buffer.
-kernel void read_state(device const float *state [[buffer(0)]],device const float *x [[buffer(1)]],
-    device float *out [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
-    uint64_t args[]={uint64_t(state),uint64_t(x),uint64_t(out),4096};
-    cf_read(args,tid,4096*32,128,32);
-}
-
-kernel void update_state(device const float *state [[buffer(0)]],device const float *k [[buffer(1)]],
-    device const float *v [[buffer(2)]],device const float *pred [[buffer(3)]],
-    device const float *params [[buffer(4)]],device float *next [[buffer(5)]],
-    uint tid [[thread_position_in_grid]]) {
-    uint64_t args[]={uint64_t(state),uint64_t(k),uint64_t(v),uint64_t(pred),
-                     uint64_t(params),uint64_t(next),4096*128};
-    cf_delta(args,tid,4096*128,128,32);
+// Each SIMD group owns one recurrent row for the full prompt tile.
+// Preserve every intermediate bank for chat checkpoints and rollback.
+constant uint bankWords=3*8192+4096*128;
+kernel void recurrent_row(device float *banks [[buffer(0)]],
+    device const float *qkv [[buffer(1)]],device float *out [[buffer(2)]],
+    device float *pred [[buffer(3)]],device const float *params [[buffer(4)]],
+    constant uint &count [[buffer(5)]],uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32;
+    for (uint t=0;t<count;t++) {
+        device float *state=banks+t*bankWords+3*8192;
+        device float *next=state+bankWords;
+        device const float *q=qkv+t*8192;
+        uint64_t before[]={uint64_t(state),uint64_t(q+2048),uint64_t(pred+t*4096),4096};
+        cf_read(before,tid,4096*32,128,32);
+        simdgroup_barrier(mem_flags::mem_device);
+        uint64_t update[]={uint64_t(state),uint64_t(q+2048),uint64_t(q+4096),
+                           uint64_t(pred+t*4096),uint64_t(params+t*128),uint64_t(next),4096*128};
+        for (uint col=0;col<128;col+=32)
+            cf_delta(update,row*128+col+tid%32,4096*128,128,32);
+        simdgroup_barrier(mem_flags::mem_device);
+        uint64_t after[]={uint64_t(next),uint64_t(q),uint64_t(out+t*4096),4096};
+        cf_read(after,tid,4096*32,128,32);
+    }
 }
 
 kernel void swiglu(device const float *gate [[buffer(0)]],device const float *up [[buffer(1)]],
@@ -115,21 +123,29 @@ kernel void swiglu(device const float *gate [[buffer(0)]],device const float *up
     cf_swiglu(args,tid,count,128,32);
 }
 
-kernel void convolve(device float *x [[buffer(0)]],device const float *prev [[buffer(1)]],
-    device float *next [[buffer(2)]],device const float *filter [[buffer(3)]],
+kernel void convolve(device float *x [[buffer(0)]],device float *prev [[buffer(1)]],
+    constant uint &count [[buffer(2)]],device const float *filter [[buffer(3)]],
     uint i [[thread_position_in_grid]]) {
-    next[3*i]=prev[3*i+1];
-    next[3*i+1]=prev[3*i+2];
-    next[3*i+2]=x[i];
-    uint64_t args[]={uint64_t(x),uint64_t(prev),uint64_t(filter),uint64_t(x),8192};
-    cf_conv(args,i,8192,128,32);
+    for (uint t=0;t<count;t++,prev+=bankWords,x+=8192) {
+        device float *next=prev+bankWords;
+        next[3*i]=prev[3*i+1];
+        next[3*i+1]=prev[3*i+2];
+        next[3*i+2]=x[i];
+        uint64_t args[]={uint64_t(x),uint64_t(prev),uint64_t(filter),uint64_t(x),8192};
+        cf_conv(args,i,8192,128,32);
+    }
 }
 
 kernel void coefficients(device const float *x [[buffer(0)]],device const float *rates [[buffer(1)]],
     device const float *alpha [[buffer(2)]],device const float *bias [[buffer(3)]],
     device const float *a [[buffer(4)]],device float *params [[buffer(5)]],
     uint tid [[thread_position_in_grid]]) {
-    uint h=tid/32, i=(h%16)*128+4*(tid%32);
+    uint t=tid/1024;
+    x+=t*8192;
+    rates+=t*32;
+    alpha+=t*32;
+    params+=t*128;
+    uint h=tid/32%32, i=(h%16)*128+4*(tid%32);
     float4 q=*(device const float4 *)(x+i), k=*(device const float4 *)(x+2048+i);
     float qs=rsqrt(128.f*(simd_sum(dot(q,q))+1e-6f)),ks=rsqrt(simd_sum(dot(k,k))+1e-6f);
     if (tid%32==0) {
@@ -143,7 +159,7 @@ kernel void coefficients(device const float *x [[buffer(0)]],device const float 
 
 kernel void normalize_delta(device float4 *y [[buffer(0)]],device const float4 *w [[buffer(1)]],
     device const float *params [[buffer(2)]],uint i [[thread_position_in_grid]]) {
-    float4 a=y[i]*params[96+i/32];
+    float4 a=y[i]*params[128*(i/1024)+96+i/32%32];
     float scale=rsqrt(simd_sum(dot(a,a))/128.f+1e-6f);
     y[i]=(a*scale)*w[i%32];
 }

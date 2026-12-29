@@ -7,7 +7,7 @@ typedef id<MTLBuffer> Buffer;
 typedef id<MTLComputePipelineState> Pipeline;
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
-static Pipeline packed[15][9],readState,updateState;
+static Pipeline packed[15][9],recurrentRow;
 static NSMutableDictionary<NSValue *,Buffer> *views;
 static Buffer mapped;
 static id<MTLCommandBuffer> prefetch;
@@ -159,7 +159,7 @@ static int recurrent(const FlashLayer *b,const float *x,float *out,const float *
         Buffer q=scratch(@"cfllm.flash.q",n*8192*4);
         Buffer gate=scratch(@"cfllm.flash.gate",n*4096*4);
         Buffer beta=scratch(@"cfllm.flash.beta",n*32*4),alpha=scratch(@"cfllm.flash.alpha",n*32*4);
-        Buffer pred=scratch(@"cfllm.flash.pred",4096*4),params=scratch(@"cfllm.flash.params",128*4);
+        Buffer pred=scratch(@"cfllm.flash.pred",n*4096*4),params=scratch(@"cfllm.flash.params",n*128*4);
         Buffer up=scratch(@"cfllm.flash.up",n*4096*4),hidden=scratch(@"cfllm.flash.hidden",n*4096*4);
         Buffer result=scratch(@"cfllm.flash.result",n*b->o.rows*4);
         if (!banks || !pred || !params || !up || !hidden) return 1;
@@ -169,36 +169,27 @@ static int recurrent(const FlashLayer *b,const float *x,float *out,const float *
         Encoder enc=[cmd computeCommandEncoder];
         if (encode_rows(enc,&b->q,input,q,n) || encode_rows(enc,&b->z,input,gate,n) ||
             encode_rows(enc,&b->beta,input,beta,n) || encode_rows(enc,&b->alpha,input,alpha,n)) return 1;
-        for (int i=0;i<n;i++) {
-            int from=i*bytes,to=from+bytes,row=i*8192*4;
-            [enc setBuffer:q offset:row atIndex:0];
-            [enc setBuffer:banks offset:from atIndex:1];
-            [enc setBuffer:banks offset:to atIndex:2];
-            if (bind_weight(enc,&b->conv,3)) return 1;
-            launch(enc,conv,8192);
-            [enc setBuffer:beta offset:i*32*4 atIndex:1];
-            [enc setBuffer:alpha offset:i*32*4 atIndex:2];
-            if (bind_weight(enc,&b->dt,3) || bind_weight(enc,&b->decay,4)) return 1;
-            [enc setBuffer:params offset:0 atIndex:5];
-            launch(enc,coefficients,32*32);
-            [enc setBuffer:banks offset:from+prefix atIndex:0];
-            [enc setBuffer:q offset:row+2048*4 atIndex:1];
-            [enc setBuffer:pred offset:0 atIndex:2];
-            launch(enc,readState,4096*32);
-            [enc setBuffer:q offset:row+4096*4 atIndex:2];
-            [enc setBuffer:pred offset:0 atIndex:3];
-            [enc setBuffer:params offset:0 atIndex:4];
-            [enc setBuffer:banks offset:to+prefix atIndex:5];
-            launch(enc,updateState,4096*128);
-            [enc setBuffer:banks offset:to+prefix atIndex:0];
-            [enc setBuffer:q offset:row atIndex:1];
-            [enc setBuffer:up offset:i*4096*4 atIndex:2];
-            launch(enc,readState,4096*32);
-            [enc setBuffer:up offset:i*4096*4 atIndex:0];
-            if (bind_weight(enc,&b->qn,1)) return 1;
-            [enc setBuffer:params offset:0 atIndex:2];
-            launch(enc,normalize,1024);
-        }
+        [enc setBuffer:q offset:0 atIndex:0];
+        [enc setBuffer:banks offset:0 atIndex:1];
+        [enc setBytes:&n length:sizeof(n) atIndex:2];
+        if (bind_weight(enc,&b->conv,3)) return 1;
+        launch(enc,conv,8192);
+        [enc setBuffer:beta offset:0 atIndex:1];
+        [enc setBuffer:alpha offset:0 atIndex:2];
+        if (bind_weight(enc,&b->dt,3) || bind_weight(enc,&b->decay,4)) return 1;
+        [enc setBuffer:params offset:0 atIndex:5];
+        launch(enc,coefficients,n*1024);
+        [enc setBuffer:banks offset:0 atIndex:0];
+        [enc setBuffer:q offset:0 atIndex:1];
+        [enc setBuffer:up offset:0 atIndex:2];
+        [enc setBuffer:pred offset:0 atIndex:3];
+        [enc setBuffer:params offset:0 atIndex:4];
+        [enc setBytes:&n length:sizeof(n) atIndex:5];
+        launch(enc,recurrentRow,4096*32);
+        [enc setBuffer:up offset:0 atIndex:0];
+        if (bind_weight(enc,&b->qn,1)) return 1;
+        [enc setBuffer:params offset:0 atIndex:2];
+        launch(enc,normalize,n*1024);
         activate(enc,gate,up,hidden,n*4096);
         if (encode_rows(enc,&b->o,hidden,result,n) || finish(cmd,enc)) return 1;
         for (int i=0;i<n;i++) if (next[i]) memcpy(next[i],(char *)banks.contents+(i+1)*bytes,bytes);
@@ -260,8 +251,8 @@ const FlashMetal *flash_metal_open(const Flash *model) {
                 packed[type][n]=p;
             }
         }
-        Pipeline __strong *pipes[]={&readState,&updateState,&swiglu,&conv,&coefficients,&normalize};
-        NSArray *names=@[@"read_state",@"update_state",@"swiglu",@"convolve",@"coefficients",@"normalize_delta"];
+        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize};
+        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta"];
         for (int i=0;i<names.count;i++) {
             id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
             Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
