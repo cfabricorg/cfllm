@@ -1,4 +1,5 @@
 #include "../src/models/dflash.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,14 +76,36 @@ static int select_test(void *ctx,int best,const float *scores) {
     return id==q_eos() || id==q_eos()+2 ? 42 : id;
 }
 
-// Force rejection in each of the seven guesses. Reuse the same sequence
-// across rounds so stale KV tails and wrapped PLE slots affect later logits.
+static int verify(void);
+
+static void *verify_worker(void *warm) {
+    if (q_worker_start(warm) || verify()) return NULL;
+    return q_worker_detach();
+}
+
 int main(int argc,char **argv) {
     int mtp=argc==3 && !strcmp(argv[2],"--mtp");
     int tiled=argc==3 && !strcmp(argv[2],"--tensor-cores");
     if ((!mtp && !tiled && argc!=2) || q_load(argv[1]) || q_cuda()) return 1;
-    if (tiled && q_prepare_tiles()) return 1;
     if (mtp) return mtp_verify();
+    if (!tiled) return verify();
+
+    // Warm up on the startup thread. Run the entire Tensor Core check on
+    // the serving thread with the same decoder and a new per-thread stream.
+    if (q_prepare_tiles()) return 1;
+    QState *s=q_new();
+    if (!s || q_step(s,42,0,NULL)<0) return 1;
+    q_free(s);
+    QWorker *warm=q_worker_detach();
+    pthread_t id;
+    void *returned=NULL;
+    if (!warm || q_worker_detach() || pthread_create(&id,NULL,verify_worker,warm)) return 1;
+    return pthread_join(id,&returned) || returned!=warm;
+}
+
+// Force rejection in each of the seven guesses. Reuse the same sequence
+// across rounds so stale KV tails and wrapped PLE slots affect later logits.
+static int verify(void) {
     QState *serial=q_new(), *batch=q_new();
     int vocab=q_vocab();
     float *scores=malloc(Q_TILE*vocab*sizeof(float));

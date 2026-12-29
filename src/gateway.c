@@ -411,7 +411,7 @@ static void worker_ready(void) {
 
 static void *worker(void *gpu) {
     if (cfg.snapshot) {
-        if (q_worker_start()) exit(1);
+        if (q_worker_start(gpu)) exit(1);
         q_threads(cfg.threads);
     }
     if (cfg.flash) {
@@ -481,6 +481,15 @@ static int start_server(int story_gpu) {
     for (int i = 1; i < cfg.workers; i++) {
         pthread_t id;
         if (pthread_create(&id, &attr, worker, cfg.flash ? flash_workers+i : cfg.device==DEVICE_CUDA ? gpu : NULL)) return 1;
+    }
+    // On Thor the startup thread decodes more slowly, even on the same
+    // CPU as a serving thread. Hand off its drained CUDA workspace once.
+    QWorker *warm=cfg.snapshot ? q_worker_detach() : NULL;
+    if (warm) {
+        pthread_t id;
+        int rc=pthread_create(&id,&attr,worker,warm);
+        pthread_attr_destroy(&attr);
+        return rc || pthread_join(id,NULL);
     }
     pthread_attr_destroy(&attr);
     worker(gpu);

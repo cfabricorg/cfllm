@@ -11,7 +11,10 @@ void cuda_set_blocking(int enabled);
 enum { CUDA_NEEDS_STAGING=2 };
 int cuda_staged(void);
 int cuda_start(void);
-int cuda_worker_start(void);
+typedef struct CudaScratch CudaScratch;
+// Move a workspace only after its owner has drained the per-thread stream.
+CudaScratch *cuda_worker_detach(void);
+int cuda_worker_start(CudaScratch *reuse);
 // Pack immutable BF16 matrices once at checkpoint startup. Inputs are
 // four-byte aligned. Output views borrow the returned allocation.
 enum { CUDA_PACK_LIMIT=140 };

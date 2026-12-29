@@ -20,7 +20,10 @@ void q_threads(int count);
 int q_prepare_workers(void);
 // Optional CUDA server warmup. Complete before starting any decoder threads.
 int q_warm_experts(void);
-int q_worker_start(void);
+typedef struct QWorker QWorker;
+// Transfer the completed startup workspace to one CUDA serving thread.
+QWorker *q_worker_detach(void);
+int q_worker_start(QWorker *warm);
 int q_load(const char *dir);
 int q_mtp_load(void);
 int q_mtp_enabled(void);

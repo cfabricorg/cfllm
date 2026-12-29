@@ -51,7 +51,7 @@ static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attn
 // reuses these buffers. The split reduction and the expert batch never
 // overlap. Keep their intermediates off the host stack.
 #define MAX_SPLITS ((ATTENTION_STRIDE-2+ATTENTION_SPLIT)/ATTENTION_SPLIT)
-typedef struct {
+struct CudaScratch {
     union {
         float partial[8*16*MAX_SPLITS*ATTENTION_PARTIAL];
         // Selection and the shared activation finish before the expert grid.
@@ -63,7 +63,7 @@ typedef struct {
     float hidden[8*4096];
     float mixed[8*2048];
     float shared_hidden[8*512], shared_gate[8], route_weights[8*8];
-} CudaScratch;
+};
 static _Thread_local CudaScratch *scratch;
 
 static int check(int rc,const char *op) {
@@ -221,9 +221,17 @@ void cuda_story_close(StoryCuda *gpu) {
     check(free_host(gpu),"free arguments");
 }
 
-int cuda_worker_start(void) {
-    if (!scratch) {
-        if (check(current(ctx),"activate worker")) return 1;
+CudaScratch *cuda_worker_detach(void) {
+    CudaScratch *work=scratch;
+    scratch=NULL;
+    return work;
+}
+
+int cuda_worker_start(CudaScratch *reuse) {
+    if (scratch) return reuse!=NULL;
+    if (check(current(ctx),"activate worker")) return 1;
+    if (reuse) scratch=reuse;
+    else {
         unsigned long addr;
         if (check(alloc_device(&addr,sizeof(CudaScratch)),"Qwen4 workspace")) return 1;
         scratch=(CudaScratch *)addr;
@@ -239,7 +247,7 @@ int cuda_staged(void) {
 int cuda_start(void) {
     int status=open_device(1);
     if (status) return status;
-    if (cuda_worker_start()) return 1;
+    if (cuda_worker_start(NULL)) return 1;
     for (int i=0; i<127; i++) {
         int e=i/8;
         fp8[i]=ldexp((i%8)+(e ? 8 : 0),e ? e-10 : -9);

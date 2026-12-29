@@ -133,7 +133,7 @@ int q_cuda(void) {
     int status=cuda_start();
     if (status) return status;
     gpu=1;
-    return q_worker_start();
+    return q_worker_start(NULL);
 }
 
 static int project(const float *x, Tensor *w, float *y) {
@@ -632,18 +632,26 @@ static PleWeights ple_weights;
 
 // Only decoder threads need this storage. Keep it out of the TLS block
 // allocated for every CPU helper and every driver thread.
-typedef struct {
+struct QWorker {
     AttentionWork attention;
     float saved[Q_TILE-1][8192];
     QState *spare;
     DeltaState *candidate;
-} DecoderWork;
-static _Thread_local DecoderWork *decoder;
+    CudaScratch *workspace;
+};
+static _Thread_local QWorker *decoder;
 
-int q_worker_start(void) {
-    if (!gpu || decoder) return 0;
-    if (cuda_worker_start()) return 1;
-    decoder=calloc(1,sizeof(DecoderWork));
+QWorker *q_worker_detach(void) {
+    QWorker *warm=decoder;
+    if (warm) warm->workspace=cuda_worker_detach();
+    decoder=NULL;
+    return warm;
+}
+
+int q_worker_start(QWorker *warm) {
+    if (!gpu || decoder) return warm!=NULL;
+    if (cuda_worker_start(warm ? warm->workspace : NULL)) return 1;
+    decoder=warm ? warm : calloc(1,sizeof(QWorker));
     return !decoder;
 }
 
