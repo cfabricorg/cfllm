@@ -113,7 +113,8 @@ static char *example(TrainChat *c,const char *reply) {
     char *row=NULL;
     size_t bytes;
     FILE *f=open_memstream(&row,&bytes);
-    int bad=!f || prompt(f,c,0) || answer(f,&j) || tools(f,c) || fputc('}',f)==EOF;
+    int bad=!f || prompt(f,c,0) || answer(f,&j) ||
+            tools(f,c) || fputs(",\"stop_at_eos\":true}",f)<0;
     json_free(&j);
     if (f && fclose(f)) bad=1;
     TrainChat check={0};

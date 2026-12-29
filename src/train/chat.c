@@ -55,6 +55,8 @@ void train_chat_free(TrainChat *c) {
 static int parse_chat(TrainChat *c,const char *line,int prompt) {
     Json *j=&c->j;
     if (!json_parse(j,line) || single(j,1,"tools",&c->tool)) return 1;
+    size_t stop=json_get(j,1,"stop_at_eos");
+    if (stop && !json_is(j,stop,'t') && !json_is(j,stop,'f')) return 1;
     if (c->tool) {
         size_t fn=json_get(j,c->tool,"function");
         c->name=json_string(j,json_get(j,fn,"name"));
@@ -132,6 +134,7 @@ static int write_chat(TrainChat *c) {
     }
     fputs("],\"tools\":",stdout);
     if (field(j,1,"tools","[]")) return 1;
+    if (json_is(j,json_get(j,1,"stop_at_eos"),'t')) fputs(",\"stop_at_eos\":true",stdout);
     puts("}");
     return ferror(stdout);
 }

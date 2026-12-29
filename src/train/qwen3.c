@@ -209,6 +209,9 @@ static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start
             if (json_next(j,fn,call) && q_text(t,"\n")) return 1;
         }
     } else if (fn && call_body(t,j,fn)) return 1;
+    // A teacher emits a stop token. The template inserts the following
+    // newline only when rendering history for the next turn.
+    if (start && json_is(j,json_get(j,1,"stop_at_eos"),'t')) return q_special(t,Q_END);
     return end(t);
 }
 

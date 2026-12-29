@@ -93,7 +93,10 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Teacher)
         assert requests[-3] == dict(chat, model="any/teacher", temperature=0, max_tokens=42, stream=False)
         assert target.stat().st_mode & 0o777 == 0o600
         data = [json.loads(row) for row in target.read_text().splitlines()]
-        assert data[0] == {"messages": [*chat["messages"], {"role": "assistant", "content": 'hello\n"world"'}]}
+        assert all(row["stop_at_eos"] for row in data)
+        merged = subprocess.check_output([root/"cfllm", "merge", target], text=True, stderr=subprocess.PIPE)
+        assert all(json.loads(row)["stop_at_eos"] for row in merged.splitlines())
+        assert data[0] == {"stop_at_eos": True, "messages": [*chat["messages"], {"role": "assistant", "content": 'hello\n"world"'}]}
         for row in data[1:]:
             assert row["tools"] == weather["tools"]
             call, = row["messages"][-1]["tool_calls"]

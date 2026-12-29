@@ -28,3 +28,10 @@ cmp "$tmp/expected" "$tmp/input"
 if ./cfllm prepare qwen3 "$model" tests/data/qwen3.jsonl --prompt 2>/dev/null; then exit 1; fi
 if ./cfllm prepare qwen3 "$model" "$tmp/prompt" --tokens 2>/dev/null; then exit 1; fi
 echo "Qwen3 inference prefix matches the training mask after tool feedback"
+# Distilled answers end where serving stops. Prompt IDs (including the
+# separator after a historical call) and original SFT rows stay unchanged.
+sed 's/^{/{"stop_at_eos":true,/' tests/data/qwen3.jsonl >"$tmp/teacher"
+./cfllm prepare qwen3 "$model" "$tmp/teacher" --tokens >"$tmp/distilled"
+sed 's/,151645,198\]}$/,151645]}/' "$tmp/actual" >"$tmp/want"
+cmp "$tmp/want" "$tmp/distilled"
+echo "Distilled Qwen3 targets end on the stop token"
