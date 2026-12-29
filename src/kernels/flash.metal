@@ -59,13 +59,37 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
         simdgroup_float8x8 acc[6];
         for (uint t=0;t<2*((batch+7)/8);t++)
             acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
-        // A Q4_K byte supplies columns 32 apart. Load both halves and
-        // their scales once, then consume them in the original order.
-        const uint width=format==12 ? 64 : 32;
+        // Stage two Q8_0 blocks, a Q4_K pair or half a Q6_K superblock.
+        // Each packed byte and scale is read once per lane. Consume the
+        // fragments in column order to preserve FP32 accumulation order.
+        const uint width=format==14 ? 128 : 64;
         for (uint col=0;col<shape.y;col+=width) {
             float4 params[2];
             uchar2 packed[2][4];
-            if (format==12) {
+            uchar2 low[2][8],highBits[2][4];
+            float scales[2][8];
+            char2 q8[2][8];
+            if (format==8) {
+                for (uint u=0;u<2;u++) {
+                    device const uchar *p=w+u*8*shape.z+col/32*34;
+                    for (uint j=0;j<width/32;j++) {
+                        scales[u][j]=fp16_at(p+34*j);
+                        for (uint v=0;v<4;v++)
+                            q8[u][4*j+v]=*(device const char2 *)(p+34*j+2+c+8*v);
+                    }
+                }
+            } else if (format==14) {
+                uint h=col/128%2;
+                for (uint u=0;u<2;u++) {
+                    device const uchar *p=w+u*8*shape.z+col/256*210;
+                    for (uint j=0;j<8;j++) {
+                        low[u][j]=*(device const uchar2 *)(p+64*h+c+8*j);
+                        scales[u][j]=fp16_at(p+208)*((device const char *)(p+192))[8*h+j];
+                    }
+                    for (uint j=0;j<4;j++)
+                        highBits[u][j]=*(device const uchar2 *)(p+128+32*h+c+8*j);
+                }
+            } else {
                 uint pair=col/64%4;
                 for (uint u=0;u<2;u++) {
                     device const uchar *p=w+u*8*shape.z+col/256*144;
@@ -79,23 +103,17 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
                 for (uint t=0;t<(batch+7)/8;t++)
                     simdgroup_load(a[t],x+min(t*8,batch-8)*shape.y+col+k,shape.y,ulong2(0),true);
                 for (uint u=0;u<2;u++) {
-                    device const uchar *base=w+u*8*shape.z;
-                    uint g=col/32%8;
                     float2 v;
                     if (format==8) {
-                        device const uchar *p=base+col/32*34;
-                        v=float2(*(device const char2 *)(p+2+c+k))*fp16_at(p);
+                        v=float2(q8[u][k/8])*scales[u][k/32];
                     } else if (format==12) {
                         uint high=k/32;
                         uchar2 bits=packed[u][k/8%4];
                         v=float2(high ? bits>>4 : bits&15)*params[u][high]-params[u][high+2];
                     } else {
-                        device const uchar *p=base+col/256*210;
-                        uchar2 lo=*(device const uchar2 *)(p+64*(g/4)+32*(g%2)+k+c);
-                        uchar2 hi=*(device const uchar2 *)(p+128+32*(g/4)+k+c);
-                        uchar2 q=(g&2 ? lo>>4 : lo&15)|(((hi>>(2*(g%4)))&3)<<4);
-                        char sc=((device const char *)(p+192))[2*g+k/16];
-                        v=(float2(q)-32.f)*(fp16_at(p+208)*sc);
+                        uchar2 lo=low[u][k/8%8],hi=highBits[u][k/8%4];
+                        uchar2 q=(k>=64 ? lo>>4 : lo&15)|(((hi>>(2*(k/32)))&3)<<4);
+                        v=(float2(q)-32.f)*scales[u][k/16];
                     }
                     simdgroup_float8x8 b;
                     b.thread_elements()[0]=v.x;
