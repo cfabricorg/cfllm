@@ -1,0 +1,69 @@
+#include "cf_cuda.h"
+
+// One warp computes 16 prompt positions by 8 output channels. Decode
+// each nibble directly into the B fragment, keeping FP32 accumulators.
+#define CODE(x) (cf_cuda_uint_as_float(0x4b000000u|(x))-8388608.0f)
+#define PAIR(a,b) ((unsigned long)(a)|((unsigned long)(b)<<32))
+#define MMA(i,lo,hi) cf_cuda_mma_accum_f16(PAIR(x[(i)*128],x[(i)*128+32]), \
+    PAIR(x[(i)*128+64],x[(i)*128+96]),PAIR(lo,hi))
+#define U16(p) (*(const unsigned short *)(p))
+
+void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,unsigned cols,unsigned n) {
+    unsigned warp=__cf_tid()/32,lane=cf_cuda_lane();
+    unsigned base=(warp%(rows/8))*8, token=warp/(rows/8)*16;
+    unsigned row=base+lane/4, i=lane%4*2;
+    x+=token*cols/2+lane;
+    cf_cuda_mma_zero();
+#ifdef GG_Q6
+    w+=row*(cols/256*210);
+    for (unsigned j=0;j<cols;j+=256) {
+        float d=cf_cuda_from_f16(U16(w+208));
+        for (unsigned half=0;half<2;half++) {
+            const unsigned char *p=w+64*half+i;
+            const unsigned char *h=w+128+32*half+i;
+            const signed char *s=(const signed char *)(w+192)+8*half;
+            for (unsigned part=0;part<2;part++) {
+                unsigned a=U16(p),b=U16(p+8),c=U16(p+32),e=U16(p+40);
+                unsigned l=U16(h),r=U16(h+8);
+#define DECODE(q,hi,bits,shift) (CODE((((q)>>(shift))&15)|((((hi)>>(bits))&3)<<4))-32)
+#define SCALE(q,hi,k,bits,shift) cf_cuda_pack_f16(m*DECODE(q,hi,bits,shift),m*DECODE(q,hi,(bits)+8,(shift)+8))
+#define PLANE(k,u,v,bits,shift) { float m=d*s[k]; MMA(k,SCALE(u,l,k,bits,shift),SCALE(v,r,k,bits,shift)); }
+                PLANE(0,a,b,0,0)
+                PLANE(2,c,e,2,0)
+                PLANE(4,a,b,4,4)
+                PLANE(6,c,e,6,4)
+                p+=16; h+=16; s++; x+=128;
+            }
+            x+=6*128;
+        }
+        w+=210;
+    }
+#else
+    w+=row*(cols/256*144);
+    for (unsigned j=0;j<cols;j+=256) {
+        float d=cf_cuda_from_f16(U16(w)), dm=cf_cuda_from_f16(U16(w+2));
+        const unsigned char *p=w+16+i;
+        for (unsigned g=0;g<8;g+=2) {
+            const unsigned char *s=w+4+g%4;
+            unsigned a=U16(s),b=U16(s+4),z=U16(s+8);
+            unsigned sc=g<4 ? a&0x3f3f : (z&0x0f0f)|((a&0xc0c0)>>2);
+            unsigned mn=g<4 ? b&0x3f3f : ((z>>4)&0x0f0f)|((b&0xc0c0)>>2);
+            float r0=d*CODE(sc&255), r1=d*CODE(sc>>8);
+            float m0=dm*CODE(mn&255), m1=dm*CODE(mn>>8);
+            unsigned v0=U16(p),v1=U16(p+8),v2=U16(p+16),v3=U16(p+24);
+#define LO(q) cf_cuda_pack_f16(r0*CODE((q)&15)-m0,r0*CODE(((q)>>8)&15)-m0)
+#define HI(q) cf_cuda_pack_f16(r1*CODE(((q)>>4)&15)-m1,r1*CODE((q)>>12)-m1)
+            MMA(0,LO(v0),LO(v1));
+            MMA(1,LO(v2),LO(v3));
+            MMA(2,HI(v0),HI(v1));
+            MMA(3,HI(v2),HI(v3));
+            p+=32; x+=512;
+        }
+        w+=144;
+    }
+#endif
+    token+=lane/4;
+    out+=token*rows+base+i;
+    if (token<n) { out[0]=cf_cuda_mma_read(0); out[1]=cf_cuda_mma_read(1); }
+    if (token+8<n) { out[8*rows]=cf_cuda_mma_read(2); out[8*rows+1]=cf_cuda_mma_read(3); }
+}

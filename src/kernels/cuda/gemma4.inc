@@ -7,12 +7,13 @@ typedef struct {
     float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
     float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF],logits[G4_VOCAB];
     float local[G4_TILE*256],global[G4_TILE*512];
+    unsigned packed[G4_TILE*G4_FF/2];
     float cache[];
 } G4Work;
 
 // Every enqueued grid reads a distinct record until the tile completes.
-// Local layers use 14 launches. Global layers skip the V projection.
-enum { G4_GRIDS=14*G4_LAYERS+3 };
+// Up to seven additional operand packs per layer during prefill.
+enum { G4_GRIDS=21*G4_LAYERS+3 };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
     float winners[2*HEAD_ROWS*HEAD_PARTS],logits[G4_VOCAB];
@@ -24,6 +25,7 @@ struct G4Cuda {
     G4Control *host,*device;
     G4Work *work;
     int pos,cap,used;
+    void *pack,*mma4,*mma6;
     void *q4,*q6,*norm,*rope,*attend,*act,*top;
 };
 
@@ -83,6 +85,10 @@ static int g4_setup(G4Cuda *g) {
     // once and translate each checked view by its byte offset in the file.
     int device,pageable=0,tables=0;
     if (check(device_get(&device,0),"Gemma device")) return 1;
+    int major=0;
+    if (!attribute(&major,75,device) && major>=8 &&
+        (LOAD_KERNEL(g->pack,g4pack) || LOAD_KERNEL(g->mma4,g4mma4) ||
+         LOAD_KERNEL(g->mma6,g4mma6))) return 1;
     if (!attribute(&pageable,88,device) && pageable &&
         !attribute(&tables,100,device) && tables) return 0;
     rc=alloc_device(&address,m->size);
@@ -120,6 +126,13 @@ static int g4_grid(G4Cuda *g,void *fn,int blocks,int threads,const unsigned long
 
 static int g4_project(G4Cuda *g,const G4Matrix *w,const float *x,float *y,int n) {
     unsigned long args[]={g4_weight(g,w->data),(unsigned long)x,(unsigned long)y,w->rows,w->cols,n};
+    if (g->pack && n>=8) {
+        int tiles=(n+15)/16;
+        args[1]=(unsigned long)g->work->packed;
+        unsigned long pack[]={(unsigned long)x,args[1],w->cols,n};
+        return g4_grid(g,g->pack,tiles*(w->cols/16),128,pack,sizeof(pack)) ||
+               g4_grid(g,w->type==GG_Q4_K ? g->mma4 : g->mma6,tiles*(w->rows/32),128,args,sizeof(args));
+    }
     int warps=w->rows*((n+3)/4);
     return g4_grid(g,w->type==GG_Q4_K ? g->q4 : g->q6,(warps+3)/4,128,args,sizeof(args));
 }

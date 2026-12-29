@@ -7,7 +7,8 @@
 
 typedef struct {
     unsigned long args[8];
-    unsigned char weights[7*G4_FF/256*210];
+    unsigned packed[G4_TILE*G4_FF/2];
+    unsigned char weights[8*G4_FF/256*210];
     float x[G4_TILE*G4_FF], y[G4_TILE*G4_FF+1], w[G4_D], scale;
     float q[3*32*512], k[G4_CONTEXT*4096], v[G4_CONTEXT*4096];
     float angle[3*512], qn[512], kn[512];
@@ -52,8 +53,8 @@ static int separate_memory(void *fn) {
     return bad;
 }
 
-static int projection(void *fn,int type,int cols) {
-    int rows=7, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
+static int projection(void *fn,void *pack,void *mma,int type,int cols) {
+    int rows=8, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
     for (int i=0;i<rows*stride;i++) cpu->weights[i]=i*79+i/11;
     for (int i=0;i<rows*stride;i+=bytes) {
         unsigned char *p=cpu->weights+i;
@@ -61,7 +62,7 @@ static int projection(void *fn,int type,int cols) {
         else p[209]=0x84;
     }
     for (int i=0;i<G4_TILE*cols;i++) cpu->x[i]=(i%37-18)/64.0f;
-    float decoded[G4_FF],ref[7*G4_TILE];
+    float decoded[G4_FF],ref[8*G4_TILE];
     for (int r=0;r<rows;r++) {
         if (gg_unpack(cpu->weights+r*stride,type,decoded,cols)) return 1;
         for (int t=0;t<G4_TILE;t++) {
@@ -74,6 +75,17 @@ static int projection(void *fn,int type,int cols) {
         cpu->y[n*rows]=73;
         RUN(fn,(rows*((n+3)/4)+3)/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,cols,n);
         for (int i=0;i<n*rows;i++) if (compare(cpu->y[i],ref[i],i)) return 1;
+        if (cpu->y[n*rows]!=73) return 1;
+        if (!mma) continue;
+        int tiles=(n+15)/16;
+        RUN(pack,tiles*(cols/16),128,ADDR(x),ADDR(packed),cols,n);
+        RUN(mma,1,tiles*32,ADDR(weights),ADDR(packed),ADDR(y),rows,cols,n);
+        for (int i=0;i<n*rows;i++) {
+            if (!(fabs(cpu->y[i]-ref[i])<=0.003*(1+fabs(ref[i])))) {
+                fprintf(stderr,"MMA %d cols=%d n=%d at %d: %.9g != %.9g\n",type,cols,n,i,cpu->y[i],ref[i]);
+                return 1;
+            }
+        }
         if (cpu->y[n*rows]!=73) return 1;
     }
     return 0;
@@ -154,6 +166,10 @@ int main(void) {
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
         LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
+    void *pack=NULL,*mma4=NULL,*mma6=NULL;
+    int dev,major;
+    if (device_get(&dev,0) || attribute(&major,75,dev)) return 1;
+    if (major>=8 && (LOAD_KERNEL(pack,g4pack) || LOAD_KERNEL(mma4,g4mma4) || LOAD_KERNEL(mma6,g4mma6))) return 1;
     cpu=host;
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
@@ -161,7 +177,7 @@ int main(void) {
         bad=separate_memory(q6);
         int widths[]={256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<5 && !bad;i++)
-            bad=projection(q4,GG_Q4_K,widths[i]) || projection(q6,GG_Q6_K,widths[i]);
+            bad=projection(q4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,pack,mma6,GG_Q6_K,widths[i]);
         if (bad) puts("Packed CUDA projection failed");
         else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
         else for (int w=256;w<=512 && !bad;w*=2)
