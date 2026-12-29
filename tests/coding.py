@@ -201,11 +201,13 @@ def syntax(source):
         return None
 
 
-def code(port, model):
+def code(port, model, instructions):
     edits, fresh = [], []
 
     def answer(text):
         prompt = dict(messages=[dict(role="user", content=text)])
+        if instructions:
+            prompt["messages"].insert(0, dict(role="system", content=instructions))
         choice, elapsed, tokens = complete(port, model, prompt, 384)
         reply = choice["message"]
         content = (reply.get("content") or "").strip()
@@ -237,11 +239,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-p", "--port", type=int, default=8183)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--instructions", action="store_true", help="send the coding client's tool selection rules")
+    parser.add_argument("--instructions", action="store_true", help="send the client rules for tools or source output")
     mode.add_argument("--code", action="store_true", help="check code rewrites and fresh functions separately")
     mode.add_argument("--prompts", action="store_true", help="print six requests for cfllm distill")
     mode.add_argument("--validate", type=Path, help="check the six labels before importing them")
     args = parser.parse_args()
+    if args.instructions and (args.prompts or args.validate):
+        parser.error("--instructions applies to live requests only")
     cases = [(p, r) for seed, p, r in examples() if seed]
     if args.prompts:
         for prompt, _ in cases:
@@ -253,10 +257,11 @@ def main():
         print(model, flush=True)
         instructions = ""
         if args.instructions:
-            instructions = (Path(__file__).parent / "data/code-instructions.txt").read_text().rstrip("\r\n")
-            print("Sending code-instructions.txt as the system message", flush=True)
-        passed = code(args.port, model) if args.code else benchmark(args.port, model, instructions)
-        if not passed:
+            name = "code-output.txt" if args.code else "code-instructions.txt"
+            instructions = (Path(__file__).parent / "data" / name).read_text().rstrip("\r\n")
+            print("Sending", name, "as the system message", flush=True)
+        run = code if args.code else benchmark
+        if not run(args.port, model, instructions):
             raise SystemExit(1)
 
 
