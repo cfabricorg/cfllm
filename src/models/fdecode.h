@@ -19,7 +19,7 @@ typedef struct {
     int pos,cap,sampling,tile,window;
     const float *image;
     int image_start;
-    float angle[256];
+    float angle[4*256];
     float *angles,*partial;
     int parts;
     struct FlashGpu *gpu;

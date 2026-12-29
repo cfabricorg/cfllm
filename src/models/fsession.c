@@ -343,9 +343,11 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     s->sampling=sampling->guide || (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int reusable=!s->sampling && !s->image && s->model->shape->family!=FLASH_HYBRID;
-    q->cursor=q->available=q->backoff=0;
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
-    q->lookup=reusable && !(disable && !strcmp(disable,"1")) && flash_can_verify(s);
+    int verify=reusable && !(disable && !strcmp(disable,"1")) && flash_can_verify(s);
+    cf_lookup_init(&q->lookup,sampling,verify ? 4 : 0);
+    const char *trace=getenv("CFLLM_FLASH_TRACE");
+    if (trace && !strcmp(trace,"1")) q->lookup.trace=1;
     if (reusable && n==q->greedy_length && n<=s->pos &&
         !memcmp(q->history,q->prompt,n*sizeof(int))) {
         s->pos=q->cached=n;
@@ -394,45 +396,33 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
 // before the target verifies the corresponding causal prefix.
 static int next_greedy(FlashSession *q,int remaining) {
     FlashState *s=&q->state;
-    if (q->cursor<q->available) {
-        q->token=q->ready[q->cursor++];
-        return 0;
-    }
+    CfLookup *d=&q->lookup;
+    int id=cf_lookup_take(d);
+    if (id>=0) { q->token=id; return 0; }
     int start=s->pos;
-    if (q->backoff) q->backoff--;
-    else if (remaining>=4 && start+4<=s->cap &&
-             fg_schedule(s->model->shape,start+1)==fg_schedule(s->model->shape,start+4)) {
-        int *ids=q->history+start;
-        ids[0]=q->token;
-        int n=gpt_draft(q->history,start+1,ids+1,3);
-        if (n==3) {
-            for (int i=1;i<4;i++)
-                if (ids[i]<0 || ids[i]>=s->model->shape->vocab || ft_stop(q->engine->tokens,ids[i]))
-                    return advance(q,q->token,1);
-            const char *trace=getenv("CFLLM_FLASH_TRACE");
-            int timed=trace && !strcmp(trace,"1");
-            double begin=timed ? seconds() : 0;
-            if (flash_verify4(s,ids,q->ready)) return 1;
-            double elapsed=timed ? seconds()-begin : 0;
-            // Keep the anchor and matched inputs. The first correction
-            // or bonus becomes the next input after draining ready[].
-            q->available=cf_verified_rows(ids+1,q->ready,4,-1,-1);
-            s->pos=start+q->available;
-            q->token=q->ready[0];
-            q->cursor=1;
-            if (q->available<=2) q->backoff=8;
-            if (timed)
-                fprintf(stderr,"GLM lookup position=%d proposed=3 matched=%d verify_ms=%.3f\n",
-                        start,q->available-1,elapsed*1000);
-            return 0;
-        }
-    }
-    return advance(q,q->token,1);
+    const FlashShape *p=s->model->shape;
+    if (remaining<4 || start>s->cap-4 || fg_schedule(p,start+1)!=fg_schedule(p,start+4))
+        return advance(q,q->token,1);
+    q->history[start]=q->token;
+    if (cf_lookup_plan(d,q->history,start+1,4,p->vocab,p->eos,-1)!=4)
+        return advance(q,q->token,1);
+    for (int i=1;i<4;i++)
+        if (ft_stop(q->engine->tokens,d->ids[i])) return advance(q,q->token,1);
+    double begin=d->trace ? seconds() : 0;
+    if (flash_verify4(s,d->ids,d->ready)) return 1;
+    int used=cf_lookup_commit(d,4,p->eos,-1);
+    memcpy(q->history+start,d->ids,used*sizeof(int));
+    s->pos=start+used;
+    q->token=cf_lookup_take(d);
+    if (d->trace)
+        fprintf(stderr,"%s lookup position=%d proposed=3 matched=%d verify_ms=%.3f\n",
+                p->family==FLASH_GLM ? "GLM" : p->name,start,used-1,(seconds()-begin)*1000);
+    return 0;
 }
 
 int fs_next(FlashSession *q,int remaining) {
     active(q,1);
-    int rc=q->lookup ? next_greedy(q,remaining) : advance(q,q->token,1);
+    int rc=q->lookup.width ? next_greedy(q,remaining) : advance(q,q->token,1);
     active(q,-1);
     if (!rc) return 0;
     q->state.pos=0;

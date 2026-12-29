@@ -3,6 +3,7 @@
 #include "fdecode.h"
 #include "ftoken.h"
 #include "../sampling.h"
+#include "../speculative.h"
 
 typedef struct {
     Flash model;
@@ -21,7 +22,7 @@ typedef struct {
     int *prompt,*history;
     int token,cached;
     int greedy_length,greedy_first;
-    int lookup,backoff,ready[4],cursor,available;
+    CfLookup lookup;
     unsigned seed;
     Sampling sampling;
 } FlashSession;

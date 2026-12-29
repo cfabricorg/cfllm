@@ -122,13 +122,52 @@ done:
     return bad;
 }
 
+static int dense_parity(Flash *m) {
+    FlashState serial={0},batch={0};
+    serial.model=batch.model=m;
+    serial.cap=batch.cap=41;
+    size_t cache=flash_cache(m->shape,41),bytes=sizeof(FlashWork)+cache;
+    size_t row=m->shape->vocab*sizeof(float);
+    int a,b,bad=1;
+    unsigned char *x=malloc(cache+row),*y=malloc(cache+row);
+    skip=1;
+    if (!x || !y || fg_open(&serial,bytes,NULL) || fg_open(&batch,bytes,&serial) ||
+        !flash_can_verify(&batch)) goto done;
+    for (int i=0;i<40;i+=4) {
+        int input[]={20+i,51+i,18+i,7+i},prediction[4];
+        if (flash_verify4(&batch,input,prediction)) goto done;
+        for (int j=0;j<4;j++) {
+            if (flash_step(&serial,input[j],&a) || a!=prediction[j] ||
+                serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
+                batch.gpu->read(y,(FAddr)(batch.partial+j*m->shape->vocab),row) ||
+                memcmp(x,y,row)) {
+                fprintf(stderr,"Verification mismatch at %d\n",i+j);
+                goto done;
+            }
+        }
+    }
+    batch.pos=serial.pos=37;
+    for (int i=37;i<41;i++)
+        if (flash_step(&serial,103+i,&a) || flash_step(&batch,103+i,&b) || a!=b) goto done;
+    if (serial.gpu->read(x,(FAddr)serial.w->cache,cache) ||
+        batch.gpu->read(y,(FAddr)batch.w->cache,cache) || memcmp(x,y,cache)) goto done;
+    printf("%s four-row CUDA logits, graph replay and rollback match serial CUDA\n",m->shape->name);
+    bad=0;
+done:
+    fg_close(&batch);
+    fg_close(&serial);
+    free(x);
+    free(y);
+    return bad;
+}
+
 int main(int argc,char **argv) {
     Flash m;
     if (argc!=2 || flash_open(&m,argv[1])) return 1;
     int bad=1;
     FlashState cpu={0},gpu={0};
     float *scores=NULL;
-    if (m.shape->family!=FLASH_GLM) goto done;
+    if (m.shape->family!=FLASH_GLM) { bad=dense_parity(&m); goto done; }
     cpu.model=gpu.model=&m;
     cpu.cap=gpu.cap=2;
     long bytes=sizeof(FlashWork)+flash_cache(m.shape,2);

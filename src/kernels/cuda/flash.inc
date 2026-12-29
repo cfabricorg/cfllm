@@ -4,9 +4,9 @@
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
-enum { FLASH_QUEUE=8, FLASH_PLANS=15, FLASH_LAUNCHES=96*24+8 };
+enum { FLASH_QUEUE=8, FLASH_PLANS=15, FLASH_LAUNCHES=96*44+8, FLASH_INPUT=4*8192 };
 typedef struct {
-    float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[8192];
+    float winners[2*HEAD_ROWS*HEAD_PARTS],input[FLASH_INPUT],angle[4*256];
     FAddr args[FLASH_LAUNCHES][12];
 } FlashControl;
 
@@ -145,8 +145,9 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             LOAD_KERNEL(g->fn[FMLA],fmla) || LOAD_KERNEL(g->fn[FMERGE],fmerge) ||
             LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_GLM &&
-            (LOAD_KERNEL(g->fn[FMLAPAIR],fmlapair) || LOAD_KERNEL(g->fn[FGLU],fglu) ||
-             LOAD_KERNEL(g->fn[FQ4],fq4x4) || LOAD_KERNEL(g->fn[FQ5],fq5x4) ||
+            (LOAD_KERNEL(g->fn[FMLAPAIR],fmlapair) || LOAD_KERNEL(g->fn[FGLU],fglu))) return 1;
+        if (s->model->shape &&
+            (LOAD_KERNEL(g->fn[FQ4],fq4x4) || LOAD_KERNEL(g->fn[FQ5],fq5x4) ||
              LOAD_KERNEL(g->fn[FQ6],fq6x4) || LOAD_KERNEL(g->fn[FBQ8],fbq8))) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_HYBRID &&
             (LOAD_KERNEL(g->fn[FCONV],fconv) || LOAD_KERNEL(g->fn[FDELTA],fdelta))) return 1;
@@ -165,8 +166,9 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
         const FlashShape *p=s->model->shape;
         s->parts=p->family==FLASH_GLM ? (fg_schedule(p,s->cap)==2 ? 32 : 16) : s->cap<128 ? 32 : s->cap<512 ? 64 : 128;
         extra=4L*p->heads*s->parts*(2+(p->family==FLASH_GLM ? 512 : p->head));
-        if (p->family==FLASH_GLM && extra<16L*p->vocab) extra=16L*p->vocab;
     }
+    if (s->model->shape && s->cap>=4 && extra<16L*s->model->shape->vocab)
+        extra=16L*s->model->shape->vocab;
     if (check(alloc_device(&a,bytes+extra),"Flash workspace")) return 1;
     s->w=(FlashWork *)a;
     s->partial=(float *)(a+bytes);
@@ -208,8 +210,10 @@ void fg_begin(FlashState *s,const float *x) {
     int rows=s->tile ? 4 : 1;
     int n=rows*s->model->shape->width;
     memcpy(g->host[g->pending].angle,s->angle,rows*s->model->shape->rot*sizeof(float));
-    memcpy(g->host[g->pending].input,x,n*sizeof(float));
-    FAddr args[]={(FAddr)s->w->x,(FAddr)((FlashControl *)g->params)->input,n,3,0,0,0};
+    int start=FLASH_INPUT-n;
+    memcpy(g->host[g->pending].input+start,x,n*sizeof(float));
+    float *dst=s->tile==2 ? s->w->logits : s->w->x;
+    FAddr args[]={(FAddr)dst,(FAddr)(((FlashControl *)g->params)->input+start),n,3,0,0,0};
     fg_launch(s,FVEC,(n+255)/256,256,args,sizeof(args));
 }
 
@@ -273,8 +277,10 @@ int fg_finish(FlashState *s,int *best) {
     }
     FlashControl *d=(FlashControl *)g->params;
     FlashControl *h=&g->host[g->pending];
-    size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
-    if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
+    // Right-align the embeddings so a single step transfers one row only.
+    int first=FLASH_INPUT-(s->model->shape ? rows*s->model->shape->width : 0);
+    size_t bytes=(char *)(h->args+g->used)-(char *)(h->input+first);
+    if (g->bad || check(g->put((FAddr)(d->input+first),h->input+first,bytes,WORKER_STREAM),"Flash arguments")) return 1;
     // Separate short, split and paired attention graphs for each request mode.
     int mode=s->tile ? (best ? 4 : 3) : sample ? 2 : best ? 1 : 0;
     g->bad=fg_submit(g,d,&g->plan[mode+5*fg_schedule(s->model->shape,s->pos)]);

@@ -322,29 +322,37 @@ static void glm_attend(FlashState *s,const float *latent,const float *q,
     }
 }
 
+static void dense_attend(FlashState *s,unsigned short *cache,float *q,float *key,float *v,float *out,int pos) {
+    const FlashShape *p=s->model->shape;
+    int k=p->kv*p->head,stride=2*k;
+    FAddr store[]={(FAddr)(cache+(long)pos*stride),(FAddr)key,(FAddr)v,k,stride};
+    fg_launch(s,FSTORE,(stride+255)/256,256,store,sizeof(store));
+    int d=p->head;
+    int parts=pos<fg_window(p) ? 1 : s->parts;
+    int step=d*(p->family==FLASH_HYBRID ? 2 : 1);
+    FAddr args[]={(FAddr)q,0,(FAddr)cache,
+                  (FAddr)(parts>1 ? s->partial : out),pos+1,p->heads,p->kv,d,step,
+                  fg_float(1/sqrtf(p->head)),parts};
+    fg_launch(s,FATTEND,(p->heads*parts+3)/4,128,args,sizeof(args));
+    if (parts>1) {
+        FAddr merge[]={(FAddr)s->partial,(FAddr)q,(FAddr)out,parts,p->heads,d,step};
+        fg_launch(s,FMERGE,(p->heads*d+127)/128,128,merge,sizeof(merge));
+    }
+}
+
 static void attend(FlashState *s,unsigned short *cache) {
     const FlashShape *p=s->model->shape;
     FlashWork *w=s->w;
     int mla=p->family==FLASH_GLM,k=mla ? 576 : p->kv*p->head;
     int stride=mla ? k : 2*k;
     if (s->gpu) {
-        FAddr store[]={(FAddr)(cache+(long)s->pos*stride),(FAddr)w->k,(FAddr)w->v,k,stride};
-        fg_launch(s,FSTORE,(stride+255)/256,256,store,sizeof(store));
         if (mla) {
+            FAddr store[]={(FAddr)(cache+(long)s->pos*stride),(FAddr)w->k,(FAddr)w->v,k,stride};
+            fg_launch(s,FSTORE,(stride+255)/256,256,store,sizeof(store));
             glm_attend(s,w->tmp,w->q,cache,w->a,s->pos+1);
             return;
         }
-        int d=p->head;
-        int parts=s->pos<fg_window(p) ? 1 : s->parts;
-        int step=d*(p->family==FLASH_HYBRID ? 2 : 1);
-        FAddr args[]={(FAddr)w->q,0,(FAddr)cache,
-                      (FAddr)(parts>1 ? s->partial : w->a),s->pos+1,p->heads,p->kv,d,step,
-                      fg_float(1/sqrtf(p->head)),parts};
-        fg_launch(s,FATTEND,(p->heads*parts+3)/4,128,args,sizeof(args));
-        if (parts>1) {
-            FAddr merge[]={(FAddr)s->partial,(FAddr)w->q,(FAddr)w->a,parts,p->heads,d,step};
-            fg_launch(s,FMERGE,(p->heads*d+127)/128,128,merge,sizeof(merge));
-        }
+        dense_attend(s,cache,w->q,w->k,w->v,w->a,s->pos);
         return;
     }
     for (int i=0;i<stride;i++) cache[(long)s->pos*stride+i]=narrow(i<k ? w->k[i] : w->v[i-k]);
@@ -521,8 +529,125 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
     add(s,w->x,w->out,4*2048);
 }
 
+// The single-position logits are dead during verification. Keep the four
+// residual streams there, leaving the full attention scratch for FFN rows
+// and, finally, four vocabulary projections.
+typedef struct {
+    float x[4*8192],h[4*8192],out[4*8192];
+    float q[4*8192],k[4*4096],v[4*4096],a[4*8192];
+    float scores[4*128],prob[4*8];
+    int ids[4*8];
+} DenseTile;
+typedef char DenseFits[sizeof(DenseTile)<=sizeof(((FlashWork *)0)->logits) ? 1 : -1];
+
+static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsigned short *cache) {
+    const FlashShape *p=s->model->shape;
+    int d=p->head,h=d*p->heads,k=d*p->kv;
+    four_project(s,&b->q,w->h,w->q,0);
+    four_project(s,&b->k,w->h,w->k,0);
+    four_project(s,&b->v,w->h,w->v,0);
+    if (b->qb.data) for (int i=0;i<4;i++) {
+        add(s,w->q+i*h,(const float *)b->qb.data,h);
+        add(s,w->k+i*k,(const float *)b->kb.data,k);
+        add(s,w->v+i*k,(const float *)b->vb.data,k);
+    }
+    if (b->qn.data) {
+        norm(s,w->q,&b->qn,w->q,4*p->heads,d);
+        norm(s,w->k,&b->kn,w->k,4*p->kv,d);
+    }
+    int adjacent=p->family==FLASH_REKA || p->family==FLASH_LLAMA3;
+    int half=p->rot/2;
+    FAddr qr[]={(FAddr)w->q,(FAddr)s->angles,half,4*p->heads,d,adjacent,p->heads};
+    FAddr kr[]={(FAddr)w->k,(FAddr)s->angles,half,4*p->kv,d,adjacent,p->kv};
+    fg_launch(s,FROPE,(half*4*p->heads+127)/128,128,qr,sizeof(qr));
+    fg_launch(s,FROPE,(half*4*p->kv+127)/128,128,kr,sizeof(kr));
+    for (int i=0;i<4;i++)
+        dense_attend(s,cache,w->q+i*h,w->k+i*k,w->v+i*k,w->a+i*h,s->pos+i);
+    four_project(s,&b->o,w->a,w->out,0);
+}
+
+static void dense_experts(FlashState *s,DenseTile *w,const FlashLayer *b) {
+    int width=b->eg.cols,hidden=b->eg.rows;
+    float *gate=s->partial,*up=gate+32*hidden,*tmp=up+32*hidden;
+    four_project(s,&b->router,w->h,w->scores,0);
+    FAddr route[]={(FAddr)w->scores,0,(FAddr)w->ids,(FAddr)w->prob,128,8};
+    fg_launch(s,FROUTE,4,32,route,sizeof(route));
+    FAddr expand[]={(FAddr)tmp,(FAddr)w->h,32*width,4,0,8,width};
+    fg_launch(s,FVEC,(32*width+255)/256,256,expand,sizeof(expand));
+    project_gpu(s,&b->eg,tmp,gate,32,width,w->ids);
+    project_gpu(s,&b->eu,tmp,up,32,width,w->ids);
+    activate(s,gate,up,32*hidden);
+    project_gpu(s,&b->ed,gate,tmp,32,hidden,w->ids);
+    for (int i=0;i<4;i++) {
+        FAddr a[]={(FAddr)(w->out+i*width),(FAddr)(tmp+i*8*width),width,2,(FAddr)(w->prob+i*8),8,0};
+        fg_launch(s,FVEC,(width+255)/256,256,a,sizeof(a));
+    }
+}
+
+static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b) {
+    int f=b->down.cols;
+    float *gate=s->partial,*up=gate+4*f;
+    if (b->router.data) {
+        dense_experts(s,w,b);
+    } else if (b->gate.data) {
+        four_project(s,&b->gate,w->h,gate,0);
+        four_project(s,&b->up,w->h,up,0);
+        activate(s,gate,up,4*f);
+        four_project(s,&b->down,gate,w->out,0);
+    } else {
+        // GLM-4.6V interleaves a gate and an up row per position.
+        four_project(s,&b->up,w->h,gate,0);
+        for (int i=0;i<4;i++) {
+            float *row=gate+i*2*f;
+            activate(s,row,row+f,f);
+            project_gpu(s,&b->down,row,w->out+i*b->down.rows,1,0,NULL);
+        }
+    }
+}
+
+static int dense_verify(FlashState *s,const int *tokens,int *best) {
+    const Flash *m=s->model;
+    const FlashShape *p=m->shape;
+    int d=p->width;
+    DenseTile *w=(DenseTile *)s->w->logits;
+    float input[4*8192];
+    for (int i=0;i<4;i++) {
+        if (tokens[i]<0 || tokens[i]>=p->vocab) return 1;
+        const unsigned char *src=m->embed.data+(long)tokens[i]*m->embed.stride;
+        if (m->embed.type==GG_F32) memcpy(input+i*d,src,d*sizeof(float));
+        else if (gg_unpack(src,m->embed.type,input+i*d,d)) return 1;
+        for (int j=0;j<p->rot/2;j++) {
+            double a=(s->pos+i)*pow(p->base,-2.0*j/p->rot);
+            if (m->freqs.data) a/=((const float *)m->freqs.data)[j];
+            s->angle[i*p->rot+j]=cos(a);
+            s->angle[i*p->rot+j+p->rot/2]=sin(a);
+        }
+    }
+    s->tile=2;
+    fg_begin(s,input);
+    long stride=2L*p->kv*p->head*s->cap;
+    for (int l=0;l<p->layers;l++) {
+        const FlashLayer *b=m->layer+l;
+        norm(s,w->x,&b->norm,w->h,4,d);
+        dense_attention(s,w,b,s->w->cache+l*stride);
+        if (b->post.data) norm(s,w->out,&b->post,w->out,4,d);
+        add(s,w->x,w->out,4*d);
+        norm(s,w->x,&b->ffn,w->h,4,d);
+        dense_feed(s,w,b);
+        if (b->postff.data) norm(s,w->out,&b->postff,w->out,4,d);
+        add(s,w->x,w->out,4*d);
+    }
+    norm(s,w->x,&m->final,w->h,4,d);
+    four_project(s,&m->out,w->h,s->partial,0);
+    s->pos+=4;
+    int bad=fg_finish(s,best);
+    s->tile=0;
+    return bad;
+}
+
 int flash_can_verify(const FlashState *s) {
-    return !s->sampling && s->cap>8 && flash_can_tile(s);
+    return s->gpu && !s->sampling && !s->image && s->cap>=4 &&
+           s->model->shape->family!=FLASH_HYBRID;
 }
 
 static int tile4(FlashState *s,const int *tokens,int *best) {
@@ -568,9 +693,9 @@ int flash_prompt4(FlashState *s,const int *tokens) {
 // a mixed attention schedule in a graph for a uniform four-row tile.
 int flash_verify4(FlashState *s,const int *tokens,int *best) {
     const FlashShape *p=s->model->shape;
-    if (!best || s->sampling || s->cap<=8 ||
+    if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4)) return 1;
-    return tile4(s,tokens,best);
+    return p->family==FLASH_GLM ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
 }
 
 static int choose(FlashState *s,int *best) {
