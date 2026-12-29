@@ -9,6 +9,8 @@ void cf_q3_rope(float *x,const float *angles);
 void cf_q3_rope_grad(float *x,const float *angles);
 void cf_q3_swiglu_grad(float *gate,float *up,const float *dy,int n);
 void cf_q3_axpy(float *y,const float *x,float a,int n);
+void cf_q3_axpy4(float *y,const float *x0,const float *x1,const float *x2,
+                 const float *x3,const float *a,int n);
 // K/V and their gradient views start at the KV head, stride 1024 floats.
 // q, dy, out and dq have width 128. p and dp each have visible entries.
 void cf_q3_attend(const float *q,const float *k,const float *v,float *p,float *out,int visible);

@@ -34,9 +34,10 @@ static int projection(int width) {
 }
 
 // A full tile has 32 strided destinations, split into unequal stripes
-// on twelve workers. Check additions to nonzero gradients and both ends.
+// on twelve workers. Check two four-row groups, the scalar tail, additions
+// to nonzero gradients and the two guard elements.
 static int stripes(void) {
-    enum { rows=7, cols=Q3_D, n=Q3_TILE, size=n*cols+2 };
+    enum { rows=11, cols=Q3_D, n=Q3_TILE, size=n*cols+2 };
     unsigned char w[rows*cols/2],scale[rows*cols/16];
     Q3Linear a={w,scale,0.010344f,rows,cols};
     float dy[n*rows],row[cols];

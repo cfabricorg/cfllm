@@ -86,6 +86,20 @@ export proc cf_q3_axpy(y: c_ptr(real(32)), x: c_ptrConst(real(32)), a: real(32),
     forall i in 0..<n do y[i] += a*x[i];
 }
 
+// Keep the destination in a vector across four successive weight rows.
+// Preserve the original accumulation order, including a nonzero residual.
+export proc cf_q3_axpy4(y: c_ptr(real(32)), x0: c_ptrConst(real(32)),
+                        x1: c_ptrConst(real(32)), x2: c_ptrConst(real(32)),
+                        x3: c_ptrConst(real(32)), a: c_ptrConst(real(32)), n: int(32)) {
+    const a0 = a[0];
+    const a1 = a[1];
+    const a2 = a[2];
+    const a3 = a[3];
+    foreach i in 0..<n {
+        y[i] = y[i] + a0*x0[i] + a1*x1[i] + a2*x2[i] + a3*x3[i];
+    }
+}
+
 // Recompute softmax for one query. Each lane owns its entire KV head,
 // including all four grouped queries. Only visible prefix slots receive
 // gradients. Two private score rows hold probabilities and dP.
