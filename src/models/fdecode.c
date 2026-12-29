@@ -174,7 +174,7 @@ static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float 
     FAddr data=fg_weight(s,m->data);
     if (m->type==GG_Q1_0 && n==1 && !ids) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,0};
-        fg_launch(s,FBINARY,(m->rows+3)/4,128,a,sizeof(a));
+        fg_launch(s,FBINARY,(m->rows+7)/8,128,a,sizeof(a));
     } else if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,n,(FAddr)ids,step};
         int op=m->type==GG_Q8_0 ? FQ8 : m->type==GG_Q4_K ? FSQ4 : m->type==GG_Q5_K ? FSQ5 : FSQ6;

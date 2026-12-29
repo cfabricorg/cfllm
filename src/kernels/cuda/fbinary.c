@@ -1,32 +1,42 @@
 #include "cf_cuda.h"
 
-// One warp consumes a 128-sign block at a time. XOR the sign into
-// four adjacent floats before multiplying their sum by the block scale.
-// A tile reuses both the four signs and the scale across four tokens.
+// One warp consumes two adjacent Q1_0 rows, each 128 signs at a time.
+// The activation loads serve both rows and each lane applies four signs.
 void fbinary(const unsigned char *w,const float *x,float *out,unsigned rows,unsigned cols,unsigned tile) {
-    unsigned lane=cf_cuda_lane(),row=__cf_tid()/32;
+    unsigned lane=cf_cuda_lane(),row=__cf_tid()/32*(tile ? 1 : 2);
     if (row>=rows) return;
-    w+=row*(cols/128*18);
+    unsigned stride=cols/128*18;
+    w+=row*stride;
+    const unsigned char *other=w+(row+1<rows ? stride : 0);
     float a=0,b=0,c=0,d=0;
     for (unsigned j=4*lane;j<cols;j+=128) {
         unsigned bits=(~w[2+lane/2])>>(lane%2*4);
-        unsigned s0=bits<<31,s1=(bits&2)<<30,s2=(bits&4)<<29,s3=(bits&8)<<28;
         float scale=cf_cuda_from_f16(*(const unsigned short *)w);
-#define DOT(v,i) { \
-        const float *p=x+j+i*cols; \
-        unsigned long long lo=cf_cuda_load_f32x2(p),hi=cf_cuda_load_f32x2(p+2); \
-        float u=cf_cuda_uint_as_float((unsigned)lo^s0)+cf_cuda_uint_as_float((unsigned)(lo>>32)^s1); \
-        float z=cf_cuda_uint_as_float((unsigned)hi^s2)+cf_cuda_uint_as_float((unsigned)(hi>>32)^s3); \
+#define LOAD(i) \
+        unsigned long long lo=cf_cuda_load_f32x2(x+j+i*cols),hi=cf_cuda_load_f32x2(x+j+i*cols+2);
+#define DOT(v) { \
+        float u=cf_cuda_uint_as_float((unsigned)lo^(bits<<31))+cf_cuda_uint_as_float((unsigned)(lo>>32)^((bits&2)<<30)); \
+        float z=cf_cuda_uint_as_float((unsigned)hi^((bits&4)<<29))+cf_cuda_uint_as_float((unsigned)(hi>>32)^((bits&8)<<28)); \
         v+=(u+z)*scale; }
-        DOT(a,0)
-        if (tile) { DOT(b,1) DOT(c,2) DOT(d,3) }
+        LOAD(0) DOT(a)
+        if (tile) {
+            { LOAD(1) DOT(b) }
+            { LOAD(2) DOT(c) }
+            { LOAD(3) DOT(d) }
+        } else {
+            bits=(~other[2+lane/2])>>(lane%2*4);
+            scale=cf_cuda_from_f16(*(const unsigned short *)other);
+            DOT(b)
+            other+=18;
+        }
+#undef LOAD
 #undef DOT
         w+=18;
     }
-    a=cf_cuda_warp_sum(a);
+    a=cf_cuda_warp_sum(a); b=cf_cuda_warp_sum(b);
     if (!lane) out[row]=a;
     if (tile) {
-        b=cf_cuda_warp_sum(b); c=cf_cuda_warp_sum(c); d=cf_cuda_warp_sum(d);
+        c=cf_cuda_warp_sum(c); d=cf_cuda_warp_sum(d);
         if (!lane) { out[rows+row]=b; out[2*rows+row]=c; out[3*rows+row]=d; }
-    }
+    } else if (!lane && row+1<rows) out[row+1]=b;
 }

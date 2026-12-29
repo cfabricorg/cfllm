@@ -623,9 +623,10 @@ The two probability scratch rows are private to the worker.
 Each worker queues up to eight prompt positions using a pinned host
 ring. The stream orders the copies to a single device argument table,
 the kernels and cache writes. Drain before ring reuse, cancellation or
-reading the next token. `fbinary` uses one warp per Q1_0 output row.
-Each lane applies four signs to adjacent activations and shares the
-scale and signs over four prompt or verification positions.
+reading the next token. `fbinary` uses a warp for two adjacent Q1_0
+output rows during decode, sharing each lane's four input values. For
+prompt and verification tiles it shares one row's signs and scales
+across four positions.
 For I2_S, `fquant` reduces each token's maximum absolute activation in one
 block and `fternary` assigns a warp to each packed row. Each lane accumulates
 four signed A8 products per byte. Q/K/V share a quantization pass and
