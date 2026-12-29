@@ -12,7 +12,7 @@ typedef id<MTLBuffer> Buffer;
 typedef id<MTLComputePipelineState> Pipeline;
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
-static Pipeline packed[15][9],recurrentRow;
+static Pipeline packed[15][FLASH_METAL_ROWS+1],recurrentRow;
 static NSMutableDictionary<NSValue *,Buffer> *views;
 static Buffer mapped;
 static id<MTLCommandBuffer> prefetch;
@@ -248,9 +248,9 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
                             const float *history,
                      float *const *next,int pos,int n,int shared) {
     @autoreleasepool {
-        if (n<1 || n>8) return 1;
+        if (n<1 || n>FLASH_METAL_ROWS) return 1;
         if (!banks) return 1;
-        uint32_t plan[10]={(uint32_t)n};
+        uint32_t plan[FLASH_METAL_ROWS+2]={(uint32_t)n};
         if (shared) {
             uintptr_t base=(uintptr_t)banks.contents;
             NSUInteger limit=banks.length-2*bankBytes;
@@ -403,7 +403,7 @@ static void close_model(void) {
     size=0;
 }
 
-const FlashMetal *flash_metal_open_v6(const Flash *model) {
+const FlashMetal *flash_metal_open_v7(const Flash *model) {
     // The checked 32-layer layouts have six FP32 tensors per recurrent
     // layer, four per attention layer and one final norm. Every other
     // tensor is a matrix with whole superblocks.
@@ -434,12 +434,12 @@ const FlashMetal *flash_metal_open_v6(const Flash *model) {
         NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/flash.metal"
             encoding:NSUTF8StringEncoding error:&err];
         if (!code) { NSLog(@"%@",err); return NULL; }
-        [src appendString:code];
+        [src appendFormat:@"#define FLASH_METAL_ROWS %d\n%@",FLASH_METAL_ROWS,code];
         id<MTLLibrary> lib=[gpu newLibraryWithSource:src options:nil error:&err];
         if (!lib) { NSLog(@"%@",err); return NULL; }
         for (unsigned type=0;type<=14;type++) {
             if (!model->hist[type] || (type!=GG_Q8_0 && type!=GG_Q4_K && type!=GG_Q6_K)) continue;
-            for (unsigned n=1;n<=8;n++) {
+            for (unsigned n=1;n<=FLASH_METAL_ROWS;n++) {
                 MTLFunctionConstantValues *values=[MTLFunctionConstantValues new];
                 [values setConstantValue:&type type:MTLDataTypeUInt atIndex:0];
                 [values setConstantValue:&n type:MTLDataTypeUInt atIndex:1];

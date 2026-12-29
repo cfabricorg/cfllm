@@ -58,7 +58,7 @@ def check_sync(log, start, uncached):
     prompts = [r for r in rows if r["op"] == "prefill"]
     steps = [r for r in rows if r["op"] == "step"]
     if (sum(int(r["rows"]) for r in prompts) != uncached or
-            len(prompts) != (uncached + 7) // 8 or len(steps) != 1 or len(rows) != len(prompts) + 1):
+            len(prompts) != (uncached + 11) // 12 or len(steps) != 1 or len(rows) != len(prompts) + 1):
         raise RuntimeError(f"Expected prompt batches and one end-of-turn step: {rows}")
     step = steps[0]
     print(f"  prompt_waits={len(prompts)} step_waits={step['waits']} "

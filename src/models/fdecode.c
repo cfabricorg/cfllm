@@ -1053,7 +1053,7 @@ static int metal_layers(FlashState *s,DenseTile *w,const float *angles,int verif
             cache+=stride;
         }
     }
-    return s->metal->layers(s->model,states,w->x,angles,s->pos,count,s->metal_workspace,
+    return s->metal->layers(s->model,states,s->w->logits,angles,s->pos,count,s->metal_workspace,
                             verify ? w->h : s->w->h,verify ? s->tile_scores : s->w->logits,predictions);
 }
 
@@ -1062,7 +1062,9 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
     const FlashShape *p=m->shape;
     int d=p->width;
     DenseTile *w=(DenseTile *)s->w->logits;
-    float input[4*8192],global[4*256],local[4*256];
+    float staging[4*8192],global[4*256],local[4*256];
+    // Shared Metal stages embeddings directly in the unused logits buffer.
+    float *input=s->metal_workspace ? s->w->logits : staging;
     int gemma=p->family==FLASH_GEMMA3;
     s->failed=0;
     for (int i=0;i<count;i++) {
@@ -1085,7 +1087,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
         fg_begin(s,input);
     } else {
         memcpy(global,s->angle,count*p->rot*sizeof(float));
-        memcpy(w->x,input,count*d*sizeof(float));
+        if (!s->metal_workspace) memcpy(w->x,input,count*d*sizeof(float));
     }
     long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
     unsigned short *cache=s->w->cache;
@@ -1524,9 +1526,10 @@ int flash_prompt4(FlashState *s,const int *tokens) {
 // A prompt tile can end exactly at the prediction boundary. Only its
 // last activation needs the expensive vocabulary projection.
 static int prefill_impl(FlashState *s,const int *tokens,int count,int *best,int history_row) {
-    // The 4B and 9B layouts fit eight rows in the four-row workspace:
+    // Without a shared Metal buffer, the four-row workspace fits eight rows:
     // width <= 4096, Q <= 8192, KV <= 1024, rotary width 64.
-    if (!s->metal || count<1 || count>8 || s->pos>s->cap-count ||
+    if (!s->metal || count<1 || count>(s->metal_workspace ? FLASH_METAL_ROWS : 8) ||
+        s->pos>s->cap-count ||
         history_row<0 || history_row>=count || (history_row && !s->history_state) ||
         dense_verify(s,tokens,NULL,count,history_row,best!=NULL)) return 1;
     if (!best) return 0;

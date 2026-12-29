@@ -254,7 +254,7 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
         if (m->shape->family==FLASH_HYBRID && m->shape->heads==16) {
             static void *lib;
             if (!lib) lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-            const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v6") : NULL;
+            const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v7") : NULL;
             if (open_metal) e->metal=open_metal(m);
         }
         if (e->metal) e->backend="Metal";
@@ -557,7 +557,8 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
             }
         }
         if (s->metal && n-i>=2) {
-            int count=n-i<8 ? n-i : 8;
+            int rows=s->metal_workspace ? FLASH_METAL_ROWS : 8;
+            int count=n-i<rows ? n-i : rows;
             int history_row=i<history && history<i+count ? history-i : 0;
             if (i<system && system<=i+count) s->system_pos=system;
             memcpy(q->history+i,q->prompt+i,count*sizeof(int));

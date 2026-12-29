@@ -23,7 +23,7 @@ with server("--metal", sys.argv[1]) as port:
                  "Use simple arithmetic. " * repeats}]
 
     # Cover both a boundary within a tile and one exactly at its end.
-    for prefix, expected in [(instructions(24), 111), (instructions(16, "Please answer"), 80)]:
+    for prefix, expected in [(instructions(24), 111), (instructions(14, "Please answer"), 72)]:
         _, _, first = ask(port, prefix, "What is 2+2?")
         warm, n, saved = ask(port, prefix, "Calculate 1+2.")
         assert first == 0 and saved == expected and n - saved == 15

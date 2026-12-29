@@ -46,7 +46,7 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     if (format==8) {
         row*=4;
         if (row>=shape.x) return;
-        float4 acc[8]={};
+        float4 acc[FLASH_METAL_ROWS]={};
         w+=row*shape.z+34*(lane/8);
         for (uint col=0;col<shape.y;col+=128,w+=136) {
             float4 a[4];
@@ -70,7 +70,7 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
         if (row>=shape.x) return;
         w+=row*shape.z;
         uint g=2*(lane/8);
-        float4 sum[8]={};
+        float4 sum[FLASH_METAL_ROWS]={};
         for (uint col=0;col<shape.y;col+=256,w+=144) {
             float4x4 a[4];
             for (uint r=0;r<4;r++) a[r]=q4_pair(w+r*shape.z,lane,false);
@@ -88,7 +88,7 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     row*=2;
     if (row>=shape.x) return;
     w+=row*shape.z;
-    float2 sum[8]={};
+    float2 sum[FLASH_METAL_ROWS]={};
     if (format==12) {
         // For decode, split the SIMD group across two superblocks to
         // amortize each scale/min pair over sixteen weights per lane.
