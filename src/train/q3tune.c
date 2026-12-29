@@ -187,7 +187,8 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
 static int features(Samples *d,const Q3Model *m,const char *path) {
     // A resumed optimizer must see the same projection reduction order.
     // Keep old CPU identities and allow either adapter on either device.
-    d->data=m->linear ? q3_hash(seed,"cuda",4) : seed;
+    d->data=m->tensor_cores ? q3_hash(seed,"cuda-mma",8) :
+            m->linear ? q3_hash(seed,"cuda",4) : seed;
     d->s=q3_state(m,Q3_CONTEXT);
     int bad=!d->s || q3_dataset(path,collect,d) || flush_features(d);
     q3_free(d->s);
@@ -327,11 +328,12 @@ static int fit(Q3Adapter *a,const Q3Model *m,Samples *d,Samples *eval,int epochs
 int q3_tune(int argc,char **argv) {
     const char *resume=NULL,*eval=NULL,*module=NULL;
     Q3Options options={0};
-    int threads=0,epochs=0,cuda=0;
+    int threads=0,epochs=0,cuda=0,tensor_cores=0;
     if (argc<6) goto usage;
     for (int i=6;i<argc;) {
         const char *key=argv[i++];
         if (!strcmp(key,"--cuda") && !cuda) { cuda=1; continue; }
+        if (!strcmp(key,"--tensor-cores") && !tensor_cores) { tensor_cores=1; continue; }
         if (i>=argc) goto usage;
         const char *v=argv[i++];
         if (!strcmp(key,"--resume") && !resume) resume=v;
@@ -355,6 +357,7 @@ int q3_tune(int argc,char **argv) {
         }
     }
     if (threads>16 || epochs>MaxEpochs || (eval && !strcmp(eval,"-") && !strcmp(argv[4],"-"))) goto usage;
+    if (tensor_cores && !cuda) goto usage;
     int qv=module ? !strcmp(module,"qv") : q3_is_qv(resume);
     if (cuda && qv) { fprintf(stderr,"--cuda requires Qwen3 head training\n"); return 1; }
     if (!qv && (options.rank || options.layers || options.lr || options.alpha || options.accum)) goto usage;
@@ -368,7 +371,7 @@ int q3_tune(int argc,char **argv) {
         q3_close(&m);
         return rc;
     }
-    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,0)) { q3_close(&m); return 1; }
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     Q3Adapter *a=resume ? q3_adapter(resume,&m,argv[3]) : calloc(1,sizeof(Q3Adapter));
     Samples *train=calloc(1,sizeof(Samples)),*held=calloc(1,sizeof(Samples));
     int bad=1;
@@ -413,12 +416,13 @@ usage:
 // Q/V evaluation reruns the affected layers. Only head adapters share all
 // frozen features. Neither path performs optimizer steps or writes files.
 int q3_eval(int argc,char **argv) {
-    int threads=0,cuda=0;
+    int threads=0,cuda=0,tensor_cores=0;
     const char *path=NULL;
     if (argc<5) goto usage;
     for (int i=5;i<argc;) {
         const char *key=argv[i++];
         if (!strcmp(key,"--cuda") && !cuda) { cuda=1; continue; }
+        if (!strcmp(key,"--tensor-cores") && !tensor_cores) { tensor_cores=1; continue; }
         if (i>=argc) goto usage;
         const char *v=argv[i++];
         if (!strcmp(key,"--adapter") && !path) path=v;
@@ -426,6 +430,7 @@ int q3_eval(int argc,char **argv) {
                  strspn(v,"0123456789")==strlen(v) && atoi(v)>0 && atoi(v)<=16) threads=atoi(v);
         else goto usage;
     }
+    if (tensor_cores && !cuda) goto usage;
     q_threads(threads ? threads : 8);
     Q3Model m;
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
@@ -435,7 +440,7 @@ int q3_eval(int argc,char **argv) {
         q3_close(&m);
         return rc;
     }
-    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,0)) { q3_close(&m); return 1; }
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     Q3Adapter *base=calloc(1,sizeof(Q3Adapter));
     Q3Adapter *a=path ? q3_adapter(path,&m,argv[3]) : NULL;
     Samples *d=calloc(1,sizeof(Samples));
