@@ -47,7 +47,9 @@ static int prompt(FILE *out,TrainChat *c,int close_array) {
 static int tools(FILE *out,TrainChat *c) {
     if (!c->tool) return 0;
     fputs(",\"tools\":[",out);
-    if (!json_sorted(out,&c->j,c->tool)) return 1;
+    // The input has passed ambiguous(). Preserve declaration order in
+    // both the teacher request and the student's tokenized prompt.
+    json_raw(out,&c->j,c->tool);
     fputc(']',out);
     return ferror(out);
 }

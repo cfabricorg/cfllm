@@ -98,7 +98,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Teacher)
         assert all(json.loads(row)["stop_at_eos"] for row in merged.splitlines())
         assert data[0] == {"stop_at_eos": True, "messages": [*chat["messages"], {"role": "assistant", "content": 'hello\n"world"'}]}
         for row in data[1:]:
-            assert row["tools"] == weather["tools"]
+            assert json.dumps(row["tools"]) == json.dumps(weather["tools"])
+            assert json.dumps(requests[-1]["tools"]) == json.dumps(row["tools"])
             call, = row["messages"][-1]["tool_calls"]
             assert call["function"] == {"name": "weather", "arguments": {"city": "Paris"}}
         assert "private" not in target.read_text()
