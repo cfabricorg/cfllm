@@ -45,6 +45,8 @@ class Slot:
     seed_error: bool = False
     evictions: int = 0
     prefetched: bool = False
+    adapter: str | None = None
+    adapter_error: bool = False
     startup_ms: float = 0
 
 
@@ -69,6 +71,9 @@ class Workers:
         self.prefetches = self.hits = 0
         self.available = None
         self.seeds = {}
+        self.adapters = {}
+        self.training_mb = None
+        self.test_worker = Slot()
         for m in self.managed.values():
             if self.budget or self.reserve:
                 require(m.memory_mb, f"{m.name} needs a memory_mb estimate")
@@ -83,13 +88,15 @@ class Workers:
             return {k: dict(active=s.active, queued=s.waiting, pid=s.proc.pid if s.proc else None,
                             loading=s.loading, starts=s.starts, crashes=s.crashes, startup_ms=s.startup_ms,
                             evictions=s.evictions, seeded=s.seeded, seed_error=s.seed_error,
+                            adapter=s.adapter, adapter_error=s.adapter_error,
                             reload_pending=s.reload) for k, s in self.slots.items()}
 
     def memory(self):
         with self.changed:
             return dict(max_loaded=self.limit, memory_mb=self.budget, min_free_mb=self.reserve,
                         estimated_loaded_mb=sum(m.memory_mb for m in self._loaded()),
-                        last_free_mb=self.available, prefetches=self.prefetches, prefetch_hits=self.hits)
+                        last_free_mb=self.available, training_mb=self.training_mb,
+                        prefetches=self.prefetches, prefetch_hits=self.hits)
 
     def completed(self, name):
         if not self.predict_after or name not in self.managed:
@@ -111,10 +118,11 @@ class Workers:
     def _fits(self, model):
         loaded = self._loaded()
         loading = sum(m.memory_mb for m in loaded if self.slots[m.name].loading)
-        return (len(loaded) < self.limit and
-                (not self.budget or sum(m.memory_mb for m in loaded) + model.memory_mb <= self.budget)
+        reserved = self.training_mb or 0
+        return (len(loaded) + (self.training_mb is not None) < self.limit and
+                (not self.budget or sum(m.memory_mb for m in loaded) + model.memory_mb + reserved <= self.budget)
                 and (not self.reserve or (self.available is not None and
-                     self.available >= self.reserve + model.memory_mb + loading)))
+                     self.available >= self.reserve + model.memory_mb + loading + reserved)))
 
     def pressure(self, m):
         with self.changed:
@@ -126,8 +134,8 @@ class Workers:
             if cold:
                 busy = [x for x in self._loaded()
                         if self.slots[x.name].active or self.slots[x.name].waiting]
-                blocked |= len(busy) >= self.limit or bool(self.budget and
-                           m.memory_mb + sum(x.memory_mb for x in busy) > self.budget)
+                blocked |= len(busy) + (self.training_mb is not None) >= self.limit or bool(self.budget and
+                           m.memory_mb + (self.training_mb or 0) + sum(x.memory_mb for x in busy) > self.budget)
             return blocked, (s.active + s.waiting) / m.capacity, cold
 
     def startup_ms(self, m):
@@ -145,7 +153,7 @@ class Workers:
                 proc.wait()
             except ProcessLookupError:
                 proc.wait()
-        s.proc = s.endpoint = None
+        s.proc = s.endpoint = s.adapter = None
         s.retry = 0
         s.reload = s.seeded = s.prefetched = False
         self.changed.notify_all()
@@ -170,12 +178,17 @@ class Workers:
                 self.available = free_mb()
         return True
 
-    def _start(self, m, s):
+    def _start(self, m, s, candidate=None):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         args = [self.binary, "-p", str(port)]
-        seed = self.seeds.get(m.name)
+        testing = s is self.test_worker
+        adapter = candidate if testing else self.adapters.get(m.name)
+        if adapter:
+            args.extend(["--adapter", adapter])
+            s.adapter = adapter.name
+        seed = None if testing else self.seeds.get(m.name)
         if seed and not s.seed_error and seed.exists() and seed.stat().st_size:
             s.seeded = True
             if m.kind == "snapshot":
@@ -232,7 +245,7 @@ class Workers:
                             self._stop(s)
                     if s.retry > time.monotonic():
                         raise Busy("worker restarting")
-                    if not s.loading and s.active < m.capacity:
+                    if not s.loading and not s.reload and s.active < m.capacity:
                         if m.name not in self.managed or s.proc:
                             break
                         if self._room(m, background):
@@ -259,6 +272,7 @@ class Workers:
                     s.startup_ms = 1000 * (time.monotonic() - begin)
                 except Exception:
                     with self.changed:
+                        s.adapter_error = s.adapter is not None
                         self._failed(s)
                     raise
                 finally:
@@ -275,6 +289,44 @@ class Workers:
                 s.active -= 1
                 s.last = time.monotonic()
                 self.changed.notify_all()
+
+    def activate(self, name, adapter):
+        with self.changed:
+            self.adapters[name] = adapter
+            s = self.slots[name]
+            s.reload = s.proc is not None
+            s.adapter_error = False
+            s.retry = 0
+            self.changed.notify_all()
+
+    @contextmanager
+    def training(self, model):
+        with self.changed:
+            if (self.closed.is_set() or self.training_mb is not None or
+                    any(s.active or s.waiting for s in self.slots.values()) or not self._room(model, True)):
+                raise Busy("waiting for idle training capacity")
+            self.training_mb = model.memory_mb
+        try:
+            yield
+        finally:
+            with self.changed:
+                self.training_mb = None
+                self.changed.notify_all()
+
+    @contextmanager
+    def benchmark(self, model, adapter):
+        s = self.test_worker
+        with self.changed:
+            if self.closed.is_set() or self.training_mb is None or s.proc:
+                raise Busy("no benchmark slot")
+            self._start(model, s, adapter)
+            endpoint = s.endpoint
+        try:
+            self._ready(model, s)
+            yield endpoint
+        finally:
+            with self.changed:
+                self._stop(s)
 
     def reseed(self, name):
         with self.changed:
@@ -323,5 +375,6 @@ class Workers:
     def close(self):
         self.closed.set()
         with self.changed:
+            self._stop(self.test_worker)
             for name in self.managed:
                 self._stop(self.slots[name])

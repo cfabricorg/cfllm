@@ -37,6 +37,23 @@ def scheduling():
     assert pick() == g
 
 
+def reservations():
+    from workers import Busy
+    args = Namespace(binary=binary, config=root/"etc/router.toml", check=True, supervise=True, port=None)
+    r = Router(args)
+    model = next(iter(r.pool.managed.values()))
+    with r.pool.training(model):
+        assert r.pool.pressure(model)[0]
+        assert r.pool.memory()["training_mb"] == model.memory_mb
+        try:
+            with r.pool.training(model):
+                raise AssertionError("two concurrent jobs")
+        except Busy:
+            pass
+    assert not r.pool.pressure(model)[0]
+    assert r.pool.memory()["training_mb"] is None
+
+
 def grading():
     from grading import answer, training_row, StreamReply
     import json
@@ -73,5 +90,6 @@ def grading():
 
 if __name__ == "__main__":
     scheduling()
+    reservations()
     grading()
     print("router scheduling passed")
