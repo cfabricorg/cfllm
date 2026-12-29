@@ -293,6 +293,22 @@ token. Total time includes prompt processing. Compare the message hashes
 across builds. Verbatim copying usually accepts longer drafts than original
 prose, so compare each workload separately.
 
+On Jetson AGX Thor, the following median decode rates came from three
+runs per build with one client, the same Q4_K_M target, a 4,096-token
+context and temperature zero. The baseline was `73af033`. The updated
+build used the assistant and the full 31B model. All four assistant
+messages matched across builds, including the tool arguments.
+
+| Request | Tokens after the first | Baseline tok/s | Updated tok/s | Updated total time |
+|---|---:|---:|---:|---:|
+| Python insertion sort | 47 | 6.29 | 25.57 | 2.13 s |
+| Weather tool call | 11 | 6.22 | 11.87 | 1.80 s |
+| Rain explanation | 31 | 6.32 | 11.24 | 3.05 s |
+| Copy a supplied checklist | 157 | 5.98 | 67.92 | 5.86 s |
+
+Only the copy workload exceeded 50 tok/s. Longer contexts, fewer accepted
+drafts and other GPU activity can lower throughput.
+
 #### Use PMAI with tools
 
 Start the server, then run this command in a second terminal from the
