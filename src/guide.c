@@ -601,8 +601,20 @@ static int order_results(Json *j,char **body) {
                 Json parsed={0};
                 int ok=s && json_parse(&parsed,s) && json_is(&parsed,1,'{');
                 json_free(&parsed);
+                if (!ok) {
+                    // Repair only the inner argument string, then give
+                    // native templates and guided history the same JSON.
+                    ok=guide_parse_args(&parsed,&s,1) && json_is(&parsed,1,'{');
+                    json_free(&parsed);
+                    if (!ok || (!f && !(f=open_memstream(&updated,&length)))) {
+                        free(s);
+                        goto bad;
+                    }
+                    fwrite(*body+from,1,j->tokens[args].start-from,f);
+                    json_quote(f,s);
+                    from=j->tokens[args].end;
+                }
                 free(s);
-                if (!ok) goto bad;
             }
             ids[n++]=id;
         }

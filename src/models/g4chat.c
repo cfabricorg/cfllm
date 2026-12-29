@@ -260,7 +260,7 @@ static int previous_call(Prompt *p,size_t call,size_t *pending) {
     // Accept both the CLI's object and OpenAI's serialized JSON arguments.
     char *raw=json_is(j,args,'"') ? json_string(j,args) : canonical(j,args);
     Json a={0};
-    char *data=raw && json_parse(&a,raw) ? canonical(&a,1) : NULL;
+    char *data=guide_parse_args(&a,&raw,1) ? canonical(&a,1) : NULL;
     int bad=!data || !json_is(&a,1,'{') || (tool && !guide_accepts(tool->args,data));
     if (!bad) {
         mark(p,G4_CALL);
@@ -280,7 +280,7 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
     G4Chat *c=p->c;
     Json *j=&c->j;
     size_t msg=*current,calls=json_get(j,msg,"tool_calls");
-    size_t pending[G4_TOOLS];
+    size_t pending[G4_TOOLS],results[G4_TOOLS]={0};
     int n=0,base=c->used;
     if (calls && !json_is(j,calls,'[')) return -1;
     for (size_t i=json_first(j,calls);i;i=json_next(j,calls,i)) {
@@ -293,7 +293,14 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
         char *id=json_string(j,json_get(j,item,"tool_call_id"));
         int k=id ? used(c,id)-base : -1;
         free(id);
-        if (k<0 || k>=n || !pending[k]) return -1;
+        if (k<0 || k>=n || results[k]) return -1;
+        results[k]=item;
+        *current=item;
+    }
+    // The template identifies responses by name. Preserve call order
+    // when several calls to the same function finish out of order.
+    for (int k=0;k<n;k++) {
+        size_t item=results[k];
         mark(p,G4_RESPONSE);
         put(p,"response:");
         char *name=json_string(j,pending[k]);
@@ -305,8 +312,6 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
         free(result);
         put(p,"}");
         mark(p,G4_END_RESPONSE);
-        pending[k]=0;
-        *current=item;
     }
     content(p,j,json_get(j,msg,"content"),n!=0);
     return n;

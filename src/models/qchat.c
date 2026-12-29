@@ -133,7 +133,7 @@ static int previous_call(Json *j,size_t call,QTokens *t) {
     if (json_is(j,args,'"')) {
         Json obj;
         char *a=json_string(j,args);
-        if (!a || !json_parse(&obj,a)) bad=1;
+        if (!guide_parse_args(&obj,&a,1)) bad=1;
         else {
             bad=arguments(f,&obj,1);
             json_free(&obj);
