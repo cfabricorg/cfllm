@@ -287,13 +287,28 @@ assistant while keeping prompt lookup.
 ## Learn draft continuations during inference
 
 ```sh
-CFLLM_G4_LEARN=:memory: CFLLM_G4_TRACE=1 ./cfllm etc/gemma4.toml
+CFLLM_G4_TRACE=1 ./cfllm --learn etc/gemma4.toml
 # Or persist across restarts in a private directory for a single trusted user
 mkdir -p -m 700 build/personal
-CFLLM_G4_LEARN=build/personal/parent.replay ./cfllm etc/gemma4.toml
+./cfllm --learn=build/personal/parent.replay etc/gemma4.toml
 ```
 
-Learning is off by default. A file contains **reversible token IDs**, including
+Replay is off by default. Use `--learn` to keep drafts in memory for the
+lifetime of the server or a `run ... --chat-stream` process. A single
+`run` needs a file to reuse examples on the next invocation. To persist
+data use `--learn=FILE` with the equals sign. Paths on the command line
+are relative to the working directory.
+
+In the existing `[gemma4]` table, set `learn = true` or `learn = ":memory:"`
+for memory, `learn = "../build/personal/parent.replay"` for a file relative
+to the TOML file, or `learn = false` to disable replay. The CLI takes
+precedence over TOML, followed by `CFLLM_G4_LEARN` (`:memory:` or a path).
+`--no-learn` disables replay even if both are set. Calibration and assistant
+adaptation use their own settings. Replay leaves the base weights intact.
+Run `python3 tests/gemma-replay.py` with the cached CUDA model to check
+precedence, repeated drafts, restart and failed writes.
+
+A file contains **reversible token IDs**, including
 parts of prompts, replies, tool schemas, arguments and results. Use only on
 traffic you intend to train on. Keep the directory private, use a separate
 path per model and user, and stop the server before deleting a snapshot to
