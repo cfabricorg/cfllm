@@ -204,10 +204,10 @@ static void score_rows(void *arg,int lane,int lanes) {
 static int verify_rows(int start,const float *hidden,int rows) {
     CfLookup *d=&decoder.lookup;
     const int *ids=d->ids;
-    // Amortize the 1.24 GB BF16 projection over a strong learned run.
-    // Keep early exit for short or prompt-only guesses. In either case
-    // use only the scores through the first target correction.
-    int batch=d->learned && rows>=4;
+    // Amortize the 1.24 GB BF16 projection over a strong learned run
+    // or a long verbatim span of the source file in this request.
+    // Only the prefix through the first target correction can commit.
+    int batch=(d->learned && rows>=4) || (d->memory && rows>CF_LOOKUP_ROWS);
     int reduced=-1;
     if (batch && decoder.model.linear && !decoder.adapter)
         reduced=linear_greedy_rows(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,d->ready,rows);
@@ -246,6 +246,9 @@ static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampl
     cf_lookup_init_scored(&decoder.lookup,sampling,Q3_TILE);
     cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
     if (decoder.lookup.memory) {
+        // A long suffix can identify unchanged code even on the first
+        // request. The proposer still truncates short or ambiguous matches.
+        decoder.lookup.prompt_width=Q3_TILE;
         CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
         cf_lookup_copy(&decoder.lookup,t->ids,t->count,&tool);
     }
