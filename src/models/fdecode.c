@@ -557,7 +557,7 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
 // and, finally, four vocabulary projections.
 typedef struct {
     float x[4*8192],h[4*8192],out[4*8192];
-    float q[4*16384],k[4*4096],v[4*4096],a[4*8192];
+    float q[4*16384],k[4*4096],v[4*4096],a[4*12288];
     float scores[4*128],prob[4*8];
     int ids[4*8];
 } DenseTile;
@@ -604,13 +604,15 @@ static void four_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cach
     four_project(s,&b->o,gate,w->out,0);
 }
 
-static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsigned short *cache) {
+static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsigned short *cache,
+                            const float *angles) {
     const FlashShape *p=s->model->shape;
     int d=p->head,h=d*p->heads,k=d*p->kv;
     int step=p->family==FLASH_HYBRID ? 2*d : d;
     four_project(s,&b->q,w->h,w->q,0);
     four_project(s,&b->k,w->h,w->k,0);
     four_project(s,&b->v,w->h,w->v,0);
+    if (s->failed) return;
     if (b->qb.data) for (int i=0;i<4;i++) {
         add(s,w->q+i*h,(const float *)b->qb.data,h);
         add(s,w->k+i*k,(const float *)b->kb.data,k);
@@ -621,6 +623,26 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         norm(s,w->k,&b->kn,w->k,4*p->kv,d);
     }
     int adjacent=p->family==FLASH_REKA || p->family==FLASH_LLAMA3;
+    if (!s->gpu) {
+        // Q, K, V and the output projection each read a weight row
+        // once. Keep the serial rotary and causal cache operations.
+        FlashWork *one=s->w;
+        int start=s->pos;
+        for (int i=0;i<4;i++) {
+            s->pos=start+i;
+            memcpy(s->angle,angles+i*p->rot,p->rot*sizeof(float));
+            memcpy(one->q,w->q+i*b->q.rows,b->q.rows*sizeof(float));
+            memcpy(one->k,w->k+i*k,k*sizeof(float));
+            memcpy(one->v,w->v+i*k,k*sizeof(float));
+            rotate(s,one->q,p->heads,step,adjacent);
+            rotate(s,one->k,p->kv,d,adjacent);
+            attend(s,cache);
+            memcpy(w->a+i*h,one->a,h*sizeof(float));
+        }
+        s->pos=start;
+        four_project(s,&b->o,w->a,w->out,0);
+        return;
+    }
     int half=p->rot/2;
     FAddr qr[]={(FAddr)w->q,(FAddr)s->angles,half,4*p->heads,step,adjacent,p->heads};
     FAddr kr[]={(FAddr)w->k,(FAddr)s->angles,half,4*p->kv,d,adjacent,p->kv};
@@ -727,13 +749,14 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         const FlashLayer *b=m->layer+l;
         norm(s,w->x,&b->norm,w->h,4,d);
         if (b->conv.data) four_recurrent(s,w,l,cache);
-        else if (s->gpu) dense_attention(s,w,b,cache);
-        else {
-            int start=s->pos;
+        else if (p->family!=FLASH_GLM) {
             s->window=gemma && (l+1)%m->period ? m->window : 0;
+            dense_attention(s,w,b,cache,s->window ? local : global);
+        } else {
+            int start=s->pos;
             for (int i=0;i<4;i++) {
                 s->pos=start+i;
-                memcpy(s->angle,(s->window ? local : global)+i*p->rot,p->rot*sizeof(float));
+                memcpy(s->angle,global+i*p->rot,p->rot*sizeof(float));
                 memcpy(s->w->h,w->h+i*d,d*sizeof(float));
                 attention(s,b,cache);
                 if (s->failed) return 1;
