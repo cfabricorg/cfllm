@@ -104,9 +104,9 @@ CASES = {
     "expertgroup110": ("experts", "EXPERT_GROUP\n#define EXPERT_NATIVE", EXPERT[:-1]+["const unsigned *"]),
     "groupdown110": ("experts", "EXPERT_GROUP\n#define EXPERT_NATIVE\n#define EXPERT_DOWN", EXPERT[:-1]+["const unsigned *"]),
     "deltaconv": ("deltaconv", "", ["float *", "const unsigned short *", "float *",
-                                   "unsigned", "float *", "unsigned"]),
+                                   "unsigned", "float *", "unsigned", "float *"]),
     "delta": ("delta", "", ["const float *", "float *", "const float *", "const float *",
-                           "float *", "unsigned", "float *", "unsigned"]),
+                           "float *", "unsigned", "float *", "unsigned", "float *"]),
     "replay": ("replay", "", ["float *", "const float *", "unsigned", "unsigned"]),
 }
 
