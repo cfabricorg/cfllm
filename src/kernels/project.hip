@@ -124,10 +124,16 @@ static int multiply(int type,Address w,Address scales,float factor,int rows,int 
                                     rows,cols,(float *)x,(float *)out,n,type);
     return failed(hipGetLastError());
 }
+static int attend_tile(Address q,Address k,Address v,Address out,Address sinks,int pos,int n,int window) {
+    int warps=n*(sinks ? 64 : 32);
+    kvattend<<<warps/4,128>>>((const float *)q,(const float *)k,(const float *)v,
+                              (float *)out,(const float *)sinks,pos,n,window);
+    return failed(hipGetLastError());
+}
 extern "C" int cfllm_hip_linear_v2(LinearDriver *driver) {
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return 1;
-    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply};
+    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile};
     return 0;
 }
 

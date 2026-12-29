@@ -102,6 +102,7 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
     if (device>DEVICE_CPU) {
         m->linear=linear_open(device,0);
         if (!m->linear) return 1;
+        m->attend=linear_attention(Q3_LAYERS,Q3_KV,Q3_CONTEXT);
         if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
                              device==DEVICE_HIP ? "HIP" : "CUDA");
     }

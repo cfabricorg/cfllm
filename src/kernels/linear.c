@@ -24,7 +24,8 @@ static struct {
     Entry table[SLOTS];
     unsigned long room;
     int count;
-    Address slab,x,y;
+    Address slab,x,y,kv;
+    int cap,stride,layers,valid[64];
     float *tile;
 } state;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
@@ -129,7 +130,53 @@ done:
     return 0;
 }
 
+// One decoder owns these layers. Mirror a bounded prefix of the host KV
+// cache. A rewind invalidates only the suffix, even across a CPU-only tile.
+static int attend_tile(int layer,int pos,int n,const float *q,const float *keys,
+                       const float *values,float *out,const float *sinks,int window) {
+    if (layer<0 || layer>=state.layers || pos<0 || n<1 || n>TILE ||
+        state.stride!=(sinks ? 512 : 1024)) return -1;
+    int first=state.valid[layer];
+    if (first>pos) first=pos;
+    state.valid[layer]=first;
+    if (pos+n<64 || pos+n>state.cap) return 0;
+    LinearDriver *d=&state.driver;
+    unsigned long stride=state.stride*sizeof(float),span=stride*state.cap;
+    Address k=state.kv+2*layer*span,v=k+span;
+    unsigned long offset=first*stride,bytes=(pos+n-first)*stride;
+    unsigned long query=n*4096*sizeof(float);
+    Address sink=sinks ? state.x+query : 0;
+    pthread_mutex_lock(&lock);
+    int bad=d->activate() || d->put(k+offset,keys+first*state.stride,bytes) ||
+        d->put(v+offset,values+first*state.stride,bytes) || d->put(state.x,q,query) ||
+        (sinks && d->put(sink,sinks,64*sizeof(float))) ||
+        d->attend(state.x,k,v,state.y,sink,pos,n,window) || d->get(out,state.y,query);
+    pthread_mutex_unlock(&lock);
+    if (bad) return -1;
+    state.valid[layer]=pos+n;
+    return 1;
+}
+
+LinearAttention linear_attention(int layers,int stride,int context) {
+    LinearDriver *d=&state.driver;
+    const char *enabled=getenv("CFLLM_GPU_KV");
+    if (!d->attend || state.kv || layers<1 || layers>64 || (stride!=512 && stride!=1024) ||
+        (enabled && !strcmp(enabled,"0"))) return NULL;
+    unsigned long row=2UL*layers*stride*sizeof(float);
+    unsigned long limit=d->available/16/row;
+    int cap=context<4096 ? context : 4096;
+    if (limit<cap) cap=limit;
+    Address kv;
+    if (cap<64 || d->alloc(&kv,row*cap)) return NULL;
+    state.kv=kv;
+    state.layers=layers;
+    state.stride=stride;
+    state.cap=cap;
+    return attend_tile;
+}
+
 void linear_close(void) {
+    if (state.kv) state.driver.release(state.kv);
     for (int i=0;i<SLOTS;i++) if (state.table[i].host) state.driver.release(state.table[i].device);
     if (state.slab) state.driver.release(state.slab);
     if (state.x) state.driver.release(state.x);

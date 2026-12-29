@@ -130,9 +130,11 @@ Use `auto` to let the model decide when to call another tool. See
 
 ## Memory and execution
 
-On HIP, Qwen3, Qwen4, Gemma and GPT-OSS retain the KV cache and compute
-attention and sampling on the host. The same applies to Qwen3 and GPT-OSS
-on CUDA. This is inference offload. Training stays on CPU.
+Qwen3 NVFP4 and GPT-OSS mirror a prefix of their host KV cache on CUDA
+and HIP. The mirror uses up to one sixteenth of free memory at startup,
+capped at 4,096 positions. Tiles ending before position 64 or beyond the
+mirror use host attention. Set `CFLLM_GPU_KV=0` to disable the mirror.
+Qwen4 and Gemma use host attention on HIP. Training stays on CPU.
 Qwen4 uses staged projections on NVIDIA GPUs without coherent host page
 tables. Gemma switches to staged projections when its full CUDA workspace
 or packed weights cannot be allocated. Force this mode for either model

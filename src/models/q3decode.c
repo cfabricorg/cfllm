@@ -227,8 +227,13 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     }
     rotate(s,s->q,b->qnorm,32,n);
     rotate(s,k,b->knorm,8,n);
-    Attention a={s,keys,keys+span,n};
-    q_parallel(attention,&a);
+    int handled=s->model->attend && !raw_q ?
+        s->model->attend(index,s->pos,n,s->q,keys,keys+span,s->a,NULL,0) : 0;
+    if (handled<0) return 1;
+    if (!handled) {
+        Attention a={s,keys,keys+span,n};
+        q_parallel(attention,&a);
+    }
     if (q3_project(s,&b->o,s->a,s->h,n)) return 1;
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     norm(s->x,b->post,s->h,n);

@@ -17,6 +17,7 @@
 enum { D=GPT_WIDTH, KV=512, QUERY=4096, WINDOW=128, TILE=32 };
 static GptWeights weights;
 static Linear project;
+static LinearAttention gpu_attend;
 static int capacity,vocab;
 static struct {
     int pos,cap,next,pending,cached;
@@ -121,6 +122,11 @@ static int forward(const int *tokens,int n) {
             for (int j=0;j<KV;j++) { k[i*KV+j]+=a->kb[j]; v[i*KV+j]+=a->vb[j]; }
             for (int j=0;j<QUERY;j+=64) cf_rotate_halves(q+j,angles+i*64,32);
             for (int j=0;j<KV;j+=64) cf_rotate_halves(k+i*KV+j,angles+i*64,32);
+        }
+        int handled=gpu_attend ? gpu_attend(l,seq.pos,n,seq.query,keys,values,
+                                             seq.mix,a->sinks,l%2 ? 0 : WINDOW) : 0;
+        if (handled<0) return 1;
+        if (!handled) for (int i=0;i<n;i++) {
             int pos=seq.pos+i;
             int first=!(l%2) && pos>=WINDOW ? pos-WINDOW+1 : 0;
             attend(a,keys,values,first,pos,i);
@@ -162,6 +168,7 @@ int gpt_start(const char *path,int device,int context,int rows) {
     vocab=rows ? rows : GPT_VOCAB;
     project=linear_open(device,0);
     if (!project) return 1;
+    gpu_attend=linear_attention(GPT_LAYERS,KV,capacity);
     if (!quiet) fprintf(stderr,"GPT-OSS 20B %s BF16 and MXFP4 projections on device 0\n",
                         device==DEVICE_HIP ? "HIP" : "CUDA");
     return 0;
