@@ -169,6 +169,21 @@ the general loop. Run the same benchmark binary on the same core when
 checking timing variation. Measure end-to-end generation separately
 with `make bench-stories` and a local TinyStories checkpoint.
 
+### Qwen3 CPU input gradients
+
+The [Qwen3 Chapel kernels](../src/models/qwen3.chpl) accumulate four
+successive weight rows in each pass over the gradient. This keeps the
+FP32 destination in a vector across the four additions. The CPU decoder
+handles a short final group one row at a time. Rebuild the sibling
+CFabric compiler with commit `674ba3eb4` or later for SIMD lowering.
+
+On Thor, one worker computing a 32-position input gradient for a
+4,096 × 4,096 NVFP4 matrix took 64.09 ms with single-row updates and
+46.92 ms with four-row updates. These are medians of three trials,
+each averaging three calls after warmup. The decoder tests compare the
+result byte for byte with single-row accumulation, including odd row
+counts, nonzero starting gradients and a scalar tail.
+
 ## Optional CUDA projection tuning
 
 The [GPT-OSS projections](../src/kernels/gpt_vocab.chpl) share

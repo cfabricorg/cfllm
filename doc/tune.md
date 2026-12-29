@@ -563,6 +563,34 @@ compute independent vocabulary losses and SwiGLU rows in parallel.
 The trainer sums losses in token order and updates the LoRA factors
 on the CPU.
 
+### Reuse frozen inputs across Q/V runs
+
+When training the last few layers, add `--prefix-cache FILE` to skip
+the frozen part of the decoder on subsequent runs. The first run
+creates a private file. Later runs read it without modifying it.
+Omit the option for the default in-memory behavior.
+
+```sh
+for rank in 4 8; do
+    ./cfllm tune qwen3 "$QWEN3" train.jsonl "build/qv-rank-$rank.adapter" \
+        --lora qv --layers 2 --rank "$rank" --alpha 8 --accum 2 --threads 8 \
+        --cuda --tensor-cores --eval dev.jsonl --prefix-cache build/qv.prefix
+done
+```
+
+A fresh trial can change rank, alpha, learning rate, accumulation or
+epoch count. Resume still uses the saved adapter settings. Keep the same
+base model, tokenizer, training and evaluation tokens, label boundaries,
+layer count and compute mode. Changing the GPU attention limit can also
+invalidate the file. A mismatch or a failed checksum stops training
+before an update. Choose a new path when changing the inputs.
+
+Use trusted files from the same build and machine. Treat the derived
+activations as private training data. The file stores only the FP32
+residuals that fit the in-memory cache, up to 512 MiB per dataset plus
+a header and checksum. Uncached turns are recomputed. The option
+requires at least one frozen layer and one cacheable turn.
+
 ### Measure Q/V training time
 
 Run the [benchmark](../tools/bench-q3-training.sh) from the repository root
@@ -607,6 +635,7 @@ arguments and task completion on your own held-out examples.
 
 | Q/V option | Default | Meaning |
 | --- | ---: | --- |
+| `--prefix-cache FILE` | Off | Reuse frozen inputs across runs with the same data and layer boundary |
 | `--layers` | 36 | Number of consecutive blocks at the end of the decoder, from 1 to 36 |
 | `--rank` | 8 | Rank of each independent query and value update, from 1 to 128 |
 | `--alpha` | rank | Positive numerator of the LoRA scale, at most 65,536 |
@@ -630,8 +659,10 @@ partial batch is flushed at each epoch boundary. `--eval` is read-only.
 Standalone evaluation runs the base and adapter on the same histories.
 
 The [decoder](../src/models/q3decode.c) checkpoints one 4,096-element
-residual per input position per adapted block, then recomputes intermediate
-activations during the backward pass. It traverses tiles in reverse so
+residual per input position per adapted block. When a turn has frozen
+inputs, the decoder can reuse up to 64 MiB of its idle KV allocation for
+raw queries and keys, pre-FFN residuals and SwiGLU inputs. It recomputes
+tiles that do not fit. It traverses tiles in reverse so
 later queries contribute to gradients of earlier keys and values. In
 the last block, a tile with no supervised predictions needs only keys
 and values. The trainer skips its queries and feed-forward network
