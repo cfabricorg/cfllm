@@ -202,7 +202,57 @@ cannot establish the cost of the full checkpoint.
 
 ## GLM-4.7 performance on Jetson AGX Thor
 
-### Four-position CUDA prefill and faster decode
+### Greedy lookup, prefix hits and long attention
+
+With a compatible GLM-4.7 GGUF, full CUDA can verify up to three
+proposals alongside the last confirmed token. It uses only token
+history from the current request. The model scores each position with
+its own causal limit. A mismatch keeps the target's correction and
+discards later KV positions. After a tile with fewer than two matched
+proposals, the decoder takes eight ordinary steps before trying again.
+Sampling and constrained output use the ordinary path.
+
+To see proposal matches, run
+
+```sh
+CFLLM_FLASH_TRACE=1 ./cfllm --cuda --no-think -n 40 run glm-4.7-flash \
+    'List the integers from 1 to 50, separated by commas. No other words.'
+```
+
+Set `CFLLM_FLASH_NO_DRAFT=1` to compare single-token generation.
+Lookup helps regular lists and repeated text. An incorrect guess costs
+an extra verification pass over the rejected positions. Even with no
+proposals, the fused Q4_K expert kernel shares input loads between gate
+and up rows and computes the activation in the same warp.
+
+Above 512 visible positions, every warp shares the latent cache between
+two query heads. The scan uses 32 spans per head. Changing the span
+count changes the order of floating-point sums and can affect close
+rankings. At a fixed span count, the paired and single-head kernels
+produced identical partial sums at 513, 2,047 and 8,192 positions.
+The CUDA test also checks the normalized values against the earlier
+16-span schedule. See the [parallelism audit](parallelism.md#flash-gguf).
+
+#### Measuring a prefix hit
+
+For an exact greedy repeat, the worker can return the first prediction
+without submitting a new forward pass. Later tokens still go through
+the target. Launch `./cfllm etc/glm-flash.toml`, then run
+
+```sh
+python3 tools/bench-flash.py --server-port 8183 --contexts 24 --tokens 1 --fill --repeat 8
+python3 tools/bench-flash.py --server-port 8183 --contexts 63 --tokens 40 --fill --repeat 4
+python3 tools/bench-flash.py --server-port 8183 --contexts 8192 --tokens 40 --fill --repeat 4
+```
+
+The first two commands use the same 23-token prompt. The context
+argument sets the total prompt and output budget on the existing
+server. Use `elapsed_ms` for one-token HTTP latency. With one output
+token, `decode_tokens` is zero. In a 40-token completion the separate
+decode rate covers 39 predictions. The benchmark checks the generated
+text and token count across repeats.
+
+### Earlier four-position CUDA prefill and faster decode
 
 The short-prompt test uses the pinned Q4_K_M file, an 8,192-token limit,
 23 prompt tokens and 40 greedy output tokens. Each trial starts a fresh
@@ -229,13 +279,13 @@ all trials, including any that overlap another job.
 
 On Thor, up to eight threads fault in the mapped GGUF pages. During
 prefill four positions share each dense weight load and route to experts
-independently. The last prompt position and each generated token still
-use the single-position path. Further changes pair adjacent Q4_K output
+independently. These builds used the single-position path for the
+last prompt position and each generated token. Further changes pair adjacent Q4_K output
 rows, unroll Q8 head projections and load four cached FP16 channels at
 once. A synthetic 8K attention scan over 16 spans fell from 344 to
 246 microseconds before merging. All these paths retain FP32 dot products.
 
-### Full 8K context and prefix reuse
+### Earlier full 8K context and prefix reuse
 
 With a 32,000,000,000-byte memory cap and swap disabled, a CLI run at
 `631f2c5` took 307.42 seconds to first token and decoded at 8.61 tokens/s.
@@ -249,21 +299,10 @@ The server counts the first prediction in prompt time and the next
 39 in decode. Load, prefix reuse and the number of visible cache
 positions all affect these measurements.
 
-Start the server with `./cfllm etc/glm-flash.toml`. Keep one worker so
-repetitions use the same cache. In another terminal run
-
-```sh
-python3 tools/bench-flash.py --server-port 8183 --contexts 8192 --fill --repeat 4
-```
-
-The first request fills the cache on a fresh server. Each JSON record
-includes the number of cached prompt tokens and end-to-end elapsed time.
-The benchmark checks the generated text and token count across repeats.
-
-To try the same short prompt as the CLI comparison, replace 8192 with
-63 (23 input and 40 output tokens). On a fresh server this took 1.35 s
-for the first request. Three repeats reused 22 tokens and took 0.96 s
-median for the entire response, including 24.2 ms of prompt processing.
+In an earlier 23-token prompt test, a fresh server took 1.35 seconds
+to generate 40 tokens. Three repeats reused 22 tokens and took 0.96 s
+median for the entire response, including 24.2 ms to process the last
+prompt token. Current builds also reuse the final greedy prediction.
 
 ### Earlier projection and CUDA graph measurements
 
@@ -326,8 +365,10 @@ files the largest residual error was 2.28e-6 or less. Expert ordering
 and greedy IDs matched exactly. For both GLM exports the test also feeds
 16 prompt positions to the serial and four-position CUDA paths, adds
 one continuation and compares the full cache and next-token logits
-byte for byte. This exercises the transition to split attention and
-CUDA graph replay.
+byte for byte. The verification test also checks all four vocabulary
+rows against serial predictions, rejects a suffix and compares the
+entire cache after the correction. These checks cover graph replay
+and the transition to split attention.
 
 A separate llama.cpp CPU run used the same Hub GGUF and the 15-token
 counting prompt. At each position, the three runs scored the same prefix
