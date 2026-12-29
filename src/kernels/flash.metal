@@ -65,25 +65,25 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
         }
     } else {
         // Each high byte completes four nibbles spaced 32 columns apart.
-        uint h=lane/16, j=2*(lane%16);
-        for (uint col=0;col<shape.y;col+=256,w+=210) {
-            float2 w0[2],w1[2],w2[2],w3[2];
+        uint h=(lane/8)%2, j=4*(lane%8);
+        for (uint col=256*(lane/16);col<shape.y;col+=512,w+=420) {
+            float4 w0[2],w1[2],w2[2],w3[2];
             for (uint r=0;r<2;r++) {
-                device const uchar *base=w+r*shape.z;
+                device const uchar *base=w+r*shape.z+210*(lane/16);
                 device const uchar *p=base+64*h+j;
-                uchar2 a=*(device const uchar2 *)p, b=*(device const uchar2 *)(p+32);
-                uchar2 c=*(device const uchar2 *)(base+128+32*h+j);
+                uchar4 a=*(device const packed_uchar4 *)p, b=*(device const packed_uchar4 *)(p+32);
+                uchar4 c=*(device const packed_uchar4 *)(base+128+32*h+j);
                 device const char *s=(device const char *)(base+192)+8*h+j/16;
                 float d=fp16_at(base+208);
-                w0[r]=(float2((a&15)|((c&3)<<4))-32.f)*(d*s[0]);
-                w1[r]=(float2((b&15)|((c&12)<<2))-32.f)*(d*s[2]);
-                w2[r]=(float2((a>>4)|(c&48))-32.f)*(d*s[4]);
-                w3[r]=(float2((b>>4)|((c&192)>>2))-32.f)*(d*s[6]);
+                w0[r]=(float4((a&15)|((c&3)<<4))-32.f)*(d*s[0]);
+                w1[r]=(float4((b&15)|((c&12)<<2))-32.f)*(d*s[2]);
+                w2[r]=(float4((a>>4)|(c&48))-32.f)*(d*s[4]);
+                w3[r]=(float4((b>>4)|((c&192)>>2))-32.f)*(d*s[6]);
             }
             for (uint t=0;t<batch;t++) {
-                device const float2 *v=(device const float2 *)(x+t*shape.y+col+128*h+j);
+                device const float4 *v=(device const float4 *)(x+t*shape.y+col+128*h+j);
                 for (uint r=0;r<2;r++)
-                    sum[t][r]+=dot(w0[r],v[0])+dot(w1[r],v[16])+dot(w2[r],v[32])+dot(w3[r],v[48]);
+                    sum[t][r]+=dot(w0[r],v[0])+dot(w1[r],v[8])+dot(w2[r],v[16])+dot(w3[r],v[24]);
             }
         }
     }
