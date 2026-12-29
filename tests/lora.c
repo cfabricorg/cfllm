@@ -59,11 +59,11 @@ static int projection(void) {
     return 0;
 }
 
-// Rank eight exercises the production dot-product and update loops.
-// The last column also checks the scalar remainder after vector blocks.
-static int wide_rows(void) {
-    enum { R=13, C=35, K=8, B=C*K, N=(C+R)*K };
-    float a[C],w[N],z[K],dy[R],grad[N]={0},dw[N]={0},dx[C]={0},y[R]={0};
+// Cover the specialized ranks and the fallback with odd-width inputs.
+static int wide_rows(int rank) {
+    enum { R=13, C=35, MaxRank=33, Size=(C+R)*MaxRank };
+    int K=rank, B=C*K, N=(C+R)*K;
+    float a[C],w[Size],z[MaxRank],dy[R],grad[Size]={0},dw[Size]={0},dx[C]={0},y[R]={0};
     for (int i=0;i<C;i++) a[i]=(i%7-3)*0.25f;
     for (int i=0;i<N;i++) w[i]=(i%11-5)*0.125f;
     for (int i=0;i<R;i++) dy[i]=(i%5-2)*0.5f;
@@ -113,7 +113,8 @@ static int vocabulary(void) {
 }
 
 int main(void) {
-    if (wide_rows()) return 7;
+    for (int k=8;k<=32;k+=8) if (wide_rows(k)) return 7;
+    if (wide_rows(33)) return 7;
     if (vocabulary()) return 6;
     if (projection()) return 5;
     float w[Count],grad[Count]={0},m[Count]={0},v[Count]={0},z[Rank],y[Rows];

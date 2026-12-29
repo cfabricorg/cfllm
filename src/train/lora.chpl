@@ -47,10 +47,55 @@ export proc cf_softmax_grad(logits: c_ptr(real(32)), margin: c_ptr(real(32)), n:
     return mass;
 }
 
+// For common ranks, stream B and its gradient once in row order.
+// Each dz lane still accumulates in increasing row order. The param
+// selects either a saved z (dx unused) or recomputation (z unused).
+proc backwardBlock(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                   z: c_ptrConst(real(32)), dy: c_ptrConst(real(32)),
+                   dw: c_ptr(real(32)), dx: c_ptr(real(32)),
+                   rows: int(32), cols: int(32), scale: real(32),
+                   param pullback: bool, param rankBlock: int) {
+    const D = {0..<rankBlock};
+    var scaled: [D] real(32);
+    var dz: [D] real(32);
+    if pullback {
+        for k in D {
+            const offset = k*cols;
+            const a = + reduce [i in 0..<cols] x[i] * w[offset+i];
+            scaled[k] = scale*a;
+        }
+    }
+    for j in 0..<rows {
+        const offset = (cols+j)*rankBlock;
+        const g = dy[j];
+        foreach k in D do dz[k] += g*w[offset+k];
+        if pullback {
+            foreach k in D do dw[offset+k] += g*scaled[k];
+        } else {
+            foreach k in D do dw[offset+k] += g*z[k];
+        }
+    }
+    for k in D {
+        const offset = k*cols;
+        const g = scale*dz[k];
+        foreach i in 0..<cols do dw[offset+i] += g*x[i];
+        if pullback {
+            foreach i in 0..<cols do dx[i] += g*w[offset+i];
+        }
+    }
+}
+
 // Accumulate both factor gradients without constructing a dense update.
 export proc cf_lora_backward(x: c_ptrConst(real(32)), weights: c_ptrConst(real(32)),
                              z: c_ptrConst(real(32)), dy: c_ptrConst(real(32)),
                              grad: c_ptr(real(32)), rows: int(32), cols: int(32), r: int(32)) {
+    for param block in 1..4 {
+        param rankBlock = block*8;
+        if r == rankBlock {
+            backwardBlock(x,weights,z,dy,grad,grad,rows,cols,1.0:real(32),false,rankBlock);
+            return;
+        }
+    }
     const base = r*cols;
     forall k in 0..<r {
         const dz = + reduce [j in 0..<rows] weights[base+j*r+k] * dy[j];
@@ -91,6 +136,13 @@ export proc cf_lora_pullback(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
                              dy: c_ptrConst(real(32)), dw: c_ptr(real(32)),
                              dx: c_ptr(real(32)), rows: int(32), cols: int(32),
                              r: int(32), scale: real(32)) {
+    for param block in 1..4 {
+        param rankBlock = block*8;
+        if r == rankBlock {
+            backwardBlock(x,w,x,dy,dw,dx,rows,cols,scale,true,rankBlock);
+            return;
+        }
+    }
     const base = r*cols;
     for k in 0..<r {
         const offset = k*cols;
