@@ -11,6 +11,43 @@ requests = []
 weather = json.loads((root/"tests/data/gemma4-weather.json").read_text())
 
 
+def check_selection(forecast):
+    # The first function has a different required key from the teacher's
+    # choice. Argument order must follow the selected declaration.
+    read = dict(type="function", function=dict(name="read_file", parameters=dict(
+        type="object", properties={"path": {"type": "string"}}, required=["path"])))
+    tools = [read, *forecast["tools"]]
+    prompt = dict(ask("ordered"), tools=tools)
+    count = len(requests)
+    distill(encode(dict(prompt, tools=[*tools, read])))
+    assert len(requests) == count
+    for bad in ("wrong", "unknown", "multi"):
+        distill(encode(dict(prompt, **ask(bad))))
+        assert not target.exists()
+    distill(encode(prompt), ok=True)
+    label = json.loads(target.read_text())
+    assert requests[-1]["tools"] == label["tools"] == tools
+    fn = label["messages"][-1]["tool_calls"][0]["function"]
+    assert fn["name"] == "weather" and list(fn["arguments"]) == ["city", "unit", "days"]
+    # Also exercise two different selected functions in the same trace.
+    label["messages"].extend([
+        dict(role="tool", tool_call_id="call_1", content="sunny"),
+        dict(role="assistant", content="", tool_calls=[dict(
+            id="file", type="function", function=dict(name="read_file", arguments=dict(path="a.c")))]),
+        dict(role="tool", tool_call_id="file", content="source"),
+        dict(role="assistant", content="done")])
+    merged = subprocess.check_output([root/"cfllm", "merge", "-"], text=True,
+                                     input=encode(label), stderr=subprocess.PIPE)
+    turns = subprocess.check_output([root/"cfllm", "prepare", "stories", "-"],
+                                    input=merged, text=True)
+    first, second, last = [json.loads(row)["messages"] for row in turns.splitlines()]
+    assert first[0]["content"].startswith("F:read_file\nF:weather\n")
+    assert json.loads(first[1]["content"])["name"] == "weather"
+    assert json.loads(second[1]["content"]) == dict(name="read_file", arguments=dict(path="a.c"))
+    assert last[1]["content"] == "done"
+    target.unlink()
+
+
 def ask(content):
     return {"messages": [{"role": "user", "content": content}]}
 
@@ -119,6 +156,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Teacher)
         target.unlink()
         forecast = json.loads((root/"tests/data/gemma4-forecast.json").read_text())
         forecast["tools"][0]["function"]["name"] = "weather"
+        check_selection(forecast)
         distill(encode(dict(forecast, **ask("ordered")), dict(forecast, **ask("extra"))), ok=True)
         args = [json.loads(row)["messages"][-1]["tool_calls"][0]["function"]["arguments"]
                 for row in target.read_text().splitlines()]
