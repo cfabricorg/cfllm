@@ -271,10 +271,18 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
     // separate reduction and host synchronization on every upload.
     if (!e->host && best && n>1) { bad=-1; goto done; }
     if (state.driver.put(state.x,x,n*cols*sizeof(float))) goto done;
-    // Resident matrices do not use the upload slab. A single-token
-    // vocabulary projection can use the entire output allocation.
+    // A resident BF16 head can return the full batch in the otherwise
+    // idle upload slab. Avoid repacking vocabulary slices on the host.
+    // Preserve the MMA tile boundaries and device offset limits.
     float high[TILE];
     int block=TILE*WIDTH/n;
+    Address output=state.y;
+    if (state.cuda && e->host && !best && type==LINEAR_BF16 &&
+        rows>block && !(rows%32) && bytes<=0xffffffffUL &&
+        (size_t)n*rows*sizeof(float)<=SLAB) {
+        output=state.slab;
+        block=rows;
+    }
     if (!e->host && block>SLAB/(stride+scale)) block=SLAB/(stride+scale);
     // A slab boundary must not split an MMA block of 32 output rows.
     if (state.packed && block>=32) block-=block%32;
@@ -291,7 +299,7 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
                             sc ? sc+(long)i*scale : NULL,r*stride,r*scale)) goto done;
         }
         // For one token keep the full vocabulary in y across slabs.
-        Address y=best && n==1 ? state.y+i*sizeof(float) : state.y;
+        Address y=best && n==1 ? state.y+i*sizeof(float) : output;
         if (state.driver.launch(type,w,s,factor,r,cols,state.x,y,n)) goto done;
         if (best && n>1) {
             if (reduce_rows(i,r,n,best,high)) goto done;

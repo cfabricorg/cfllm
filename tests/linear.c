@@ -246,6 +246,24 @@ static int tensor_tiles(Linear project) {
     return 0;
 }
 
+// A resident BF16 batch wider than the usual output buffer must
+// preserve every logit in row order, including a partial input tile.
+static int wide_head(Linear project) {
+    enum { rows=WIDTH+2048, cols=128 };
+    static unsigned short weights[rows*cols];
+    static float input[TILE*cols], logits[TILE*rows+2];
+    for (int i=0;i<TILE;i++) input[i*cols+i]=1;
+    for (int j=0;j<rows;j++) weights[j*cols+j%TILE]=0x4000;
+    for (int n=TILE-1;n<=TILE;n++) {
+        logits[0]=logits[1+n*rows]=123;
+        if (project(LINEAR_BF16,weights,NULL,1,rows,cols,input,logits+1,n) ||
+            logits[0]!=123 || logits[1+n*rows]!=123) return 1;
+        for (int i=0;i<n;i++) for (int j=0;j<rows;j++)
+            if (logits[1+i*rows+j]!=(j%TILE==i ? 2 : 0)) return 1;
+    }
+    return 0;
+}
+
 // Straddle a full 32-row output buffer. Alternate between a unique
 // final winner and an exact tie with an earlier slice of the first slab.
 static int greedy_rows(void) {
@@ -277,7 +295,8 @@ int main(int argc,char **argv) {
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
     if (!project || test(project) || packed_tiles(project) || joined_qkv(project)) return 1;
     if (!strcmp(argv[1],"--cuda")) {
-        if (gradients() || greedy_rows() || tensor_tiles(project) || greedy_rows() || joined_qkv(project)) return 1;
+        if (gradients() || wide_head(project) || greedy_rows() || tensor_tiles(project) ||
+            wide_head(project) || greedy_rows() || joined_qkv(project)) return 1;
         state.page=0;
         state.room=0;
         LinearWeight staged[3];
