@@ -61,13 +61,13 @@ int cuda_qscore(const float *q,const float *keys,float *scores,int groups);
 // and both KV spans stay in device allocations throughout generation.
 typedef struct StoryCuda {
     unsigned long args[256], address;
-    int tokens[513];
-    float logits[512];
+    int tokens[513],paired;
+    float logits[2*512];
 } StoryCuda;
 int cuda_story_start(const float *weights, unsigned long bytes,
-                     const float *adapter, unsigned long adapter_bytes);
+                     const float *adapter, unsigned long adapter_bytes,int paired);
 StoryCuda *cuda_story_open(void);
-int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows);
+int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows,int paired);
 int cuda_story_wait(void);
 void cuda_story_close(StoryCuda *gpu);
 // Five draft layers can append their keys and values together.

@@ -44,7 +44,7 @@ static int (*error_name)(int,const char **);
 static void *qroute;
 static void *packer, *tiled, *hctiled, *split8, *qrope;
 static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcmix;
-static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story;
+static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
 static void *peaks, *mtpbank, *qscore, *qscore16, *qscoretile, *attention, *attnmerge, *draft, *draftconv, *draftnorm, *draftrope, *swiglu;
 // Each Qwen4 worker drains its own stream before the next chain
@@ -181,9 +181,11 @@ static int open_device(int host_weights) {
 }
 
 int cuda_story_start(const float *weights, unsigned long bytes,
-                     const float *adapter, unsigned long adapter_bytes) {
+                     const float *adapter, unsigned long adapter_bytes,int paired) {
     if (open_device(0) || LOAD_KERNEL(story,stories) ||
         check(alloc_device(&story_weights,bytes+adapter_bytes),"allocate weights")) return 1;
+    // A missing optional verifier must not prevent ordinary generation.
+    if (!paired || LOAD_KERNEL(story_pair,storypair)) story_pair=NULL;
     story_adapter=adapter ? story_weights+bytes : 0;
     // Publish the model to all worker streams only after the upload finishes.
     if (!check(upload(story_weights,weights,bytes),"upload weights") &&
@@ -204,6 +206,7 @@ StoryCuda *cuda_story_open(void) {
         free_host(host);
         return NULL;
     }
+    gpu->paired=story_pair!=NULL;
     gpu->args[0]=story_weights;
     gpu->args[2]=gpu->args[1]+span;
     gpu->args[3]=gpu->address+offsetof(StoryCuda,logits);
@@ -371,14 +374,15 @@ int cuda_ink_project(const float *x,int inputs,const CudaOutput *ops,int count,
     return 0;
 }
 
-int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows) {
+int cuda_story_launch(StoryCuda *gpu, int start, int prompt, int end, int sample,int rows,int paired) {
     if (rows<259 || rows>512) return 1;
+    if (paired && (!gpu->paired || start<0 || start>510)) return 1;
     gpu->args[5]=start;
     gpu->args[6]=prompt;
     gpu->args[7]=end;
     gpu->args[8]=sample;
     gpu->args[9]=rows;
-    return enqueue(story,(unsigned long *)gpu->address,1,512,WORKER_STREAM);
+    return enqueue(paired ? story_pair : story,(unsigned long *)gpu->address,1,512,WORKER_STREAM);
 }
 
 int cuda_story_wait(void) {

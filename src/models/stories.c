@@ -27,7 +27,7 @@ void stories_enable_hip(HipStory run) { hip_story=run; }
 
 int stories_enable_cuda(void) {
     return cuda_story_start(weights,sizeof(((StoryPack *)0)->data),
-                            adapter,adapter ? STORY_PARAMS*sizeof(float) : 0);
+                            adapter,adapter ? STORY_PARAMS*sizeof(float) : 0,cf_draft_enabled());
 }
 
 // Keep the first ID for duplicate pieces, as in the original linear search.
@@ -254,14 +254,23 @@ static int sample_token(Story *s, const float *logits) {
 }
 
 // The GPU consumes positions [start,end), producing IDs [prompt,end].
-// With sampling it returns only the final logits to the shared CPU sampler.
+// A negative pending position denotes two candidates for the same
+// output queue. The mapped arguments live until the stream drains.
 static int submit(Story *s, int start, int prompt, int sample) {
+    CfLookup *d=&s->lookup;
+    if (start && d->width && prompt<s->last &&
+        cf_lookup_plan(d,s->tokens,prompt,2,story_vocab,1,2)==2 && d->ids[1]>=3) {
+        memcpy(s->cuda->tokens+start,d->ids,2*sizeof(int));
+        if (cuda_story_launch(s->cuda,start,prompt,prompt+1,sample,story_vocab,1)) return 1;
+        s->pending=-1;
+        return 0;
+    }
     // Send the first streaming token as soon as prefill completes.
     int end=sample || (!start && s->stream) ? prompt : prompt+7;
     if (end>s->last) end=s->last;
     if (!start || sample)
         memcpy(s->cuda->tokens+start,s->tokens+start,(prompt-start)*sizeof(int));
-    if (cuda_story_launch(s->cuda,start,prompt,end,sample,story_vocab)) return 1;
+    if (cuda_story_launch(s->cuda,start,prompt,end,sample,story_vocab,0)) return 1;
     s->pending=end;
     return 0;
 }
@@ -295,14 +304,29 @@ static int predict(Story *s, int start, int prompt) {
     if (prompt<=s->ready) return s->tokens[prompt];
     if (!s->pending && submit(s,start,prompt,sample)) return -1;
     if (cuda_story_wait()) return -1;
-    s->ready=s->pending;
+    int end=s->pending;
     s->pending=0;
-    if (sample) return sample_token(s,s->cuda->logits);
+    if (end<0) {
+        // Both candidate positions have causal KV. Only sample a bonus
+        // after a match. The next launch overwrites any rejected slot.
+        CfLookup *d=&s->lookup;
+        d->ready[0]=sample ? sample_token(s,s->cuda->logits) : s->cuda->tokens[prompt];
+        if (d->ready[0]==d->ids[1])
+            d->ready[1]=sample ? sample_token(s,s->cuda->logits+512) : s->cuda->tokens[prompt+1];
+        int used=cf_lookup_commit(d,2,1,2);
+        if (d->trace) fprintf(stderr,"TinyStories lookup position=%d proposed=1 matched=%d\n",start,used-1);
+        for (int i=0;i<used;i++) s->tokens[prompt+i]=cf_lookup_take(d);
+        s->ready=prompt+used-1;
+        if (sample) return s->tokens[prompt];
+    } else {
+        s->ready=end;
+        if (sample) return sample_token(s,s->cuda->logits);
+    }
 
     // Overlap decoding the next chunk with CPU detokenization and I/O.
     // An early stop leaves the remainder of this chunk uninitialized.
     for (int i=prompt; i<=s->ready; i++) {
-        s->tokens[i]=s->cuda->tokens[i];
+        if (end>=0) s->tokens[i]=s->cuda->tokens[i];
         if (s->tokens[i]<3 || s->tokens[i]>=512) return s->tokens[prompt];
     }
     if (s->ready<s->last && submit(s,s->ready,s->ready+1,0)) return -1;
@@ -320,6 +344,8 @@ int stories_begin(Story *s, const char *prompt) {
         clock_gettime(CLOCK_MONOTONIC,&now);
         s->rng=(unsigned)now.tv_nsec ^ (unsigned)now.tv_sec;
     } else s->rng=(unsigned)s->sampling.seed;
+    // Ask for two guesses to screen out weak one-token suffix matches.
+    if (s->cuda) cf_lookup_init_scored(&s->lookup,&s->sampling,s->cuda->paired ? 3 : 0);
     s->last=512;
     if (s->limit>0 && s->limit<513-count) s->last=count+s->limit-1;
     s->next=predict(s,0,count);

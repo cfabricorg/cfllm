@@ -126,12 +126,27 @@ STORY_GRID void stories(const float *w, float *keys, float *values, float *logit
     const int attNorm=512*64, wq=attNorm+5*64, wk=wq+5*4096, wv=wk+5*2048;
     const int wo=wv+5*2048, ffnNorm=wo+5*4096, gate=ffnNorm+5*64;
     const int down=gate+5*11008, up=down+5*11008, finalNorm=up+5*11008;
-    int i=cf_cuda_thread(), row=i/8, col=i%8;
+#ifdef STORY_PAIR
+    // Each half of the block owns one position. The barrier following
+    // rotation publishes both sets of KV before either causal scan.
+    const int groups=32;
+    int side=cf_cuda_thread()/256, i=cf_cuda_thread()%256;
+    float *x=SHARED_FLOATS(2*(64+64+96+64+172));
+    x+=side*(64+64+96+64+172);
+    logits+=side*512;
+    start+=side;
+    end=start+1;
+    prompt=end;
+#else
+    const int groups=64;
+    int i=cf_cuda_thread();
 #ifdef CFLLM_HIP_KERNELS
     __shared__ float x[64+64+96+64+172];
 #else
     float *x=SHARED_FLOATS(64+64+96+64+172);
 #endif
+#endif
+    int row=i/8, col=i%8;
     float *y=x+64, *q=y+64, *ctx=q+96, *hidden=ctx+64;
     int next=0;
     for(int pos=start;pos<end;pos++) {
@@ -143,12 +158,14 @@ STORY_GRID void stories(const float *w, float *keys, float *values, float *logit
         for(int l=0;l<5;l++) {
             int cache=l*32*512;
             norm(x,w+attNorm+l*64,y,i);
-            float a=dot64(w+wq+l*4096+row*64,y,col);
-            float b=dot64(w+(row<32?wk:wv)+l*2048+(row%32)*64,y,col);
-            if(!col) {
-                q[row]=a;
-                if(row<32) q[64+row]=b;
-                else values[cache+(row-32)*512+pos]=b;
+            for(int j=row;j<64;j+=groups) {
+                float a=dot64(w+wq+l*4096+j*64,y,col);
+                float b=dot64(w+(j<32?wk:wv)+l*2048+(j%32)*64,y,col);
+                if(!col) {
+                    q[j]=a;
+                    if(j<32) q[64+j]=b;
+                    else values[cache+(j-32)*512+pos]=b;
+                }
             }
             cf_cuda_barrier();
             if(i<48) {
@@ -171,19 +188,23 @@ STORY_GRID void stories(const float *w, float *keys, float *values, float *logit
                 attend(q+head*8,keys+kv,values+kv,ctx+head*8,pos,i%32);
             }
             cf_cuda_barrier();
-            float z=dot64(w+wo+l*4096+row*64,ctx,col);
-            if(!col) x[row]+=z;
+            for(int j=row;j<64;j+=groups) {
+                float z=dot64(w+wo+l*4096+j*64,ctx,col);
+                if(!col) x[j]+=z;
+            }
             cf_cuda_barrier();
             norm(x,w+ffnNorm+l*64,y,i);
-            for (int j=row;j<192;j+=64) {
+            for (int j=row;j<192;j+=groups) {
                 int base=l*11008+(j<172?j:0)*64;
                 float g=dot64(w+gate+base,y,col);
                 float u=dot64(w+up+base,y,col);
                 if(!col && j<172) hidden[j]=u*g/(1.0f+cf_cuda_exp2(-g*1.4426950408889634f));
             }
             cf_cuda_barrier();
-            float d=dot172(w+down+l*11008+row*172,hidden,col);
-            if(!col) x[row]+=d;
+            for(int j=row;j<64;j+=groups) {
+                float d=dot172(w+down+l*11008+j*172,hidden,col);
+                if(!col) x[j]+=d;
+            }
             cf_cuda_barrier();
         }
         if(pos+1<prompt) continue;
@@ -197,13 +218,13 @@ STORY_GRID void stories(const float *w, float *keys, float *values, float *logit
             cf_cuda_barrier();
         }
 
-        // Each group owns up to eight vocabulary rows. The first warp merges
+        // Each group scores a strided set of vocabulary rows. The first warp merges
         // their winners, breaking ties in favor of the lowest token ID.
         float high=-3.4e38f;
         int best=row;
         // All four eight-lane groups in a warp must reach reduce8, even
         // when only part of the final warp has live vocabulary rows.
-        for(int j=row;j<((rows+3)&~3);j+=64) {
+        for(int j=row;j<((rows+3)&~3);j+=groups) {
             int token=j<rows ? j : 0;
             float score=dot64(w+token*64,y,col);
             if(adapter) score+=reduce8(adapter[8*64+token*8+col]*hidden[col]);
@@ -221,10 +242,10 @@ STORY_GRID void stories(const float *w, float *keys, float *values, float *logit
         }
         cf_cuda_barrier();
         if(i<32) {
-            float a=q[i], b=q[i+32];
+            float a=q[i], b=q[i+groups-32];
             float peak=cf_cuda_warp_max(a>b?a:b);
             float left=a==peak ? -ctx[i] : -512.0f;
-            float right=b==peak ? -ctx[i+32] : -512.0f;
+            float right=b==peak ? -ctx[i+groups-32] : -512.0f;
             float winner=cf_cuda_warp_max(left>right?left:right);
             if(!i) {
                 tokens[pos+1]=(int)(-winner);

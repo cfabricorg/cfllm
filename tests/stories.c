@@ -6,6 +6,39 @@
 
 static Story s, gpu;
 
+// Keep real prompt KV and the target RNG intact. Change only the
+// proposer's view of an earlier suffix to force a hit or a correction.
+static int check_pair(int n) {
+    char prompt[512],piece[8];
+    memset(prompt,'I',n-1);
+    prompt[n-1]=0;
+    gpu.limit=n==510 ? 3 : 6;
+    gpu.sampling.temperature=0.9;
+    gpu.sampling.top_p=0.95;
+    gpu.sampling.top_k=40;
+    gpu.sampling.seed=42;
+    int ids[6];
+    if (stories_begin(&gpu,prompt)!=n) return 1;
+    gpu.lookup.width=0;
+    for (int i=0;i<gpu.limit;i++) {
+        ids[i]=stories_next(&gpu,piece);
+        if (ids[i]<3) return 1;
+    }
+    unsigned rng=gpu.rng;
+    for (int hit=0;hit<=1;hit++) {
+        if (stories_begin(&gpu,prompt)!=n || stories_next(&gpu,piece)!=ids[0]) return 1;
+        if (!gpu.lookup.width) return 1;
+        for (int i=0;i<7;i++) gpu.tokens[n-7+i]=gpu.tokens[i]=300+i*i;
+        gpu.tokens[7]=ids[0];
+        gpu.tokens[8]=hit ? ids[1] : ids[1]==403 ? 404 : 403;
+        if (stories_next(&gpu,piece)!=ids[1] || gpu.lookup.available!=1+hit) return 1;
+        for (int i=2;i<gpu.limit;i++)
+            if (stories_next(&gpu,piece)!=ids[i]) return 1;
+        if (gpu.rng!=rng || gpu.pending || stories_next(&gpu,piece)) return 1;
+    }
+    return 0;
+}
+
 static int check_cuda(void) {
     if (stories_enable_cuda() || !(gpu.cuda=cuda_story_open())) return 1;
     // Abandon a request with the second chunk in flight, then reuse the worker.
@@ -43,8 +76,13 @@ static int check_cuda(void) {
             }
         }
     }
+    if (cf_draft_enabled() && (check_pair(32) || check_pair(510))) {
+        fprintf(stderr,"CUDA sampled pair diverged at position %d, committed %d rows\n",
+                gpu.position,gpu.lookup.available);
+        return 1;
+    }
     cuda_story_close(gpu.cuda);
-    puts("CUDA greedy chunks, worker reuse and FP32 logits passed");
+    puts("CUDA greedy chunks, sampled lookup, worker reuse and FP32 logits passed");
     return 0;
 }
 

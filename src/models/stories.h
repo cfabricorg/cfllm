@@ -1,7 +1,7 @@
 #ifndef CFLLM_STORIES_H
 #define CFLLM_STORIES_H
 
-#include "../sampling.h"
+#include "../speculative.h"
 #include "../kernels/hip.h"
 
 // One private, reusable workspace per worker. Only initialized KV slots
@@ -11,11 +11,12 @@ typedef struct {
     int tokens[3586];
     int position, next;
     Sampling sampling;
+    CfLookup lookup;
     unsigned rng;
     struct StoryCuda *cuda;
     int limit, stream;
     // Inclusive token positions for the request, completed chunk and launch.
-    int last, ready, pending;
+    int last, ready, pending;  // pending is -1 while verifying a CUDA pair
 } Story;
 
 extern int story_vocab;
