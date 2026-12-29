@@ -27,7 +27,7 @@ struct G4Cuda {
     float *partial;
     int pos,cap,used,touched;
     void *pack,*mma4,*mma6;
-    void *q4,*q6,*norm,*rope,*attend,*merge,*act,*top;
+    void *q4,*q6,*mv4,*mv6,*norm,*rope,*attend,*merge,*act,*top;
 };
 
 void cuda_g4_close(G4Cuda *g) {
@@ -64,6 +64,7 @@ static int g4_upload(unsigned long dst,const unsigned char *src,size_t bytes) {
 
 static int g4_setup(G4Cuda *g) {
     if (open_device(0) || LOAD_KERNEL(g->q4,ggq4) || LOAD_KERNEL(g->q6,ggq6) ||
+        LOAD_KERNEL(g->mv4,fsq4) || LOAD_KERNEL(g->mv6,fsq6) ||
         LOAD_KERNEL(g->norm,g4norm) || LOAD_KERNEL(g->rope,g4rope) ||
         LOAD_KERNEL(g->attend,g4attend) || LOAD_KERNEL(g->merge,fmerge) || LOAD_KERNEL(g->act,geglu) ||
         LOAD_KERNEL(g->top,peaks)) return 1;
@@ -129,7 +130,12 @@ static int g4_grid(G4Cuda *g,void *fn,int blocks,int threads,const unsigned long
 }
 
 static int g4_project(G4Cuda *g,const G4Matrix *w,const float *x,float *y,int n) {
-    unsigned long args[]={g4_weight(g,w->data),(unsigned long)x,(unsigned long)y,w->rows,w->cols,n};
+    unsigned long args[]={g4_weight(g,w->data),(unsigned long)x,(unsigned long)y,w->rows,w->cols,n,0,0};
+    if (n==1) {
+        // The sliced kernels take one vector per matrix. A single slice
+        // with no expert IDs or input stride covers a dense decode row.
+        return g4_grid(g,w->type==GG_Q4_K ? g->mv4 : g->mv6,(w->rows+3)/4,128,args,sizeof(args));
+    }
     if (g->pack && n>=8) {
         int tiles=(n+15)/16;
         args[1]=(unsigned long)g->work->packed;

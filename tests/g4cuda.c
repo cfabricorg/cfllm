@@ -54,7 +54,7 @@ static int separate_memory(void *fn) {
     return bad;
 }
 
-static int projection(void *fn,void *pack,void *mma,int type,int cols) {
+static int projection(void *fn,void *mv,void *pack,void *mma,int type,int cols) {
     int rows=8, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
     for (int i=0;i<rows*stride;i++) cpu->weights[i]=i*79+i/11;
     for (int i=0;i<rows*stride;i+=bytes) {
@@ -77,6 +77,16 @@ static int projection(void *fn,void *pack,void *mma,int type,int cols) {
         RUN(fn,(rows*((n+3)/4)+3)/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,cols,n);
         for (int i=0;i<n*rows;i++) if (compare(cpu->y[i],ref[i],i)) return 1;
         if (cpu->y[n*rows]!=73) return 1;
+        if (n==1) {
+            float expected[8];
+            memcpy(expected,cpu->y,sizeof(expected));
+            memset(cpu->y,0,sizeof(expected));
+            RUN(mv,(rows+3)/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,cols,n);
+            if (memcmp(expected,cpu->y,sizeof(expected)) || cpu->y[rows]!=73) {
+                fprintf(stderr,"Decode differs from projection for type %d cols=%d\n",type,cols);
+                return 1;
+            }
+        }
         if (!mma) continue;
         int tiles=(n+15)/16;
         RUN(pack,tiles*(cols/16),128,ADDR(x),ADDR(packed),cols,n);
@@ -170,9 +180,10 @@ static int heads(void *rope,void *attend,void *merge,int width,int pos) {
 }
 
 int main(void) {
-    void *q4,*q6,*norm,*act,*rope,*attend,*merge,*host;
+    void *q4,*q6,*mv4,*mv6,*norm,*act,*rope,*attend,*merge,*host;
     unsigned long address;
     if (open_device(0) || LOAD_KERNEL(q4,ggq4) || LOAD_KERNEL(q6,ggq6) ||
+        LOAD_KERNEL(mv4,fsq4) || LOAD_KERNEL(mv6,fsq6) ||
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
         LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) || LOAD_KERNEL(merge,fmerge) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
@@ -184,10 +195,10 @@ int main(void) {
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
         gpu=(Data *)address;
-        bad=separate_memory(q6);
+        bad=separate_memory(q6) || separate_memory(mv6);
         int widths[]={256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<5 && !bad;i++)
-            bad=projection(q4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,pack,mma6,GG_Q6_K,widths[i]);
+            bad=projection(q4,mv4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,mv6,pack,mma6,GG_Q6_K,widths[i]);
         if (bad) puts("Packed CUDA projection failed");
         else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
         else for (int w=256;w<=512 && !bad;w*=2)
