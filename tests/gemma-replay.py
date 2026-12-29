@@ -1,6 +1,7 @@
 """Optional end-to-end CLI and TOML replay checks with Gemma 4 CUDA."""
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -14,7 +15,7 @@ prompt = {"messages": [{"role": "user", "content": "Answer with exactly these fi
 def run(learn, *options, times=1):
     profile.write_text('[gemma4]\nweights = "gemma4:31b"\ndevice = "cuda"\ncontext = 1024\n' + learn)
     env = dict(os.environ, CFLLM_G4_TRACE="1", CFLLM_G4_LEARN=str(work/"env"))
-    for name in ("CFLLM_G4_PROFILE", "CFLLM_G4_ADAPT", "CFLLM_CUDA_STAGED"):
+    for name in ("CFLLM_G4_PROFILE", "CFLLM_G4_ADAPT", "CFLLM_CUDA_STAGED", "CFLLM_NO_DRAFT"):
         env.pop(name, None)
     result = subprocess.run([root/"cfllm", "-n", "32", *options, "run", profile, "--chat-stream", "-"],
                             input=(json.dumps(prompt)+"\n")*times, text=True, capture_output=True,
@@ -31,7 +32,7 @@ with tempfile.TemporaryDirectory() as tmp:
     replay = work/"teacher.replay"
     setting = 'learn = "teacher.replay"'
     expected, trace = run(setting, "--learn", times=2)
-    assert "source=learned" in trace
+    assert "Gemma prefill source=learned proposed=5 matched=5" in trace, trace
     assert not replay.exists() and not (work/"env").exists()
     assert run(setting, "--no-learn")[0] == expected
     assert not replay.exists() and not (work/"env").exists()
@@ -59,4 +60,26 @@ with tempfile.TemporaryDirectory() as tmp:
                 proc.kill()
         assert proc.returncode and "Cannot save Gemma learning data" in error, error
     assert replay.read_bytes() == previous
-print("Gemma replay precedence, in-memory drafts, restart and failed save passed")
+    # Exercise a full match, a different argument and a rewind after it.
+    weather = (root/"tests/data/gemma4-weather.json").read_text()
+    cities = ("Paris", "Paris", "Osaka", "Osaka", "Paris")
+    prompts = "".join(json.dumps(json.loads(weather.replace("Paris", city)))+"\n" for city in cities)
+    env = dict(os.environ, CFLLM_G4_TRACE="1")
+    for name in ("CFLLM_G4_PROFILE", "CFLLM_G4_ADAPT", "CFLLM_CUDA_STAGED", "CFLLM_NO_DRAFT"):
+        env.pop(name, None)
+    def chat(flag):
+        p = subprocess.run([root/"cfllm", "-n", "48", flag, "run", profile, "--chat-stream", "-"],
+                           input=prompts, text=True, capture_output=True, timeout=600, cwd=root, env=env)
+        assert p.returncode == 0, p.stderr
+        return p.stdout, p.stderr
+    baseline, _ = chat("--no-learn")
+    replies, trace = chat("--learn")
+    assert baseline == replies
+    rows = replies.splitlines()
+    assert len(rows) == len(cities)
+    for row, city in zip(rows, cities):
+        call, = json.loads(row)["tool_calls"]
+        assert call["function"] == {"name": "weather", "arguments": {"city": city}}, call
+    checks = re.findall(r"Gemma prefill source=learned proposed=(\d+) matched=(\d+)", trace)
+    assert any(p == m for p, m in checks) and any(int(m) < int(p) for p, m in checks), trace
+print("Gemma replay precedence, restart, failed save and verified tool corrections passed")

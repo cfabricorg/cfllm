@@ -223,7 +223,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
                     if (s->logits[i]>s->logits[best[r]]) best[r]=i;
                 }
             }
-            if (r+1<outputs && best[r]!=ids[r+1]) break;
+            if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
     }
     if (sample) {
@@ -238,7 +238,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
             }
             best[r]=sample_row(&s->sampling,&s->rng,row,G4_VOCAB,NULL,NULL);
             if (best[r]<0) return 1;
-            if (r+1<outputs && best[r]!=ids[r+1]) break;
+            if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
     }
     if (s->profile) {
@@ -343,14 +343,22 @@ static void release(State *s) {
 }
 
 static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached) {
-    // Reuse only full, identical prompt tiles. Leave the final tile to
-    // predict token one with the new request's sampling settings.
+    // Reuse complete identical tiles for ordinary prompt processing.
+    // On an exact repeat, leave two prompt rows for a learned tile.
+    // This preserves the multi-row attention and projection arithmetic
+    // and leaves room to verify up to G4_TILE-2 learned tokens.
+    int joint=limit>3 && s->learn && s->lookup && !s->profile &&
+              !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1) &&
+              cuda_g4_uses_mma(s->gpu);
     int reuse=0;
     while (reuse<s->count && reuse<n-1 && ids[reuse]==s->prompt[reuse]) reuse++;
-    reuse-=reuse%G4_TILE;
+    if (joint && n>=2 && n%G4_TILE!=1 && n==s->count &&
+        reuse==n-1 && ids[n-1]==s->prompt[n-1]) reuse=n-2;
+    else reuse-=reuse%G4_TILE;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
     if (cached) *cached=reuse;
+    memcpy(s->prompt,ids,n*sizeof(int));
     s->count=0;
     s->pos=reuse;
     s->pending=0;
@@ -366,7 +374,31 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         if (count>contiguous) count=contiguous;
         int last=s->pos+count==n;
         int predict=last && limit>0;
-        if (forward(m,s,ids+s->pos,count,predict ? &s->best : NULL,predict)) return 1;
+        // A short final prompt tile can also verify a learned reply.
+        // Keep single-row FP32 prompts, sampling and calibration unchanged.
+        int extra=0;
+        if (joint && last && count>1) {
+            int room=G4_TILE-count;
+            if (room>contiguous-count) room=contiguous-count;
+            if (room>limit-1) room=limit-1;
+            if (room>s->cap-n) room=s->cap-n;
+            if (room>=3) {
+                int draft=g4_learn_draft(s->learn,s->prompt,n,room);
+                if (draft>=3) extra=draft;
+            }
+        }
+        int *best=extra ? s->ready : predict ? &s->best : NULL;
+        if (forward(m,s,s->prompt+s->pos,count+extra,best,predict+extra)) return 1;
+        if (extra) {
+            // The first unmatched target is a prediction, never a KV row.
+            s->available=cf_verified_rows(s->prompt+n,s->ready,extra+1,1,106);
+            s->pos=n+s->available-1;
+            s->cursor=1;
+            s->best=s->ready[0];
+            if (s->available<=2) s->learn_delay=4;
+            if (s->trace) fprintf(stderr,"Gemma prefill source=learned proposed=%d matched=%d\n",
+                                  extra,s->available-1);
+        }
         // A zero limit leaves the normalized final state for selected logits.
         if (last && !limit) {
             float *row=s->x+(count-1)*G4_D;
@@ -374,7 +406,6 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
             normalize(row,m->norm,s->h,1);
         }
     }
-    memcpy(s->prompt,ids,n*sizeof(int));
     s->count=n;
     return 0;
 }
@@ -547,7 +578,9 @@ int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
     if (limit<1 || limit>worker->cap-chat->n+1) return -3;
     worker->sampling=chat->sampling;
     worker->rng=chat->sampling.seed<0 ? (unsigned)time(NULL) : (unsigned)chat->sampling.seed;
-    return prefill(&model,worker,chat->ids,chat->n,limit,&chat->cached) ? -2 : chat->n;
+    if (prefill(&model,worker,chat->ids,chat->n,limit,&chat->cached)) return -2;
+    chat->verified=worker->available;
+    return chat->n;
 }
 
 int g4_begin(const char *json,int limit) {

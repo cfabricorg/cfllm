@@ -17,8 +17,9 @@ typedef struct {
 // Global layers skip the V projection, leaving room for a merge.
 // Decode may merge local attention too, but skips all four packs.
 // Profiling and distillation each add one grid per layer.
-// Normalize, optionally pack, project, then reduce groups of HEAD_ROWS.
-enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=20*G4_LAYERS+3+G4_GROUPS };
+// A mixed prompt and draft can use two head projections. Normalize,
+// project the final prompt row, then pack and project the draft rows.
+enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=20*G4_LAYERS+4+G4_GROUPS };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
     float winners[G4_GROUPS*2*HEAD_ROWS*HEAD_PARTS],logits[G4_SAMPLE_ROWS*G4_VOCAB];
@@ -264,7 +265,9 @@ static int g4_winners(const G4Control *host,int *best,int rows) {
 
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best,float **scores,int outputs) {
-    if (best ? (outputs!=1 && outputs!=n) : outputs!=0) return 1;
+    if (best ? (outputs<1 || outputs>n) : outputs!=0) return 1;
+    int mixed=outputs>1 && outputs<n;
+    if (mixed && scores) return 1;
     if (scores && (outputs<1 || outputs>G4_SAMPLE_ROWS)) return 1;
     if (!g || (pos<0 || pos>g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
     if (pos%G4_RING+n>G4_RING) return 1;
@@ -305,9 +308,14 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     }
     if (!bad && page) g4_touch(&m->embed,page);
     if (!bad && best) {
+        // Preserve the prompt's FP32 greedy prediction. Subsequent
+        // rows use the ordinary verification head on the same stream.
+        float *logits=scores ? g->device->logits : s->logits;
+        int split=mixed ? 1 : 0;
         bad=g4_norm(g,outputs,s->x+(n-outputs)*G4_D,m->norm,s->h,0,NULL) ||
-            g4_project(g,&m->embed,g4_input(g,s->h,G4_D,outputs),
-                       scores ? g->device->logits : s->logits,outputs) ||
+            (mixed && g4_project(g,&m->embed,s->h,logits,1)) ||
+            g4_project(g,&m->embed,g4_input(g,s->h+split*G4_D,G4_D,outputs-split),
+                       logits+split*G4_VOCAB,outputs-split) ||
             (!scores && g4_peaks(g,s->logits,outputs));
     }
     if (check(sync_stream(WORKER_STREAM),"synchronize Gemma") || bad) return 1;

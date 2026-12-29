@@ -5,8 +5,8 @@
 
 // The checked GGUF mapping must outlive the sequence. Each forward call
 // consumes n contiguous embeddings and angle rows, appends KV at pos and
-// scores the final outputs rows (zero, one or n). For sampling, scores
-// receives a host view valid until the next forward call. Sample only
+// scores the final outputs rows (zero through n). For sampling, scores
+// receives one or n rows valid until the next forward call. Sample only
 // the accepted prefix and the first correction.
 enum { G4_SAMPLE_ROWS=8 };
 typedef struct G4Cuda G4Cuda;
