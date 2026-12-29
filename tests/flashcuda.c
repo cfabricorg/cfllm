@@ -4,7 +4,7 @@
 
 typedef struct {
     FAddr args[12];
-    unsigned char weights[3*2048*144];
+    unsigned char weights[2*3*1536*8*144];
     float x[4*10240],y[10240],bias[128],prob[16];
     int ids[16];
     unsigned short cache[576*8192];
@@ -113,6 +113,32 @@ static int adjacent_rows(void) {
         GRID(single,rows*n/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,cols,n,ids,step);
         GRID(pair,rows*n/8,128,ADDR(weights),ADDR(x),ADDR(packed),rows,cols,n,ids,step);
         if (memcmp(cpu->y,cpu->packed,rows*n*sizeof(float))) return 1;
+    }
+    return 0;
+}
+
+static int expert_products(void) {
+    void *single,*fused,*vec;
+    if (LOAD_KERNEL(single,fsq4) || LOAD_KERNEL(fused,fglu) || LOAD_KERNEL(vec,fvec)) return 1;
+    const int bytes=3*1536*8*144;
+    for (int i=0;i<2*bytes;i++) cpu->weights[i]=i*79u+i/11;
+    for (int i=0;i<2*bytes;i+=144) {
+        cpu->weights[i+1]=0x14;
+        cpu->weights[i+3]=0x10;
+    }
+    for (int i=0;i<4*2048;i++) cpu->x[i]=(i%37-18)/55.8f;
+    for (int i=0;i<16;i++) cpu->ids[i]=(i+i/4)%3;
+    for (int n=1;n<=4;n*=4) {
+        int count=n*4*1536;
+        for (int i=0;i<n;i++) {
+            GRID(single,1536,128,ADDR(weights),ADDR(x+2048*i),ADDR(reference+6144*i),
+                 1536,2048,4,ADDR(ids+4*i),0);
+            GRID(single,1536,128,ADDR(weights+bytes),ADDR(x+2048*i),ADDR(reference+count+6144*i),
+                 1536,2048,4,ADDR(ids+4*i),0);
+        }
+        GRID(vec,count/256,256,ADDR(reference),ADDR(reference+count),count,1,0,0,0);
+        GRID(fused,count/4,128,ADDR(weights),ADDR(weights+bytes),ADDR(x),ADDR(partial),ADDR(ids));
+        if (memcmp(cpu->reference,cpu->partial,count*sizeof(float))) return 1;
     }
     return 0;
 }
@@ -285,7 +311,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (adjacent_rows() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;
+    if (adjacent_rows() || expert_products() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }

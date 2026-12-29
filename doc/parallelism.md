@@ -536,6 +536,10 @@ kernels for dense and routed K matrices. For four prompt rows, `fq4x4`,
 The K kernels load pairs of adjacent activations and omit tail checks.
 For large Q4_K grids, `fdual` reuses four activation pairs across two
 neighboring output channels within the same expert or dense matrix.
+For GLM Q4_K routed experts, `fglu` pairs the corresponding gate and
+up rows instead. A warp reads the source token directly and writes
+the SiLU product. Four selections share a token, including repeated
+expert IDs on different prompt positions.
 The Q8 kernel also handles one independent input and matrix per head.
 GLM groups four prompt positions when dense weights support these kernels
 and both per-head matrices use Q8. Each layer stores four latent keys

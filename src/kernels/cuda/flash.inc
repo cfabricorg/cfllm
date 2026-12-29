@@ -145,7 +145,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
             LOAD_KERNEL(g->fn[FMLA],fmla) || LOAD_KERNEL(g->fn[FMERGE],fmerge) ||
             LOAD_KERNEL(g->fn[FROUTE],froute) || LOAD_KERNEL(g->fn[FPEAKS],peaks)) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_GLM &&
-            (LOAD_KERNEL(g->fn[FMLAPAIR],fmlapair) ||
+            (LOAD_KERNEL(g->fn[FMLAPAIR],fmlapair) || LOAD_KERNEL(g->fn[FGLU],fglu) ||
              LOAD_KERNEL(g->fn[FQ4],fq4x4) || LOAD_KERNEL(g->fn[FQ5],fq5x4) ||
              LOAD_KERNEL(g->fn[FQ6],fq6x4) || LOAD_KERNEL(g->fn[FBQ8],fbq8))) return 1;
         if (s->model->shape && s->model->shape->family==FLASH_HYBRID &&

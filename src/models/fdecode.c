@@ -179,6 +179,14 @@ static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,in
     }
 }
 
+static int glm_gated(FlashState *s,const FlashLayer *b,const float *x,float *y,const int *ids,int rows) {
+    if (!s->gpu || s->model->shape->family!=FLASH_GLM ||
+        b->eg.type!=GG_Q4_K || b->eu.type!=GG_Q4_K) return 0;
+    FAddr a[]={fg_weight(s,b->eg.data),fg_weight(s,b->eu.data),(FAddr)x,(FAddr)y,(FAddr)ids};
+    fg_launch(s,FGLU,rows*1536,128,a,sizeof(a));
+    return 1;
+}
+
 static void feed(FlashState *s,const FlashLayer *b) {
     FlashWork *w=s->w;
     if (b->down.data) {
@@ -212,7 +220,7 @@ static void feed(FlashState *s,const FlashLayer *b) {
         }
     }
     if (!staged) {
-        gated(s,&b->eg,&b->eu,count);
+        if (!glm_gated(s,b,w->h,w->gate,w->ids,1)) gated(s,&b->eg,&b->eu,count);
         project(s,&b->ed,w->gate,w->experts,count,b->ed.cols,1);
     }
     combine(s,count,b->ed.rows,b->down.data!=NULL);
@@ -500,12 +508,14 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
         for (int i=0;i<4;i++) project_gpu(s,&b->router,w->h+i*2048,w->scores+i*64,1,0,NULL);
         FAddr route[]={(FAddr)w->scores,fg_weight(s,b->bias.data),(FAddr)w->ids,(FAddr)w->prob,64,4};
         fg_launch(s,FROUTE,4,32,route,sizeof(route));
-        // Reuse the expert output buffer until the down projection.
-        FAddr expand[]={(FAddr)w->experts,(FAddr)w->h,16*2048,4,0,4,2048};
-        fg_launch(s,FVEC,128,256,expand,sizeof(expand));
-        project_gpu(s,&b->eg,w->experts,w->gate,16,2048,w->ids);
-        project_gpu(s,&b->eu,w->experts,w->up,16,2048,w->ids);
-        activate(s,w->gate,w->up,16*1536);
+        if (!glm_gated(s,b,w->h,w->gate,w->ids,4)) {
+            // Reuse the expert output buffer until the down projection.
+            FAddr expand[]={(FAddr)w->experts,(FAddr)w->h,16*2048,4,0,4,2048};
+            fg_launch(s,FVEC,128,256,expand,sizeof(expand));
+            project_gpu(s,&b->eg,w->experts,w->gate,16,2048,w->ids);
+            project_gpu(s,&b->eu,w->experts,w->up,16,2048,w->ids);
+            activate(s,w->gate,w->up,16*1536);
+        }
         project_gpu(s,&b->ed,w->gate,w->experts,16,1536,w->ids);
         for (int i=0;i<4;i++) {
             FAddr mix[]={(FAddr)(w->out+i*2048),(FAddr)(w->experts+i*8192),2048,2,(FAddr)(w->prob+i*4),4,1};

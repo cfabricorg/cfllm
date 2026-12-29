@@ -346,7 +346,7 @@ $(BUILD)/wideattend.ptx $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kerne
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
 PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx ffstage.ptx kvattend.ptx wideattend.ptx pack.ptx tiled.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx \
-       fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmlapair.ptx fmerge.ptx \
+       fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fglu.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmlapair.ptx fmerge.ptx \
        vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
        ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4energy.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
 $(BUILD)/fsq4.ptx $(BUILD)/fsq5.ptx $(BUILD)/fsq6.ptx: src/kernels/cuda/ggproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
@@ -362,6 +362,8 @@ $(BUILD)/fnorm.ptx: src/kernels/cuda/scratch.h
 $(BUILD)/cuda.o cfllm $(BUILD)/flashcuda-test: src/kernels/cuda/vision.inc
 $(BUILD)/cuda.o cfllm: src/kernels/cuda/flash.inc src/kernels/fcuda.h src/models/fdecode.h src/models/flash.h
 $(BUILD)/fdual.ptx: src/kernels/cuda/q4dot.h
+$(BUILD)/fglu.ptx: src/kernels/cuda/fdual.c src/kernels/cuda/q4dot.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include -DFLASH_GLU --gpu=cuda --gpu-kernel=fdual $< -o $@
 $(BUILD)/g4mv4.ptx $(BUILD)/g4mv6.ptx: src/kernels/cuda/g4mv.c src/kernels/cuda/q4dot.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(filter %/g4mv6.ptx,$@),-DGG_Q6) --gpu=cuda --gpu-kernel=g4mv $< -o $@
 $(BUILD)/g4mma4.ptx $(BUILD)/g4mma6.ptx: src/kernels/cuda/g4mma.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
