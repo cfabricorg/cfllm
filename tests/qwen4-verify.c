@@ -99,10 +99,13 @@ int main(int argc,char **argv) {
             ids[rows]=-1;
             block[rows*vocab]=taps[rows*DFLASH_FEATURES]=123;
         }
-        int got=q_verify_tile(batch,ids,rows,block,taps,result);
+        // Lookup uses the same rollback machinery without DFlash features.
+        // Keep the tap comparison for every width and alternate on misses.
+        int lookup=used<rows && used%2;
+        int got=q_verify_tile(batch,ids,rows,block,lookup ? NULL : taps,result);
         if (rows<Q_TILE && (block[rows*vocab]!=123 || taps[rows*DFLASH_FEATURES]!=123)) return 1;
         if (got!=used || memcmp(result,expected,used*sizeof(int)) ||
-            memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float)) ||
+            (!lookup && memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float))) ||
             memcmp(scores,block,used*vocab*sizeof(float)) ||
             !q_same_state(serial,batch)) {
             fprintf(stderr,"State or prediction mismatch after %d rows (got %d)\n",used,got);
