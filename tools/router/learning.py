@@ -39,6 +39,7 @@ class Lesson:
         require(self.path.suffix == ".jsonl" and not self.path.is_symlink(),
                 "use a dedicated private .jsonl path")
         self.pool = policy.pool
+        self.dataset = policy.dataset
         self.history = policy.history
         self.grader = config.get("grader", "auto")
         require(self.grader in ("auto", "python", "json", "text"), "invalid grader")
@@ -125,7 +126,7 @@ class Lesson:
                 self.credit -= 100
                 models.insert(0, student)
 
-    def capture(self, body, result, elapsed, jobs):
+    def capture(self, body, result, elapsed, jobs, pattern=None):
         if not self.eligible(body) or not result:
             return
         reference = answer(body, result, self.grader)
@@ -141,7 +142,7 @@ class Lesson:
         if len(line) >= 65536:
             return
         with self.lock:
-            self.shadow.sample(jobs, body, reference, elapsed)
+            self.shadow.sample(jobs, body, reference, elapsed, pattern)
             if self.rows >= self.limit:
                 return
             try:

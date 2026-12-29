@@ -3,7 +3,6 @@ from collections import OrderedDict, defaultdict
 from dataclasses import asdict, dataclass
 import re
 import sqlite3
-import statistics
 import threading
 import time
 
@@ -216,7 +215,9 @@ class Policy:
             candidates = {m.name for m in pool} | self.students
             estimates = estimate(pattern, candidates, self.dataset.records())
         delays = [estimates[m.name].latency_ms for m in pool if m.name in estimates and estimates[m.name].latency_ms]
-        fallback = statistics.median(delays) if delays else 1
+        # An unmeasured model should not inherit the speed of a fast but
+        # incorrect peer and silently displace the measured reference.
+        fallback = max(delays, default=1)
         pressure = {m.name: self.pool.pressure(m) for m in pool}
         startup = {m.name: self.pool.startup_ms(m) for m in pool if pressure[m.name][2]}
         with self.history.lock:
@@ -239,7 +240,7 @@ class Policy:
                     # Keep task-wide history for monitoring and transient cooldowns.
                     e = estimates.get(m.name, Estimate())
                     tier, cost = e.rank(load, startup.get(m.name, 0), fallback)
-                    return failed, priority, unavailable, load >= 1, tier, cold and not e.matches, cost
+                    return failed, priority, unavailable, load >= 1, tier, cold and not e.matches, cost, not e.matches
                 r = self.history.records.get((m.name, task), Record())
                 delay = (r.latency_ms or 1) * (1 + load) + startup.get(m.name, 0)
                 penalty = 1 + (1 - r.quality) * 4 if r.ratings else 1

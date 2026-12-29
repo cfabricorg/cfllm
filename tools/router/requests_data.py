@@ -15,10 +15,13 @@ from grading import unique
 
 
 def validate(row):
-    table(row, "id task model tags signature latency_ms outcome score agreement")
+    table(row, "id task model tags signature latency_ms outcome score agreement against")
     require(re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", row["task"]), "invalid task")
     provider, sep, model = row["model"].partition("::")
     require(sep and re.fullmatch(r"[a-zA-Z0-9_.-]+", provider) and identifier(model), "invalid model")
+    if "against" in row:
+        provider, sep, model = row["against"].partition("::")
+        require(sep and re.fullmatch(r"[a-zA-Z0-9_.-]+", provider) and identifier(model), "invalid reference")
     tags = row["tags"]
     require(isinstance(tags, list) and 1 <= len(tags) <= 64 and
             all(isinstance(t, str) and re.fullmatch(r"[a-z0-9_.:+-]{1,64}", t) for t in tags)
@@ -112,12 +115,16 @@ class Records:
 
 class Dataset:
     def __init__(self, config, base):
-        table(config, "path mode pending max_rows")
+        table(config, "path mode pending max_rows reference compare_percent")
+        self.compare_percent = number(config.get("compare_percent", 0), 0, 100)
+        self.reference = config.get("reference")
         self.mode = config.get("mode", "live")
         require(self.mode in ("live", "review", "read_only"), "invalid dataset mode")
+        require(not self.compare_percent or (self.mode != "read_only" and self.reference),
+                "comparisons need a reference and writable dataset")
         self.limit = number(config.get("max_rows", 8192), 1, 100000)
         self.lock = threading.Lock()
-        self.error = None
+        self.error = self.write_error = None
         self.dropped = 0
 
         def file(path):
@@ -157,7 +164,7 @@ class Dataset:
                 self.error = str(e)
             return self.active.rows.copy()
 
-    def record(self, pattern, model, elapsed, *, request_id=None, outcome="ok", agreement=None):
+    def record(self, pattern, model, elapsed, *, request_id=None, outcome="ok", agreement=None, against=None):
         if self.mode == "read_only" or pattern is None:
             return
         row = dict(id=request_id or uuid.uuid4().hex, task=pattern.task, model=model,
@@ -165,6 +172,7 @@ class Dataset:
                    latency_ms=round(elapsed * 1000, 3), outcome=outcome)
         if agreement is not None:
             row["agreement"] = int(agreement)
+            row["against"] = against
         with self.lock:
             try:
                 with self.writer():
@@ -172,11 +180,15 @@ class Dataset:
                         self.dropped += 1
                         return
                     self.target.append(validate(row))
+                    self.write_error = None
             except (OSError, ValueError) as e:
-                self.error = str(e)
+                self.write_error = str(e)
                 self.dropped += 1
 
     def rate(self, request_id, score):
+        return self.annotate(request_id, score=score)
+
+    def annotate(self, request_id, **fields):
         if self.mode == "read_only":
             return False
         with self.lock:
@@ -185,10 +197,12 @@ class Dataset:
                     rows = self.target.rows
                     for i in reversed(range(len(rows))):
                         if rows[i].get("id") == request_id:
-                            self.target.replace(rows[:i] + [dict(rows[i], score=score)] + rows[i+1:])
+                            updated = validate(rows[i] | fields)
+                            self.target.replace(rows[:i] + [updated] + rows[i+1:])
+                            self.write_error = None
                             return True
             except (OSError, ValueError) as e:
-                self.error = str(e)
+                self.write_error = str(e)
         return False
 
     def approve(self):
@@ -216,8 +230,9 @@ class Dataset:
                 self.active.refresh()
                 if self.pending:
                     self.pending.refresh()
+                self.error = None
             except (OSError, ValueError) as e:
                 self.error = str(e)
             return dict(mode=self.mode, active=len(self.active.rows),
                         pending=len(self.pending.rows) if self.pending else 0,
-                        max_rows=self.limit, dropped=self.dropped, error=self.error)
+                        max_rows=self.limit, dropped=self.dropped, error=self.error or self.write_error)

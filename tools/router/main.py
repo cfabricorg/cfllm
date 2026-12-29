@@ -17,9 +17,9 @@ import uuid
 from catalog import Catalog, NETWORK_ERRORS, number, profile_path, read_json, require, table
 from decision import score
 from grading import StreamReply, answer, unique
-from shadow import compare_loop
+from shadow import Comparisons, compare_loop
 from learning import Lesson
-from policy import History, Policy, Refused
+from policy import History, Policy, Refused, qualified
 from requests_data import Dataset
 from similarity import Estimate
 from workers import Busy, Workers
@@ -66,6 +66,10 @@ class Router:
         self.policy = Policy(settings, self.catalog, self.pool, self.history, self.dataset)
 
         self.comparisons = queue.Queue(maxsize=4)
+        self.compare = None
+        if self.dataset and self.dataset.compare_percent:
+            qualified(self.dataset.reference, self.catalog)
+            self.compare = Comparisons(self.dataset, self.pool, self.comparisons)
         self.lessons = {}
         for item in config.get("distill", []):
             lesson = Lesson(item, base, self.policy)
@@ -114,7 +118,7 @@ class Router:
                 self.catalog.refresh()
                 for trainer in self.trainers:
                     trainer.thread.start()
-                if any(t.shadow.percent for t in self.lessons.values()):
+                if self.compare or any(t.shadow.percent for t in self.lessons.values()):
                     threading.Thread(target=compare_loop, args=(self.pool, self.comparisons), daemon=True).start()
                 threading.Thread(target=self.refresh, daemon=True).start()
                 threading.Thread(target=self.pool.maintain, daemon=True).start()
@@ -192,6 +196,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(dict(data=r.history.snapshot(), workers=r.pool.snapshot(), memory=r.pool.memory(),
                            distill=[t.stats() for t in r.lessons.values()],
                            dataset=r.dataset.stats() if r.dataset else None,
+                           comparisons=r.compare.stats() if r.compare else None,
                            discovery_errors=r.catalog.errors(), history_error=r.history.error))
         elif self.path in ("/v1/models", "/api/tags"):
             data = [dict(id=name, object="model", owned_by="cfllm",
@@ -301,6 +306,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with r.pool.acquire(model, wait=i == len(models) - 1) as endpoint:
                     teacher = lesson and model.name == lesson.teacher
+                    compare = pattern and r.compare and not lesson
                     inference = time.monotonic()
                     if route == "systemone":
                         status, result = score(r.binary, endpoint, model, body, r.timeout)
@@ -308,14 +314,17 @@ class Handler(BaseHTTPRequestHandler):
                         with endpoint.request(route, r.timeout, dict(body, model=model.upstream)) as response:
                             status = response.status
                             if status == 200 and body.get("stream"):
-                                result = self.stream(response, headers, teacher and lesson.traces)
-                                if result:
-                                    lesson.capture(body, result, time.monotonic() - inference, r.comparisons)
+                                result = self.stream(response, headers, compare or (teacher and lesson.traces))
+                                elapsed = time.monotonic() - inference
                                 if not private and not r.policy.local_only:
                                     r.pool.completed(model.name)
                                 if pattern:
-                                    r.dataset.record(pattern, model.name, time.monotonic() - inference, request_id=request_id)
+                                    r.dataset.record(pattern, model.name, elapsed, request_id=request_id)
                                 r.history.observe(model.name, task, inference, request_id=request_id)
+                                if compare:
+                                    r.compare.sample(pattern, body, models, model, result, request_id)
+                                elif teacher and result:
+                                    lesson.capture(body, result, elapsed, r.comparisons, pattern)
                                 return
                             result = read_json(response)
                     if lesson and model.name == lesson.student:
@@ -335,8 +344,10 @@ class Handler(BaseHTTPRequestHandler):
                             return
                         if not private and not r.policy.local_only:
                             r.pool.completed(model.name)
-                        if teacher:
-                            lesson.capture(body, result, elapsed, r.comparisons)
+                        if compare:
+                            r.compare.sample(pattern, body, models, model, result, request_id)
+                        elif teacher:
+                            lesson.capture(body, result, elapsed, r.comparisons, pattern)
                         return
                     if 400 <= status < 500 and status not in (408, 429):
                         return self.send(result, status, **headers)

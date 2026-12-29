@@ -23,13 +23,13 @@ class Shadow:
         self.revision = self.consecutive_errors = self.revision_checks = 0
 
     # These methods run under lesson.lock.
-    def sample(self, jobs, body, reference, elapsed):
+    def sample(self, jobs, body, reference, elapsed, pattern):
         self.credit += self.percent
         if self.credit < 100:
             return
         self.credit -= 100
         try:
-            jobs.put_nowait((self, self.revision, body, reference, elapsed))
+            jobs.put_nowait((self, self.revision, body, reference, elapsed, pattern))
         except queue.Full:
             self.skipped += 1
 
@@ -46,18 +46,12 @@ class Shadow:
         return (self.consecutive_errors < 3 and m["checks"] >= self.minimum and m["agreement"] >= self.lesson.quality and
                 m["median_slowdown"] <= self.slowdown)
 
-    def compare(self, version, body, reference, teacher_seconds):
+    def compare(self, version, body, reference, teacher_seconds, pattern):
         lesson = self.lesson
-        payload = dict(body, stream=False, model=self.student.upstream)
-        payload.pop("stream_options", None)
         try:
-            with lesson.pool.acquire(self.student, wait=False, background=True) as endpoint:
-                start = time.monotonic()
-                with endpoint.request("chat/completions", 60, payload) as reply:
-                    require(reply.status == 200, "student failed")
-                    result = read_json(reply)
-                ratio = (time.monotonic() - start) / max(.001, teacher_seconds)
-                ok = answer(body, result, lesson.grader) == reference
+            actual, elapsed = query(lesson.pool, self.student, body, lesson.grader)
+            ratio = elapsed / max(.001, teacher_seconds)
+            ok = actual == reference
         except Busy:
             with lesson.lock:
                 self.skipped += 1
@@ -76,6 +70,8 @@ class Shadow:
             self.results.append((ok, ratio))
             self.completed += 1
             self.revision_checks += 1
+            if pattern:
+                lesson.dataset.record(pattern, self.student.name, elapsed, agreement=ok, against=lesson.teacher)
 
 
 def compare_loop(pool, jobs):
@@ -86,3 +82,77 @@ def compare_loop(pool, jobs):
             continue
         shadow.compare(*args)
         del args
+
+
+def query(pool, model, body, grader="auto"):
+    payload = dict(body, stream=False, model=model.upstream)
+    payload.pop("stream_options", None)
+    with pool.acquire(model, wait=False, background=True) as endpoint:
+        start = time.monotonic()
+        with endpoint.request("chat/completions", 60, payload) as reply:
+            require(reply.status == 200, "comparison failed")
+            result = read_json(reply)
+        return answer(body, result, grader), time.monotonic() - start
+
+
+class Comparisons:
+    """Optional A/B measurements among eligible local chat backends."""
+    def __init__(self, dataset, pool, jobs):
+        self.data = dataset
+        self.pool = pool
+        self.jobs = jobs
+        self.lock = threading.Lock()
+        self.credit = self.next = self.completed = self.skipped = self.errors = 0
+
+    def stats(self):
+        with self.lock:
+            return dict(completed=self.completed, skipped=self.skipped, errors=self.errors)
+
+    def sample(self, pattern, body, models, chosen, result, request_id):
+        if not chosen.endpoint.local or not result:
+            return
+        local = {m.name: m for m in models if m.endpoint.local}
+        reference = local.get(self.data.reference)
+        if not reference or len(local) < 2:
+            return
+        signature = answer(body, result)
+        if signature is None:
+            return
+        with self.lock:
+            self.credit += self.data.compare_percent
+            if self.credit < 100:
+                return
+            self.credit -= 100
+            if chosen == reference:
+                others = sorted(local.keys() - {reference.name})
+                second = local[others[self.next % len(others)]]
+                self.next += 1
+            else:
+                second = reference
+            try:
+                self.jobs.put_nowait((self, pattern, body, chosen, second, signature, request_id))
+            except queue.Full:
+                self.skipped += 1
+
+    def compare(self, pattern, body, chosen, second, signature, request_id):
+        try:
+            other, elapsed = query(self.pool, second, body)
+        except Busy:
+            with self.lock:
+                self.skipped += 1
+            return
+        except NETWORK_ERRORS:
+            with self.lock:
+                self.errors += 1
+            return
+        if second.name == self.data.reference:
+            if other is None:
+                with self.lock:
+                    self.skipped += 1
+                return
+            self.data.record(pattern, second.name, elapsed)
+            self.data.annotate(request_id, agreement=int(other == signature), against=second.name)
+        else:
+            self.data.record(pattern, second.name, elapsed, agreement=other == signature, against=chosen.name)
+        with self.lock:
+            self.completed += 1

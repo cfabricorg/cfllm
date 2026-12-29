@@ -143,9 +143,78 @@ mode="review"
             assert pick(python) == "test::first"
 
 
+def compare(folder):
+    from router import CHAT, STATS, Handler, mock_server, serve, request, until
+    import time
+
+    class Chat(Handler):
+        def do_POST(self):
+            body = json.loads(self.read())
+            name = body["model"]
+            self.server.calls.append(name)
+            content = "reference answer"
+            if name == "teacher":
+                time.sleep(.075)
+            elif "Rust" in body["messages"][-1]["content"]:
+                content = "different"
+            self.send_response(200)
+            self.end_headers()
+            msg = dict(role="assistant", content=content)
+            self.wfile.write(json.dumps(dict(model=name, choices=[
+                dict(message=msg, finish_reason="stop")])).encode())
+
+    with mock_server(Chat) as mock:
+        mock.calls = []
+        config = folder/"compare.toml"
+        config.write_text(f'''[provider.test]
+url="http://127.0.0.1:{mock.server_port}/v1"
+models=["teacher", "fast"]
+[provider.remote]
+url="http://127.0.0.1:{mock.server_port}/v1"
+auto=true
+remote=true
+models=["other"]
+[router]
+auto_remote=true
+[router.dataset]
+path="compare.jsonl"
+reference="test::teacher"
+compare_percent=100
+''')
+        with serve("router", config) as port:
+            def ask(lang, **extra):
+                body = dict(messages=[dict(role="user",content=f"Debug this {lang} crash")], **extra)
+                return request(port, CHAT, body)[0]["model"]
+
+            def checks(n):
+                until(lambda: request(port, STATS)[0]["comparisons"]["completed"] == n)
+
+            ask("Python", local_only=True)
+            ask("Python", model="test::fast")
+            assert len(mock.calls) == 2 and not (folder/"compare.jsonl").exists()
+            assert ask("Python") == "teacher"
+            checks(1)
+            assert ask("Python") == "fast"
+            checks(2)
+            assert ask("Rust") == "teacher"
+            checks(3)
+            assert ask("Rust") == "teacher"
+            checks(4)
+            assert len(mock.calls) == 10 and "other" not in mock.calls
+            raw = (folder/"compare.jsonl").read_text()
+            assert "reference answer" not in raw and "Debug this" not in raw
+            rows = [json.loads(line) for line in raw.splitlines()]
+            assert len(rows) == 8
+            for row in rows:
+                if row["model"] == "test::fast":
+                    assert row["agreement"] == int("lang:python" in row["tags"])
+                    assert row["against"] == "test::teacher"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         storage(Path(d))
         routing(Path(d))
+        compare(Path(d))
     neighbors()
     print("router dataset control and request similarity passed")
