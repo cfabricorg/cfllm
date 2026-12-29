@@ -7,7 +7,7 @@
 // One private, reusable workspace per worker. Only initialized KV slots
 // up to the current position are read, so resetting a request is constant time.
 typedef struct {
-    float keys[81920], values[81920], scratch[1112];
+    float keys[81920], values[81920], scratch[256+2*512];
     int tokens[3586];
     int position, next;
     Sampling sampling;

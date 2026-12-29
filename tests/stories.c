@@ -80,6 +80,11 @@ int main(int argc, char **argv) {
         for (int i=0; i<16; i++) if (stories_next(&s,piece)!=sampled[i]) return 8;
         if (stories_next(&s,piece)) return 9;
     }
+    // Two full attention score rows end immediately before the token IDs.
+    for (int i=0;i<512;i++) s.tokens[i]=i;
+    for (int i=0;i<512;i++) stories_teacher(&s,i,i==511);
+    for (int i=0;i<512;i++)
+        if (s.tokens[i]!=i || !isfinite(s.scratch[600+i])) return 10;
     if (argc==2 && !strcmp(argv[1],"--cuda")) return check_cuda();
     if (argc==2 && !strcmp(argv[1],"--cuda-adapter")) {
         static float factors[STORY_PARAMS];

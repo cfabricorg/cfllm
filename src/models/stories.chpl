@@ -42,38 +42,52 @@ proc rotate(x: c_ptr(real(32)), cosines: c_ptrConst(real(32)),
     }
 }
 
-// One query head attends to its own prefix. The two adjacent heads share
-// one KV head. Reuse the same 512 score slots across all heads and layers.
-proc attend(q: c_ptrConst(real(32)), keys: c_ptrConst(real(32)),
-            values: c_ptrConst(real(32)), scores: c_ptr(real(32)),
-            outHead: c_ptr(real(32)), length: int) {
-    var peak = -3.4e38:real(32);
+// A pair of adjacent query heads shares one key and value head.
+proc attendPair(q: c_ptrConst(real(32)), keys: c_ptrConst(real(32)),
+                values: c_ptrConst(real(32)), scores: c_ptr(real(32)),
+                outHead: c_ptr(real(32)), length: int) {
+    var peakA = -3.4e38:real(32);
+    var peakB = -3.4e38:real(32);
     for t in 0..<length {
         const base = t*32;
-        var product: real(32);
-        for param i in 0..<8 do product += q[i] * keys[base+i];
-        const score = product * 0.3535533905932738:real(32);
-        scores[t] = score;
-        peak = max(peak,score);
+        var a: real(32);
+        var b: real(32);
+        for param i in 0..<8 {
+            const k = keys[base+i];
+            a += q[i] * k;
+            b += q[8+i] * k;
+        }
+        const sa = a * 0.3535533905932738:real(32);
+        const sb = b * 0.3535533905932738:real(32);
+        scores[t] = sa;
+        scores[512+t] = sb;
+        peakA = max(peakA,sa);
+        peakB = max(peakB,sb);
     }
-    // Visit each value row once. The eight contiguous channels vectorize
-    // independently and each channel still accumulates in prefix order.
-    for j in 0..<8 do outHead[j] = 0.0:real(32);
-    var mass: real(32);
+    for j in 0..<16 do outHead[j] = 0.0:real(32);
+    var massA: real(32);
+    var massB: real(32);
     for t in 0..<length {
-        const z = exp(scores[t] - peak);
-        mass += z;
+        const a = exp(scores[t] - peakA);
+        const b = exp(scores[512+t] - peakB);
+        massA += a;
+        massB += b;
         const base = t*32;
-        for j in 0..<8 do outHead[j] += z * values[base+j];
+        foreach j in 0..<8 do outHead[j] += a * values[base+j];
+        foreach j in 0..<8 do outHead[8+j] += b * values[base+j];
     }
-    for j in 0..<8 do outHead[j] = outHead[j] / mass;
+    for j in 0..<8 {
+        outHead[j] = outHead[j] / massA;
+        outHead[j+8] = outHead[j+8] / massB;
+    }
 }
 
 proc residual(x: c_ptr(real(32)), update: c_ptrConst(real(32))) {
     for j in 0..<64 do x[j] += update[j];
 }
 
-// Scratch layout: x, norm, query, context, gate, up, scores.
+// After x, norm, query and context, reuse the two score rows for
+// gate and up activations, then the final vocabulary logits.
 export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
                             values: c_ptr(real(32)), buf: c_ptr(real(32)),
                             token: int, pos: int, sample: int, rows: int): int {
@@ -100,9 +114,9 @@ export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
         project(buf + 64,w + wv+2048*layer,values + slot,32,64);
         rotate(buf + 128,w + cosines,w + sines,8);
         rotate(keys + slot,w + cosines,w + sines,4);
-        for h in 0..<8 {
-            const kv = cache + (h/2)*8;
-            attend(buf + 128+8*h,keys + kv,values + kv,buf + 600,buf + 192+8*h,pos+1);
+        for h in 0..<4 {
+            const kv = cache + h*8;
+            attendPair(buf + 128+16*h,keys + kv,values + kv,buf + 256,buf + 192+16*h,pos+1);
         }
         project(buf + 192,w + wo+4096*layer,buf + 64,64,64);
         residual(buf,buf + 64);
@@ -119,7 +133,7 @@ export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
     }
     if sample == 0 then return 0;
     rms(buf,w + finalNorm,buf + 64);
-    // After attention the 512 score slots can hold sampling logits.
+    // The host reads sampling logits at the original offset.
     if sample == 2 {
         project(buf + 64,w,buf + 600,rows,64);
         return 0;
