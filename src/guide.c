@@ -397,8 +397,8 @@ int sample_row(const Sampling *s,unsigned *rng,const float *scores,int rows,Piec
     int greedy=!s->temperature || s->top_k==1;
     int k=s->top_k && s->top_k<rows ? s->top_k : rows;
     Choice local[512];
-    int capacity=g ? rows : k;
-    Choice *choices=greedy || capacity<=512 ? local : malloc(capacity*sizeof(Choice));
+    unsigned char leading[256]={0};
+    Choice *choices=greedy || k<=512 ? local : malloc(k*sizeof(Choice));
     if (!choices) return -1;
     int best=-1,n=0;
     if (!g && !greedy) {
@@ -406,14 +406,28 @@ int sample_row(const Sampling *s,unsigned *rng,const float *scores,int rows,Piec
         n=k;
     } else for (int i=0;i<rows;i++) {
         if (!isfinite(scores[i]) || (greedy && best>=0 && scores[i]<=scores[best])) continue;
+        // Later IDs cannot win a tie with an existing heap entry.
+        if (!greedy && n==k && scores[i]<=choices[0].score) continue;
         if (g) {
             size_t len=0;
             const char *p=piece(model,i,&len);
+            if (!p || !len) continue;
+            // Many pieces share an impossible first byte at punctuation,
+            // function names and enums. Reject them before copying the stack.
+            unsigned byte=(unsigned char)p[0];
+            if (leading[byte]==1) continue;
             Cursor trial=g->cursor;
-            if (!consume(&trial,p,len)) continue;
+            if (!advance(&trial,byte)) { leading[byte]=1; continue; }
+            if (len>1 && !consume(&trial,p+1,len-1)) continue;
         }
         if (greedy) best=i;
-        else { choices[n].id=i; choices[n++].score=scores[i]; }
+        else if (n<k) {
+            choices[n++]=(Choice){scores[i],i,0};
+            if (n==k && k<rows) for (int j=k/2;j>0;j--) sift(choices,k,j-1);
+        } else {
+            choices[0]=(Choice){scores[i],i,0};
+            sift(choices,k,0);
+        }
     }
     if (n) {
         if (g) qsort(choices,n,sizeof(Choice),descending);
