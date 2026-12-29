@@ -2,8 +2,13 @@
 # End-to-end Qwen3 Q/V training, including model verification and evaluation.
 set -eu
 export LC_ALL=C
+reuse=0
+if [ "${1-}" = --reuse ]; then
+    reuse=1
+    shift
+fi
 if [ "$#" -lt 1 ] || [ "$#" -gt 3 ]; then
-    echo "usage: $0 MODEL_DIR [CFLLM [REFERENCE_CFLLM]]" >&2
+    echo "usage: $0 [--reuse] MODEL_DIR [CFLLM [REFERENCE_CFLLM]]" >&2
     exit 1
 fi
 model=$1
@@ -39,15 +44,33 @@ train() {
     ' "$tmp/$name.json"
 }
 printf 'mode\tseconds\ttargets\teval_targets\tinitial_loss\ttrain_loss\teval_loss\n'
-train cpu "$exe"
+benchmark() {
+    backend=$1
+    shift
+    if [ "$reuse" -eq 1 ]; then
+        train "$backend" "$exe" "$@" --prefix-cache "$tmp/$backend.cache"
+        train "$backend-reused" "$exe" "$@" --prefix-cache "$tmp/$backend.cache"
+        cmp "$tmp/$backend.adapter" "$tmp/$backend-reused.adapter"
+        cmp "$tmp/$backend.json" "$tmp/$backend-reused.json"
+    else
+        train "$backend" "$exe" "$@"
+    fi
+}
+benchmark cpu
 if [ "$#" -eq 3 ]; then
     train reference "$3" --cuda --tensor-cores
 fi
-train cuda "$exe" --cuda --tensor-cores
+benchmark cuda --cuda --tensor-cores
 awk 'NR==1 {cpu=$1} NR==2 {printf "CPU / CUDA %.2fx\n",cpu/$1}' "$tmp/cpu.seconds" "$tmp/cuda.seconds"
 if [ "$#" -eq 3 ]; then
     cmp "$tmp/reference.adapter" "$tmp/cuda.adapter"
     cmp "$tmp/reference.json" "$tmp/cuda.json"
     awk 'NR==1 {old=$1} NR==2 {printf "Reference CUDA / CUDA %.2fx (identical adapter and report)\n",old/$1}' \
         "$tmp/reference.seconds" "$tmp/cuda.seconds"
+fi
+if [ "$reuse" -eq 1 ]; then
+    for backend in cpu cuda; do
+        awk -v mode="$backend" 'NR==1 {cold=$1} NR==2 {printf "%s cache fill / reuse %.2fx (identical adapter and report)\n",mode,cold/$1}' \
+            "$tmp/$backend.seconds" "$tmp/$backend-reused.seconds"
+    done
 fi

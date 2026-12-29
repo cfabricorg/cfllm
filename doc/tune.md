@@ -600,6 +600,7 @@ the new CUDA run byte for byte.
 
 ```sh
 tools/bench-q3-training.sh "$QWEN3"
+tools/bench-q3-training.sh --reuse "$QWEN3"
 tools/bench-q3-training.sh "$QWEN3" ./cfllm ./build/cfllm-before
 ```
 
@@ -608,7 +609,18 @@ with arguments in schema order. It times the whole command, including model
 verification, one rank-four update across two layers, held-out scoring and
 saving the adapter. There are 71 training targets and 37 evaluation targets.
 
-On NVIDIA Thor, two eight-thread CPU runs took 60.20 and 87.01 seconds.
+Use `--reuse` to time cache creation and a second run with the saved
+inputs. The script creates separate temporary CPU and GPU caches and
+compares the two adapters and reports within each backend. One Thor run
+with other GPU work in progress gave the following wall times.
+
+| Backend | Create cache | Reuse cache | Speedup |
+| --- | ---: | ---: | ---: |
+| CPU, eight threads | 56.50 s | 12.47 s | 4.53× |
+| CUDA with Tensor Cores | 8.48 s | 4.74 s | 1.79× |
+
+These ratios apply to repeated trials on the same examples. The earlier
+benchmark without a disk cache on Thor took 60.20 and 87.01 seconds on CPU.
 With `--cuda --tensor-cores` and no other GPU processes detected, the same
 training command took 5.69 seconds, 10.6× faster than the quicker CPU run.
 The executable from `2f14823` took 8.27 seconds on CUDA immediately after
