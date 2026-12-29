@@ -19,11 +19,13 @@ typedef struct {
     int count,capacity,bad;
 } ExpertLog;
 
-typedef struct { int layer,expert,limit; } ExpertFilter;
+enum { BY_HITS, BY_OVERLAP, BY_LIFT };
+typedef struct { int layer,expert,limit,minimum,sort; } ExpertFilter;
 
 void expert_record(ExpertLog *log,int position,int layer,int token,const int *ids,const float *weights,int count);
 int expert_window(ExpertLog *log);
 void expert_header(const ExpertLog *log);
 int expert_timeline(ExpertLog *log,const ExpertFilter *filter);
 int expert_usage(const ExpertLog *log,const ExpertFilter *filter);
+int expert_pairs(const ExpertLog *log,const ExpertFilter *filter);
 #endif

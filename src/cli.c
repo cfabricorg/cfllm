@@ -125,6 +125,8 @@ static const Command commands[]={
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
         "  cfllm inspect --expert-trace MODEL --prompt TEXT   Ranked routes by position\n"
         "  cfllm inspect --expert-usage MODEL --file PATH    Active, unseen and disabled experts\n"
+        "  cfllm inspect --expert-pairs MODEL --file PATH    Experts routed together\n"
+        "  Filter pairs with --min-hits N and rank by --sort hits|jaccard|lift.\n"
         "  Add --generate N or -n N for greedy decoding, --phase all|prompt|decode to filter.\n"
         "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
         "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
@@ -310,8 +312,8 @@ int main(int argc,char **argv) {
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
     }
     if (cmd==1 && !strcmp(argv[1],"inspect")) {
-        for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert-vocab") ||
-                                   !strcmp(argv[i],"--expert-trace") || !strcmp(argv[i],"--expert-usage"))
+        for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert") ||
+                                   !strncmp(argv[i],"--expert-",9))
             return inspect_experts(argc,argv);
         for (int i=2;i<argc;i++)
             if (!strcmp(argv[i],"--special") || !strcmp(argv[i],"--special-tokens") ||

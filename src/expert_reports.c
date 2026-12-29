@@ -5,6 +5,7 @@
 #include "output.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 void expert_record(ExpertLog *log,int position,int layer,int token,const int *ids,const float *weights,int count) {
     if (log->bad) return;
@@ -222,6 +223,100 @@ int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
         shown++;
     }
     free(stats);
+    if (cli_json) puts("]}");
+    return ferror(stdout);
+}
+
+// Process one layer at a time. Even at 256 experts, storage for joint
+// counts and sorting stays independent of the number of routed layers.
+typedef struct {
+    int decisions,left[EXPERT_WIDTH],right[EXPERT_WIDTH];
+    int joint[EXPERT_WIDTH][EXPERT_WIDTH];
+} PairCounts;
+
+typedef struct {
+    int a,b,hits;
+    double score;
+} Pair;
+
+static int strongest(const void *a,const void *b) {
+    const Pair *x=a,*y=b;
+    if (x->score!=y->score) return x->score>y->score ? -1 : 1;
+    if (x->hits!=y->hits) return y->hits-x->hits;
+    return x->a!=y->a ? x->a-y->a : x->b-y->b;
+}
+
+static void count_pairs(PairCounts *c,const ExpertRoute *r) {
+    c->decisions++;
+    for (int i=0;i<r->count;i++) {
+        int a=r->ids[i];
+        c->left[a]++;
+        c->right[a]++;
+        for (int j=0;j<r->count;j++) if (i!=j) c->joint[a][r->ids[j]]++;
+    }
+}
+
+static void show_pairs(const ExpertFilter *f,const PairCounts *c,Pair *pairs,int layer,int width) {
+    int n=0;
+    for (int a=0;a<width;a++) {
+        if (f->expert>=0 && a!=f->expert) continue;
+        // An explicit anchor is always A. Otherwise report an unordered pair once.
+        for (int b=f->expert>=0 ? 0 : a+1;b<width;b++) {
+            int joint=c->joint[a][b];
+            if (joint<f->minimum) continue;
+            int x=c->left[a],y=c->right[b];
+            double score=joint;
+            if (f->sort==BY_OVERLAP) score=(double)joint/(x+y-joint);
+            if (f->sort==BY_LIFT) score=(double)joint*c->decisions/((double)x*y);
+            pairs[n++]=(Pair){a,b,joint,score};
+        }
+    }
+    qsort(pairs,n,sizeof(Pair),strongest);
+    if (cli_json)
+        printf("{\"layer\":%d,\"decisions\":%d,\"matched\":%d,\"pairs\":[",layer,c->decisions,n);
+    else printf("\nLayer %d   %d decisions   %d matching pairs\n"
+                "   A    B   JOINT   A HITS   B HITS    B|A%%    A|B%%   JACCARD     LIFT\n",layer,c->decisions,n);
+    for (int i=0;i<n && (!f->limit || i<f->limit);i++) {
+        int a=pairs[i].a,b=pairs[i].b,hits=pairs[i].hits;
+        int x=c->left[a],y=c->right[b];
+        double ab=(double)hits/x,ba=(double)hits/y;
+        double overlap=(double)hits/(x+y-hits),lift=ab*c->decisions/y;
+        if (cli_json)
+            printf("%s{\"a\":%d,\"b\":%d,\"hits\":%d,\"a_hits\":%d,\"b_hits\":%d,\"p_b_given_a\":%.9g,"
+                   "\"p_a_given_b\":%.9g,\"jaccard\":%.9g,\"lift\":%.9g}",i ? "," : "",a,b,hits,x,y,ab,ba,overlap,lift);
+        else printf("%4d %4d %7d %8d %8d %7.2f %7.2f %9.3f %8.2f\n",a,b,hits,x,y,100*ab,100*ba,overlap,lift);
+    }
+    if (cli_json) fputs("]}",stdout);
+}
+
+int expert_pairs(const ExpertLog *log,const ExpertFilter *f) {
+    PairCounts *counts=malloc(sizeof(*counts));
+    Pair *pairs=malloc(EXPERT_WIDTH*EXPERT_WIDTH*sizeof(*pairs));
+    int *prev=malloc((log->count+1)*sizeof(*prev));
+    if (!counts || !pairs || !prev) {
+        free(counts); free(pairs); free(prev);
+        return 1;
+    }
+    int heads[EXPERT_LAYERS]={0};
+    for (int i=0;i<log->count;i++) {
+        int layer=log->routes[i].layer;
+        prev[i]=heads[layer];
+        heads[layer]=i+1;
+    }
+    expert_header(log);
+    if (cli_json) printf("\"kind\":\"coactivation\",\"min_hits\":%d,\"layers\":[",f->minimum);
+    int shown=0;
+    for (int l=0;l<EXPERT_LAYERS;l++) {
+        if (!log->width[l] || (f->layer>=0 && f->layer!=l) || f->expert>=log->width[l]) continue;
+        memset(counts,0,sizeof(*counts));
+        for (int j=heads[l];j;j=prev[j-1]) count_pairs(counts,log->routes+j-1);
+        if (cli_json && shown) putchar(',');
+        show_pairs(f,counts,pairs,l,log->width[l]);
+        shown++;
+    }
+    free(counts);
+    free(pairs);
+    free(prev);
     if (cli_json) puts("]}");
     return ferror(stdout);
 }

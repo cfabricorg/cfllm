@@ -28,10 +28,18 @@ for layer in usage["layers"]:
         assert e["coverage"] == len(routes)/layer["decisions"]
         assert e["selected"] == sum(r["selected"] for r in routes) == e["hits"]-e["discarded"]
         assert e["special"] == sum(r["group"]=="special" for r in routes)
+pairs, anchored = next(reports), next(reports)
+assert pairs["kind"] == "coactivation"
+choices = pairs["layers"][0]["pairs"]
+assert [(p["a"], p["b"], p["hits"]) for p in choices] == [(0,2,2),(0,1,1),(1,2,1)]
+assert choices[0]["jaccard"] == 0.5 and abs(choices[0]["lift"]-8/9)<1e-6
+assert abs(choices[1]["p_b_given_a"]-1/3)<1e-6 and choices[1]["p_a_given_b"] == 0.5
+assert anchored["layers"][0]["matched"] == 1
+assert [(p["a"],p["b"]) for p in anchored["layers"][0]["pairs"]] == [(2,0)]
 decode = next(reports)
 assert decode["routes"] == full["routes"][4:]
 assert decode["generated_tokens"] == decode["prompt_tokens"] == 2
 assert [g["id"] for g in decode["generated"]] == [1,2]
 assert all(r["phase"] == "decode" for r in decode["routes"])
 assert list(reports) == []
-print("Expert trace ordering, weights and filters passed")
+print("Expert trace, normalized weights, usage and association scores passed")

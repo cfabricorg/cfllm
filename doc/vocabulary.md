@@ -270,3 +270,31 @@ JSON uses fractions for coverage and share. An expert with high coverage
 and low share is frequently selected with small weights. Neither measure
 establishes how much it affects output quality. Treat the unobserved list
 as a reason to test more prompts before dropping experts.
+
+## Find experts that run together
+
+```sh
+./cfllm inspect --expert-pairs etc/qwen4.toml --file sample.txt --layer 1 --min-hits 5 --sort lift
+./cfllm -j inspect --experts --pairs etc/qwen4.toml --prompt 'Hello world' -n 32 --layer 1 --expert 57
+```
+
+A joint hit means A and B were both selected in **one router decision**.
+The same token at different positions or visits produces separate decisions.
+Pairs appear once, with the smaller ID first. With `--expert N`, A is always
+N. The report includes all decisions in the selected phase, regardless of
+the vocabulary selection.
+
+| Metric | Interpretation |
+|---|---|
+| Joint | Number of decisions containing both experts |
+| B given A | Joint hits divided by hits on A |
+| A given B | Joint hits divided by hits on B |
+| Jaccard | Fraction of decisions with either expert that used both |
+| Lift | Joint frequency divided by the product of individual frequencies |
+
+Lift above one indicates more overlap than independent selection would
+predict. A frequent pair can still have lift near one. Rare pairs can have
+very high lift by chance. Use `--min-hits N` to require repeated evidence.
+Sort by `hits` (default), `jaccard` or `lift`. Text shows ten pairs per
+layer. JSON and `--limit 0` show all matches. Co-occurrence alone cannot tell
+you if one expert can replace another. Test exclusions on held-out examples.

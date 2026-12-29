@@ -427,11 +427,11 @@ static int number(const char *s,int min,int max,int *value) {
     return 0;
 }
 
-enum { VOCABULARY, TIMELINE, USAGE };
+enum { VOCABULARY, TIMELINE, USAGE, PAIRS };
 
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,view=VOCABULARY;
-    int generate=-1,phase=-1,mass=-1;
+    int generate=-1,phase=-1,mass=-1,min_hits=-1,sort=-1;
     const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL,*input=NULL;
     for (int i=2;i<argc;i++) {
@@ -440,6 +440,8 @@ int inspect_experts(int argc,char **argv) {
         if (!strcmp(s,"--expert-vocab")) sample=1;
         else if ((!strcmp(s,"--expert-trace") || !strcmp(s,"--trace")) && !view) view=TIMELINE;
         else if ((!strcmp(s,"--expert-usage") || !strcmp(s,"--usage")) && !view) view=USAGE;
+        else if ((!strcmp(s,"--expert-pairs") || !strcmp(s,"--pairs") ||
+                  !strcmp(s,"--expert-relations") || !strcmp(s,"--relations")) && !view) view=PAIRS;
         else if (!strcmp(s,"--drop-experts") && !drop && i+1<argc) drop=argv[++i];
         else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
@@ -452,6 +454,14 @@ int inspect_experts(int argc,char **argv) {
             else if (!strcmp(name,"prompt")) phase=PHASE_PROMPT;
             else if (!strcmp(name,"decode")) phase=PHASE_DECODE;
             else goto usage;
+        } else if (!strcmp(s,"--sort") && sort<0 && i+1<argc) {
+            const char *name=argv[++i];
+            if (!strcmp(name,"hits")) sort=BY_HITS;
+            else if (!strcmp(name,"jaccard")) sort=BY_OVERLAP;
+            else if (!strcmp(name,"lift")) sort=BY_LIFT;
+            else goto usage;
+        } else if (!strcmp(s,"--min-hits") && i+1<argc) {
+            if (number(argv[++i],1,1048576,&min_hits)) goto usage;
         } else if (!strcmp(s,"--no-expert-mass") && mass<0) mass=0;
         else if (!strcmp(s,"--expert-mass") && i+1<argc) {
             if (number(argv[++i],50,99,&mass)) goto usage;
@@ -473,6 +483,7 @@ int inspect_experts(int argc,char **argv) {
     }
     if (!source || (input && (prompt || file))) goto usage;
     if (phase==PHASE_DECODE && generate<1) goto usage;
+    if (view!=PAIRS && (min_hits>=0 || sort>=0)) goto usage;
     if (minimum>=0 && (!spec || (!file && !prompt && !input) || top || drop || view || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
@@ -503,11 +514,12 @@ int inspect_experts(int argc,char **argv) {
     expert_probe=observe;
     int bad=(!input && (!prompt || !*prompt)) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
         probe(&model,prompt,input,device) || expert_window(&trace);
-    if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==USAGE ? 10 : 6;
-    ExpertFilter filter={layer,expert,limit};
+    if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==VOCABULARY ? 6 : 10;
+    ExpertFilter filter={layer,expert,limit,min_hits<0 ? 1 : min_hits,sort<0 ? BY_HITS : sort};
     if (!bad) {
         if (view==TIMELINE) bad=expert_timeline(&trace,&filter);
         else if (view==USAGE) bad=expert_usage(&trace,&filter);
+        else if (view==PAIRS) bad=expert_pairs(&trace,&filter);
         else if (minimum>0) bad=suggest(&model,layer,expert,minimum);
         else bad=report(&model,layer,expert,limit,1);
     }
