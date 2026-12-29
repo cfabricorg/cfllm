@@ -3564,3 +3564,17 @@ baseline prefill 50.1 tok/s on the 7950X3D) and the FP dot8 chunk path
 remains the shipping implementation. Chunk widening past 256 was
 also flat (1024 measured no gain), consistent with the kernel being
 compute/latency bound rather than streaming bound at that point.
+
+## Expanded INT8 repacking streams too many bytes (prefill-gemm R2)
+
+The R2 prototype repacked Q4_K weights to INT8 tiles (expansion once
+at load, dpbusd lane-domain kernel, 8 tokens × 8 rows) and measured
+258 GMAC/s threaded-streaming vs FP dot8's 443-449 GMAC/s on the same
+377MB of distinct weights. The expanded format streams 671MB per
+pass instead of 377MB; at the ~32GB/s aggregate bandwidth both
+kernels saturate, the int8 kernel's bytes-per-MAC disadvantage
+(1 byte/weight/token-row vs 0.5) caps it near 260 GMAC/s no matter
+how cheap the dpbusd is. A viable integer kernel must keep weights
+packed at 4 bits in memory and expand in registers — which is the
+cost the FP kernel already pays efficiently via widening converts.
+See [GEMM research](../gemm-research.md).
