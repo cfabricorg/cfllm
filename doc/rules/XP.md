@@ -7,7 +7,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 
 | Topic | Selected experiments |
 |---|---|
-| Sharing loads across tokens | [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
+| Sharing loads across tokens | [Scratch addresses](#verify-shared-addresses-in-the-assembled-kernel) · [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
 | Recurrent state | [PLE residual](#test-silu-rounding-after-the-residual-additions) · [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
 | DFlash2 proposal cost | [Rescoring](#measure-the-accepted-prefix-when-rescoring-dflash-candidates) · [Shortlists](#count-the-verification-passes-saved-by-a-draft-shortlist) · [Two vocabulary heads](#count-both-vocabulary-heads-in-a-cuda-trace) |
@@ -19,6 +19,66 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Verify shared addresses in the assembled kernel
+
+CFabric `631af4f95` tracks CUDA scratch pointers within each function.
+Only a direct scratch allocation or a local whose every live assignment
+is a scratch allocation qualifies. Arguments and mixed sources keep
+generic addressing. Use a fixed base and index the second half of a
+tile with a constant offset. The compiler can fold that offset into
+`ld.shared` and `st.shared` with a common 32-bit block-relative index.
+Converting a generic address back to shared at each access saved no
+time across the affected launches in a first sweep (38.31 → 38.34 ms).
+
+Run `make cfllm && python3 tools/thor-codegen.py` on AGX Thor. With
+CFLLM `c468dbe`, the full mixer has 16 `STS` and 16 `LDS` instructions,
+20 global loads and 557 non-NOP instructions versus 653 before shared
+addressing. The offline NVCC adapter has 491. The short mixer now has
+417 versus NVCC's 413. None spilled. The residual kernel dropped from
+36 to 27 registers and draft normalization from 40 to 32.
+
+Use the [same Nsight and HTTP protocol](#share-the-mixer-weights-only-on-full-eight-row-tiles)
+on the full vocabulary. First vary only the scratch addressing in the
+affected kernels. Keep the full mixer base fixed for both shared
+variants. Of 48 matching requests, 45 complete decodes gave 13 rounds
+per variant after two warmup rounds. Sum medians at matching positions.
+
+| Kernel | Launches | Generic ms | Block-relative ms | Folded offsets ms |
+|---|---:|---:|---:|---:|
+| Draft normalization | 70 | 0.743 | 0.681 | 0.680 |
+| Residual and normalization | 546 | 7.491 | 7.094 | 7.020 |
+| Eight-row mixer | 400 | 13.032 | 12.906 | 12.925 |
+| Four-row mixer | 160 | 5.373 | 6.330 | 6.324 |
+
+Retune the four-row mixer before adopting the compiler change. Across
+eight variants all 68 responses matched. Compare six complete rounds
+per variant after two warmups. The original took 5.051 ms. Folded
+offsets took 6.133 ms and passing arguments by value alone with those
+offsets took 6.503 ms. With arguments by value, streaming the four
+weight stripes took **4.748 ms**. Two stripes took 4.774 ms and one
+took 6.486 ms. The two-output kernel took 4.830 ms. The middle half of
+[per-request sums](../thor-shared-address.csv) moved from 5.103–5.222
+to 4.768–4.931 ms for the selected four-stripe path.
+
+Finally switch all changed kernels together in ABBA BAAB order. Compare
+the CUDA kernels from `87fb165` and CFabric `4e1247659` with `c468dbe`
+and CFabric `631af4f95` in the same resident model. Keep the host fixed
+at the original snapshot plus these changes. One client, discard eight
+warmups per run. All 176 responses matched and every request accepted
+40 of 45 proposals. The four-client check also matched all 24 outputs
+over twelve prompts.
+
+| Run | Workers | Decode tokens/s before → after | HTTP tokens/s before → after | Decode wins |
+|---|---:|---:|---:|---:|
+| Single worker | 1 | 143.12 → 145.85 | 131.78 → 134.34 | 18/20 |
+| Busy GPU | 4 | 93.98 → 87.09 | 84.86 → 77.94 | 13/20 |
+| Repeat | 4 | 138.47 → 141.61 | 127.65 → 129.94 | 32/36 |
+
+Keep the [busy run and repeat](../thor-shared-server.csv) together.
+Competing GPU jobs changed during the first four-worker run. Across
+both runs the median paired decode gain was 3.125 tokens/s, with the
+middle half from 1.34 to 5.90. This describes one prompt and client.
 
 ## Share the mixer weights only on full eight-row tiles
 
