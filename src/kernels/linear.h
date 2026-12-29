@@ -24,11 +24,15 @@ typedef struct {
     int (*get)(void *,Address,unsigned long);
     int (*launch)(int,Address,Address,float,int,int,Address,Address,int);
     int (*attend)(Address,Address,Address,Address,Address,int,int,int);
+    int (*peaks)(Address,Address,int);
 } LinearDriver;
 // Returns 1 for a completed tile, 0 for host attention or -1 on failure.
 typedef int (*LinearAttention)(int layer,int pos,int n,const float *q,const float *keys,
                                const float *values,float *out,const float *sinks,int window);
 LinearAttention linear_attention(int layers,int stride,int context);
+// Single-token tied or BF16 head without a logit adapter or schema mask.
+typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
+int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int cuda_linear_driver(LinearDriver *driver);
 Linear linear_open(int device,int share);
 void linear_close(void);

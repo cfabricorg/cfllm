@@ -159,9 +159,15 @@ int q3_next(const char **piece) {
         if (!decoder.hidden) return -1;
         decoder.ids[decoder.count++]=decoder.previous;
     }
-    if (q3_head(&decoder.model,decoder.hidden,decoder.scores,1) ||
-        (decoder.adapter && q3_apply(decoder.adapter,decoder.hidden,decoder.scores))) return -1;
-    int best=sample_row(&decoder.sampling,&decoder.rng,decoder.scores,Q3_VOCAB,q3_piece,NULL);
+    int best;
+    if (decoder.model.linear && !decoder.adapter && !decoder.sampling.guide &&
+        (!decoder.sampling.temperature || decoder.sampling.top_k==1)) {
+        if (linear_greedy(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,decoder.hidden,&best)) return -1;
+    } else {
+        if (q3_head(&decoder.model,decoder.hidden,decoder.scores,1) ||
+            (decoder.adapter && q3_apply(decoder.adapter,decoder.hidden,decoder.scores))) return -1;
+        best=sample_row(&decoder.sampling,&decoder.rng,decoder.scores,Q3_VOCAB,q3_piece,NULL);
+    }
     if (best<0) return -1;
     if (best==151643 || best==151645) return 0;
     decoder.previous=best;

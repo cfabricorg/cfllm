@@ -130,10 +130,15 @@ static int attend_tile(Address q,Address k,Address v,Address out,Address sinks,i
                               (float *)out,(const float *)sinks,pos,n,window);
     return failed(hipGetLastError());
 }
+static int reduce_head(Address scores,Address winners,int rows) {
+    int warps=(rows+HEAD_SLICE-1)/HEAD_SLICE;
+    peaks<<<(warps+3)/4,128>>>((const float *)scores,(float *)winners,rows);
+    return failed(hipGetLastError());
+}
 extern "C" int cfllm_hip_linear_v2(LinearDriver *driver) {
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return 1;
-    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile};
+    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile,reduce_head};
     return 0;
 }
 

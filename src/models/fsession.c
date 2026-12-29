@@ -68,6 +68,7 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     FlashState *s=&q->state;
     s->model=&e->model;
     s->linear=e->linear;
+    if (s->linear) s->greedy=linear_greedy;
     s->cap=cap;
     long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
     q->prompt=malloc(cap*sizeof(int));

@@ -157,6 +157,10 @@ and FP32 vectors. Only Q4_K and Q6_K use the full CUDA decoder. Other
 mixtures use staged CUDA or HIP projections. Rebuild the HIP plugin
 with `make hip-plugin` when upgrading from the older projection interface.
 
+Greedy decoding on the shared projection path reduces vocabulary rows on
+the device. Only slice winners return to the host. Guided tools, output
+adapters and non-greedy sampling still receive full scores.
+
 The shared projection cache holds immutable packed matrices up to half
 the free memory measured at startup. Qwen4 HIP reserves separate budgets
 for its grouped BF16 projections and the shared kernels. Uncached rows

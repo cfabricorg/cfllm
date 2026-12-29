@@ -527,7 +527,7 @@ hip: hip-plugin
 endif
 
 $(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc \
-    src/models/formats.h src/kernels/linear.h src/kernels/hip-wave.h src/kernels/ggml.h src/kernels/cuda/ggvalue.h src/kernels/cuda/linear.c src/kernels/cuda/kvattend.c src/kernels/cuda/ggproject.c src/kernels/cuda/stories.c
+    src/models/formats.h src/kernels/linear.h src/kernels/hip-wave.h src/kernels/ggml.h src/kernels/cuda/ggvalue.h src/kernels/cuda/linear.c src/kernels/cuda/kvattend.c src/kernels/cuda/peaks.c src/kernels/cuda/peaks.h src/kernels/cuda/ggproject.c src/kernels/cuda/stories.c
 	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
 
 $(BUILD)/gfx1030.h: $(BUILD)/embed-hsaco $(BUILD)/gfx1030.hsaco

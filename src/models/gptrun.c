@@ -150,6 +150,8 @@ static const char *piece_at(void *unused,int row,size_t *len) {
 
 static int predict(void) {
     cf_rms_row(seq.x,weights.norm,seq.norm,D,1e-5f);
+    if (!seq.sampling.guide && (!seq.sampling.temperature || seq.sampling.top_k==1))
+        return linear_greedy(LINEAR_BF16,weights.output,vocab,D,seq.norm,&seq.next);
     if (project(LINEAR_BF16,weights.output,NULL,1,vocab,D,seq.norm,seq.logits,1)) return 1;
     seq.next=sample_row(&seq.sampling,&seq.rng,seq.logits,vocab,piece_at,NULL);
     return seq.next<0;

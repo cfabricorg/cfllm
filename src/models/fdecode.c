@@ -559,6 +559,8 @@ int flash_step(FlashState *s,int token,int *best) {
     s->pos++;
     if (!best) return s->gpu ? fg_finish(s,NULL) : 0;
     norm(s,w->x,&m->final,w->h,1,0);
+    if (s->greedy && !s->sampling)
+        return s->greedy(m->out.type,m->out.data,m->out.rows,m->out.cols,w->h,best);
     project(s,&m->out,w->h,w->logits,1,0,0);
     if (s->failed) return 1;
     return s->gpu ? fg_finish(s,best) : choose(s,best);

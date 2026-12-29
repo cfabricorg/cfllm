@@ -164,7 +164,9 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
         }
         normalize(s->x+(n-1)*G4_D,m->norm,s->h,1);
         for (int i=0;i<G4_D;i++) if (!isfinite(s->h[i])) return 1;
-        if (best) {
+        if (best && s->linear && !sample) {
+            if (linear_greedy(w->type,w->data,w->rows,w->cols,s->h,best)) return 1;
+        } else if (best) {
             // Tied head. Argmax is invariant under the monotone final soft cap.
             if (project(s,&m->embed,s->h,s->logits,1)) return 1;
             *best=0;

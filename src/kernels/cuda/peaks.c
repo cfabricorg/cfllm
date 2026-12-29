@@ -1,10 +1,15 @@
+#ifndef CFLLM_HIP_KERNELS
 #include "cf_cuda.h"
+#define PEAK_GRID
+#else
+#define PEAK_GRID __global__
+#endif
 #include "peaks.h"
 
 // Each warp owns one consecutive vocabulary slice. All 32 lanes vote,
 // including unused lanes in the final slice. Reject invalid scores even
 // if they would never be selected. Ties go to the smallest token ID.
-void peaks(const float *scores,float *out,unsigned vocab) {
+PEAK_GRID void peaks(const float *scores,float *out,unsigned vocab) {
     unsigned warp=__cf_tid()/32;
     unsigned row=warp/HEAD_PARTS, part=warp%HEAD_PARTS;
     unsigned lane=cf_cuda_lane();
@@ -30,3 +35,4 @@ void peaks(const float *scores,float *out,unsigned vocab) {
         out[HEAD_ROWS*HEAD_PARTS+warp]=-winner;
     }
 }
+#undef PEAK_GRID

@@ -1027,6 +1027,13 @@ static int linear_attend(Address q,Address k,Address v,Address out,Address sinks
         enqueue(linear_kv,(Address *)linear_params,warps/4,128,NULL);
 }
 
+static int linear_peaks(Address scores,Address winners,int rows) {
+    Address args[]={scores,winners,rows};
+    int warps=(rows+HEAD_SLICE-1)/HEAD_SLICE;
+    return linear_upload(linear_params,args,sizeof(args)) ||
+        enqueue(peaks,(Address *)linear_params,(warps+3)/4,128,NULL);
+}
+
 int cuda_linear_driver(LinearDriver *d) {
     if (open_device(0)) return 1;
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
@@ -1035,9 +1042,10 @@ int cuda_linear_driver(LinearDriver *d) {
     BIND(linear_download,"cuMemcpyDtoH_v2")
     size_t available,total;
     if (check(info(&available,&total),"query memory") ||
+        (!peaks && LOAD_KERNEL(peaks,peaks)) ||
         LOAD_KERNEL(linear_kv,kvattend) || LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) ||
         LOAD_KERNEL(linear_q5,ggq5) || LOAD_KERNEL(linear_q6,ggq6) ||
         (!linear_params && linear_alloc(&linear_params,9*sizeof(Address)))) return 1;
-    *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch,linear_attend};
+    *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch,linear_attend,linear_peaks};
     return 0;
 }

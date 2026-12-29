@@ -2,6 +2,7 @@
 // uncached matrices in bounded slabs, including heads larger than free VRAM.
 #include "linear.h"
 #include "ggml.h"
+#include "cuda/peaks.h"
 #include "../config.h"
 #include <dlfcn.h>
 #include <math.h>
@@ -59,9 +60,9 @@ static int copy_matrix(Address dest,const unsigned char *w,const unsigned char *
     return state.driver.put(dest,w,bytes) || (extra && state.driver.put(dest+bytes,sc,extra));
 }
 
-static int project(int type,const void *weights,const unsigned char *sc,float factor,
-                   int rows,int cols,const float *x,float *out,int n) {
-    if (!weights || !x || !out || rows<1 || rows>ROWS || cols<1 || cols>WIDTH ||
+static int project_rows(int type,const void *weights,const unsigned char *sc,float factor,
+                        int rows,int cols,const float *x,float *out,int n,int *best) {
+    if (!weights || !x || (!out && !best) || rows<1 || rows>ROWS || cols<1 || cols>WIDTH ||
         n<1 || n>TILE || cols%16 || (type==LINEAR_NVFP4)!=!!sc) return 1;
     int stride,scale=0;
     if (type==LINEAR_NVFP4) {
@@ -112,22 +113,51 @@ static int project(int type,const void *weights,const unsigned char *sc,float fa
             if (copy_matrix(w,(const unsigned char *)weights+(long)i*stride,
                             sc ? sc+(long)i*scale : NULL,r*stride,r*scale)) goto done;
         }
-        float *dst=r==rows || n==1 ? out+i : state.tile;
-        if (state.driver.launch(type,w,s,factor,r,cols,state.x,state.y,n) ||
-            state.driver.get(dst,state.y,n*r*sizeof(float))) goto done;
-        if (dst==state.tile) for (int t=0;t<n;t++)
-            memcpy(out+t*rows+i,dst+t*r,r*sizeof(float));
+        // The entire vocabulary fits in y, even for slabbed weights.
+        Address y=best ? state.y+i*sizeof(float) : state.y;
+        if (state.driver.launch(type,w,s,factor,r,cols,state.x,y,n)) goto done;
+        if (!best) {
+            float *dst=r==rows || n==1 ? out+i : state.tile;
+            if (state.driver.get(dst,y,n*r*sizeof(float))) goto done;
+            if (dst==state.tile) for (int t=0;t<n;t++)
+                memcpy(out+t*rows+i,dst+t*r,r*sizeof(float));
+        }
         i+=r;
+    }
+    if (best) {
+        // The input is dead after the last slab. Reuse its allocation
+        // for the slice maxima, with the same layout as the Qwen4 head.
+        int parts=(rows+HEAD_SLICE-1)/HEAD_SLICE,ids=HEAD_ROWS*HEAD_PARTS;
+        if (state.driver.peaks(state.y,state.x,rows) ||
+            state.driver.get(state.tile,state.x,(ids+parts)*sizeof(float))) goto done;
+        int winner=0;
+        for (int i=0;i<parts;i++) {
+            float score=state.tile[i];
+            if (!isfinite(score) || score>=1e20f) goto done;
+            if (score>state.tile[winner]) winner=i;
+        }
+        *best=(int)state.tile[ids+winner];
+        if (*best<0 || *best>=rows) goto done;
     }
     bad=0;
 done:
     pthread_mutex_unlock(&lock);
-    if (bad) return 1;
+    if (bad || best) return bad;
     for (int i=0;i<rows*n;i++) if (!isfinite(out[i])) {
         fprintf(stderr,"Non-finite GPU projection (type %d)\n",type);
         return 1;
     }
     return 0;
+}
+
+static int project(int type,const void *weights,const unsigned char *sc,float factor,
+                   int rows,int cols,const float *x,float *out,int n) {
+    return project_rows(type,weights,sc,factor,rows,cols,x,out,n,NULL);
+}
+
+int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best) {
+    if (!best || !state.driver.peaks || rows>HEAD_PARTS*HEAD_SLICE) return 1;
+    return project_rows(type,weights,NULL,1,rows,cols,x,NULL,1,best);
 }
 
 // One decoder owns these layers. Mirror a bounded prefix of the host KV
@@ -192,7 +222,7 @@ Linear linear_open(int device,int share) {
         void *lib=hip_library();
         if (!lib) return NULL;
         int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v2");
-        if (!init || init(d)) {
+        if (!init || init(d) || !d->peaks) {
             fprintf(stderr,"Cannot initialize HIP projections. Rebuild with make hip\n");
             return NULL;
         }

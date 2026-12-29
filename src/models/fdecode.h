@@ -24,6 +24,7 @@ typedef struct {
     int parts;
     struct FlashGpu *gpu;
     Linear linear;
+    LinearGreedy greedy;
     int failed;
 } FlashState;
 // Check the model once per prompt before using flash_prompt4.
