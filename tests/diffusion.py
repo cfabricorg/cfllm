@@ -89,6 +89,8 @@ with tempfile.TemporaryDirectory() as root:
     p = run("run", model, "", "-n", 9, "--steps", 20, "--block-size", 4, "--threshold", .01)
     assert "generated=9 passes=3 " in p.stderr
     assert run("infill", model, "xy<mask>z", "-n", 7).stdout == "xxxxxxx\n"
+    for args in (["infill", model, "xy<mask>z"], ["run", "diffusion", model, "x"]):
+        assert subprocess.check_output(["./cfllm", *args, "-q", "-n", "7"]) == b"xxxxxxx\n"
     opts = ["run", model, "x", "--temperature", 1, "--seed", 82, "-n", 21]
     assert run(*opts).stdout == run(*opts).stdout
     for invalid in ("hole", "<mask><mask>", "x" * 250 + "<mask>", "x<mask>" + "x" * 250):

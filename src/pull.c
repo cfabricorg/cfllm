@@ -36,7 +36,13 @@ static const struct { const char *name,*sha; } tokenizer[]={
 #define DRAFT_SHA "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
 
 #define SHAKESPEARE_URL "https://huggingface.co/ashishk1331/MDLM-TinyShakespeare/resolve/c094914df5acdca1a4de8315e88b193affc0107e/model.safetensors"
+#define MDLM_URL "https://huggingface.co/dllm-hub/Qwen3-0.6B-diffusion-mdlm-v0.1/resolve/c8d24a3f4adaeef46881b450e1bf7d1005203bd7/"
+#define BLOCK_URL "https://huggingface.co/dllm-hub/Qwen3-0.6B-diffusion-bd3lm-v0.1/resolve/60f77bba67ba94231c16f5fb29bc66c500b038f1/"
 static const ModelPin pins[]={
+    {"qwen3-mdlm:0.6b",MDLM_URL "model.safetensors",
+     "3485d18016ce6c302e8973809b47aa6369d6612ef9978d0690b4575d1193e932",1503300328L},
+    {"qwen3-bd3lm:0.6b",BLOCK_URL "model.safetensors",
+     "42c1388b9953fd6da4b2c7eef89283c24b084b6331d6a76b4447ee839525bb31",1503300328L},
     {"mdlm:11m",SHAKESPEARE_URL,
      "4fcf400e82b1fcb1765102fdce1d9dd7dd77b33ede37aa9d6885a470a601b467",45596464L},
     {"qwen3-diffusion:0.6b","https://huggingface.co/RemydreScarlet/qwen3-0.6b-diffusion-bd3lm-GGUF/resolve/fd3fb1978befe31cff16ab6cfcd4d5184cca0e9b/qwen3-bd3lm-q4_0.gguf",
@@ -153,7 +159,17 @@ static int normalize(const char *source,char url[8192]) {
     return strncmp(url,"https://",8) && strncmp(url,"http://",7);
 }
 
+int diffusion_mode(const char *source) {
+    int i=pin(source);
+    if (i<0) return 0;
+    const char *name=pins[i].name;
+    if (!strcmp(name,"mdlm:11m") || !strcmp(name,"qwen3-mdlm:0.6b")) return 1;
+    return !strcmp(name,"qwen3-diffusion:0.6b") || !strcmp(name,"qwen3-bd3lm:0.6b") ? 2 : 0;
+}
+
 static void cache_path(const char *url,char *path) {
+    if (!strcmp(url,MDLM_URL "model.safetensors")) { strcpy(path,"build/models/qwen3-mdlm/model.safetensors"); return; }
+    if (!strcmp(url,BLOCK_URL "model.safetensors")) { strcpy(path,"build/models/qwen3-bd3lm/model.safetensors"); return; }
     if (!strcmp(url,SHAKESPEARE_URL)) { strcpy(path,"build/models/mdlm-11m.safetensors"); return; }
     if (!strcmp(url,ASSISTANT_URL)) { strcpy(path,GEMMA_ASSISTANT_PATH); return; }
     char key[65];
@@ -218,7 +234,32 @@ done:
     return bad;
 }
 
-static int download(const char *source,const char *sha,char *path) {
+// Both snapshots share the same config and tokenizer. Publish the weights
+// last so a newly cached snapshot always has the files needed to open it.
+static int snapshot(const ModelPin *p,char *path,int full) {
+    static const struct { const char *name,*sha; } files[]={
+        {"config.json","02494589af3c9284b381929c576e5865c8f026b5bfed4b9a08d1b38bd4b8623e"},
+        {"vocab.json","ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"},
+        {"merges.txt","8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"},
+        {"tokenizer_config.json","ffe505983791f3fd517c246cc8fb173bbefc2ef657ce9cf2182ac9d97951f77b"}
+    };
+    cache_path(p->url,path);
+    char url[1024],item[1024],dir[1024];
+    int prefix=strrchr(p->url,'/')-p->url;
+    strcpy(dir,path);
+    *strrchr(dir,'/')=0;
+    if (model_dir() || directory(dir,0700)) return 1;
+    for (int i=0;i<sizeof(files)/sizeof(*files);i++) {
+        snprintf(url,sizeof(url),"%.*s/%s",prefix,p->url,files[i].name);
+        snprintf(item,sizeof(item),"%s/%s",dir,files[i].name);
+        if (fetch(url,item,files[i].sha,NULL,0)) return 1;
+    }
+    strcpy(url,p->url);
+    struct stat st;
+    return fetch(url,path,full ? p->sha : NULL,p->sha,0) || stat(path,&st) || st.st_size!=p->bytes;
+}
+
+static int download(const char *source,const char *sha,char *path,int full) {
     int idx=pin(source);
     if (idx>=0) source=pins[idx].url;
     char url[8192];
@@ -231,6 +272,8 @@ static int download(const char *source,const char *sha,char *path) {
         fprintf(stderr,"Digest differs from pinned %s\n",pins[idx].name);
         return 1;
     }
+    if (!strcmp(url,MDLM_URL "model.safetensors") || !strcmp(url,BLOCK_URL "model.safetensors"))
+        return snapshot(pins+idx,path,full || sha);
     // Require the exact digest for pinned SafeTensors models
     // even on a cache hit, before bypassing the GGUF metadata probe.
     int safe=idx>=0 && (!strcmp(url,ASSISTANT_URL) || !strcmp(url,SHAKESPEARE_URL));
@@ -288,7 +331,7 @@ static int inkling(int argc,char **argv) {
 
 const char *model_path(const char *source,char cache[1024]) {
     if (!model_remote(source)) return source;
-    return download(source,NULL,cache) ? NULL : cache;
+    return download(source,NULL,cache,0) ? NULL : cache;
 }
 
 int pull_model(int argc,char **argv) {
@@ -323,7 +366,7 @@ int pull_model(int argc,char **argv) {
         if (len<0 || len>=sizeof(url)) goto usage;
         source=url;
     }
-    if (download(source,sha,path)) return 1;
+    if (download(source,sha,path,1)) return 1;
     puts(path);
     return 0;
 usage:

@@ -66,7 +66,8 @@ static int pinned(Inventory *inv) {
         Entry *e=append(inv,found ? &st : NULL);
         if (!e) return 1;
         e->pin=p;
-        e->format=suffix(path,".strata") ? "SQ15" : suffix(path,".safetensors") ? "Assistant" :
+        e->format=suffix(path,".strata") ? "SQ15" : suffix(path,".safetensors") ?
+                  (diffusion_mode(p->name) ? "SafeTensors" : "Assistant") :
                   strstr(p->name,":mmproj") ? "Projector" : "GGUF";
         strcpy(e->name,p->name);
         e->state=!found ? AVAILABLE : st.st_size==p->bytes && !access(path,R_OK) ? CACHED : INCOMPLETE;

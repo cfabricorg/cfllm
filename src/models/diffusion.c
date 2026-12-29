@@ -179,7 +179,16 @@ int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit em
 
 static int load(Diffusion *d,const char *name,int cuda,int mode,const char *adapter) {
     char cache[1024];
+    int pinned=diffusion_mode(name);
+    if (pinned && mode && mode!=pinned) {
+        fprintf(stderr,"Conflicting diffusion mode for %s\n",name);
+        return 1;
+    }
     const char *path=model_path(name,cache);
+    if (pinned) {
+        mode=pinned;
+        if (path && strstr(cache,"/model.safetensors")) *strrchr(cache,'/')=0;
+    }
     struct stat st;
     if (!path || stat(path,&st)) return 1;
     int directory=S_ISDIR(st.st_mode);

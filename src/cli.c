@@ -161,7 +161,8 @@ static const Command commands[]={
         "      [--batch N] [--lr F] [--steps N] [--eval TEXT] [--seed N]\n"
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
-        "  MODEL is a character SafeTensors file, qwen3-diffusion:0.6b or A2D directory\n"
+        "  MODEL can be mdlm:11m, a character SafeTensors file, qwen3-diffusion:0.6b (Q4),\n"
+        "  qwen3-mdlm:0.6b or qwen3-bd3lm:0.6b (BF16), or an A2D directory\n"
         "  (use --mode mdlm|block for directories). Qwen3 accepts --cuda or --cuda-pack.\n"
         "  Generation supports --threshold F, --temperature F, --seed N, --adapter FILE.\n"
         "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_command},
@@ -175,6 +176,7 @@ static const Command commands[]={
     {"run","Generate text","[options] run MODEL PROMPT\n"
         "  cfllm [options] run MODEL (--chat FILE | --chat-stream FILE)\n"
         "  cfllm run qwen3 MODEL_DIR [options] [--threads N] [--learn-from FILE] [--raw] PROMPT\n"
+        "  cfllm run qwen3-diffusion:0.6b [--cuda-pack] [--steps N] PROMPT\n"
         "  For Qwen3 and Gemma 4, use - for chat input from stdin.",inference},
     {"serve","Start one local inference server","serve PROFILE|SHORTCUT [options]\n"
         "  cfllm serve gemma4:31b -p 8181\n"
@@ -441,6 +443,27 @@ int main(int argc,char **argv) {
                 !strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--tokens") ||
                 !strcmp(argv[i],"--languages") || !strcmp(argv[i],"--groups"))
                 return inspect_vocab(argc,argv);
+    }
+    // Route explicit diffusion verbs and pinned shortcuts before causal
+    // parsing. Only inspect the model slot, never the text of the prompt.
+    if (!cmd && argc>1 && (!strcmp(argv[1],"train") || !strcmp(argv[1],"infill"))) cmd=1;
+    if (cmd && cmd+1<argc) {
+        const char *verb=argv[cmd],*model=argv[cmd+1];
+        int explicit=!strcmp(model,"diffusion");
+        int direct=!strcmp(verb,"infill") || diffusion_mode(model);
+        if ((explicit || direct) && (!strcmp(verb,"run") || !strcmp(verb,"serve") ||
+            !strcmp(verb,"tune") || !strcmp(verb,"eval") || !strcmp(verb,"infill") ||
+            (explicit && !strcmp(verb,"train")))) {
+            if (cli_json && !strcmp(verb,"serve")) return cli_usage("diffusion");
+            char **args=calloc(argc+2,sizeof(*args));
+            if (!args) return 1;
+            args[0]=argv[0]; args[1]="diffusion"; args[2]=argv[cmd];
+            int n=3;
+            for (int i=1;i<argc;i++) if (i!=cmd && (!explicit || i!=cmd+1)) args[n++]=argv[i];
+            int result=cli_json ? json_text(n,args,dispatch) : diffusion_command(n,args);
+            free(args);
+            return result;
+        }
     }
     if (!cli_json) return dispatch(argc,argv);
     if (!cmd && !(argc==2 && (!strcmp(argv[1],"-h") || !strcmp(argv[1],"--help")))) {
