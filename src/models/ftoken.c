@@ -146,6 +146,29 @@ const char *ft_piece(const FlashTokens *t,int id) {
     return t->pieces[id];
 }
 
+// Reka's chat separator is ordinary BPE text. Keep only a potential
+// prefix between pieces, then drop the marker and any following role.
+const char *ft_reka_turn(FlashTurn *turn,const char *piece) {
+    const char *tag="<sep>";
+    char *text=turn->text;
+    // Vocabulary loading limits each decoded piece to 512 bytes.
+    strcpy(text,turn->held);
+    strcat(text,piece);
+    turn->held[0]=0;
+    char *mark=strstr(text,tag);
+    if (mark) {
+        *mark=0;
+        turn->stop=1;
+    } else {
+        char *last=strrchr(text,'<');
+        if (last && !strncmp(last,tag,strlen(last))) {
+            strcpy(turn->held,last);
+            *last=0;
+        }
+    }
+    return text;
+}
+
 static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap) {
     size_t len=strlen(s),pos=0;
     if (len>512L*(cap-*n)) return 1;

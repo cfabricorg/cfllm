@@ -148,6 +148,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     o.thinking=think && (f==FLASH_GLM || f==FLASH_HYBRID);
     int generated=0,reason=0,pending=0;
     char tail[129]={0},held[16]={0};
+    FlashTurn turn={0};
     const char *finish="\"length\"";
     while (generated<limit) {
         if (ft_stop(t,q->token)) { finish="\"stop\""; break; }
@@ -170,8 +171,11 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
             o.thinking=mark>0;
         } else if (chat && (f==FLASH_REKA || f==FLASH_SKY)) {
             int before=o.thinking;
-            if (flash_tagged(&o,ft_piece(t,q->token),f==FLASH_REKA,held,tail,&pending)) goto done;
+            const char *piece=ft_piece(t,q->token);
+            if (f==FLASH_REKA) piece=ft_reka_turn(&turn,piece);
+            if (flash_tagged(&o,piece,f==FLASH_REKA,held,tail,&pending)) goto done;
             if (before || o.thinking) reason++;
+            if (turn.stop) { finish="\"stop\""; break; }
         } else {
             if (o.thinking) reason++;
             if (flash_emit(&o,ft_piece(t,q->token),tail,&pending,0)) goto done;
@@ -180,7 +184,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
         if (poll(&fd,1,0)>0 && (fd.revents&(POLLERR|POLLHUP))) goto done;
         if (generated<limit && fs_next(q)) goto done;
     }
-    if (flash_emit(&o,held,tail,&pending,1)) goto done;
+    if (flash_emit(&o,held,tail,&pending,0) || flash_emit(&o,turn.held,tail,&pending,1)) goto done;
     GenerationTiming timing;
     generation_timing(&timing,prompt,q->cached,generated,0,start,first,last);
     finish_reply(&o,prompt,generated,reason,finish,usage,&timing);

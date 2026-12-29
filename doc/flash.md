@@ -17,6 +17,10 @@ default for a direct Flash run. `-q` suppresses timing output. GLM-4.7
 defaults to thinking disabled. Use `--think` with a longer completion
 budget to generate reasoning. The CLI prints ordinary decoded pieces.
 Reka can emit literal reasoning tags even with thinking disabled.
+Allow a larger output budget for Reka. A greedy Reka 3.1 run used over
+700 tokens to answer a one-digit arithmetic question. Use `-n 2048` or
+set the chat request's `max_tokens` accordingly. The CLI and chat server
+stop at the first Reka `<sep>` turn marker even across token boundaries.
 
 Pass a local GGUF, direct HTTP(S) URL or a GitHub file link in place of
 the shortcut. The Hub syntax selects a file, with an optional pinned
@@ -85,7 +89,7 @@ copy, bounded prompt tiles and no draft model.
 | [GLM-4.7-Flash Q4_K_S / UD-Q4_K_XL][quants] | 17.27 / 17.52 | 21.71 / 21.96 | Directory checks only |
 | [GLM-4.6V-Flash Q4_K_M][vflash] | 6.17 | 10.50 | `glm-4.6v-flash`, CUDA text and image tests |
 | [Sophon Realtime 4B Flash][s4] | 2.50 | 7.71 | `sophon:4b`, CPU and CUDA |
-| [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | `reka-flash:3` and `reka-flash:3.1`, CUDA reasoning smoke tests |
+| [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | `reka-flash:3` CUDA reasoning smoke test, `reka-flash:3.1` CUDA arithmetic answer |
 | [Sky-T1-32B-Flash][sky] | 19.85 | 26.00 | `sky-t1-flash:32b`, CUDA text test |
 | [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | `copaw-flash:9b`, CUDA text test |
 | [Micius Flash][micius] | 17.14 | 21.83 | `micius-flash`, CUDA fused Qwen3.5 test |

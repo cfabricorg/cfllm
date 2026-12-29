@@ -128,7 +128,7 @@ $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
 
-check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test
+check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test $(BUILD)/flash-token-test
 	./$(BUILD)/lora-test
 	./$(BUILD)/q3decode-test
 	./$(BUILD)/guide-test
@@ -140,6 +140,7 @@ check: cfllm kernels check-hip-wave $(BUILD)/q3decode-test $(BUILD)/lora-test $(
 	python3 tests/profiles.py
 	python3 tests/pull.py
 	python3 tests/flash.py
+	./$(BUILD)/flash-token-test
 	./$(BUILD)/qindex-test
 	./$(BUILD)/qtopk-test
 	./$(BUILD)/effort-test

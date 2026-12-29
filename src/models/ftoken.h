@@ -11,4 +11,6 @@ int ft_think(const FlashTokens *t,int id);
 int ft_prompt(FlashTokens *t,const char *user,int think,int *ids,int cap);
 int ft_stop(const FlashTokens *t,int id);
 const char *ft_piece(const FlashTokens *t,int id);
+typedef struct { char text[520],held[5]; int stop; } FlashTurn;
+const char *ft_reka_turn(FlashTurn *turn,const char *piece);
 #endif

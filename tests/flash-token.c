@@ -3,7 +3,30 @@
 #include "../src/models/ftoken.h"
 #include <string.h>
 
+static int turns(void) {
+    const char *separator="<sep>";
+    for (int split=0;split<=5;split++) {
+        FlashTurn turn={0};
+        char first[16]="4",second[16];
+        memcpy(first+1,separator,split);
+        strcpy(second,separator+split);
+        strcat(second," human:");
+        if (strcmp(ft_reka_turn(&turn,first),"4") || turn.stop!=(split==5)) return 1;
+        if (!turn.stop && *ft_reka_turn(&turn,second)) return 1;
+        if (!turn.stop || *turn.held) return 1;
+    }
+    FlashTurn turn={0};
+    if (*ft_reka_turn(&turn,"<") ||
+        strcmp(ft_reka_turn(&turn,"reasoning>1 <se"),"<reasoning>1 ") ||
+        strcmp(ft_reka_turn(&turn,"t <sep"),"<set ") ||
+        strcmp(turn.held,"<sep") || turn.stop) return 1;
+    if (*ft_reka_turn(&turn,"> human:") || !turn.stop) return 1;
+    puts("Reka Flash split turn separators passed");
+    return 0;
+}
+
 int main(int argc,char **argv) {
+    if (argc==1) return turns();
     Flash m;
     if (argc!=2 || flash_open(&m,argv[1])) return 1;
     FlashTokens *t=ft_open(&m);

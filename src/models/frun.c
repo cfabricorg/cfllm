@@ -48,12 +48,16 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     if (fs_begin(&q,n,defaults ? defaults : &sampling,-1)) goto done;
     double first=seconds(),end=first;
     int count=0;
+    FlashTurn turn={0};
     while (!ft_stop(e.tokens,q.token)) {
         end=seconds();
-        if (fputs(ft_piece(e.tokens,q.token),stdout)<0 || fflush(stdout)) goto done;
-        if (++count>=limit) break;
+        const char *piece=ft_piece(e.tokens,q.token);
+        if (e.model.shape->family==FLASH_REKA) piece=ft_reka_turn(&turn,piece);
+        if (fputs(piece,stdout)<0 || fflush(stdout)) goto done;
+        if (++count>=limit || turn.stop) break;
         if (fs_next(&q)) goto done;
     }
+    if (fputs(turn.held,stdout)<0) goto done;
     if (putchar('\n')==EOF || fflush(stdout)) goto done;
     if (!quiet) fprintf(stderr,"load %.3fs, first token %.3fs, prefill %.2f tok/s, decode %.2f tok/s (%d tokens)\n",
         ready-start,first-start,n/(first-ready),count>1 && end>first ? (count-1)/(end-first) : 0.0,count);
