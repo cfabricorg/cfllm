@@ -342,6 +342,19 @@ path. A miss emits the target correction. New contexts fall back to prompt
 lookup, the installed assistant or ordinary decoding. Batched and single-row
 arithmetic differ, so a change of verification width can affect close calls.
 
+For greedy CUDA Tensor Core requests, a partial final prompt tile with
+at least two rows can check three or more learned tokens in its spare
+rows. An identical prompt can reuse the cached prefix up to the final two
+rows. A one-row tail keeps its ordinary FP32 prediction. Sampling, guided
+output and calibration skip this optimization. Look for
+`Gemma prefill source=learned` in the trace.
+
+Measure elapsed time for the complete reply when comparing these runs.
+Verification in the prompt tile counts toward time to first token.
+The HTTP decode rate excludes tokens already verified in that tile.
+The worker still checks the entire proposed prefix and resumes from the
+first correction. Tool arguments can change from one request to the next.
+
 ### Adjust assistant rankings during a request
 
 ```sh
