@@ -3,7 +3,7 @@ name = "cfllm"
 version = "0.1.0"
 language = "c"
 kind = "bin"
-# Make orders the C, V and Chapel units. CFabric compiles and links all of them.
+# Make generates the GPU headers before CFabric links the C and Chapel sources.
 toolchain = "make"
 
 [[bin]]

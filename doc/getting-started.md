@@ -29,10 +29,9 @@ CFLLM uses C for the service and storage, Chapel for model math and
 CFabric to compile both. The package manifest [cfpkg.toml](../cfpkg.toml)
 uses Make to order the build. With CFabric built, `make` also builds CFLLM.
 
-On Apple silicon, build `cfabric` and `libcfabric.dylib` from the same
-checkout. The build uses the library's Chapel frontend to generate C
-for CFabric's source-only Mach-O linker. Run `make metal` separately to
-build the optional Apple Metal libraries using Xcode.
+On Apple silicon, use a CFabric build with mixed C and Chapel support
+in `--link`. Run `make metal` separately to build the optional Apple Metal
+libraries using Xcode.
 
 ## Generate a story
 

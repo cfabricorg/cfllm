@@ -34,17 +34,17 @@ SCALAR := $(BUILD)/qwen4-scalar.o
 
 # CFabric's arm64 Mach-O --link accepts source files only.
 ifeq ($(shell $(CF) --print-target),target=aarch64-macos)
-CHAPEL := $(dir $(CF))src/frontend/chapel
-LIBCF := $(dir $(CF))libcfabric.dylib
-QWEN4 := $(BUILD)/qwen4.chpl.c
-DENSE := $(BUILD)/dense.chpl.c
-VERIFY := $(BUILD)/verify.chpl.c
-GPT_DRAFT := $(BUILD)/gpt_draft.chpl.c
-SHORTLIST := $(BUILD)/shortlist.chpl.c
-EXUO := $(BUILD)/exuo.chpl.c
-STORIES := $(BUILD)/stories.chpl.c
-QWEN3_OPS := $(BUILD)/qwen3.chpl.c
-LORA := $(BUILD)/lora.chpl.c
+QWEN4 := src/kernels/qwen4.chpl
+DENSE := src/kernels/dense.chpl
+VERIFY := src/kernels/verify.chpl
+GPT_DRAFT := src/kernels/gpt_draft.chpl
+SHORTLIST := src/kernels/shortlist.chpl
+EXUO := src/kernels/exuo.chpl
+STORIES := src/models/stories.chpl
+QWEN3_OPS := src/models/qwen3.chpl
+LORA := src/train/lora.chpl
+# Standalone tests also need an output directory when no objects are built.
+$(QWEN4) $(DENSE) $(VERIFY) $(GPT_DRAFT) $(SHORTLIST) $(EXUO) $(STORIES) $(QWEN3_OPS) $(LORA): | $(BUILD)
 JSON := $(LSP)/json.c $(LSP)/json.h
 TOML := $(CFPKG)/toml.c
 ROUTE := src/route.c
@@ -55,17 +55,6 @@ LINK_FLAGS := --grow-buffers -I$(BUILD)
 cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
 cfllm: $(CFPKG)/toml.h
 metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
-
-$(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CHAPEL)/chapel.h $(CF) $(LIBCF) | $(BUILD)
-	$(CF) -I$(CHAPEL) $(shell grep -q ChapelOptions $(CHAPEL)/internal.h && echo -DCFLLM_CHAPEL_OPTIONS) --link -o $@ $<
-
-$(QWEN4) $(DENSE) $(VERIFY) $(SHORTLIST) $(EXUO) $(GPT_DRAFT): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
-	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
-
-$(STORIES) $(QWEN3_OPS): $(BUILD)/%.chpl.c: src/models/%.chpl $(BUILD)/chapel-c
-	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
-$(LORA): src/train/lora.chpl $(BUILD)/chapel-c
-	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 endif
 
 $(BUILD)/qwen3.o: src/models/qwen3.chpl $(CF) | $(BUILD)

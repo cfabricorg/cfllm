@@ -15,7 +15,7 @@ You also need `jq` and access to the GPT-OSS 20B model in Ollama.
 Run these commands from the CFLLM repository root.
 
 ```sh
-make -C ../cfabric cfabric libcfabric.dylib
+make -C ../cfabric cfabric
 make metal
 make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
