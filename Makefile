@@ -100,7 +100,8 @@ $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
-cfllm: src/models/g4profile.h
+cfllm: src/models/g4profile.h src/models/g4snapshot.h
+SERVER += src/models/g4snapshot.c
 cfllm: src/providers.h
 SERVER += src/providers.c
 SERVER += src/models/g4compact.c src/models/g4profile.c src/models/quantize.c src/kernels/requant.c
