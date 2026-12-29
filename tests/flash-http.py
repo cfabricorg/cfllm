@@ -1,8 +1,10 @@
 """Opt-in real Flash profile test. No network beyond localhost."""
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -11,7 +13,8 @@ root = Path(__file__).resolve().parents[1]
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-proc = subprocess.Popen([root / "cfllm", "-p", str(port), "-j", "1", sys.argv[1]])
+workers = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+proc = subprocess.Popen([root / "cfllm", "-p", str(port), "-j", str(workers), sys.argv[1]])
 try:
     def request(method, url, body=None, status=200):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
@@ -61,7 +64,25 @@ try:
     call, = reply["message"]["tool_calls"]
     assert call["function"]["name"] == "weather"
     assert json.loads(call["function"]["arguments"]) == {"city": "Paris"}
-    print("Flash chat, streaming, usage, sampling, schemas and tool calls passed")
+    # Disconnect during prompt processing, then reuse the worker and
+    # alternate two different continuations with a shared prompt prefix.
+    cancel = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    abandoned = dict(body, messages=[dict(role="user", content=" x" * 80)])
+    cancel.request("POST", chat, json.dumps(abandoned))
+    time.sleep(.05)
+    cancel.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    cancel.close()
+
+    def verify(addend):
+        prompt = f"What is 2+{addend}? Answer with one digit."
+        payload = dict(body, messages=[dict(role="user", content=prompt)])
+        answer = json.loads(request("POST", chat, payload))
+        text = answer["choices"][0]["message"]["content"].strip()
+        assert text == str(2 + addend), answer
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(verify, [2, 3, 3, 2]))
+    print("Flash chat, streaming, sampling, schemas, tool calls and cancellation passed")
 finally:
     proc.terminate()
     proc.wait(timeout=30)

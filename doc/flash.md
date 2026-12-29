@@ -146,19 +146,20 @@ cannot establish the cost of the full checkpoint.
 ## GLM-4.7 performance on Jetson AGX Thor
 
 On the same pinned Q4_K_M, five alternating CUDA trials compared
-`865da3e` with `2614d1e` using the 23-token list prompt above. Every
+`865da3e` with `40c2021` using the 23-token list prompt above. Every
 trial produced the same 40 generated tokens. These are measurements on
 a shared machine with changing load and filesystem cache state.
 
 | Build | Decode tokens/s in run order | Median decode | Median prefill |
 |---|---|---:|---:|
-| Before | 4.60, 4.41 | 4.51 | 5.49 |
-| Optimized | 22.99, 23.40, 17.65 | 22.99 | 20.53 |
+| Before | 6.53, 6.54 | 6.54 | 7.00 |
+| Optimized | 32.14, 31.95, 31.77 | 31.95 | 32.47 |
 
-Median decode improved about 5.1 times in this comparison. One cold
-optimized trial spent 10.25 seconds loading. Two warmer trials spent
-1.47 and 1.70 seconds loading and reached first token after 2.47 and
-3.12 seconds respectively. First-token time includes model load.
+Median decode improved about 4.9 times. First-token time includes model
+load. The three optimized trials loaded in 1.43–1.49 seconds and reached
+the first token in 2.12–2.22 seconds. The two baseline trials took
+4.77 seconds to first token. These file-cache-warm trials exclude the
+initial download. Earlier runs with concurrent GPU workloads were slower.
 
 Nsight Systems attributed 76% of the original kernel time to the
 generic projection. The largest gain came from specialized packed
@@ -168,15 +169,19 @@ the code expansion change. CUDA graphs replay static launch sequences.
 A pinned ring allows up to eight prompt positions per wait. A trace of
 ten input and eight output tokens used 17 graph launches and nine
 stream waits. Each generated token still depends on the previous result.
-Attention partitions longer cache scans and merges partial softmax sums.
-See the [parallelism audit](parallelism.md#flash-gguf).
+The production GLM attention kernel splits longer cache scans into
+16 spans, assigns adjacent warps to heads sharing keys, and keeps each
+query in registers. A synthetic 8K scan took 344 microseconds median
+before merging, compared with about 4,160 microseconds for the earlier
+128-span implementation. These kernel times exclude the other layers
+and do not describe end-to-end throughput. See the [parallelism audit](parallelism.md#flash-gguf).
 
 ## Reproduce the checks
 
 ```sh
 make check check-gguf check-flash-cuda
 FLASH_GGUF=$(./cfllm pull glm-4.7-flash) make check-flash-real
-python3 tests/flash-http.py etc/sophon-flash.toml
+python3 tests/flash-http.py etc/sophon-flash.toml 2
 FLASH_V_GGUF=glm-4.6v-flash FLASH_PROJECTOR=glm-4.6v-flash:mmproj sh tests/flash-vision.sh
 python3 tools/bench-flash.py --contexts 8192 --repeat 3
 ```
