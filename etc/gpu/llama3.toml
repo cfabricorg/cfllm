@@ -1,0 +1,16 @@
+# Llama-3.1-8B-Instruct text GGUF. HTTP model ID is "flash".
+[flash]
+weights = "~/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+device = "auto"
+context = 8192
+memory_bytes = 32000000000
+thinking = false
+
+[server]
+port = 8189
+workers = 1
+idle_seconds = 120
+max_body_bytes = 8388608
+
+[sampling]
+temperature = 0
