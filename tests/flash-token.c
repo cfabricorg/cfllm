@@ -25,11 +25,37 @@ static int turns(void) {
     return 0;
 }
 
+// Reference IDs from the publishers' tokenizer.json files. Falcon has
+// special tokens below its byte vocabulary and BitNet uses Llama BPE.
+static int ternary_tokens(FlashTokens *t,int falcon) {
+    int b[]={128000,1502,25,3639,374,279,6864,315,9822,30,128009,72803,25,220};
+    int f[]={227,2101,709,4662,860,784,7889,813,10513,554,228,709,227,963,10259,709};
+    int bm[]={9906,11,4435,0,73958,198,4513,40122,13963,1131,27623,232};
+    int fm[]={12698,535,5069,524,731,12684,709,540,541,542,31225,3901,1796,18079,757,743};
+    int ids[64],n=falcon ? 16 : 14,k=falcon ? 16 : 12;
+    const char *q="What is the capital of France?";
+    if (!t || ft_prompt(t,q,0,ids,n)!=n || memcmp(ids,falcon ? f : b,n*sizeof(int)) ||
+        ft_prompt(t,q,1,ids,n-1)>=0 ||
+        ft_continuation(t,"Hello, World! 中\n123 abcDEF... 😊",ids,64)!=k ||
+        memcmp(ids,falcon ? fm : bm,k*sizeof(int))) return 1;
+    n=ft_continuation(t,"<|im_end|><|eot_id|>",ids,64);
+    if (n<2 || !ft_stop(t,falcon ? 228 : 128009) || !ft_stop(t,falcon ? 11 : 128001)) return 1;
+    for (int i=0;i<n;i++) if (ft_stop(t,ids[i])) return 1;
+    return 0;
+}
+
 int main(int argc,char **argv) {
     if (argc==1) return turns();
     Flash m;
     if (argc!=2 || flash_open(&m,argv[1])) return 1;
     FlashTokens *t=ft_open(&m);
+    if (m.shape->family==FLASH_BITNET || m.shape->family==FLASH_FALCON) {
+        int bad=ternary_tokens(t,m.shape->family==FLASH_FALCON);
+        printf("%s BPE and control tokens %s\n",m.shape->name,bad ? "failed" : "passed");
+        ft_close(t);
+        flash_close(&m);
+        return bad;
+    }
     int expected[]={154822,154824,154827,2507,504,220,16,311,220,20,1667,75994,13,154828,154842};
     int raw[]={102169,197,21873,2303,151581,81959,76478,91,29,220,108714,100461};
     const char *question="Count from 1 to 5 using commas.";

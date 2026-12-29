@@ -810,6 +810,10 @@ check: check-flash-cpu
 check-flash-cpu: $(BUILD)/flash-parity-test
 	./$< --cpu --fused
 
+.PHONY: check-lowbit-real
+check-lowbit-real: cfllm $(BUILD)/flash-token-test $(BUILD)/flash-parity-test
+	sh tests/lowbit-real.sh
+
 .PHONY: check-flash-real
 check-flash-real: cfllm $(BUILD)/flash-token-test $(BUILD)/flash-parity-test
 	./$(BUILD)/flash-parity-test "$(FLASH_GGUF)"

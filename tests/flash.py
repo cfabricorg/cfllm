@@ -1,8 +1,70 @@
-"""Small sparse GLM directory fixtures, no network, payloads or GPU."""
+"""Sparse GLM and BitNet directory fixtures, no network, payloads or GPU."""
 from pathlib import Path
 import struct
 import tempfile
 from support import cli, gguf_string as string
+
+
+def fields_for(meta, vocab, pairs):
+    fields = bytearray()
+    for key, value in meta.items():
+        fields += string(key)
+        if isinstance(value, str):
+            fields += struct.pack("<I", 8) + string(value)
+        elif isinstance(value, float):
+            fields += struct.pack("<If", 6, value)
+        elif isinstance(value, bool):
+            fields += struct.pack("<IB", 7, value)
+        else:
+            fields += struct.pack("<II", 4, value)
+    for name, count in (("tokens", vocab), ("merges", pairs)):
+        fields += string("tokenizer.ggml." + name) + struct.pack("<IIQ", 9, 8, count)
+        fields += bytes(8 * count)  # Deliberately unusable for generation
+    return fields
+
+
+def bitnet(path, damage=""):
+    """Match the pinned I2_S geometry without downloading or allocating the weights."""
+    arch = "bitnet-b1.58"
+    attrs = {"embedding_length": 2560, "block_count": 30, "context_length": 4096,
+             "attention.head_count": 20, "attention.head_count_kv": 5,
+             "attention.layer_norm_rms_epsilon": 1e-5, "rope.freq_base": 5e5,
+             "rope.dimension_count": 128, "feed_forward_length": 6912}
+    meta = {"general.architecture": arch, "tokenizer.ggml.model": "gpt2",
+            "tokenizer.ggml.bos_token_id": 128000, "tokenizer.ggml.eos_token_id": 128001}
+    meta.update({arch + "." + k: v for k, v in attrs.items()})
+    tensors = [("token_embd.weight", (2560, 128256)), ("output_norm.weight", (2560,))]
+    block = {"attn_norm": (2560,), "attn_sub_norm": (2560,), "ffn_norm": (2560,),
+             "ffn_sub_norm": (6912,), "attn_q": (2560, 2560), "attn_k": (2560, 640),
+             "attn_v": (2560, 640), "attn_output": (2560, 2560), "ffn_gate": (2560, 6912),
+             "ffn_up": (2560, 6912), "ffn_down": (6912, 2560)}
+    for layer in range(30):
+        tensors.extend((f"blk.{layer}.{k}.weight", v) for k, v in block.items())
+    with path.open("wb") as file:
+        file.write(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(meta)+2))
+        file.write(fields_for(meta, 128256, 1))
+        offset, scales = 0, []
+        for i, (name, dims) in enumerate(tensors):
+            q = 1 if not i else 0 if len(dims) == 1 else 36
+            if i == 6 and damage == "width":
+                dims = (2559, 2560)
+            file.write(string(name) + struct.pack("<I", len(dims)))
+            file.write(struct.pack("<" + "Q"*len(dims) + "IQ", *dims, q, offset))
+            if q == 36:
+                offset += dims[0]*dims[1]//4
+                scales.append(offset)
+                if i != 6 or damage != "overlap":
+                    offset += 32
+            else:
+                offset += dims[0]*dims[1]*2 if q else dims[0]*4
+        base = (file.tell()+31)//32*32
+        for pos in scales:
+            file.seek(base+pos)
+            file.write(struct.pack("<f", 0.125))
+        if damage == "scale":
+            file.seek(base+scales[-1])
+            file.write(struct.pack("<f", float("nan")))
+        file.truncate(base+offset-(damage == "tail"))
 
 
 def fixture(path, hub, damage=""):
@@ -28,20 +90,7 @@ def fixture(path, hub, damage=""):
     meta.update({arch + "." + k: v for k, v in attrs.items()})
     if damage == "control":
         meta[arch + ".block_count"] = 27  # DeepSeek Coder V2 Lite
-    fields = bytearray()
-    for key, value in meta.items():
-        fields += string(key)
-        if isinstance(value, str):
-            fields += struct.pack("<I", 8) + string(value)
-        elif isinstance(value, float):
-            fields += struct.pack("<If", 6, value)
-        elif isinstance(value, bool):
-            fields += struct.pack("<IB", 7, value)
-        else:
-            fields += struct.pack("<II", 4, value)
-    for name, count in (("tokens", 154880), ("merges", 321649)):
-        fields += string("tokenizer.ggml." + name) + struct.pack("<IIQ", 9, 8, count)
-        fields += bytes(8 * count)  # Deliberately unusable for generation
+    fields = fields_for(meta, 154880, 321649)
     tensors = [
         ("output.weight", (2048, 154880)), ("output_norm.weight", (2048,)),
         ("token_embd.weight", (2048, 154880))]
@@ -75,6 +124,8 @@ def fixture(path, hub, damage=""):
             q = 0 if len(dims) == 1 else 8 if dims[0] == 192 else 12
             if hub and "gate_shexp" in name:
                 q = 13
+            if i == 4 and damage == "type36":
+                q = 36
             pos = offset
             if i == 1 and damage == "overlap":
                 pos = 0
@@ -104,6 +155,13 @@ with tempfile.TemporaryDirectory() as tmp:
                      + string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 151936)
                      + bytes(8 * 151936))
     assert "architecture=qwen3" in run("inspect", path, ok=True)
+    bitnet(path)
+    text = run("inspect", path, ok=True)
+    assert "cache[4096]=314572800" in text and "I2_S=210" in text
+    assert "maximum context 4096" in run("-c", "4097", "run", path, "x")
+    for damage in ("width", "scale", "tail", "overlap"):
+        bitnet(path, damage)
+        run("inspect", path)
     for hub in (False, True):
         fixture(path, hub)
         text = run("inspect", path, ok=True)
@@ -113,7 +171,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "context" in run("-c", "4", "-n", "4", "run", path, "x")
         assert "BPE" in run("--cpu", "run", path, "x")
     for damage in ("control", "duplicate", "overlap", "alignment", "eof", "overflow",
-                   "transpose", "missing"):
+                   "transpose", "missing", "type36"):
         fixture(path, True, damage)
         run("inspect", path)
         run("run", path, "x")
