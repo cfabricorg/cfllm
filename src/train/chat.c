@@ -125,6 +125,32 @@ static int parse_chat(TrainChat *c,const char *line,int prompt) {
     return !c->turns || next==TrainAssistant || (next==TrainTool && c->turns!=1);
 }
 
+// Read all rows before startup succeeds. A malformed record must not
+// silently leave a worker using a partial set of reviewed examples.
+int train_examples(const char *path,TrainExample emit,void *ctx) {
+    FILE *f=fopen(path,"rb");
+    if (!f) { perror(path); return 1; }
+    long number=0;
+    char line[65536];
+    int bad=0,any=0;
+    while (!bad) {
+        int rc=training_line(f,line,sizeof(line),&number);
+        if (!rc) break;
+        if (rc<0) { bad=1; break; }
+        TrainChat row={0};
+        bad=train_chat(&row,line);
+        for (int i=0;!bad && i<row.count;i++) {
+            if (row.items[i].role!=TrainAssistant) continue;
+            bad=emit(ctx,&row,i);
+            any=1;
+        }
+        train_chat_free(&row);
+    }
+    if (fclose(f) || !any) bad=1;
+    if (bad) fprintf(stderr,"Cannot import draft examples from %s at line %ld\n",path,number);
+    return bad;
+}
+
 int train_chat(TrainChat *c,const char *line) { return parse_chat(c,line,0); }
 int chat_prompt(TrainChat *c,const char *line) { return parse_chat(c,line,1); }
 

@@ -25,6 +25,9 @@ int train_argument_order(Json *j,size_t args,size_t props,size_t *fields);
 int chat_prompt(TrainChat *chat,const char *line);
 int train_chat(TrainChat *chat,const char *line);
 void train_chat_free(TrainChat *chat);
+// The callback borrows the parsed training row and assistant index.
+typedef int (*TrainExample)(void *ctx,TrainChat *row,int turn);
+int train_examples(const char *path,TrainExample emit,void *ctx);
 int distill_chat(int argc,char **argv);
 int split_training(int argc,char **argv);
 int merge_training(int argc,char **argv);
