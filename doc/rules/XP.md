@@ -3774,3 +3774,15 @@ Widening is now gated behind `CF_X64_VEC8=1` in addition to a native
 `CF_X64_CPU` build (CFabric `c1e311657`); FMA emission stays on for
 native builds, which is where most of the measured gain was.
 Treat per-model A/B medians, not instruction width, as evidence.
+
+## Legacy CPU decoders need the fused dot too, not just Flash
+
+Gemma4's CPU `rows()` still unpacked every weight row with scalar
+`gg_unpack` and dotted with `cf_dot`, once per row per 32-token tile.
+Swapping that loop to the fused `gg_dot`/`gg_dot4`/`gg_dot8` kernels
+(g4run.c, CPU branch only) plus parallel RMS norm took Gemma4-31B
+prompt+20 tokens from 55.2s to 14.4s on the 7950X3D with identical
+output. The lesson generalizes: any remaining `gg_unpack`+`cf_dot`
+projection loop is leaving roughly 4x on the table. Check other
+CPU decoders (GPT-OSS CPU path, Qwen3 native) for the same pattern
+before judging their prefill numbers.

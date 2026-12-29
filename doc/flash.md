@@ -530,6 +530,14 @@ pinning pool threads to physical cores (a taskset signal that did not
 reproduce in-process; this machine swings ±10% between sessions, so
 use alternating medians, not single runs).
 
+The same fused kernels also fixed the Gemma4 CPU path, which still
+unpacked weights scalar-wise per row: Gemma4-31B Q4_K_M on the same
+machine (16 physical cores) went from 55.2s to 14.4s for a 30-token
+prompt plus 20 generated tokens (identical output), i.e. prefill
+~2.8 → ~8 tok/s and decode ~2.0 tok/s. Ollama on the identical file
+measures decode 2.3 tok/s and prefill 36.9 tok/s there (14.7s warm
+wall); CFLLM's wall time now includes its ~1s lazy-mmap load.
+
 Reproduce:
 
 ```sh
