@@ -20,8 +20,10 @@ Use this prompt with a coding agent from the repository root on any machine.
 
 Use Python 3.11 or newer and [build CFLLM](getting-started.md#build-cfllm).
 By default, the runner selects CUDA on a detected NVIDIA device, Metal
-with the GPT-OSS plugin on macOS and CPU otherwise. It measures recognized
-local chat models one at a time. Use `--list` to see the IDs first.
+with the GPT-OSS plugin on macOS and CPU otherwise. A normal run times
+one local conversation. It prefers Qwen4 ExUO, then Falcon-E 1B, then
+Qwen4 MTP, then the first available model. Use `--list` to see the IDs.
+The separate `--single` baseline prefers TinyStories when available.
 
 ```sh
 make cfllm
@@ -29,7 +31,10 @@ python3 tools/ai-benchmark.py --list
 make update-readme-benchmark
 ```
 
-To test just one model or select a specific backend, use one of these
+A full sweep can generate up to 3,072 tokens per model. Reserve it for
+a longer run with `make update-readme-benchmark AI_BENCH_ARGS='--all'`.
+
+To choose specific models or select a backend, use one of these
 commands. The direct Python invocation runs the same updater. Use
 `make hip` or `make metal` first for those backends.
 

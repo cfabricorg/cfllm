@@ -80,7 +80,8 @@ The six prompts in [`doc/ai-benchmark-chat.txt`](doc/ai-benchmark-chat.txt) star
 Follow-ups ask for a streaming fix, a regression test, a new sort key, a review
 and more tests. Each reply can use up to 512 tokens. A dash means unmeasured.
 
-Run `make update-readme-benchmark` or use the prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md).
+Run `make update-readme-benchmark` for one local model (prefers Qwen4 ExUO).
+Use `AI_BENCH_ARGS='--all'` for a full sweep. Find the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md).
 A run updates only this machine’s column and keeps earlier results for skipped or failed models.
 [Detailed results](doc/benchmarks) include every turn, cache hits, draft acceptance and a
 single-prompt comparison.

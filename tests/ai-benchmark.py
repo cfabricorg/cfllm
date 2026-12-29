@@ -74,6 +74,10 @@ assert bench.chat_command("qwen4-exuo", "cuda") == [
 assert "--mtp" in bench.chat_command("qwen4-mtp", "cuda")
 assert "--no-mtp" not in bench.chat_command("gemma4:31b", "cuda")
 
+assert bench.default_model(["gemma4:31b", "falcon-e:1b", "qwen4-exuo"]) == "qwen4-exuo"
+assert bench.default_model(["gemma4:31b", "falcon-e:1b"]) == "falcon-e:1b"
+assert bench.default_model(["gpt-oss:20b"]) == "gpt-oss:20b"
+
 with tempfile.TemporaryDirectory() as tmp:
     bench.RESULTS = Path(tmp) / "benchmarks"
     bench.README = Path(tmp) / "README.md"
@@ -96,7 +100,13 @@ with tempfile.TemporaryDirectory() as tmp:
             patch.object(bench.subprocess, "run", side_effect=[measured, failed]) as run, \
             patch.object(sys, "argv", ["benchmark", "--backend", "cuda"]), \
             contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        assert bench.main() == 0
+        assert run.call_count == 1
+        run.reset_mock()
+        run.side_effect = [measured, failed]
+        sys.argv.append("--all")
         assert bench.main() == 1
+        assert run.call_count == 2
         assert run.call_args_list[0].kwargs["input"] == bench.CHAT + "\n"
         assert "CFLLM_NO_DRAFT" not in run.call_args_list[0].kwargs["env"]
     bench.check()

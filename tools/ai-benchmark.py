@@ -301,7 +301,8 @@ def render(markdown, records):
              f"> {CHAT.splitlines()[0]}", "",
              "Follow-ups ask for a streaming fix, a regression test, a new sort key, a review",
              f"and more tests. Each reply can use up to {CHAT_LIMIT} tokens. A dash means unmeasured.", "",
-             "Run `make update-readme-benchmark` or use the prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md).",
+             "Run `make update-readme-benchmark` for one local model (prefers Qwen4 ExUO).",
+             "Use `AI_BENCH_ARGS='--all'` for a full sweep. Find the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md).",
              "A run updates only this machine’s column and keeps earlier results for skipped or failed models.",
              "[Detailed results](doc/benchmarks) include every turn, cache hits, draft acceptance and a",
              "single-prompt comparison.", ""]
@@ -396,9 +397,18 @@ def default_backend():
     return "cpu"
 
 
+def default_model(ready):
+    # Keep a routine refresh to one conversation, even with a large cache.
+    for model in ("stories260k", "qwen4-exuo", "falcon-e:1b", "qwen4-mtp"):
+        if model in ready:
+            return model
+    return ready[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("models", nargs="*", help="model IDs from --list, default all locally available")
+    parser.add_argument("models", nargs="*", help="model IDs from --list, default one local model")
+    parser.add_argument("--all", action="store_true", help="benchmark every available model on this backend")
     parser.add_argument("--hardware", help="public hardware label, e.g. AMD Radeon RX 6800")
     parser.add_argument("--backend", choices=BACKENDS, help="override device detection")
     parser.add_argument("--single", action="store_true", help="run the separate draft-disabled baseline")
@@ -407,6 +417,8 @@ def main():
     mode.add_argument("--check", action="store_true", help="check the committed table offline")
     mode.add_argument("--render", action="store_true", help="rebuild the table from recorded results")
     args = parser.parse_args()
+    if args.all and (args.models or args.check or args.render or args.list):
+        parser.error("--all cannot be combined with model IDs or offline modes")
     if args.check or args.render:
         if args.models:
             parser.error("offline modes do not run models")
@@ -434,7 +446,8 @@ def main():
     if args.single:
         env.update(CFLLM_NO_DRAFT="1", CFLLM_FLASH_NO_DRAFT="1", CFLLM_GPT_NO_DRAFT="1")
     failed = False
-    for model in dict.fromkeys(args.models or ready):
+    selected = args.models or (ready if args.all else [default_model(ready)])
+    for model in dict.fromkeys(selected):
         if model not in ready:
             print(f"Skipped {model}. Unavailable for {args.backend} on this machine.", file=sys.stderr)
             failed = True
