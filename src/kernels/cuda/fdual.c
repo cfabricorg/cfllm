@@ -20,13 +20,22 @@ void fdual(const unsigned char *w,const float *x,float *y,unsigned rows,unsigned
     const unsigned char *block=w+row*stride;
     x+=slot*step+lane/8*64+4*(lane%8);
     float a=0,b=0;
-    for (unsigned j=0;j<cols;j+=256) {
-        unsigned long long x0=cf_cuda_load_f32x2(x),x1=cf_cuda_load_f32x2(x+2);
-        unsigned long long x2=cf_cuda_load_f32x2(x+32),x3=cf_cuda_load_f32x2(x+34);
-        a+=q4row(block,lane,x0,x1,x2,x3);
-        b+=q4row(block+stride,lane,x0,x1,x2,x3);
+    unsigned left=cols/256;
+#define STEP(i) { \
+        const float *p=x+256*(i); \
+        unsigned long long x0=cf_cuda_load_f32x2(p),x1=cf_cuda_load_f32x2(p+2); \
+        unsigned long long x2=cf_cuda_load_f32x2(p+32),x3=cf_cuda_load_f32x2(p+34); \
+        a+=q4row(block+144*(i),lane,x0,x1,x2,x3); \
+        b+=q4row(block+stride+144*(i),lane,x0,x1,x2,x3); }
+    for (;left>=4;left-=4) {
+        STEP(0) STEP(1) STEP(2) STEP(3)
+        x+=256*4; block+=144*4;
+    }
+    for (;left;left--) {
+        STEP(0)
         x+=256; block+=144;
     }
+#undef STEP
     a=cf_cuda_warp_sum(a); b=cf_cuda_warp_sum(b);
     if (!lane) { y[i]=a; y[i+1]=b; }
 }
