@@ -7,7 +7,7 @@
 #include "../guide.h"
 #include <time.h>
 #include "../timing.h"
-#include "../speculative.h"
+#include "../prediction.h"
 #include "qwen4.h"
 #include "../train/qwen3.h"
 #include "../train/q3tune.h"
@@ -232,7 +232,8 @@ static int verify_rows(int start,const float *hidden,int rows) {
     return used;
 }
 
-static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling) {
+static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling,
+                   const Json *chat,const char *raw) {
     if (!decoder.state) {
         decoder.state=q3_state(&decoder.model,capacity);
         if (!decoder.state || (decoder.qv && q3_attach(decoder.state,&decoder.view))) return -2;
@@ -252,6 +253,7 @@ static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampl
         decoder.lookup.prompt_width=Q3_TILE;
         CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
         cf_lookup_copy(&decoder.lookup,t->ids,t->count,&tool);
+        cf_predict_text(&decoder.lookup.copy,t->count,chat,raw,q_encode_draft,NULL,decoder.lookup.trace);
     }
     decoder.sampling=*sampling;
     decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
@@ -293,7 +295,7 @@ int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling) {
     QTokens t={0};
     if (q_tokens(&t,Q3_CONTEXT)) return -2;
     int bad=q3_history(&t,chat,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
-    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,limit,sampling);
+    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,limit,sampling,chat ? &chat->json : NULL,json);
     q_tokens_free(&t);
     return prompt;
 }
@@ -332,7 +334,7 @@ static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
     Sampling greedy={0};
     double start=seconds(),first=0;
     int generated=0;
-    if (prefill(t,reuse ? Q3_CONTEXT : t->count+limit-1,limit,&greedy)<0) return 1;
+    if (prefill(t,reuse ? Q3_CONTEXT : t->count+limit-1,limit,&greedy,chat ? &chat->j : NULL,NULL)<0) return 1;
     char *text=NULL;
     size_t size=0;
     FILE *f=chat ? open_memstream(&text,&size) : stdout;

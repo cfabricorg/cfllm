@@ -239,6 +239,16 @@ int qtoken_load(const char *dir,int count,int eos) {
     return qtoken_load_split(dir,count,eos,NULL);
 }
 
+int q_encode_draft(const void *unused,const char *text,int *ids,int cap) {
+    (void)unused;
+    QTokens t={0};
+    int bad=q_tokens(&t,cap) || q_text(&t,text);
+    int n=bad ? 0 : t.count;
+    if (n) memcpy(ids,t.ids,n*sizeof(int));
+    q_tokens_free(&t);
+    return n;
+}
+
 int q_code_part(const void *unused,int id) {
     return cf_code_part(q_piece(id));
 }
@@ -258,12 +268,7 @@ int q_literal(const void *unused,const int *ids,int n,int *out,int capacity,int 
         }
     }
     text[used]=0;
-    QTokens t={0};
-    int bad=!used || q_tokens(&t,capacity) || q_text(&t,text);
-    if (!bad) memcpy(out,t.ids,t.count*sizeof(int));
-    int count=bad ? 0 : t.count;
-    q_tokens_free(&t);
-    return count;
+    return used ? q_encode_draft(unused,text,out,capacity) : 0;
 }
 
 const char *q_piece(int id) {

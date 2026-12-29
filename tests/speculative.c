@@ -1,4 +1,4 @@
-#include "../src/speculative.h"
+#include "../src/prediction.h"
 #include "../src/timing.h"
 #include <stdio.h>
 #include <string.h>
@@ -306,6 +306,48 @@ static int check_fields(void) {
     return 0;
 }
 
+static int encode_text(const void *tok,const char *text,int *ids,int cap) {
+    int n=strlen(text);
+    if (n>cap) return -1;
+    for (int i=0;i<n;i++) ids[i]=(unsigned char)text[i];
+    return n;
+}
+
+static int check_prediction(void) {
+    const char *invalid[]={
+        "{}", "bad prediction", "{\"prediction\":null}",
+        "{\"prediction\":{\"type\":\"content\",\"content\":{}}}",
+        "{\"prediction\":{\"type\":\"content\",\"content\":\"hi\"}}",
+        "{\"prediction\":{\"type\":\"tool\",\"content\":\"ignore\"}}"};
+    CfCopyDraft d={0};
+    for (int i=0;i<sizeof(invalid)/sizeof(*invalid);i++) {
+        cf_predict_text(&d,3,NULL,invalid[i],encode_text,NULL,0);
+        if (d.count) return 1;
+    }
+    char long_json[8500],text[8200];
+    memset(text,'a',sizeof(text));
+    for (int n=8199;n>=CF_COPY_TOKENS;n=n>CF_COPY_TOKENS+1 ? CF_COPY_TOKENS+1 : n-1) {
+        text[n]=0;
+        snprintf(long_json,sizeof(long_json),"{\"prediction\":{\"type\":\"content\",\"content\":\"%s\"}}",text);
+        cf_predict_text(&d,3,NULL,long_json,encode_text,NULL,0);
+        if (d.count!=(n>CF_COPY_TOKENS ? 0 : n)) return 1;
+    }
+    const char *body="{\"prediction\":{\"type\":\"content\",\"content\":\"a\\nbc\"}}";
+    Json j;
+    if (!json_parse(&j,body)) return 1;
+    cf_predict_text(&d,3,&j,NULL,encode_text,NULL,0);
+    if (d.count!=CF_COPY_TOKENS) return 1;
+    d.count=0;
+    cf_predict_text(&d,3,&j,NULL,encode_text,NULL,0);
+    json_free(&j);
+    int history[]={7,8,9,'a','\n','X'};
+    int out[5]={0};
+    if (d.start!=3 || d.count!=4 || cf_copy_extend(&d,history,3,out,1)!=1 ||
+        out[0]!='a' || out[1] || cf_copy_extend(&d,history,5,out,4)!=2 ||
+        out[0]!='b' || out[1]!='c' || cf_copy_extend(&d,history,6,out,4)) return 1;
+    return 0;
+}
+
 static int check_source(void) {
     // All copies of an anchor must agree. Keep the three common IDs,
     // never either conflicting suffix or an ID beyond the prompt.
@@ -416,7 +458,7 @@ int main(void) {
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);
-    if (check_fallback() || check_prefix() || check_source()) return 6;
+    if (check_fallback() || check_prefix() || check_source() || check_prediction()) return 6;
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||
         cf_g4_window(8,8,1)!=4 || cf_g4_window(4,4,1)!=0) return 7;

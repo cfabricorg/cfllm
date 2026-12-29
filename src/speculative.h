@@ -7,10 +7,10 @@
 // storage and must rewind to start + committed before another target call.
 // Prompt-only matches can be weak. Allow a full tile only for
 // learned continuations or an unambiguous source span.
-enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128, CF_TOOL_EDITS=3 };
+enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128, CF_COPY_TOKENS=1024, CF_TOOL_EDITS=3 };
 typedef struct {
-    // A longer call is consumed in independently verified tiles.
-    int start,count,ids[CF_TOOL_TOKENS];
+    // Consume longer predictions in independently verified tiles.
+    int start,count,ids[CF_COPY_TOKENS];
 } CfCopyDraft;
 
 typedef struct {

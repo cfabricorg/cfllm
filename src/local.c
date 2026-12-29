@@ -1,5 +1,6 @@
 #include "models/inkling.h"
 #include "local.h"
+#include "prediction.h"
 #include "models/g4chat.h"
 #include "models/fsession.h"
 #include "models/g4profile.h"
@@ -427,6 +428,8 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
             cf_lookup_begin(&g.lookup,worker_memory,t.ids,t.count);
             CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
             cf_lookup_copy(&g.lookup,t.ids,t.count,&tool);
+            if (chat && g.lookup.memory)
+                cf_predict_text(&g.lookup.copy,t.count,&c.json,NULL,q_encode_draft,NULL,g.lookup.trace);
         }
         q_tokens_free(&t);
         if (error) {

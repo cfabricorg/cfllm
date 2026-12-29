@@ -12,6 +12,7 @@ typedef int (*QSplit)(const char *s,int length);
 int qtoken_load_split(const char *dir,int vocab,int eos,QSplit split);
 const char *q_piece(int token);
 int q_control(int kind);
+int q_encode_draft(const void *unused,const char *text,int *ids,int cap);
 int q_code_part(const void *unused,int id);
 int q_literal(const void *unused,const int *ids,int n,int *out,int capacity,int lower);
 int q_tokens(QTokens *t,int capacity);

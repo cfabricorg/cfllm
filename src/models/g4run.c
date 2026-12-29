@@ -13,7 +13,7 @@
 #include "../kernels/linear.h"
 #include "../kernels/ggml.h"
 #include "../timing.h"
-#include "../speculative.h"
+#include "../prediction.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -383,7 +383,11 @@ static int learned_draft(State *s,int n,int room) {
     return g4_learn_draft(s->learn,s->prompt,n,room);
 }
 
-static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached) {
+static int predict_text(const void *tok,const char *text,int *ids,int cap) {
+    return g4_text(tok,text,strlen(text),ids,cap);
+}
+
+static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached,const Json *chat) {
     // A verified partial tile needs only the changed suffix and a
     // minimum of two prompt rows for multi-row projection arithmetic.
     int joint=!output_allowed && limit>3 && s->learn && s->lookup && !s->profile &&
@@ -422,6 +426,9 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         CfToolFormat tool={G4_CALL,G4_END_CALL,literal,m->tokenizer,code_part};
         cf_tool_copy(&s->copy,g4_learn_examples(s->learn),ids,n,&tool,s->trace);
     }
+    if (chat && s->learn && s->lookup && !s->profile && !output_allowed &&
+        !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1))
+        cf_predict_text(&s->copy,n,chat,NULL,predict_text,m->tokenizer,s->trace);
     s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
     int wide=cuda_g4_uses_mma(s->gpu) && !s->profile;
@@ -639,7 +646,7 @@ int g4_decision(const char *prompt,int choices,float *logits) {
     if (!ids) return -2;
     int n=g4_prompt(model.tokenizer,prompt,ids);
     if (n<1 || n>worker->cap) n=-1;
-    else if (prefill(&model,worker,ids,n,0,NULL)) n=-2;
+    else if (prefill(&model,worker,ids,n,0,NULL,NULL)) n=-2;
     free(ids);
     if (n<0) return n;
     // The tied head needs only these rows. Skip the full vocabulary
@@ -662,7 +669,7 @@ int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
     if (limit<1 || limit>worker->cap-chat->n+1) return -3;
     worker->sampling=chat->sampling;
     worker->rng=chat->sampling.seed<0 ? (unsigned)time(NULL) : (unsigned)chat->sampling.seed;
-    if (prefill(&model,worker,chat->ids,chat->n,limit,&chat->cached)) return -2;
+    if (prefill(&model,worker,chat->ids,chat->n,limit,&chat->cached,&chat->j)) return -2;
     chat->verified=worker->available;
     return chat->n;
 }
@@ -684,7 +691,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     if (prepare(m,s,n+limit-1,device)) return 1;
     double start=seconds();
     int cached=0;
-    if (prefill(m,s,ids,n,limit,&cached)) return 1;
+    if (prefill(m,s,ids,n,limit,&cached,NULL)) return 1;
     int verified=s->available;
     double first=seconds();
     int generated=0;
