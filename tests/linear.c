@@ -225,12 +225,20 @@ static int tensor_tiles(Linear project) {
     if (project(LINEAR_NVFP4,weights,sc,1.0f/256,rows,cols,in,nv,TILE) ||
         project(LINEAR_BF16,head,NULL,1,rows,cols,in,bf16,TILE) ||
         linear_tensor_cores()) return 1;
+    // Two 16-row calls must agree bit for bit with a combined launch,
+    // including the case where the second tile has only one active row.
+    static float split[2][TILE*rows];
+    for (int off=0;off<TILE;off+=16) {
+        if (project(LINEAR_NVFP4,weights,sc,1.0f/256,rows,cols,in+off*cols,split[0]+off*rows,16) ||
+            project(LINEAR_BF16,head,NULL,1,rows,cols,in+off*cols,split[1]+off*rows,16)) return 1;
+    }
     for (int n=1;n<=TILE;n++) for (int b=0;b<=1;b++) {
         const float *ref=b ? bf16 : nv;
         got[0]=got[1+n*rows]=123;
         int bad=b ? project(LINEAR_BF16,head,NULL,1,rows,cols,in,got+1,n) :
                     project(LINEAR_NVFP4,weights,sc,1.0f/256,rows,cols,in,got+1,n);
         if (bad || got[0]!=123 || got[1+n*rows]!=123) return 1;
+        if (n>16 && memcmp(got+1,split[b],n*rows*sizeof(float))) return 1;
         double err=0,norm=0;
         for (int i=0;i<n*rows;i++) {
             double diff=got[1+i]-ref[i];
