@@ -403,47 +403,58 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
     }
 }
 
-// Qwen3.5 GGUF concatenates Q/K/V followed by the optional gate, and
-// beta followed by alpha. Both representations feed the same recurrence.
-static void recurrent(FlashState *s,const FlashLayer *b,float *history) {
-    FlashWork *w=s->w;
+// A normal step updates in place. Verification keeps its intermediate
+// states by writing each position into a different buffer.
+static void delta_step(FlashState *s,const FlashLayer *b,float *x,const float *rates,
+                       const float *logits,float *history,float *next,float *out,int pos) {
     int n=b->decay.cols,channels=b->conv.rows;
-    float *state=history+3*channels,*x=w->q,*ba=w->scores,*gate=x+channels;
-    project(s,&b->q,w->h,x,1,0,0);
-    if (b->z.data) project(s,&b->z,w->h,gate,1,0,0);
-    project(s,&b->beta,w->h,ba,1,0,0);
-    if (b->alpha.data) project(s,&b->alpha,w->h,ba+n,1,0,0);
+    float *state=history+3*channels,*target=next+3*channels;
     if (s->gpu) {
-        FAddr conv[]={(FAddr)x,fg_weight(s,b->conv.data),(FAddr)history,s->pos,channels};
+        FAddr conv[]={(FAddr)x,fg_weight(s,b->conv.data),(FAddr)history,pos,channels,(FAddr)next};
         fg_launch(s,FCONV,(channels+255)/256,256,conv,sizeof(conv));
-        FAddr delta[]={(FAddr)x,(FAddr)ba,fg_weight(s,b->dt.data),fg_weight(s,b->decay.data),
-                       (FAddr)state,(FAddr)w->a,n,s->pos};
+        FAddr delta[]={(FAddr)x,(FAddr)rates,fg_weight(s,b->dt.data),fg_weight(s,b->decay.data),
+                       (FAddr)state,(FAddr)out,n,pos,(FAddr)target,(FAddr)logits};
         fg_launch(s,FDELTA,n*32,128,delta,sizeof(delta));
     } else {
         const float *filter=(const float *)b->conv.data;
         for (int i=0;i<channels;i++) {
             float *p=history+3*i;
-            if (!s->pos) p[0]=p[1]=p[2]=0;
+            if (!pos) p[0]=p[1]=p[2]=0;
             float v=cf_dot(p,filter+4*i,3)+x[i]*filter[4*i+3];
-            p[0]=p[1]; p[1]=p[2]; p[2]=x[i];
+            float *r=next+3*i;
+            r[0]=p[1]; r[1]=p[2]; r[2]=x[i];
             x[i]=v/(1+expf(-v));
         }
         for (int h=0;h<n;h++) {
             float *q=x+h%16*128,*k=q+2048;
             float qs=1/sqrtf(128*(cf_dot(q,q,128)+1e-6f)),ks=1/sqrtf(cf_dot(k,k,128)+1e-6f);
-            float beta=1/(1+expf(-ba[h]));
-            float alpha=ba[n+h]+((const float *)b->dt.data)[h];
+            float beta=1/(1+expf(-rates[h]));
+            float alpha=logits[h]+((const float *)b->dt.data)[h];
             float soft=alpha>20 ? alpha : log1pf(expf(alpha));
             float decay=expf(soft*((const float *)b->decay.data)[h]);
             for (int j=h*128;j<(h+1)*128;j++) {
                 float *p=state+j*128;
-                if (!s->pos) memset(p,0,128*sizeof(float));
+                if (!pos) memset(p,0,128*sizeof(float));
                 float error=(x[4096+j]-cf_dot(p,k,128)*ks*decay)*beta*ks;
-                for (int i=0;i<128;i++) p[i]=p[i]*decay+error*k[i];
-                w->a[j]=cf_dot(p,q,128)*qs;
+                float *r=target+j*128;
+                for (int i=0;i<128;i++) r[i]=p[i]*decay+error*k[i];
+                out[j]=cf_dot(r,q,128)*qs;
             }
         }
     }
+}
+
+// Qwen3.5 GGUF concatenates Q/K/V followed by the optional gate, and
+// beta followed by alpha. Both representations feed the same recurrence.
+static void recurrent(FlashState *s,const FlashLayer *b,float *history) {
+    FlashWork *w=s->w;
+    int n=b->decay.cols,channels=b->conv.rows;
+    float *x=w->q,*ba=w->scores,*gate=x+channels;
+    project(s,&b->q,w->h,x,1,0,0);
+    if (b->z.data) project(s,&b->z,w->h,gate,1,0,0);
+    project(s,&b->beta,w->h,ba,1,0,0);
+    if (b->alpha.data) project(s,&b->alpha,w->h,ba+n,1,0,0);
+    delta_step(s,b,x,ba,ba+n,history,history,w->a,s->pos);
     norm(s,w->a,&b->qn,w->a,n,128);
     activate(s,gate,w->a,n*128);
     project(s,&b->o,gate,w->out,1,0,0);

@@ -9,7 +9,7 @@ typedef struct {
     int ids[16];
     unsigned short cache[576*8192];
     float partial[20*32*514],reference[20*32*514];
-    float packed[10240],state[48*128*128],output[6144],a[48],dt[48];
+    float packed[10240],state[48*128*128],next[48*128*128],output[6144],a[48],dt[48];
 } Data;
 static Data *cpu,*gpu;
 #define ADDR(member) ((FAddr)(gpu->member))
@@ -264,11 +264,12 @@ static int recurrence(void) {
     if (LOAD_KERNEL(conv,fconv) || LOAD_KERNEL(update,fdelta)) return 1;
     for (int i=0;i<16;i++) cpu->x[i]=i%4==3 ? 2 : 1;
     for (int j=0;j<4;j++) cpu->packed[j]=1;
-    GRID(conv,1,32,ADDR(packed),ADDR(x),ADDR(state),0,4);
+    GRID(conv,1,32,ADDR(packed),ADDR(x),ADDR(state),0,4,ADDR(state));
     if (close_value(cpu->packed[0],2/(1+exp(-2)))) return 1;
     for (int j=0;j<4;j++) cpu->packed[j]=0;
-    GRID(conv,1,32,ADDR(packed),ADDR(x),ADDR(state),1,4);
-    if (close_value(cpu->packed[3],1/(1+exp(-1)))) return 1;
+    GRID(conv,1,32,ADDR(packed),ADDR(x),ADDR(state),1,4,ADDR(next));
+    if (close_value(cpu->packed[3],1/(1+exp(-1))) || cpu->state[2]!=1 ||
+        cpu->next[1]!=1 || cpu->next[2]!=0) return 1;
     for (int n=32;n<=48;n+=16) {
         memset(cpu->packed,0,sizeof(cpu->packed));
         for (int i=0;i<16;i++) {
@@ -280,10 +281,14 @@ static int recurrence(void) {
             cpu->packed[4096+i*128]=i+1;
         }
         for (int step=0;step<3;step++) {
-            GRID(update,n*32,128,ADDR(packed),ADDR(x),ADDR(dt),ADDR(a),ADDR(state),ADDR(output),n,step==1);
+            FAddr dst=step==1 ? ADDR(next) : ADDR(state);
+            GRID(update,n*32,128,ADDR(packed),ADDR(x),ADDR(dt),ADDR(a),ADDR(state),ADDR(output),
+                 n,step==1,dst,ADDR(x)+n*sizeof(float));
             for (int i=0;i<n;i++) {
                 float want=(i+1)*(step==1 ? 0.625 : 0.5);
-                if (close_value(cpu->state[i*128*128+i%16],want) ||
+                int j=i*128*128+i%16;
+                if (close_value(cpu->state[j],(i+1)*0.5f) ||
+                    (step==1 && close_value(cpu->next[j],want)) ||
                     close_value(cpu->output[i*128],want/sqrt(128))) return 1;
             }
         }
