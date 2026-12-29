@@ -70,7 +70,9 @@ static void rows(void *arg,int lane,int lanes) {
         }
         const float *w=(const float *)src;
         if (m->type!=GG_F32) {
-            gg_unpack(src,m->type,row,m->cols);
+            if ((m->type!=GG_F16 && m->type!=GG_BF16) ||
+                !gg_f16_expand(src,row,m->cols,m->type==GG_BF16))
+                gg_unpack(src,m->type,row,m->cols);
             w=row;
         }
         if (r->shared) {

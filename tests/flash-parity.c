@@ -339,8 +339,30 @@ static int ternary_dot(void) {
     return 0;
 }
 
+// Compare all finite bit patterns, including signed zeros and subnormals.
+static int expand_half(void) {
+    unsigned char src[513];
+    float have[256],want[256];
+    for (int bf=0;bf<=1;bf++) {
+        for (int base=0;base<65536;base+=256) {
+            for (int i=0;i<256;i++) {
+                src[1+2*i]=i;
+                src[2+2*i]=base>>8;
+            }
+            if (!gg_f16_expand(src+1,have,256,bf)) break;
+            if (gg_unpack(src+1,bf ? GG_BF16 : GG_F16,want,256)) return 1;
+            for (int i=0;i<256;i++) {
+                if (want[i]!=want[i]) {
+                    if (have[i]==have[i]) return 1;
+                } else if (memcmp(have+i,want+i,sizeof(float))) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
-    if (binary_dot() || ternary_dot()) return 1;
+    if (binary_dot() || ternary_dot() || expand_half()) return 1;
     Flash m;
     int host=argc==3 && !strcmp(argv[1],"--cpu");
     if (host) { argc--; argv++; }

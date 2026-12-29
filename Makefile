@@ -134,20 +134,22 @@ SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c sr
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
 
-# AVX2/FMA fused dot kernels (src/kernels/ggavx.c). On x86_64 the host
-# compiler builds the object (intrinsics + target attributes) and
-# CFabric's linker accepts it; elsewhere CFabric compiles the stub
-# translation unit from source and ggdot.c runs its scalar loops.
+# Use the host compiler for the x86 and Arm intrinsics. Preserve the
+# scalar Arm reduction order when converting the cache and scoring rows.
 HOSTCC ?= cc
-ifeq ($(shell uname -m),x86_64)
+GGARCH := $(shell uname -m)
+ifneq ($(filter aarch64 arm64,$(GGARCH)),)
+GGFLAGS := -DCFLLM_NEON -ffp-contract=off
+endif
+ifneq ($(filter x86_64 aarch64 arm64,$(GGARCH)),)
 GGAVX := $(BUILD)/ggavx.o
 $(BUILD)/ggavx.o: src/kernels/ggavx.c src/kernels/ggml.h | $(BUILD)
-	$(HOSTCC) -O3 -std=c99 -Wall -Wextra -c -o $@ src/kernels/ggavx.c
+	$(HOSTCC) -O3 -std=c99 -Wall -Wextra $(GGFLAGS) -c -o $@ src/kernels/ggavx.c
 else
 GGAVX := src/kernels/ggavx.c
 endif
 # Use the host compiler for the optional Arm dot product intrinsics.
-ifneq ($(filter aarch64 arm64,$(shell uname -m)),)
+ifneq ($(filter aarch64 arm64,$(GGARCH)),)
 GGTERNARY := $(BUILD)/ggternary.o
 $(BUILD)/ggternary.o: src/kernels/ggternary.c src/kernels/ggdot.h | $(BUILD)
 	$(HOSTCC) -O3 -std=c99 -Wall -Wextra -DCFLLM_NEON -c -o $@ $<
