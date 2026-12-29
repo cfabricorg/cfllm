@@ -1,0 +1,334 @@
+// Inventory reads only model metadata. Token associations come from actual
+// routing decisions in a forward pass, never from a guessed expert label.
+#include "experts.h"
+#include "cli.h"
+#include "config.h"
+#include "output.h"
+#include "pull.h"
+#include "timing.h"
+#include "vocabulary.h"
+#include "models/fsession.h"
+#include "models/gptrun.h"
+#include "models/inkling.h"
+#include "models/qtoken.h"
+#include "models/qwen4.h"
+#include "models/safetensors.h"
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+enum { LAYERS=256, EXPERTS=256, CONTEXT=8192 };
+typedef struct {
+    int width[LAYERS], k, snapshot, gpt, ink;
+    char path[1024], tokenizer[1024];
+    Config cfg;
+} Layout;
+
+static int snapshot_layout(Layout *m) {
+    char path[1200];
+    snprintf(path,sizeof(path),"%s/config.json",m->path);
+    TensorFile f;
+    if (tensor_open(&f,path,1)) return 1;
+    Json *j=&f.json;
+    size_t text=json_get(j,1,"text_config");
+    if (!text) text=1;
+    long layers=json_integer(j,json_get(j,text,"num_hidden_layers"));
+    long width=json_integer(j,json_get(j,text,"num_experts"));
+    long k=json_integer(j,json_get(j,text,"num_experts_per_tok"));
+    size_t per=json_get(j,text,"exuo_experts_per_layer");
+    int bad=layers<=0 || layers>LAYERS || k<=0 || k>width || width>EXPERTS;
+    size_t next=json_first(j,per);
+    for (int l=0;!bad && l<layers;l++) {
+        long n=per ? json_integer(j,next) : width;
+        if (n<k || n>width) bad=1;
+        else m->width[l]=n;
+        if (next) next=json_next(j,per,next);
+    }
+    tensor_close(&f);
+    if (bad || next) return 1;
+    m->k=k;
+    return 0;
+}
+
+static int expert_meta(FILE *f,const char *key,unsigned type,void *arg) {
+    const char *suffix=strrchr(key,'.');
+    if (!suffix || strcmp(suffix,".expert_used_count")) return 0;
+    Layout *m=arg;
+    if (type!=4 || fread(&m->k,4,1,f)!=1 || m->k<1 || m->k>EXPERTS) return -1;
+    return 1;
+}
+
+static int layout(Layout *m,const char *source) {
+    char cache[1024];
+    const char *path=model_path(source,cache);
+    if (!path) return 1;
+    struct stat st;
+    const char *ext=strrchr(path,'.');
+    if (!stat(path,&st) && S_ISDIR(st.st_mode)) m->snapshot=1;
+    else if (!strcmp(path,"inkling:sq15") || (ext && !strcmp(ext,".strata"))) m->ink=1;
+    else if (!gguf_magic(path)) {
+        Config *cfg=&m->cfg;
+        if (read_config(path,cfg) || !*cfg->weights) return 1;
+        m->snapshot=cfg->snapshot;
+        m->ink=cfg->profile==PROFILE_INKLING;
+        path=model_path(cfg->weights,cache);
+        if (!path) return 1;
+    }
+    if (strlen(path)>=sizeof(m->path)) return 1;
+    strcpy(m->path,path);
+    if (m->snapshot) {
+        strcpy(m->tokenizer,*m->cfg.tokenizer ? m->cfg.tokenizer : path);
+        return snapshot_layout(m);
+    }
+    if (m->ink) {
+        for (int i=0;i<24;i++) m->width[i]=128;
+        m->k=8;
+        return 0;
+    }
+    FILE *f=fopen(path,"rb");
+    if (!f) return 1;
+    GgufInfo info;
+    int bad=gguf_header(f,&info,expert_meta,m);
+    m->gpt=!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss");
+    int found=0;
+    for (long i=0;!bad && i<info.tensors;i++) {
+        GgufTensor t;
+        if (gguf_tensor(f,info.alignment,&t)) { bad=1; break; }
+        if (strncmp(t.name,"blk.",4)) continue;
+        char *end;
+        long l=strtol(t.name+4,&end,10);
+        if (strcmp(end,".ffn_gate_inp.weight")) continue;
+        if (end==t.name+4 || l<0 || l>=LAYERS || m->width[l] || t.rank!=2 ||
+            t.dim[1]>EXPERTS || t.dim[1]<m->k) { bad=1; break; }
+        m->width[l]=t.dim[1];
+        found++;
+    }
+    fclose(f);
+    return bad || !found;
+}
+
+typedef struct { int key,token; } Hit;
+typedef struct { int token,count; } Frequency;
+static struct {
+    const Layout *model;
+    const Vocabulary *vocab;
+    Hit *hits;
+    int n,capacity,bad;
+} trace;
+
+static void observe(int layer,int token,const int *ids,int count) {
+    if (trace.bad) return;
+    if (layer<0 || layer>=LAYERS || count<1 || count>trace.model->width[layer] ||
+        token<0 || token>=trace.vocab->size || !trace.vocab->words[token].spelling) {
+        trace.bad=1;
+        return;
+    }
+    if (trace.n+count>trace.capacity) {
+        int n=trace.capacity ? 2*trace.capacity : 4096;
+        Hit *p=n<=16777216 ? realloc(trace.hits,n*sizeof(Hit)) : NULL;
+        if (!p) { trace.bad=1; return; }
+        trace.hits=p; trace.capacity=n;
+    }
+    for (int j=0;j<count;j++) {
+        int id=ids[j];
+        if (id<0 || id>=trace.model->width[layer]) { trace.bad=1; return; }
+        trace.hits[trace.n++]=(Hit){layer*EXPERTS+id,token};
+    }
+}
+
+static int probe(const Layout *m,const char *prompt,int device) {
+    if (device<0) device=m->gpt ? DEVICE_CUDA : m->cfg.device;
+    if (device<0 || device==DEVICE_METAL) device=DEVICE_CPU;
+    int threads=m->cfg.threads ? m->cfg.threads : 8;
+    q_threads(threads);
+    quiet=1;
+    if (m->snapshot) {
+        if (device==DEVICE_HIP) { fprintf(stderr,"Use CPU or CUDA for Qwen4 probes\n"); return 1; }
+        q_context=CONTEXT;
+        if (q_load(m->path) || qtoken_load(m->tokenizer,q_vocab(),q_eos()) ||
+            (device==DEVICE_CUDA && q_cuda())) return 1;
+        QTokens t={0};
+        QState *s=q_new();
+        float *logits=malloc(q_vocab()*sizeof(float));
+        int bad=!s || !logits || q_tokens(&t,CONTEXT) || q_text(&t,prompt) ||
+                q_prefill(s,t.ids,t.count,logits)<0;
+        q_tokens_free(&t);
+        free(logits);
+        q_free(s);
+        return bad;
+    }
+    if (m->ink) {
+        InkOptions o={.device=device,.context=CONTEXT,.threads=threads,.limit=1,.raw=1};
+        return ink_run(m->path,prompt,&o);
+    }
+    if (m->gpt) {
+        if (device!=DEVICE_CUDA && device!=DEVICE_HIP) {
+            fprintf(stderr,"Use CUDA or HIP for GPT-OSS probes\n"); return 1;
+        }
+        Sampling greedy={0};
+        if (gpt_start(m->path,device,CONTEXT,0)) return 1;
+        int n=gpt_begin(prompt,0,1,&greedy);
+        gpt_end();
+        return n<1;
+    }
+    FlashEngine engine;
+    FlashSession session={0};
+    if (fs_load(&engine,m->path,CONTEXT,device,m->cfg.memory_bytes,1)) return 1;
+    int ids[CONTEXT];
+    int n=ft_raw(engine.tokens,prompt,ids,CONTEXT);
+    int bad=n<1 || fs_allocate(&session,&engine,n,NULL) || fs_bind(&session);
+    for (int i=0;!bad && i<n;i++) bad=flash_step(&session.state,ids[i],NULL);
+    fs_free(&session);
+    fs_unload(&engine);
+    return bad;
+}
+
+static int by_expert(const void *a,const void *b) {
+    const Hit *x=a,*y=b;
+    return x->key!=y->key ? x->key-y->key : x->token-y->token;
+}
+
+static int by_count(const void *a,const void *b) {
+    const Frequency *x=a,*y=b;
+    return x->count!=y->count ? y->count-x->count : x->token-y->token;
+}
+
+static void row(int layer,int expert,int start,int end,int limit,Frequency *freq) {
+    int groups[64]={0},distinct=0,selected=0;
+    for (int i=start;i<end;) {
+        int token=trace.hits[i].token,j=i+1;
+        while (j<end && trace.hits[j].token==token) j++;
+        const Word *w=trace.vocab->words+token;
+        groups[w->group]+=j-i;
+        if (w->selected) selected+=j-i;
+        freq[distinct++]=(Frequency){token,j-i};
+        i=j;
+    }
+    qsort(freq,distinct,sizeof(Frequency),by_count);
+    if (cli_json) printf("{\"layer\":%d,\"expert\":%d,\"hits\":%d,\"selected\":%d,\"distinct\":%d,\"groups\":{",
+                         layer,expert,end-start,selected,distinct);
+    else printf("%5d %7d %7d %7d  ",layer,expert,end-start,selected);
+    int n=0;
+    for (int i=0;i<64;i++) if (groups[i]) {
+        if (cli_json) printf("%s\"%s\":%d",n ? "," : "",word_group(i),groups[i]);
+        else printf("%s%s=%d",n ? ", " : "",word_group(i),groups[i]);
+        n++;
+    }
+    if (cli_json) fputs("},\"tokens\":[",stdout);
+    else fputs(distinct ? "  " : "unobserved",stdout);
+    for (int i=0;i<distinct && (!limit || i<limit);i++) {
+        int id=freq[i].token;
+        const Word *w=trace.vocab->words+id;
+        if (cli_json) printf("%s{\"id\":%d,\"hits\":%d,\"group\":\"%s\",\"selected\":%s,\"text\":",
+                             i ? "," : "",id,freq[i].count,word_group(w->group),w->selected ? "true" : "false");
+        else printf(" %d=",id);
+        print_word(w);
+        if (cli_json) putchar('}');
+        else if (freq[i].count>1) printf("×%d",freq[i].count);
+    }
+    if (cli_json) fputs("]}",stdout);
+    else putchar('\n');
+}
+
+static int report(const Layout *m,int layer,int expert,int limit,int measured) {
+    Frequency *freq=NULL;
+    if (measured) {
+        if (trace.bad || !trace.n) return 1;
+        qsort(trace.hits,trace.n,sizeof(Hit),by_expert);
+        freq=malloc(trace.vocab->size*sizeof(Frequency));
+        if (!freq) return 1;
+    }
+    if (cli_json) printf("{\"top_k\":%d,\"%s\":[",m->k,measured ? "experts" : "layers");
+    else if (measured) puts("LAYER  EXPERT    HITS    KEPT  SCRIPT COUNTS  TOKEN ID=TEXT");
+    else puts("LAYER   COUNT   TOP-K   EXPERT IDS");
+    int pos=0,printed=0;
+    for (int l=0;l<LAYERS;l++) {
+        int width=m->width[l];
+        if (!width || (layer>=0 && l!=layer) || expert>=width) continue;
+        if (!measured) {
+            if (cli_json) {
+                printf("%s{\"layer\":%d,\"count\":%d,\"experts\":[",printed ? "," : "",l,width);
+                for (int i=0;i<width;i++) printf("%s%d",i ? "," : "",i);
+                fputs("]}",stdout);
+            } else printf("%5d %7d %7d   0-%d\n",l,width,m->k,width-1);
+            printed++;
+            continue;
+        }
+        for (int e=0;e<width;e++) {
+            if (expert>=0 && expert!=e) continue;
+            int key=l*EXPERTS+e;
+            while (pos<trace.n && trace.hits[pos].key<key) pos++;
+            int start=pos;
+            while (pos<trace.n && trace.hits[pos].key==key) pos++;
+            if (cli_json && printed) putchar(',');
+            row(l,e,start,pos,limit,freq);
+            printed++;
+        }
+    }
+    free(freq);
+    if (cli_json) puts("]}");
+    return !printed || ferror(stdout);
+}
+
+static char *corpus(const char *file) {
+    FILE *f=!strcmp(file,"-") ? stdin : fopen(file,"rb");
+    if (!f) { perror(file); return NULL; }
+    char *text=malloc(1048577);
+    size_t n=text ? fread(text,1,1048577,f) : 0;
+    if (!n || n>1048576 || ferror(f) || memchr(text,0,n)) { free(text); text=NULL; }
+    else text[n]=0;
+    if (f!=stdin) fclose(f);
+    return text;
+}
+
+int inspect_experts(int argc,char **argv) {
+    int layer=-1,expert=-1,limit=-1,device=-1,sample=0;
+    const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL;
+    for (int i=2;i<argc;i++) {
+        const char *s=argv[i];
+        if (!strcmp(s,"--experts")) continue;
+        if (!strcmp(s,"--expert-vocab")) sample=1;
+        else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
+        else if (!strcmp(s,"--file") && !file && !prompt && i+1<argc) file=argv[++i];
+        else if (!strcmp(s,"--vocab") && !spec && i+1<argc) spec=argv[++i];
+        else if ((!strcmp(s,"--layer") || !strcmp(s,"--expert") || !strcmp(s,"--limit")) && i+1<argc) {
+            int *p=!strcmp(s,"--layer") ? &layer : !strcmp(s,"--expert") ? &expert : &limit;
+            char *end;
+            long n=strtol(argv[++i],&end,10);
+            if (*p>=0 || end==argv[i] || *end || n<0 || n>(p==&limit ? 1048576 : 255)) goto usage;
+            *p=n;
+        } else if (device<0 && !strcmp(s,"--cuda")) device=DEVICE_CUDA;
+        else if (device<0 && !strcmp(s,"--cpu")) device=DEVICE_CPU;
+        else if (device<0 && !strcmp(s,"--hip")) device=DEVICE_HIP;
+        else if (!source && *s!='-') source=s;
+        else goto usage;
+    }
+    if (!source) goto usage;
+    Layout model={0};
+    if (layout(&model,source)) {
+        fprintf(stderr,"No supported routed experts in %s\n",source);
+        return 1;
+    }
+    if ((layer>=0 && !model.width[layer]) || (layer>=0 && expert>=model.width[layer])) {
+        fprintf(stderr,"No such routed layer or expert\n"); return 1;
+    }
+    if (!prompt && !file && (sample || expert>=0 || spec))
+        prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
+    if (!prompt && !file) return report(&model,layer,expert,0,0);
+    char *text=file ? corpus(file) : NULL;
+    if (file) prompt=text;
+    Vocabulary v={0};
+    trace.model=&model;
+    trace.vocab=&v;
+    expert_probe=observe;
+    int bad=!prompt || !*prompt || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
+        probe(&model,prompt,device) || report(&model,layer,expert,limit>=0 ? limit : cli_json ? 0 : 6,1);
+    expert_probe=NULL;
+    free(trace.hits);
+    free(text);
+    vocabulary_free(&v);
+    if (bad) fprintf(stderr,"Cannot collect expert routes. Check the device, tokenizer and prompt length.\n");
+    return bad;
+usage:
+    return cli_usage("inspect");
+}

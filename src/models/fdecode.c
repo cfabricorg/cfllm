@@ -1,3 +1,4 @@
+#include "../experts.h"
 // CPU reference for one causal position. Matrix rows and heads are
 // independent, the sequence of residual and cache updates is ordered.
 #include "../kernels/fcuda.h"
@@ -961,6 +962,8 @@ int flash_step(FlashState *s,int token,int *best) {
         if (!fused) {
             norm(s,w->x,&b->ffn,w->h,1,0);
             feed(s,b);
+            if (expert_probe && b->router.data && !s->failed && !s->gpu)
+                expert_probe(l,token,w->ids,b->bias.data ? 4 : 8);
         }
         if (s->failed) return 1;
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,1,0);

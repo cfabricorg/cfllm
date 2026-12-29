@@ -1,6 +1,7 @@
 #include "cli.h"
 #include "output.h"
 #include "vocabulary.h"
+#include "experts.h"
 #include "json.h"
 #include "environment.h"
 #include "router.h"
@@ -110,6 +111,9 @@ static const Command commands[]={
         "  cfllm inspect --languages MODEL   Summarize token scripts with examples\n"
         "  cfllm inspect --vocab [SPEC] MODEL [--limit N]   List tokens and protected IDs\n"
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
+        "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
+        "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
+        "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
         "  cfllm inspect qwen3 MODEL_DIR\n"
         "  cfllm inspect PROFILE.stats [--keep FRACTION] [--replay FILE]",inspect},
     {"bench","Benchmark a model or local server","bench [options] MODEL [PROMPT]\n"
@@ -249,11 +253,13 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--system") || !strcmp(s,"--adapter") || !strcmp(s,"--vocab") ||
                  !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||
                  !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
-                 !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
+                 !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
         else if (cmd && !strcmp(argv[cmd],"inspect")) continue;
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
     }
     if (cmd==1 && !strcmp(argv[1],"inspect")) {
+        for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert-vocab"))
+            return inspect_experts(argc,argv);
         for (int i=2;i<argc;i++)
             if (!strcmp(argv[i],"--special") || !strcmp(argv[i],"--special-tokens") ||
                 !strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--tokens") ||

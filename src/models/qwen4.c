@@ -1,3 +1,4 @@
+#include "../experts.h"
 // Qwen4-35B-A3B native checkpoint CPU and CUDA decoder.
 #include "safetensors.h"
 #include "qwen4.h"
@@ -283,6 +284,7 @@ typedef struct {
     float *normalized;
     ExpertWork *queued;
     AttentionWork *attention;
+    const int *tokens;
 } Layer;
 
 static Index model;
@@ -732,6 +734,7 @@ static int packed_groups(Layer *f,int n,int count,const int *widths,const int *i
 }
 
 int q_expert_mass;
+ExpertProbe expert_probe;
 
 static int gpu_routed(int n,Layer *f,float *x,float *out,const void *shared,
                       const int *ids,const int *widths,const float *weights,
@@ -777,6 +780,7 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
         int keep=select_experts(q_expert_mass,count,scores+t*count,top,weights+t*8);
         if (!keep) return 1;
         widths[t]=keep;
+        if (expert_probe && f->tokens) expert_probe(f->number,f->tokens[t],top,keep);
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
         if (!gpu && !offload) {
             Experts experts;
@@ -908,6 +912,8 @@ static int moe(int n, Layer *f, float *x, float *out) {
         CudaRoutes r;
         if (cuda_route_project(n,f->mixer,x,router.data,router.shape[0],shared.data,
                                gate.data,up.data,q_expert_mass,&r)) return 1;
+        if (expert_probe && f->tokens) for (int t=0;t<n;t++)
+            expert_probe(f->number,f->tokens[t],r.ids+8*t,r.widths[t]);
         return gpu_routed(n,f,x,out,down.data,r.ids,r.widths,r.weights,r.hidden,NULL,r.gate);
     }
     float scores[Q_TILE*256], local[Q_TILE*512], b[Q_TILE*512], gates[Q_TILE];
@@ -1794,6 +1800,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     float normalized[Q_TILE*8192];
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
+    layer.tokens=ids;
     ExpertWork next;
 #ifdef __aarch64__
     if (gpu && s->pos) layer.attention=&decoder->attention;

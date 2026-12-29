@@ -1,3 +1,4 @@
+#include "../experts.h"
 // Standalone, single-sequence decoder for SC117 Inkling 2 Mini SQ-15.
 #include "../cli.h"
 #include "../local.h"
@@ -569,6 +570,7 @@ static int forward(Model *m,int token,int predict_next,Model *peer,int guess) {
             fprintf(stderr,"Inkling failed at position %d visit %d\n",m->pos,v);
             return -1;
         }
+        if (expert_probe) expert_probe(m->layer,token,m->top,8);
     }
     m->pos++;
     return predict_next ? predict(m) : 0;
@@ -770,6 +772,7 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         next=step(m,t.ids[j],j==t.count-1);
         if (next<0) return 1;
     }
+    if (expert_probe) { q_tokens_free(&t); return 0; }
     begin_lookup(m,&t);
     double first=seconds();
     int generated=0;

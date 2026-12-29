@@ -1,0 +1,46 @@
+"""Metadata-only fixtures. Pass a Qwen4 profile to check live CUDA routing."""
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+
+from support import cli, gguf_string
+
+
+def inspect(*args):
+    return json.loads(cli("-j", "inspect", "--experts", *args, timeout=600).stdout)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    path = folder/"model.gguf"
+    data = struct.pack("<4sIQQ", b"GGUF", 3, 2, 1)
+    data += gguf_string("test.expert_used_count") + struct.pack("<II", 4, 2)
+    for layer, width in ((1, 4), (3, 6)):
+        data += gguf_string(f"blk.{layer}.ffn_gate_inp.weight") + struct.pack("<IQQIQ", 2, 32, width, 0, 0)
+    path.write_bytes(data)
+    expected = [dict(layer=l, count=w, experts=list(range(w))) for l,w in ((1,4), (3,6))]
+    assert inspect(path) == dict(top_k=2, layers=expected)
+    assert inspect("--layer", "3", path)["layers"] == expected[1:]
+    for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1")):
+        cli("inspect", path, "--experts", *flags, ok=False)
+    path.write_bytes(data[:-1])
+    cli("inspect", "--experts", path, ok=False)
+    cfg = dict(num_hidden_layers=2, num_experts=8, num_experts_per_tok=2, exuo_experts_per_layer=[4,6])
+    (folder/"config.json").write_text(json.dumps(dict(text_config=cfg)))
+    assert [r["count"] for r in inspect(folder)["layers"]] == [4,6]
+    cfg["exuo_experts_per_layer"] = [3]
+    (folder/"config.json").write_text(json.dumps(cfg))
+    cli("inspect", "--experts", folder, ok=False)
+
+if len(sys.argv)>1:
+    report = inspect(sys.argv[1], "--cuda", "--prompt", "Hello 汉字 мир नमस्ते", "--vocab", "latin")
+    hits = {}
+    for row in report["experts"]:
+        assert row["hits"] == sum(row["groups"].values()) == sum(t["hits"] for t in row["tokens"])
+        assert row["selected"] == sum(t["hits"] for t in row["tokens"] if t["group"] in ("latin","special"))
+        hits[row["layer"]] = hits.get(row["layer"],0)+row["hits"]
+    assert len(hits)==40 and hits[0]>0 and len(set(hits.values()))==1
+    assert hits[0]%report["top_k"]==0 and any(row["selected"]<row["hits"] for row in report["experts"])
+print("Expert inventory and layer selection passed")

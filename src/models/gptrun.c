@@ -1,3 +1,4 @@
+#include "../experts.h"
 // GPT-OSS 20B. BF16 attention and head and all selected MXFP4 experts
 // execute on the device. Host KV rows and routing follow the Metal profile.
 #include "gptrun.h"
@@ -35,11 +36,12 @@ static struct {
 
 // Each expert appears at most once per token. Gather its prompt rows into
 // a single projection, then add contributions in the original top-k order.
-static int experts(const GptMoe *m,int n) {
+static int experts(const GptMoe *m,int n,const int *tokens) {
     int ids[TILE*GPT_TOP],slots[TILE],used[GPT_EXPERTS]={0};
     float scores[TILE*GPT_TOP];
     for (int i=0;i<n;i++) {
         gpt_route(m,seq.x+i*D,seq.norm+i*D,ids+i*GPT_TOP,scores+i*GPT_TOP);
+        if (expert_probe) expert_probe(m-weights.layers,tokens[i],ids+i*GPT_TOP,GPT_TOP);
         for (int k=0;k<GPT_TOP;k++) used[ids[i*GPT_TOP+k]]=1;
     }
     for (int e=0;e<GPT_EXPERTS;e++) {
@@ -136,7 +138,7 @@ static int forward(const int *tokens,int n) {
         }
         if (project(LINEAR_BF16,a->out,NULL,1,D,QUERY,seq.mix,seq.out,n)) return 1;
         for (int i=0;i<n;i++) for (int j=0;j<D;j++) seq.x[i*D+j]+=seq.out[i*D+j]+a->ob[j];
-        if (experts(weights.layers+l,n)) return 1;
+        if (experts(weights.layers+l,n,tokens)) return 1;
     }
     memcpy(seq.tokens+seq.pos,tokens,n*sizeof(int));
     seq.pos+=n;
