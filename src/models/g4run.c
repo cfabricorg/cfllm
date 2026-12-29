@@ -368,9 +368,10 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         int predict=last && limit>0;
         if (forward(m,s,ids+s->pos,count,predict ? &s->best : NULL,predict)) return 1;
         // A zero limit leaves the normalized final state for selected logits.
-        if (last && !limit && s->gpu) {
-            if (cuda_g4_hidden(s->gpu,count,s->x)) return 1;
-            normalize(s->x,m->norm,s->h,1);
+        if (last && !limit) {
+            float *row=s->x+(count-1)*G4_D;
+            if (s->gpu && cuda_g4_hidden(s->gpu,count,row)) return 1;
+            normalize(row,m->norm,s->h,1);
         }
     }
     memcpy(s->prompt,ids,n*sizeof(int));
