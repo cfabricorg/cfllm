@@ -125,6 +125,35 @@ static int stream_rows(Linear multiply) {
     return bad;
 }
 
+// Grouped QKV must return the same matrices in the same row order
+// as three independent launches, including odd tiles and partial warps.
+static int joined_qkv(Linear project) {
+    enum { width=256, kv=64, total=width+2*kv };
+    static unsigned char weights[total*width/2], sc[total*width/16];
+    static float in[TILE*width], expected[TILE*total], got[TILE*total+2];
+    LinearWeight w[3];
+    for (int i=0;i<sizeof(weights);i++) weights[i]=i*79+i/11;
+    for (int i=0;i<sizeof(sc);i++) sc[i]=(i*43+i/7)%127;
+    for (int i=0;i<TILE*width;i++) in[i]=(i%47-19)/37.0f;
+    for (int i=0;i<3;i++) {
+        int base=i ? (width+(i-1)*kv)*width : 0;
+        w[i]=(LinearWeight){LINEAR_NVFP4,weights+base/2,sc+base/16,(i+1)/256.0f};
+    }
+    int sizes[]={1,2,4,7,16,19,32};
+    for (int j=0;j<7;j++) {
+        int n=sizes[j],offset=0;
+        got[0]=got[1+n*total]=123;
+        for (int i=0;i<3;i++) {
+            int rows=i ? kv : width;
+            if (project(w[i].type,w[i].data,w[i].scales,w[i].factor,rows,width,in,expected+offset,n)) return 1;
+            offset+=n*rows;
+        }
+        if (linear_qkv(w,width,kv,n,in,got+1)!=1 || got[0]!=123 || got[1+n*total]!=123 ||
+            memcmp(got+1,expected,n*total*sizeof(float))) return 1;
+    }
+    return 0;
+}
+
 // Compare to the unrounded projections over all tile sizes, including
 // the second MMA tile, non-power-of-two tails and single-row fallback.
 static int tensor_tiles(Linear project) {
@@ -189,11 +218,14 @@ static int greedy_rows(void) {
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
-    if (!project || test(project) || nv_tiles(project)) return 1;
+    if (!project || test(project) || nv_tiles(project) || joined_qkv(project)) return 1;
     if (!strcmp(argv[1],"--cuda")) {
-        if (greedy_rows() || tensor_tiles(project) || greedy_rows()) return 1;
+        if (greedy_rows() || tensor_tiles(project) || greedy_rows() || joined_qkv(project)) return 1;
         state.page=0;
         state.room=0;
+        LinearWeight staged[3];
+        for (int i=0;i<3;i++) staged[i]=(LinearWeight){LINEAR_NVFP4,packed[1],scales,1};
+        if (linear_qkv(staged,16,16,1,x,out)) return 1;
         int ids[N];
         if (linear_greedy_rows(LINEAR_BF16,bf,R-1,C,x,ids,N)!=-1) return 1;
     }
