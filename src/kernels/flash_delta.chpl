@@ -35,7 +35,7 @@ export proc flash_swiglu(gate: c_ptrConst(real(32)), up: c_ptrConst(real(32)),
     }
 }
 
-// The caller shifts the three history values before this in-place SiLU.
+// The caller shifts the three history values after this in-place SiLU.
 export proc flash_conv(x: c_ptrConst(real(32)), prev: c_ptrConst(real(32)),
                        weights: c_ptrConst(real(32)), result: c_ptr(real(32)), count: int(32)) {
     forall i in 0..<count {

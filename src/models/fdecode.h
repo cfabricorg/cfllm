@@ -36,6 +36,7 @@ typedef struct {
     int parts;
     struct FlashGpu *gpu;
     const FlashMetal *metal;
+    void *metal_workspace;
     Linear linear;
     LinearGreedy greedy;
     LinearFfn ffn;

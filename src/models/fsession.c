@@ -328,8 +328,11 @@ void fs_free(FlashSession *q) {
     if (q->state.gpu) fg_close(&q->state);
     else {
         free(q->state.partial);
-        free(q->state.snapshots);
-        free(q->state.w);
+        if (q->state.metal_workspace) q->state.metal->release(q->state.metal_workspace);
+        else {
+            free(q->state.snapshots);
+            free(q->state.w);
+        }
     }
     free(q->prompt);
     free(q->hidden);
@@ -376,7 +379,11 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
                 if (cap>=4 && e->snapshots) fg_snapshots(s,e->snapshots);
                 return 0;
             }
-        } else if ((s->w=calloc(1,bytes+e->checkpoint))) {
+        } else {
+            long base=bytes+e->checkpoint;
+            if (s->metal) s->w=s->metal->workspace(base+(cap>=4 ? e->snapshots : 0),&s->metal_workspace);
+            if (!s->w) s->w=calloc(1,base);
+            if (!s->w) { fs_free(q); return 1; }
             checkpoints(s,bytes,e->checkpoint);
             // Optional host tile. Allocation failure keeps ordinary decoding.
             if (cap>=4 && (s->model->shape->family!=FLASH_HYBRID || e->snapshots)) {
@@ -384,7 +391,8 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
                 s->partial=malloc((scores>FLASH_MAX_VOCAB ? scores : FLASH_MAX_VOCAB)*sizeof(float));
                 if (s->partial) s->tile_scores=s->partial;
                 else s->partial=malloc(FLASH_MAX_VOCAB*sizeof(float));
-                if (s->partial && e->snapshots) s->snapshots=malloc(e->snapshots);
+                if (s->partial && e->snapshots)
+                    s->snapshots=s->metal_workspace ? (float *)((char *)s->w+base) : malloc(e->snapshots);
             }
             return 0;
         }

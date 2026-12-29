@@ -682,7 +682,7 @@ static void recurrent(FlashState *s,const FlashLayer *b,float *history,float *ne
     FlashWork *w=s->w;
     int n=b->decay.cols,channels=b->conv.rows;
     if (s->metal) {
-        s->failed=s->metal->recurrent(b,w->h,w->out,history,&next,s->pos,1);
+        s->failed=s->metal->recurrent(b,w->h,w->out,history,&next,s->pos,1,s->metal_workspace);
         return;
     }
     float *x=w->q,*ba=w->scores,*gate=x+channels;
@@ -867,7 +867,7 @@ static void dense_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cac
         // command finishes. Save chat history even inside the final tile.
         if (history_row) banks[history_row-1]=saved_layer(b,l,s->history_state);
         banks[count-1]=s->save ? saved_layer(b,l,s->save) : recurrent_bank(s,l,cache,s->bank);
-        s->failed=s->metal->recurrent(b,w->h,w->out,recurrent_input(s,l,cache),banks,s->pos,count);
+        s->failed=s->metal->recurrent(b,w->h,w->out,recurrent_input(s,l,cache),banks,s->pos,count,s->metal_workspace);
         return;
     }
     // The Q, K and V buffers are free on recurrent layers. Use them for

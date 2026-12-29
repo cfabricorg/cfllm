@@ -94,15 +94,15 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
 
 // Each SIMD group owns one recurrent row for the full prompt tile.
 // Preserve every intermediate bank for chat checkpoints and rollback.
-constant uint bankWords=3*8192+4096*128;
+// plan[0] is the tile length. Remaining entries are offsets in floats.
 kernel void recurrent_row(device float *banks [[buffer(0)]],
     device const float *qkv [[buffer(1)]],device float *out [[buffer(2)]],
     device float *pred [[buffer(3)]],device const float *params [[buffer(4)]],
-    constant uint &count [[buffer(5)]],uint tid [[thread_position_in_grid]]) {
+    constant uint *plan [[buffer(5)]],uint tid [[thread_position_in_grid]]) {
     uint row=tid/32;
-    for (uint t=0;t<count;t++) {
-        device float *state=banks+t*bankWords+3*8192;
-        device float *next=state+bankWords;
+    for (uint t=0;t<plan[0];t++) {
+        device float *state=banks+plan[t+1]+3*8192;
+        device float *next=banks+plan[t+2]+3*8192;
         device const float *q=qkv+t*8192;
         uint64_t before[]={uint64_t(state),uint64_t(q+2048),uint64_t(pred+t*4096),4096};
         cf_read(before,tid,4096*32,128,32);
@@ -123,16 +123,19 @@ kernel void swiglu(device const float *gate [[buffer(0)]],device const float *up
     cf_swiglu(args,tid,count,128,32);
 }
 
-kernel void convolve(device float *x [[buffer(0)]],device float *prev [[buffer(1)]],
-    constant uint &count [[buffer(2)]],device const float *filter [[buffer(3)]],
+kernel void convolve(device float *x [[buffer(0)]],device float *banks [[buffer(1)]],
+    constant uint *plan [[buffer(2)]],device const float *filter [[buffer(3)]],
     uint i [[thread_position_in_grid]]) {
-    for (uint t=0;t<count;t++,prev+=bankWords,x+=8192) {
-        device float *next=prev+bankWords;
-        next[3*i]=prev[3*i+1];
-        next[3*i+1]=prev[3*i+2];
-        next[3*i+2]=x[i];
+    for (uint t=0;t<plan[0];t++,x+=8192) {
+        device float *prev=banks+plan[t+1];
+        device float *next=banks+plan[t+2];
+        float raw=x[i];
         uint64_t args[]={uint64_t(x),uint64_t(prev),uint64_t(filter),uint64_t(x),8192};
         cf_conv(args,i,8192,128,32);
+        // Consume the old history before shifting it in place.
+        next[3*i]=prev[3*i+1];
+        next[3*i+1]=prev[3*i+2];
+        next[3*i+2]=raw;
     }
 }
 

@@ -379,13 +379,17 @@ static int metal_parity(Flash *m) {
     skip=1;
     q_threads(8);
     serial.w=calloc(1,bytes);
-    batch.w=calloc(1,bytes);
+    // Keep serial Metal on the host staging path. Run the batch and
+    // rollback through the shared workspace used by real sessions.
+    long bank=flash_cache(m->shape,0);
+    batch.w=api->workspace(bytes+4*bank,&batch.metal_workspace);
+    if (!batch.w) goto done;
     batch.metal=api;
     batch.linear=api->project;
     int input[]={248045,872,198,1548,248046,198,248045,77091};
     int a,b;
-    batch.history_state=malloc(flash_cache(m->shape,0));
-    if (!serial.w || !batch.w || !batch.history_state ||
+    batch.history_state=(float *)((char *)batch.w+bytes);
+    if (!serial.w ||
         flash_metal_prefill(&batch,input,8,&b,5)) goto done;
     for (int i=0;i<8;i++) if (flash_step(&serial,input[i],i==7 ? &a : NULL)) goto done;
     float error=relative(serial.w->logits,batch.w->logits,n);
@@ -402,7 +406,7 @@ static int metal_parity(Flash *m) {
     batch.pos=batch.history_pos=5;
     if (flash_metal_prefill(&batch,input+5,3,&b,0) || a!=b ||
         !(relative(serial.w->logits,batch.w->logits,n)<0.001f)) goto done;
-    batch.snapshots=malloc(3*flash_cache(m->shape,0));
+    batch.snapshots=(float *)((char *)batch.history_state+bank);
     batch.partial=batch.tile_scores=malloc(4*n*sizeof(float));
     batch.sampling=1;
     if (!flash_can_verify(&batch)) goto done;
@@ -425,11 +429,9 @@ static int metal_parity(Flash *m) {
     puts("Metal prompt, sampling and rollback logits match serial Metal");
     bad=0;
 done:
+    api->release(batch.metal_workspace);
     api->close();
-    free(batch.history_state);
     free(batch.partial);
-    free(batch.snapshots);
-    free(batch.w);
     free(serial.w);
     return bad;
 }

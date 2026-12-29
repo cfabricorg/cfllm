@@ -8,7 +8,9 @@ typedef struct {
     Linear project;
     int (*qkv)(const FlashLayer *,const float *,float *,float *,float *,int);
     int (*feed)(const FlashLayer *,const float *,float *,int);
-    int (*recurrent)(const FlashLayer *,const float *,float *,const float *,float **,int,int);
+    int (*recurrent)(const FlashLayer *,const float *,float *,const float *,float **,int,int,void *);
+    void *(*workspace)(long,void **);
+    void (*release)(void *);
     void (*close)(void);
 } FlashMetal;
 const FlashMetal *flash_metal_open(const Flash *model);
