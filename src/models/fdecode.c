@@ -14,7 +14,7 @@ typedef struct {
     const float *x;
     float *out;
     const int *ids;
-    int n,step;
+    int n,step,shared;
 } Rows;
 
 static void rows(void *arg,int lane,int lanes) {
@@ -30,7 +30,10 @@ static void rows(void *arg,int lane,int lanes) {
             gg_unpack(src,m->type,row,m->cols);
             w=row;
         }
-        r->out[i]=cf_dot(w,r->x+j*r->step,m->cols);
+        if (r->shared) {
+            for (int t=0;t<4;t++)
+                r->out[t*m->rows+i]=cf_dot(w,r->x+t*m->cols,m->cols);
+        } else r->out[i]=cf_dot(w,r->x+j*r->step,m->cols);
     }
 }
 
@@ -461,6 +464,15 @@ int flash_can_tile(const FlashState *s) {
 }
 
 static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
+    if (!s->gpu) {
+        if (s->linear) {
+            if (s->linear(m->type,m->data,NULL,1,m->rows,m->cols,x,out,4)) s->failed=1;
+        } else {
+            Rows r={m,x,out,NULL,1,0,1};
+            q_parallel(rows,&r);
+        }
+        return;
+    }
     FAddr data=fg_weight(s,m->data);
     if (m->type==GG_Q8_0) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,m->slices,step ? step : m->cols};
@@ -588,56 +600,118 @@ static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b) {
     int f=b->down.cols;
     float *gate=s->partial,*up=gate+4*f;
     if (b->router.data) {
-        dense_experts(s,w,b);
+        if (s->gpu) dense_experts(s,w,b);
+        else for (int i=0;i<4;i++) {
+            int width=s->model->shape->width;
+            memcpy(s->w->h,w->h+i*width,width*sizeof(float));
+            feed(s,b);
+            memcpy(w->out+i*width,s->w->out,width*sizeof(float));
+        }
     } else if (b->gate.data) {
         four_project(s,&b->gate,w->h,gate,0);
         four_project(s,&b->up,w->h,up,0);
-        activate(s,gate,up,4*f);
+        if (s->failed) return;
+        if (s->model->shape->family==FLASH_GEMMA3) cf_geglu(gate,up,4*f);
+        else activate(s,gate,up,4*f);
         four_project(s,&b->down,gate,w->out,0);
     } else {
         // GLM-4.6V interleaves a gate and an up row per position.
         four_project(s,&b->up,w->h,gate,0);
+        if (s->failed) return;
         for (int i=0;i<4;i++) {
             float *row=gate+i*2*f;
             activate(s,row,row+f,f);
-            project_gpu(s,&b->down,row,w->out+i*b->down.rows,1,0,NULL);
+            project(s,&b->down,row,w->out+i*b->down.rows,1,0,0);
         }
     }
 }
+
+static int choose(FlashState *s,const float *scores,int *best);
 
 static int dense_verify(FlashState *s,const int *tokens,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     int d=p->width;
     DenseTile *w=(DenseTile *)s->w->logits;
-    float input[4*8192];
+    float input[4*8192],global[4*256],local[4*256];
+    int gemma=p->family==FLASH_GEMMA3;
+    s->failed=0;
     for (int i=0;i<4;i++) {
         if (tokens[i]<0 || tokens[i]>=p->vocab) return 1;
         const unsigned char *src=m->embed.data+(long)tokens[i]*m->embed.stride;
         if (m->embed.type==GG_F32) memcpy(input+i*d,src,d*sizeof(float));
         else if (gg_unpack(src,m->embed.type,input+i*d,d)) return 1;
+        if (gemma) for (int j=0;j<d;j++) input[i*d+j]*=sqrtf(d);
         for (int j=0;j<p->rot/2;j++) {
             double a=(s->pos+i)*pow(p->base,-2.0*j/p->rot);
+            if (gemma) {
+                double b=(s->pos+i)*pow(m->local_base,-2.0*j/p->rot);
+                local[i*p->rot+j]=cos(b);
+                local[i*p->rot+j+p->rot/2]=sin(b);
+                a/=m->rope_scale;
+            }
             if (m->freqs.data) a/=((const float *)m->freqs.data)[j];
             s->angle[i*p->rot+j]=cos(a);
             s->angle[i*p->rot+j+p->rot/2]=sin(a);
         }
     }
-    s->tile=2;
-    fg_begin(s,input);
-    long stride=2L*p->kv*p->head*s->cap;
+    if (s->gpu) {
+        s->tile=2;
+        fg_begin(s,input);
+    } else {
+        memcpy(global,s->angle,4*p->rot*sizeof(float));
+        memcpy(w->x,input,4*d*sizeof(float));
+    }
+    long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
         norm(s,w->x,&b->norm,w->h,4,d);
-        dense_attention(s,w,b,s->w->cache+l*stride);
+        if (s->gpu) dense_attention(s,w,b,s->w->cache+l*stride);
+        else {
+            int start=s->pos;
+            s->window=gemma && (l+1)%m->period ? m->window : 0;
+            for (int i=0;i<4;i++) {
+                s->pos=start+i;
+                memcpy(s->angle,(s->window ? local : global)+i*p->rot,p->rot*sizeof(float));
+                memcpy(s->w->h,w->h+i*d,d*sizeof(float));
+                attention(s,b,s->w->cache+l*stride);
+                if (s->failed) return 1;
+                memcpy(w->out+i*d,s->w->out,d*sizeof(float));
+            }
+            s->pos=start;
+        }
         if (b->post.data) norm(s,w->out,&b->post,w->out,4,d);
         add(s,w->x,w->out,4*d);
-        norm(s,w->x,&b->ffn,w->h,4,d);
-        dense_feed(s,w,b);
+        int fused=0;
+        if (s->ffn && b->gate.data && !b->router.data) {
+            LinearWeight weights[]={{b->gate.type,b->gate.data,NULL,1},
+                                    {b->up.type,b->up.data,NULL,1},
+                                    {b->down.type,b->down.data,NULL,1}};
+            fused=s->ffn(weights,d,b->gate.rows,4,w->x,b->ffn.data,0,p->eps,gemma,w->out);
+            if (fused<0) return 1;
+        }
+        if (!fused) {
+            norm(s,w->x,&b->ffn,w->h,4,d);
+            dense_feed(s,w,b);
+            if (s->failed) return 1;
+        }
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,4,d);
         add(s,w->x,w->out,4*d);
     }
     norm(s,w->x,&m->final,w->h,4,d);
+    if (!s->gpu) {
+        for (int i=0;i<4;i++) {
+            const FlashMatrix *head=&m->out;
+            if (s->greedy) {
+                if (s->greedy(head->type,head->data,head->rows,d,w->h+i*d,best+i)) return 1;
+            } else {
+                project(s,head,w->h+i*d,s->partial,1,0,0);
+                if (s->failed || choose(s,s->partial,best+i)) return 1;
+            }
+        }
+        s->pos+=4;
+        return 0;
+    }
     four_project(s,&m->out,w->h,s->partial,0);
     s->pos+=4;
     int bad=fg_finish(s,best);
@@ -646,7 +720,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
 }
 
 int flash_can_verify(const FlashState *s) {
-    return s->gpu && !s->sampling && !s->image && s->cap>=4 &&
+    return s->partial && !s->sampling && !s->image && s->cap>=4 &&
            s->model->shape->family!=FLASH_HYBRID;
 }
 
@@ -695,11 +769,10 @@ int flash_verify4(FlashState *s,const int *tokens,int *best) {
     const FlashShape *p=s->model->shape;
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4)) return 1;
-    return p->family==FLASH_GLM ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
+    return flash_can_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
 }
 
-static int choose(FlashState *s,int *best) {
-    float *scores=s->w->logits;
+static int choose(FlashState *s,const float *scores,int *best) {
     *best=0;
     for (int i=0;i<s->model->shape->vocab;i++) {
         if (!isfinite(scores[i])) return 1;
@@ -789,5 +862,5 @@ int flash_step(FlashState *s,int token,int *best) {
         return s->greedy(m->out.type,m->out.data,m->out.rows,m->out.cols,w->h,best);
     project(s,&m->out,w->h,w->logits,1,0,0);
     if (s->failed) return 1;
-    return s->gpu ? fg_finish(s,best) : choose(s,best);
+    return s->gpu ? fg_finish(s,best) : choose(s,w->logits,best);
 }

@@ -104,7 +104,7 @@ static int dispatch(FlashBatch *b,BatchRow *row) {
 
 static int batch_project(int type,const void *data,const unsigned char *scales,float factor,
                          int rows,int cols,const float *x,float *out,int n) {
-    if (n!=1) return 1;
+    if (n!=1) return bound_batch->project(type,data,scales,factor,rows,cols,x,out,n);
     LinearWeight w={type,data,scales,factor};
     BatchRow row={.w=&w,.x=x,.out=out,.width=cols,.rows=rows};
     return dispatch(bound_batch,&row);
@@ -112,7 +112,8 @@ static int batch_project(int type,const void *data,const unsigned char *scales,f
 
 static int batch_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
                      const void *norm,int bf16,float eps,int gelu,float *out) {
-    if (n!=1 || bf16) return 0;
+    if (n!=1) return linear_ffn(w,width,hidden,n,x,norm,bf16,eps,gelu,out);
+    if (bf16) return 0;
     BatchRow row={.w=w,.x=x,.norm=norm,.out=out,.width=width,.rows=width,
                   .hidden=hidden,.gelu=gelu,.eps=eps};
     return dispatch(bound_batch,&row);
@@ -272,7 +273,10 @@ fail:
 
 void fs_free(FlashSession *q) {
     if (q->state.gpu) fg_close(&q->state);
-    else free(q->state.w);
+    else {
+        free(q->state.partial);
+        free(q->state.w);
+    }
     free(q->prompt);
     free(q->history);
     memset(q,0,sizeof(*q));
@@ -298,7 +302,12 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     if (q->prompt && q->history) {
         if (e->cuda) {
             if (!fg_open(s,bytes,peer ? &peer->state : NULL)) return 0;
-        } else if ((s->w=calloc(1,bytes))) return 0;
+        } else if ((s->w=calloc(1,bytes))) {
+            // Optional host tile. Allocation failure keeps ordinary decoding.
+            if (cap>=4 && s->model->shape->family!=FLASH_HYBRID)
+                s->partial=malloc(262144*sizeof(float));
+            return 0;
+        }
     }
     fs_free(q);
     return 1;
