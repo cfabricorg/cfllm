@@ -31,24 +31,29 @@ static int close_value(float got,float want) {
 static int ternary_projection(void) {
     void *quant,*dot;
     if (LOAD_KERNEL(quant,fquant) || LOAD_KERNEL(dot,fternary)) return 1;
-    int rows=7,cols=512;
-    for (int i=0;i<rows*cols/4;i++) {
-        int bits=0,u=i*17%81;
-        for (int j=0;j<4;j++,u/=3) bits=4*bits+u%3;
-        cpu->weights[i]=bits;
+    int rows[]={7,3,3},cols=512;
+    float scale[]={0.125f,0.25f,0.5f};
+    // Distinct matrix strides and scales exercise both Q/K and K/V
+    // boundaries in the middle of a thread block.
+    for (int m=0;m<3;m++) {
+        unsigned char *w=cpu->weights+m*1024;
+        for (int i=0;i<rows[m]*cols/4;i++) {
+            int bits=0,u=(i*17+m*5)%81;
+            for (int j=0;j<4;j++,u/=3) bits=4*bits+u%3;
+            w[i]=bits;
+        }
+        memcpy(w+rows[m]*cols/4,scale+m,sizeof(float));
     }
     for (int t=0;t<4;t++) for (int j=0;j<cols;j++)
-        cpu->x[t*cols+j]=(t==0 ? 0 : (j ? (j*7%229-114)*0.5f : -127.f)*(1<<t));
-    *(float *)(cpu->weights+rows*cols/4)=0.125f;
+        cpu->x[t*cols+j]=(t==3 ? 0 : (j ? (j*7%229-114)*0.5f : -127.f)*(1<<t));
     for (int count=1;count<=4;count+=3) {
         GRID(quant,count,256,ADDR(x),ADDR(packed),ADDR(prob),cols);
-        GRID(dot,6,128,ADDR(weights),ADDR(packed),ADDR(prob),ADDR(y),rows,cols,count==4,
-             ADDR(weights),ADDR(y+28),rows,ADDR(weights),ADDR(y+56));
-        if (memcmp(cpu->y,cpu->y+28,rows*count*4) || memcmp(cpu->y,cpu->y+56,rows*count*4)) return 1;
-        for (int t=0;t<count;t++) for (int i=0;i<rows;i++) {
+        GRID(dot,4,128,ADDR(weights),ADDR(packed),ADDR(prob),ADDR(y),rows[0],cols,count==4,
+             ADDR(weights+1024),ADDR(y+28),rows[1],ADDR(weights+2048),ADDR(y+56));
+        for (int m=0;m<3;m++) for (int t=0;t<count;t++) for (int i=0;i<rows[m];i++) {
             int sum=0;
             for (int j=0;j<cols;j++) {
-                int bits=cpu->weights[i*cols/4+j/128*32+j%32];
+                int bits=cpu->weights[m*1024+i*cols/4+j/128*32+j%32];
                 int w=((bits>>(6-2*(j/32%4)))&3)-1;
                 float a=cpu->x[t*cols+j]/(1<<t);
                 int q=(int)a;
@@ -56,7 +61,7 @@ static int ternary_projection(void) {
                 if (((signed char *)cpu->packed)[t*cols+j]!=q) return 1;
                 sum+=w*q;
             }
-            if (close_value(cpu->y[t*rows+i],sum*(1<<t)*0.125f)) return 1;
+            if (close_value(cpu->y[m*28+t*rows[m]+i],sum*(1<<t)*scale[m])) return 1;
         }
     }
     return 0;
@@ -90,6 +95,15 @@ static int projections(void *fn,int type,int cols) {
         for (int i=0;i<4;i++) {
             GRID(fn,2,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+28),type,7,cols,stride,0,1,0);
             if (memcmp(cpu->y+i*7,cpu->y+28,7*sizeof(float))) return 1;
+            if (type==GG_F16) {
+                for (int j=0;j<7;j++) {
+                    float row[512];
+                    if (gg_unpack(cpu->weights+j*stride,type,row,cols)) return 1;
+                    double ref=0;
+                    for (int k=0;k<cols;k++) ref+=row[k]*cpu->x[i*cols+k];
+                    if (close_value(cpu->y[i*7+j],ref)) return 1;
+                }
+            }
         }
         GRID(fn,7,128,ADDR(weights),ADDR(x),ADDR(y),type,7,cols,stride,cols,4,ADDR(ids));
     }
@@ -98,7 +112,7 @@ static int projections(void *fn,int type,int cols) {
         if (LOAD_KERNEL(binary,fbinary)) return 1;
         GRID(binary,2,128,ADDR(weights),ADDR(x),ADDR(y+28),7,cols,1);
         for (int i=0;i<4;i++) {
-            GRID(binary,2,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+56),7,cols,0);
+            GRID(binary,1,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+56),7,cols,0);
             if (memcmp(cpu->y+28+i*7,cpu->y+56,7*sizeof(float))) return 1;
             GRID(fn,2,128,ADDR(weights),ADDR(x+i*cols),ADDR(y+56),type,7,cols,stride,0,1,0);
             for (int j=0;j<7;j++)
