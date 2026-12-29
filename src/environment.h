@@ -51,7 +51,7 @@ static void environment(int brief) {
         } else if (name) {
             int n=strcspn(name,"=");
             if (strcspn(prev,"=")==n && !strncmp(name,prev,n)) continue;
-            if (col+n+1>92) { putchar('\n'); col=0; }
+            if (col+n+1>108) { putchar('\n'); col=0; }
             if (!col) { putchar(' '); col++; }
             printf(" %.*s",n,name);
             col+=n+1;

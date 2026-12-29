@@ -24,6 +24,8 @@ int gguf_tensor(FILE *f,unsigned alignment,GgufTensor *t);
 long gguf_bytes(const GgufTensor *t);
 int gguf_string(FILE *f,char *s,long capacity);
 int gguf_probe(const char *path,GgufInfo *info,int directory);
+// Quiet directory probe for the offline model inventory.
+int gguf_describe(const char *path,GgufInfo *info,char name[256]);
 int gguf_magic(const char *path);
 int gguf_quantize(const char *path,const char *dest,const char *format);
 #endif

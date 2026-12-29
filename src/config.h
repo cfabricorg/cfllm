@@ -30,6 +30,7 @@ typedef struct {
     char weights[1024], tokenizer[1024];
     char system[16384];
 } Config;
+int read_model_profile(const char *file,Config *cfg);
 int read_config(const char *file, Config *cfg);
 int set_gpt_effort(Config *cfg, const char *level);
 #endif

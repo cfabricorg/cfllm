@@ -140,6 +140,10 @@ static const Command commands[]={
         "  See etc/router-requests.toml to learn from similar requests.\n"
         "  Attach to existing servers by default. --supervise manages local processes.\n"
         "  Use --check for offline validation. Requires Python 3.11+.",router_command},
+    {"list","Show local models and available downloads","list [--local|--available] [--paths] [--json] [PATH ...]\n"
+        "  Scan the cache, profiles and local model directories offline.\n"
+        "  --paths shows full weight paths instead of profiles or shortcuts.\n"
+        "  Add files or directories to search. Use pull --list for download URLs.",list_models},
     {"pull","Download a model or list shortcuts","pull --list\n"
         "  cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
         "  cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
@@ -348,7 +352,7 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
                  !strcmp(s,"--expert-top") || !strcmp(s,"--drop-experts") || !strcmp(s,"--drop-caps") ||
                  !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--chat") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
-        else if (cmd && !strcmp(argv[cmd],"inspect")) continue;
+        else if (cmd && (!strcmp(argv[cmd],"inspect") || !strcmp(argv[cmd],"list"))) continue;
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
     }
     if (cmd==1 && !strcmp(argv[1],"inspect")) {
@@ -373,7 +377,7 @@ int main(int argc,char **argv) {
     }
     const char *name=cmd ? argv[cmd] : "help";
     int help=cmd && cmd+1<argc && (!strcmp(argv[cmd+1],"-h") || !strcmp(argv[cmd+1],"--help"));
-    if (!help && (!strcmp(name,"chat") || !strcmp(name,"bench"))) return dispatch(argc,argv);
+    if (!help && (!strcmp(name,"chat") || !strcmp(name,"bench") || !strcmp(name,"list"))) return dispatch(argc,argv);
     if (!help && !strcmp(name,"inspect") && argc==3) return json_inspect(argc,argv);
     return json_text(argc,argv,dispatch);
 }

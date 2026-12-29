@@ -129,7 +129,7 @@ G4_CUDA_HEADERS := src/kernels/cuda/peaks.h src/models/g4assistant.h src/kernels
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
 cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/expert_reports.h src/digest.h src/capabilities.h
 SERVER += src/capabilities.c
-SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c $(CFPKG)/sha256.c
+SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c src/list.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
 
@@ -187,6 +187,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/strata.py
 	python3 tests/profiles.py
 	python3 tests/pull.py
+	python3 tests/list.py
 	python3 tests/quantize.py
 	python3 tests/providers.py
 	python3 tests/systemone.py

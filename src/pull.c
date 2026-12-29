@@ -35,7 +35,7 @@ static const struct { const char *name,*sha; } tokenizer[]={
     "04ecd36faef74e696f0a7b6b3c119264442a6234/Inkling-2-Mini-DFlash2-mix.safetensors"
 #define DRAFT_SHA "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
 
-static const struct { const char *name,*url,*sha; long bytes; } pins[]={
+static const ModelPin pins[]={
     {"gemma4:31b",GEMMA_URL,GEMMA_SHA,18323733440L},
     {"gemma4:31b-assistant",ASSISTANT_URL,
      "9f80df6099fa1fd7db71220ec9ee864d5ecff769878697dd5763e4285b15a1da",939042560L},
@@ -145,6 +145,15 @@ static void cache_path(const char *url,char *path) {
     char key[65];
     sha_text(url,key);
     snprintf(path,1024,"build/models/%s.gguf",key);
+}
+
+const ModelPin *model_pin(int index,char path[1024]) {
+    static const ModelPin ink={"inkling:sq15",INK_URL INK_FILE,INK_SHA,INK_BYTES};
+    if (!index) { strcpy(path,INK_PATH); return &ink; }
+    if (index<1 || index>sizeof(pins)/sizeof(*pins)) return NULL;
+    const ModelPin *p=pins+index-1;
+    cache_path(p->url,path);
+    return p;
 }
 
 static int directory(const char *path,int mode) {
@@ -274,14 +283,11 @@ int pull_model(int argc,char **argv) {
     if (argc>=3 && !strcmp(argv[2],"inkling:sq15")) return inkling(argc,argv);
     if (argc==3 && !strcmp(argv[2],"--list")) {
         puts("Shortcut                 File GB  Source");
-        struct stat pack;
-        printf("%-23s %7.2f  %s\n","inkling:sq15",INK_BYTES/1e9,
-               !stat(INK_PATH,&pack) && pack.st_size==INK_BYTES ? INK_PATH : INK_URL INK_FILE);
-        for (int i=0;i<sizeof(pins)/sizeof(*pins);i++) {
+        const ModelPin *p;
+        for (int i=0;(p=model_pin(i,path));i++) {
             struct stat st;
-            cache_path(pins[i].url,path);
-            int cached=!stat(path,&st) && S_ISREG(st.st_mode) && st.st_size==pins[i].bytes;
-            printf("%-23s %7.2f  %s\n",pins[i].name,pins[i].bytes/1e9,cached ? path : pins[i].url);
+            int cached=!stat(path,&st) && S_ISREG(st.st_mode) && st.st_size==p->bytes;
+            printf("%-23s %7.2f  %s\n",p->name,p->bytes/1e9,cached ? path : p->url);
         }
         return 0;
     }

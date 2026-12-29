@@ -140,10 +140,21 @@ long gguf_bytes(const GgufTensor *t) {
     }
     return bytes;
 }
-int gguf_probe(const char *path,GgufInfo *info,int directory) {
+
+// A hashed URL has no human-readable file name. Read general.name when
+// present, and keep the regular GGUF header reader's bounds checks.
+static int model_name(FILE *file,const char *key,unsigned type,void *arg) {
+    if (type!=8 || strcmp(key,"general.name")) return 0;
+    long pos=ftell(file);
+    if (!gguf_string(file,arg,256)) return 1;
+    *(char *)arg=0;
+    return pos<0 || fseek(file,pos,SEEK_SET) ? -1 : 0;
+}
+
+static int probe(const char *path,GgufInfo *info,int directory,char *name) {
     FILE *f=fopen(path,"rb");
-    if (!f) { perror(path); return 1; }
-    int bad=gguf_header(f,info,NULL,NULL);
+    if (!f) { if (!name) perror(path); return 1; }
+    int bad=gguf_header(f,info,name ? model_name : NULL,name);
     if (!bad && directory) {
         long last=0;
         for (long i=0;i<info->tensors;i++) {
@@ -160,8 +171,17 @@ int gguf_probe(const char *path,GgufInfo *info,int directory) {
             ftell(f)-pos-pad<last) bad=1;
     }
     fclose(f);
-    if (bad) fprintf(stderr,"Invalid or incomplete GGUF in %s\n",path);
+    if (bad && !name) fprintf(stderr,"Invalid or incomplete GGUF in %s\n",path);
     return bad;
+}
+
+int gguf_probe(const char *path,GgufInfo *info,int directory) {
+    return probe(path,info,directory,NULL);
+}
+
+int gguf_describe(const char *path,GgufInfo *info,char name[256]) {
+    *name=0;
+    return probe(path,info,1,name);
 }
 
 // GGUF dimensions are listed fastest axis first. Type 30 is BF16, 39 is MXFP4.
