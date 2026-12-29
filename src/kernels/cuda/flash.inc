@@ -1,4 +1,6 @@
 #include "../fcuda.h"
+#include <pthread.h>
+#include <unistd.h>
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
@@ -56,6 +58,36 @@ int fg_bind(void) { return check(current(ctx),"activate Flash worker"); }
 // prompt position and generated positions can request these scores.
 float *fg_scores(FlashState *s) {
     return (float *)(s->gpu->host+FLASH_QUEUE);
+}
+
+// Shared page tables still require a CPU fault for each file page.
+// Touch disjoint contiguous ranges and join before the first graph.
+// No helper, file descriptor or duplicate weight mapping survives load.
+typedef struct {
+    const volatile unsigned char *data;
+    long first,end,page;
+} FlashRange;
+
+static void *fg_touch(void *arg) {
+    FlashRange *r=arg;
+    for (long i=r->first;i<r->end;i+=r->page) (void)r->data[i];
+    return NULL;
+}
+
+static void fg_prefault(const Flash *m) {
+    long page=getpagesize(),pages=(m->size+page-1)/page;
+    long cpus=sysconf(_SC_NPROCESSORS_ONLN);
+    int lanes=cpus>8 ? 8 : cpus>1 ? cpus : 1;
+    while (lanes>1 && m->size/lanes<268435456L) lanes--;
+    FlashRange ranges[8];
+    pthread_t workers[7];
+    int started=0;
+    for (int i=0;i<lanes;i++) {
+        ranges[i]=(FlashRange){m->map,(pages*i/lanes)*page,(pages*(i+1)/lanes)*page,page};
+        if (i+1<lanes && !pthread_create(&workers[started],NULL,fg_touch,&ranges[i])) started++;
+        else fg_touch(&ranges[i]);
+    }
+    for (int i=0;i<started;i++) pthread_join(workers[i],NULL);
 }
 
 int fg_open(FlashState *s,long bytes,FlashState *peer) {
@@ -128,10 +160,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
     int device,pageable=0,tables=0;
     if (check(device_get(&device,0),"Flash device")) return 1;
     if (!attribute(&pageable,88,device) && pageable && !attribute(&tables,100,device) && tables) {
-        // Resolve faults in normal host context, including expert pages.
-        const volatile unsigned char *p=m->map;
-        long page=getpagesize();
-        for (long i=0;i<m->size;i+=page) (void)p[i];
+        fg_prefault(m);
         return 0;
     }
     if (check(alloc_device(&g->weights,m->size),"Flash packed weights")) return 1;
