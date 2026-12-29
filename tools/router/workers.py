@@ -1,4 +1,5 @@
 """Reservations cover an entire response, including the last streaming chunk."""
+from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 import os
@@ -43,12 +44,13 @@ class Slot:
     seeded: bool = False
     seed_error: bool = False
     evictions: int = 0
+    prefetched: bool = False
     startup_ms: float = 0
 
 
 class Workers:
     def __init__(self, models, binary, supervise, settings):
-        table(settings, "max_loaded memory_mb min_free_mb idle_seconds start_seconds queue_seconds")
+        table(settings, "max_loaded memory_mb min_free_mb idle_seconds start_seconds queue_seconds predict_after predict_confidence")
         self.binary = binary
         self.managed = {k: m for k, m in models.items() if supervise and m.profile}
         self.slots = {k: Slot() for k in models}
@@ -60,6 +62,11 @@ class Workers:
         self.idle = number(settings.get("idle_seconds", 0), 0)
         self.timeout = number(settings.get("start_seconds", 300))
         self.queue = number(settings.get("queue_seconds", 30), 0)
+        self.predict_after = number(settings.get("predict_after", 0), 0, 64)
+        self.confidence = number(settings.get("predict_confidence", 75), 1, 100)
+        self.transitions = defaultdict(lambda: deque(maxlen=64))
+        self.previous = self.predicted = None
+        self.prefetches = self.hits = 0
         self.available = None
         self.seeds = {}
         for m in self.managed.values():
@@ -82,7 +89,21 @@ class Workers:
         with self.changed:
             return dict(max_loaded=self.limit, memory_mb=self.budget, min_free_mb=self.reserve,
                         estimated_loaded_mb=sum(m.memory_mb for m in self._loaded()),
-                        last_free_mb=self.available)
+                        last_free_mb=self.available, prefetches=self.prefetches, prefetch_hits=self.hits)
+
+    def completed(self, name):
+        if not self.predict_after or name not in self.managed:
+            return
+        with self.changed:
+            if self.previous:
+                self.transitions[self.previous].append(name)
+            self.previous = name
+            recent = self.transitions[name]
+            self.predicted = None
+            if len(recent) >= self.predict_after:
+                target, count = Counter(recent).most_common(1)[0]
+                if count * 100 >= self.confidence * len(recent) and not self.slots[target].proc:
+                    self.predicted = target
 
     def _loaded(self):
         return [m for m in self.managed.values() if self.slots[m.name].proc]
@@ -126,7 +147,7 @@ class Workers:
                 proc.wait()
         s.proc = s.endpoint = None
         s.retry = 0
-        s.reload = s.seeded = False
+        s.reload = s.seeded = s.prefetched = False
         self.changed.notify_all()
 
     def _failed(self, s):
@@ -224,6 +245,9 @@ class Workers:
                     self.changed.wait(min(1, left))
                 else:
                     raise Busy("shutting down")
+                if not background and s.prefetched:
+                    self.hits += 1
+                    s.prefetched = False
                 s.active += 1
             finally:
                 s.waiting -= 1
@@ -280,11 +304,18 @@ class Workers:
                             warm.add(name)
                     if s.retry and now >= s.retry:
                         warm.add(name)
+                predicted = self.predicted
+                self.predicted = None
+                if predicted and not self.slots[predicted].proc:
+                    warm.add(predicted)
             for name in list(warm):
                 warm.remove(name)
                 try:
                     with self.acquire(self.managed[name], False, True):
-                        pass
+                        if name == predicted:
+                            with self.changed:
+                                self.prefetches += 1
+                                self.slots[name].prefetched = True
                 except (Busy, OSError):
                     pass
             self.closed.wait(.25)

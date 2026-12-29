@@ -350,6 +350,17 @@ idle_seconds=2
         request(port, CHAT, dict(AUTO, model="local::first", stream=True))
         pid = state("first")["pid"]
     assert not Path(f"/proc/{pid}").exists()
+    # Learn A -> B twice, then check B starts before the next B request.
+    config.write_text(config.read_text().replace("memory_mb=6", "memory_mb=8\npredict_after=2"))
+    with serve("router", "--supervise", config) as port:
+        for name in ("first", "second", "first", "second"):
+            request(port, CHAT, dict(AUTO, model="local::" + name, stream=True))
+        until(lambda: not state("first")["pid"] and not state("second")["pid"])
+        request(port, CHAT, dict(AUTO, model="local::first", stream=True))
+        until(lambda: request(port, STATS)[0]["memory"]["prefetches"] == 1)
+        assert state("second")["pid"] and not state("first")["evictions"]
+        request(port, CHAT, dict(AUTO, model="local::second", stream=True))
+        assert request(port, STATS)[0]["memory"]["prefetch_hits"] == 1
     with serve("serve", profile) as worker:
         config.write_text(f'[provider.local]\ntype="cfllm"\nmodels=[{{profile="story.toml",port={worker}}}]\n')
         with serve("router", config) as port:

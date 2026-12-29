@@ -280,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                                 result = self.stream(response, headers, teacher and lesson.traces)
                                 if result:
                                     lesson.capture(body, result, time.monotonic() - inference, r.comparisons)
+                                if not private and not r.policy.local_only:
+                                    r.pool.completed(model.name)
                                 r.history.observe(model.name, task, start, request_id=request_id)
                                 return
                             result = read_json(response)
@@ -291,6 +293,8 @@ class Handler(BaseHTTPRequestHandler):
                             self.send(result, **headers)
                         except OSError:
                             return
+                        if not private and not r.policy.local_only:
+                            r.pool.completed(model.name)
                         if teacher:
                             lesson.capture(body, result, elapsed, r.comparisons)
                         return
