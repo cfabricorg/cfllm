@@ -395,7 +395,7 @@ long flash_cache(const FlashShape *s,int context) {
 int flash_inspect(const char *path,int context) {
     Flash m;
     if (flash_open(&m,path)) return 1;
-    const char *names[31]={[0]="F32",[1]="F16",[2]="Q4_0",[3]="Q4_1",[6]="Q5_0",[7]="Q5_1",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[30]="BF16"};
+    const char *names[31]={[0]="F32",[1]="F16",[2]="Q4_0",[3]="Q4_1",[6]="Q5_0",[7]="Q5_1",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[20]="IQ4_NL",[23]="IQ4_XS",[30]="BF16"};
     long cache=flash_cache(m.shape,context);
     printf("family=%s layers=%d context=%d weights=%ld cache[%d]=%ld estimated_bytes=%ld\n",
            m.shape->name,m.shape->layers,m.context,m.size,context,cache,m.size+cache+4000000000L);

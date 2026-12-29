@@ -53,6 +53,23 @@ int gg_unpack(const unsigned char *src,int type,float *out,int width) {
             v.u=((unsigned)src[0]<<16)|((unsigned)src[1]<<24);
             out[i]=type==GG_F16 ? half(src) : v.f;
         }
+    } else if (type==GG_IQ4_NL || type==GG_IQ4_XS) {
+        int xs=type==GG_IQ4_XS;
+        for (int i=0;i<width;i+=32) {
+            int g=xs ? (i/32)%8 : 0;
+            const unsigned char *p=src+(xs ? i/256*136 : i/32*18);
+            float scale=half(p);
+            if (xs) {
+                int lo=(p[4+g/2]>>(4*(g%2)))&15;
+                int hi=(p[2+g/4]>>(2*(g%4)))&3;
+                scale*=lo+16*hi-32;
+            }
+            p+=(xs ? 8 : 2)+16*g;
+            for (int j=0;j<16;j++) {
+                out[i+j]=scale*iq4_level(p[j]&15);
+                out[i+16+j]=scale*iq4_level(p[j]>>4);
+            }
+        }
     } else if (type<=GG_Q8_0) {
         int high=type==GG_Q5_0 || type==GG_Q5_1;
         int affine=type==GG_Q4_1 || type==GG_Q5_1;
