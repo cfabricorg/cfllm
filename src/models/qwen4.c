@@ -426,11 +426,6 @@ int qwen4_first_mix(TensorFile *file, long vocab, long token, float *mix, float 
 }
 
 typedef struct {
-    float history[HISTORY_FLOATS];
-    float memory[MATRIX_FLOATS];
-} DeltaState;
-
-typedef struct {
     Tensor qkv,z,a,b,conv,proj;
     const void *packed_qkv,*packed_z;
     float norm[128], dt[32];
@@ -492,7 +487,7 @@ int q_prepare_tiles(void) {
 }
 
 static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
-                            float *record) {
+                            const DeltaRecord *record) {
     DeltaWeights temp;
     DeltaWeights *p=f->file ? &temp : recurrent+f->number;
     if ((f->file || !p->ready) && prepare_delta(f,p)) return 1;
@@ -642,6 +637,7 @@ typedef struct {
     AttentionWork attention;
     float saved[Q_TILE-1][8192];
     QState *spare;
+    DeltaState *candidate;
 } DecoderWork;
 static _Thread_local DecoderWork *decoder;
 
@@ -1061,14 +1057,14 @@ typedef struct {
     float hidden[Q_TILE*8192];
 } MtpState;
 
-enum { MAX_PAGES=248320/VOCAB_PAGE };
+enum { MAX_PAGES=248320/VOCAB_PAGE, DELTA_LAYERS=30 };
 struct QVocab {
     int rows, pages[MAX_PAGES];
 };
 
 struct QState {
     MtpState *mtp;
-    DeltaState delta[30];
+    DeltaState *delta;
     KV kv[10];
     float ple[9][8192];
     int pos, previous[2];
@@ -1134,23 +1130,35 @@ int q_output_token(const QVocab *s,int row) {
     return s ? vocab_token(s->pages,row) : row;
 }
 
+// A worker can exchange an entire verified set of recurrent states with
+// a request. Each allocation belongs to exactly one request or worker.
+static DeltaState *new_delta(void) {
+    DeltaState *state=calloc(DELTA_LAYERS,sizeof(DeltaState));
+    if (gpu && state) {
+        volatile char *pages=(volatile char *)state;
+        for (long i=0; i<DELTA_LAYERS*sizeof(DeltaState); i+=4096) pages[i]=0;
+    }
+    return state;
+}
+
 QState *q_new(void) {
-    // Keep one allocation per CUDA decoder. A full reset also writes
+    // Reuse storage per CUDA decoder. A full reset also writes
     // every recurrent page before the first GPU read on this request.
     if (gpu && decoder && decoder->spare) {
         QState *s=decoder->spare;
         decoder->spare=NULL;
+        DeltaState *delta=s->delta;
         memset(s,0,sizeof(*s));
+        s->delta=delta;
+        memset(delta,0,DELTA_LAYERS*sizeof(DeltaState));
         s->previous[0]=s->previous[1]=eos_id;
         return s;
     }
     QState *s=calloc(1,sizeof(QState));
-    // Give each recurrent state page physical backing before the first launch.
-    if (gpu && s) {
-        volatile char *pages=(volatile char *)s->delta;
-        for (long i=0; i<sizeof(s->delta); i+=4096) pages[i]=0;
-    }
-    if (s) s->previous[0]=s->previous[1]=eos_id;
+    if (!s) return NULL;
+    s->delta=new_delta();
+    if (!s->delta) { free(s); return NULL; }
+    s->previous[0]=s->previous[1]=eos_id;
     return s;
 }
 
@@ -1170,7 +1178,7 @@ void q_free(QState *s) {
     }
     // Variable-length KV and MTP buffers never enter the spare pool.
     if (gpu && decoder && !decoder->spare) decoder->spare=s;
-    else free(s);
+    else { free(s->delta); free(s); }
 }
 
 static int copy_kv(KV *dst,const KV *src,int rows) {
@@ -1192,7 +1200,7 @@ QState *q_clone_prefix(const QState *src,int with_mtp) {
     if (with_mtp && (!src->mtp || src->mtp->pos+Q_TILE!=src->pos)) return NULL;
     QState *dst=q_new();
     if (!dst) return NULL;
-    memcpy(dst->delta,src->delta,sizeof(dst->delta));
+    memcpy(dst->delta,src->delta,DELTA_LAYERS*sizeof(DeltaState));
     memcpy(dst->ple,src->ple,sizeof(dst->ple));
     memcpy(dst->previous,src->previous,sizeof(dst->previous));
     dst->pos=src->pos;
@@ -1739,7 +1747,7 @@ static void residual(int n,CudaMixer *next,float *x,float *out,float *injection)
 }
 
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
-                   int *predictions,float *trial) {
+                   int *predictions,const DeltaRecord *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
     float normalized[Q_TILE*8192];
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
@@ -1762,8 +1770,12 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         if (i%4==3) {
             if (attention(n,&layer,s->kv+i/4,start,input,out)) goto fail;
         } else {
-            if (qwen_linear_attention(n,&layer,s->delta+linear,input,out,
-                                 trial ? trial+linear*(n-1)*STEP_FLOATS : NULL)) goto fail;
+            DeltaRecord record;
+            if (trial) {
+                record.steps=trial->steps+linear*n*STEP_FLOATS;
+                record.last=trial->last ? trial->last+linear : NULL;
+            }
+            if (qwen_linear_attention(n,&layer,s->delta+linear,input,out,trial ? &record : NULL)) goto fail;
             linear++;
         }
         // Only the five draft taps need host-visible attention inputs.
@@ -1806,8 +1818,8 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
     return forward(s,ids,n,sample,logits,taps,NULL,NULL);
 }
 
-// The first input is an already emitted anchor. Keep its update in place.
-// Later inputs use register state until the target confirms the prefix.
+// The first input is an already emitted anchor. Every verification
+// commits at least this row, even on a first-token rejection.
 int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
     if (rows<2 || rows>Q_TILE) return -1;
     if (!gpu || !s || !ids || !logits || (!taps && !s->mtp) || !result || s->pos>q_context-rows) return -1;
@@ -1815,12 +1827,17 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
     // Only the PLE ring needs a host snapshot. Each CUDA worker
     // produces and consumes the speculative recurrent updates on device.
     float (*saved)[8192]=decoder->saved;
-    float *trial=cuda_replay_buffer(rows-1,30);
+    float *trial=cuda_replay_buffer(rows,DELTA_LAYERS);
     if (!trial) return -1;
     int start=s->pos, previous=s->previous[0];
     for (int i=1; i<rows; i++)
         memcpy(saved[i-1],s->ple[(start+i)%9],sizeof(saved[0]));
-    if (forward(s,ids,rows,1,logits,taps,result,trial)<0) return -1;
+    // A wide DFlash tile often commits every row. Keep its final state
+    // separate from the live prefix so a complete match needs no replay.
+    // On short tiles or allocation failure, commit the anchor in place.
+    if (rows>4 && !decoder->candidate) decoder->candidate=new_delta();
+    DeltaRecord record={trial,rows>4 ? decoder->candidate : NULL};
+    if (forward(s,ids,rows,1,logits,taps,result,&record)<0) return -1;
     int used=cf_verified_rows(ids+1,result,rows,eos_id,eos_id+2);
     // KV entries past pos are unreachable and overwritten on the next append.
     for (int i=used; i<rows; i++)
@@ -1828,7 +1845,16 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
     s->pos=start+used;
     s->previous[0]=ids[used-1];
     s->previous[1]=used>1 ? ids[used-2] : previous;
-    if (used>1 && cuda_replay(s->delta[0].history,trial,used-1,(rows-1)*STEP_FLOATS,30)) return -1;
+    if (record.last && used==rows) {
+        DeltaState *old=s->delta;
+        s->delta=decoder->candidate;
+        decoder->candidate=old;
+    } else {
+        // The separate destination left the original state unchanged.
+        int committed=record.last ? 0 : 1;
+        if (used>committed && cuda_replay(s->delta[0].history,trial+committed*STEP_FLOATS,
+                                    used-committed,rows*STEP_FLOATS,DELTA_LAYERS)) return -1;
+    }
     return used;
 }
 
@@ -1854,7 +1880,7 @@ int q_prefill(QState *s,const int *ids,int n,float *logits) {
 #ifdef CFLLM_TEST
 int q_same_state(const QState *a,const QState *b) {
     if (a->pos!=b->pos || memcmp(a->previous,b->previous,sizeof(a->previous)) ||
-        memcmp(a->delta,b->delta,sizeof(a->delta)) || memcmp(a->ple,b->ple,sizeof(a->ple))) return 0;
+        memcmp(a->delta,b->delta,DELTA_LAYERS*sizeof(DeltaState)) || memcmp(a->ple,b->ple,sizeof(a->ple))) return 0;
     for (int i=0; i<10; i++) {
         size_t bytes=a->pos*512*sizeof(float);
         if (!bytes) continue;

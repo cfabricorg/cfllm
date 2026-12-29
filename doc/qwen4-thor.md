@@ -430,18 +430,23 @@ set for each mask. The greedy selector scores the top 16 with the actual
 predecessor token.
 
 The [generation loop](../src/models/qgenerate.c) lets the target decide
-every output ID. CPU verification and CUDA tails advance one position at
-a time. Each full CUDA tile consumes an anchor and three guesses and
-produces four predictions. At the first disagreement, emit the correction
-and discard the unverified suffix. On a full match, the fourth prediction
-can verify another guess or supply a bonus. The output budget, context
+every output ID. CUDA verifies an anchor and up to seven guesses per
+tile. A short first pass can skip the rest of the draft on rejection.
+At the first disagreement, emit the correction and discard the remaining
+guesses. A full match can supply a bonus. The output budget, context
 boundary and both stop tokens still apply.
 
-One warp keeps each DeltaNet value row in registers across the tile.
-Only the anchor is committed immediately. A bounded record supplies
-accepted updates for replay, avoiding a 2 MiB scratch matrix. Rejection
-restores the PLE ring and previous token IDs. KV slots beyond the
-committed length stay invisible and are overwritten on reuse. Draft and target share four rows of logits. The
+For five to eight rows, each worker can keep the final DeltaNet matrices
+and convolution histories in a spare buffer. A full match swaps the
+buffer into the request. A rejection replays just the committed rows
+against the original state. Short tiles and workers without a spare
+commit the anchor in place and replay accepted rows after it. The spare
+is allocated on first use and costs 62.8 MiB per worker. The replay
+record holds up to eight rows per layer.
+
+Rejection restores the PLE ring and previous token IDs. KV slots beyond
+the committed length stay invisible and are overwritten on reuse. Draft
+and target share a tile of logits. The
 [forced-rejection test](../tests/qwen4-verify.c) checks predictions, logits,
 taps, live KV, recurrence, convolution history and PLE against serial steps.
 

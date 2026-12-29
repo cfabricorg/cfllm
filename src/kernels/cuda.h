@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "cuda/attention.h"
 #include "cuda/peaks.h"
+#include "cuda/replay.h"
 // Set before the first Qwen4 context is retained.
 void cuda_set_blocking(int enabled);
 // A discrete GPU without shared host page tables can still run the
@@ -148,7 +149,7 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // Its slots and all GPU inputs/outputs must live to the next synchronous
 // worker call. Explicitly drain on validation failure before that call.
 typedef struct {
-    unsigned long conv[6], rope[8], first[8], second[6], projection[5];
+    unsigned long conv[7], rope[8], first[9], second[6], projection[5];
 } AttentionLaunch;
 int cuda_worker_wait(void);
 // Normalize the current Q and K rows in place, then rotate the first
@@ -209,17 +210,28 @@ typedef struct {
 // With a mix, NULL scratch keeps the routed outputs on device.
 int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                     float *scratch,const ExpertMix *mix);
+typedef struct {
+    float history[HISTORY_FLOATS];
+    float memory[MATRIX_FLOATS];
+} DeltaState;
+
+// One entry per speculative row, including the anchor. When last is
+// non-null, write the final state there and leave the input untouched.
+// Otherwise commit the anchor in place.
+typedef struct {
+    float *steps;
+    DeltaState *last;
+} DeltaRecord;
 // A non-null [8192,4] BF16 filter convolves packed in place using
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
 // With z==NULL, packed holds [n,12288] joint QKV and Z rows. Otherwise
 // packed and z are separate [n,8192] and [n,4096] matrices.
-// Update 1..8 consecutive rows. Non-null steps commits only row zero and
-// receives update coefficients for the remaining rows in replay.h layout.
+// Without a record, commit all 1..8 consecutive rows in place.
 // Optionally project the gated rows before the worker stream waits.
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
-               float *steps,const CudaOutput *projection,AttentionLaunch *launch);
-// Worker scratch for 1..7 tentative rows per recurrent layer. Borrow until
+               const DeltaRecord *record,const CudaOutput *projection,AttentionLaunch *launch);
+// Worker scratch for 1..8 tentative rows per recurrent layer. Borrow until
 // the next verification tile. The host must never dereference the pointer.
 float *cuda_replay_buffer(int count,int depth);
 // Commit a prefix across contiguous DeltaState layers. Stride is in floats.

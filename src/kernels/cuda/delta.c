@@ -6,8 +6,7 @@
 #define LOAD_ROW(I,A,B,C,D) \
     float A=s[128*(I)], B=s[128*(I)+32], C=s[128*(I)+64], D=s[128*(I)+96]
 
-// Verification commits only the anchor. Record the later updates so
-// replay can commit exactly the rows accepted by the target.
+// Save each rank-one update while the coefficients are still live.
 #define UPDATE_ROW(I,A,B,C,D) do { \
     float pred=A*k0+B*k1+C*k2+D*k3; \
     float update=(qkv[4096+row+(I)]-r*cf_cuda_warp_sum(pred)*ks)*rate*ks; \
@@ -18,9 +17,9 @@
     float sum=cf_cuda_warp_sum(A*q0+B*q1+C*q2+D*q3); \
     if (!lane) { \
         out[t*4096+row+(I)]=sum*qs; \
-        if (steps && t) steps[(t-1)*STEP_FLOATS+UPDATE_OFFSET+row+(I)]=update; \
+        if (steps) steps[t*STEP_FLOATS+UPDATE_OFFSET+row+(I)]=update; \
     } \
-    if (steps ? !t : t+1==count) { \
+    if (t==commit) { \
         s[128*(I)]=A; \
         s[128*(I)+32]=B; \
         s[128*(I)+64]=C; \
@@ -29,7 +28,7 @@
 } while (0)
 
 void delta(const float *packed, float *state, const float *decay, const float *beta,
-           float *out, unsigned count, float *steps,unsigned stride) {
+           float *out, unsigned count, float *steps,unsigned stride,float *last) {
     unsigned row=__cf_tid()/32*4;
     unsigned h=row/128;
     unsigned lane=cf_cuda_lane();
@@ -38,6 +37,10 @@ void delta(const float *packed, float *state, const float *decay, const float *b
     LOAD_ROW(1,a1,b1,c1,d1);
     LOAD_ROW(2,a2,b2,c2,d2);
     LOAD_ROW(3,a3,b3,c3,d3);
+    // A wide verification writes the final state to a spare buffer.
+    // Narrow tiles commit the anchor and replay from the next row.
+    unsigned commit=steps && !last ? 0 : count-1;
+    if (last) s=last+row*128+lane;
     for (unsigned t=0; t<count; t++) {
         const float *qkv=packed+t*stride;
         const float *q=qkv+(h/2)*128+lane;
@@ -53,6 +56,6 @@ void delta(const float *packed, float *state, const float *decay, const float *b
         UPDATE_ROW(1,a1,b1,c1,d1);
         UPDATE_ROW(2,a2,b2,c2,d2);
         UPDATE_ROW(3,a3,b3,c3,d3);
-        if (!lane && steps && t && row%128==0) steps[(t-1)*STEP_FLOATS+DECAY_OFFSET+h]=r;
+        if (!lane && steps && row%128==0) steps[t*STEP_FLOATS+DECAY_OFFSET+h]=r;
     }
 }

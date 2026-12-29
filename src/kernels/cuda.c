@@ -896,18 +896,23 @@ static int valid_projection(const CudaOutput *op) {
 
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
-               float *steps,const CudaOutput *projection,AttentionLaunch *launch) {
+               const DeltaRecord *record,const CudaOutput *projection,AttentionLaunch *launch) {
     if (n<1 || n>8 || !packed || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
     if (projection && !valid_projection(projection)) return 1;
     if (!out && !projection) return 1;
     if (!out) out=scratch->hidden;
+    float *steps=record ? record->steps : NULL;
+    DeltaState *last=record ? record->last : NULL;
+    if (record && (!steps || (last && !filter))) return 1;
     unsigned qkv_stride=z ? 8192 : 12288;
     unsigned gate_stride=z ? 4096 : 12288;
     if (!z) z=packed+8192;
     unsigned long conv[]={(unsigned long)packed,(unsigned long)filter,(unsigned long)history,n,
-                          (unsigned long)steps,qkv_stride};
+                          (unsigned long)steps,qkv_stride,
+                          (unsigned long)(last ? last->history : NULL)};
     unsigned long a[]={(unsigned long)packed,(unsigned long)state,(unsigned long)decay,
-                       (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps,qkv_stride};
+                       (unsigned long)rate,(unsigned long)out,n,(unsigned long)steps,qkv_stride,
+                       (unsigned long)(last ? last->memory : NULL)};
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm,gate_stride};
     AttentionLaunch local;
     AttentionLaunch *slots=launch ? launch : &local;
@@ -926,7 +931,7 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
 float *cuda_replay_buffer(int count,int depth) {
     static _Thread_local unsigned long buffer;
     static _Thread_local size_t capacity;
-    if (!scratch || count<1 || count>7 || depth<1 || depth>30) return NULL;
+    if (!scratch || count<1 || count>8 || depth<1 || depth>30) return NULL;
     size_t bytes=count*depth*STEP_FLOATS*sizeof(float);
     if (bytes>capacity) {
         if (capacity && check(free_device(buffer),"free replay buffer")) return NULL;

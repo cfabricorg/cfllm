@@ -108,6 +108,14 @@ int main(int argc,char **argv) {
             fprintf(stderr,"State or prediction mismatch after %d rows (got %d)\n",used,got);
             return 1;
         }
+        // A full wide commit exchanges buffers with the worker. A cloned
+        // prefix must stay independent when the next trial reuses scratch.
+        if (rows==Q_TILE && used==rows) {
+            QState *copy=q_clone_prefix(batch,0);
+            if (!copy || !q_same_state(serial,copy)) return 1;
+            q_free(batch);
+            batch=copy;
+        }
     }
     puts("Verified all commit lengths for 2..8 rows, recurrent and convolution state, live KV, PLE, logits and taps");
     q_free(serial);
