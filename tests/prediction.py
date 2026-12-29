@@ -31,7 +31,9 @@ answer = source.replace(old, new)
 
 def generate(hint, limit=160):
     message = dict(role="user", content=prompt)
-    body = dict(messages=[message], prediction=dict(type="content", content=hint))
+    body = dict(messages=[message])
+    if hint is not None:
+        body["prediction"] = dict(type="content", content=hint)
     offset = log.tell()
     choice, _, tokens = complete(port, model, body, limit)
     log.seek(offset)
@@ -53,6 +55,8 @@ with tempfile.TemporaryFile() as log:
     with server(*flags, "--learn", profile, env=env, stderr=log) as port:
         # The old source is wrong near the beginning. All models must
         # supply the correction, including when a later row is a hit.
+        actual, trace = generate(None)
+        assert actual == expected and "predicted text tokens" in trace, trace
         actual, trace = generate(source)
         assert actual == expected and "predicted text tokens" in trace, trace
         actual, trace = generate(answer)
