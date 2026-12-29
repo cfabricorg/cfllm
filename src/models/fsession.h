@@ -21,6 +21,7 @@ typedef struct {
     int *prompt,*history;
     int token,cached;
     int greedy_length,greedy_first;
+    int lookup,backoff,ready[4],cursor,available;
     unsigned seed;
     Sampling sampling;
 } FlashSession;
@@ -33,7 +34,7 @@ void fs_unload(FlashEngine *e);
 int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer);
 void fs_free(FlashSession *q);
 int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client);
-int fs_next(FlashSession *q);
+int fs_next(FlashSession *q,int remaining);
 int fs_bind(FlashSession *q);
 void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const Sampling *defaults);
 #endif

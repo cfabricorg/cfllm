@@ -546,7 +546,14 @@ and both per-head matrices use Q8. Each layer stores four latent keys
 together, then uses a separate causal bound for each query. Four routing
 warps select experts independently and the grouped expert grid retains
 the 16 selections in token order. Two tiles fit in one stream interval.
-The final position and any short tail use the decode schedule.
+The final prompt position and any short tail use the decode schedule.
+For greedy GLM lookup, `gpt_draft` supplies up to three candidate tokens
+from this request. A complete proposal shares one four-position graph
+with the committed anchor. The four vocabulary rows reuse the attention
+scratch, and `peaks` returns the four predictions together. After
+`cf_verified_rows` finds the first mismatch, the worker keeps only the
+verified KV prefix and emits the target correction. A new request
+discards pending predictions before attempting prefix reuse.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
 `fstore` one lane per GLM cache pair or ordinary cache channel and `fattend` one warp per head
 for the first 32 positions. Longer contexts split each head over 32–128

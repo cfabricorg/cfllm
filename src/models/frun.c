@@ -55,7 +55,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
         if (e.model.shape->family==FLASH_REKA) piece=ft_reka_turn(&turn,piece);
         if (fputs(piece,stdout)<0 || fflush(stdout)) goto done;
         if (++count>=limit || turn.stop) break;
-        if (fs_next(&q)) goto done;
+        if (fs_next(&q,limit-count)) goto done;
     }
     if (fputs(turn.held,stdout)<0) goto done;
     if (putchar('\n')==EOF || fflush(stdout)) goto done;

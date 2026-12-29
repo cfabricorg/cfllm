@@ -187,7 +187,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
         }
         struct pollfd fd={client,0,0};
         if (poll(&fd,1,0)>0 && (fd.revents&(POLLERR|POLLHUP))) goto done;
-        if (generated<limit && fs_next(q)) goto done;
+        if (generated<limit && fs_next(q,limit-generated)) goto done;
     }
     if (flash_emit(&o,held,tail,&pending,0) || flash_emit(&o,turn.held,tail,&pending,1)) goto done;
     GenerationTiming timing;

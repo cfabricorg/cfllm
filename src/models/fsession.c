@@ -1,12 +1,14 @@
 #include "fsession.h"
 #include "../kernels/fcuda.h"
 #include "../guide.h"
+#include "../speculative.h"
 #include "../config.h"
 #include "qwen4.h"
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
 #include <time.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -340,6 +342,9 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     s->sampling=sampling->guide || (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int reusable=!s->sampling && !s->image && s->model->shape->family!=FLASH_HYBRID;
+    q->cursor=q->available=q->backoff=0;
+    const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
+    q->lookup=reusable && !(disable && !strcmp(disable,"1")) && flash_can_verify(s);
     if (reusable && n==q->greedy_length && n<=s->pos &&
         !memcmp(q->history,q->prompt,n*sizeof(int))) {
         s->pos=q->cached=n;
@@ -383,9 +388,46 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     return rc;
 }
 
-int fs_next(FlashSession *q) {
+// Include the committed token in the lookup history. The draft uses
+// only this request's tokens. None of its guesses can reach the caller
+// before the target verifies the corresponding causal prefix.
+static int next_greedy(FlashSession *q,int remaining) {
+    FlashState *s=&q->state;
+    if (q->cursor<q->available) {
+        q->token=q->ready[q->cursor++];
+        return 0;
+    }
+    int start=s->pos;
+    if (q->backoff) q->backoff--;
+    else if (remaining>=4 && start+4<=s->cap &&
+             fg_schedule(s->model->shape,start+1)==fg_schedule(s->model->shape,start+4)) {
+        int *ids=q->history+start;
+        ids[0]=q->token;
+        int n=gpt_draft(q->history,start+1,ids+1,3);
+        if (n==3) {
+            for (int i=1;i<4;i++)
+                if (ids[i]<0 || ids[i]>=s->model->shape->vocab || ft_stop(q->engine->tokens,ids[i]))
+                    return advance(q,q->token,1);
+            if (flash_verify4(s,ids,q->ready)) return 1;
+            // Keep the anchor and matched inputs. The first correction
+            // or bonus becomes the next input after draining ready[].
+            q->available=cf_verified_rows(ids+1,q->ready,4,-1,-1);
+            s->pos=start+q->available;
+            q->token=q->ready[0];
+            q->cursor=1;
+            if (q->available<=2) q->backoff=8;
+            const char *trace=getenv("CFLLM_FLASH_TRACE");
+            if (trace && !strcmp(trace,"1"))
+                fprintf(stderr,"GLM lookup position=%d proposed=3 matched=%d\n",start,q->available-1);
+            return 0;
+        }
+    }
+    return advance(q,q->token,1);
+}
+
+int fs_next(FlashSession *q,int remaining) {
     active(q,1);
-    int rc=advance(q,q->token,1);
+    int rc=q->lookup ? next_greedy(q,remaining) : advance(q,q->token,1);
     active(q,-1);
     if (!rc) return 0;
     q->state.pos=0;
