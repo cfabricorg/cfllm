@@ -30,6 +30,7 @@ typedef struct {
     G4Cuda *gpu;
     G4Profile *profile;
     Linear linear;
+    unsigned long mirror[G4_LAYERS];
     float *cache;
     float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
     float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
@@ -102,7 +103,7 @@ static void attend(void *arg,int lane,int lanes) {
     }
 }
 
-static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
+static int layer(State *s,const G4Layer *b,float *keys,float *values,int n,int index) {
     normalize(s->x,b->input,s->h,n);
     int slot=g4_slot(b,s->pos);
     float *k=keys+slot*b->kv,*v=values+slot*b->kv;
@@ -129,7 +130,10 @@ static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
         }
     }
     Attention a={b,s,keys,values,n};
-    q_parallel(attend,&a);
+    int handled=s->linear ? linear_wide(s->mirror+index,index,s->cap,b->kv,s->pos,n,
+                                        s->q,keys,values,NULL,s->a) : 0;
+    if (handled<0) return 1;
+    if (!handled) q_parallel(attend,&a);
     if (project(s,&b->o,s->a,s->h,n)) return 1;
     normalize(s->h,b->post,s->h,n);
     for (int i=0;i<n*G4_D;i++) s->x[i]+=s->h[i];
@@ -181,7 +185,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
         for (int i=0;i<G4_LAYERS;i++) {
             const G4Layer *b=m->layers+i;
             long span=g4_span(b,s->cap);
-            if (layer(s,b,kv,kv+span,n)) return 1;
+            if (layer(s,b,kv,kv+span,n,i)) return 1;
             if (s->profile) {
                 for (int r=0;r<n;r++) for (int j=0;j<b->gate.rows;j++) {
                     float v=s->gate[r*b->gate.rows+j];
