@@ -154,6 +154,13 @@ cannot establish the cost of the full checkpoint.
 
 ## Implementation and coverage
 
+[Automatic speculative decoding](gpu.md#automatic-speculative-decoding)
+uses the same model and packed weights as ordinary generation. Four
+causal rows can share each dense projection. CUDA uses specialized
+Q4_K, Q5_K, Q6_K and Q8_0 kernels and a shared unpack for other
+supported formats. CPU and staged execution can verify with a bounded
+host buffer. With insufficient scratch they keep single-token decoding.
+
 - [GGUF bindings](../src/models/flash.c) validate dimensions and disjoint
   mapped views before device allocation. [CPU](../src/kernels/ggml.c)
   and [CUDA](../src/kernels/cuda/flash.inc) paths consume F32, F16, BF16,
