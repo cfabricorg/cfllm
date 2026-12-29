@@ -276,6 +276,14 @@ Handling a single unit weight directly brought that case to 2.37 µs against
 - Reuse a prefix only after matching every token ID under the same model.
   Copy committed recurrent, convolution and index state with live KV rows.
   Report reused tokens separately from freshly evaluated prefill tokens.
+- Test resumed chat on a fresh socket without a session ID and with the
+  shipping worker count. Keep the last decoder available before signaling
+  EOF. Check that cached plus fresh tokens equal the rendered prompt size
+  in both JSON and the final SSE usage event.
+- Save state before generation-only template markers when the next turn
+  omits them. For local attention rings, protect every still-visible row
+  that a speculative write can overwrite, including rejected proposals.
+  Compare extensions and edits with a cold run after a full ring wrap.
 - Match the draft state to the same prefix. DFlash2 needs its own complete
   sliding window. MTP pairs target streams at position `t` before the final
   mixer with the token at `t+1`. Snapshot before consuming the first uncached

@@ -346,6 +346,20 @@ the final usage event. The server reports uncached input tokens in
 prediction comes from prefill. Replayed tokens also contribute no new
 decode work. The rate is zero when there is no timed decode interval.
 
+For native chat, send the complete message history on each turn. No
+session ID is required. The server checks the token IDs after rendering
+the template, so keep the system message and tool order stable when
+their contents are unchanged. A new connection can reuse an idle
+worker's state. Other requests can replace that state, and a server
+restart clears it. Cache hits are optional and never supply missing
+messages.
+
+Read `usage.prompt_tokens_details.cached_tokens` for the number of prompt
+positions reused. Together with `timings.prompt_n` this adds up to
+`usage.prompt_tokens`. A decoder may process the last row or tile again
+to obtain the first prediction. Prefix reuse primarily reduces the wait
+for that prediction.
+
 The client also waits for prompt processing, hidden reasoning and delivery.
 Measure time to the first visible token and total request time separately.
 `usage.completion_tokens_details.reasoning_tokens` counts reasoning text

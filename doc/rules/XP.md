@@ -17,9 +17,41 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Projection layouts | [NVFP4 scales](#decode-both-nvfp4-weights-and-scales-in-registers-on-thor) · [Packed projections](#test-packed-projections-at-every-verification-width) · [Working set](#profile-packed-projections-with-the-real-weight-working-set) · [Chapel conversions](#reuse-packed-conversions-in-chapel-matrix-projections) |
 | Cold starts and concurrency | [Startup thread](#compare-the-startup-thread-with-a-serving-thread-on-the-same-core) · [Concurrent serving](#measure-packed-projections-at-serving-concurrency) · [Expert reads](#measure-expert-reads-before-and-after-listening) · [Decoder reuse](#reuse-a-cuda-decoder-allocation-on-short-requests) · [Shared context](#share-the-cuda-context-across-concurrent-requests) |
 | Time accounting | [Exuo budget](#check-the-remaining-budget-on-the-full-exuo-server) · [Host and CUDA](#separate-host-work-from-queued-cuda-work) · [Gaps](#budget-device-time-separately-from-the-gaps) · [Visible latency](#measure-visible-latency-with-reasoning-enabled) · [Prefill and decode](#compare-prefill-and-generated-tokens-separately) |
-| Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
+| Prompt reuse | [New connections](#measure-cache-hits-across-new-connections) · [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Measure cache hits across new connections
+
+On AGX Thor, run `etc/qwen4-exuo.toml` with four workers, CUDA, DFlash2,
+32,662 draft rows and 142,742 target rows. Use the same three-turn
+[pmai command](../testing.md#measure-a-conversation) with effort disabled and no pause. The
+[client samples](../thor-pmai-reuse.csv) compare the baseline from
+`87e5161` with the cache and scheduling changes through `414c01b`,
+built with CFabric `0adfc72bc`. The client sent history on new connections
+with no server session ID. Server logs confirmed the fresh input counts.
+
+| Turn | Prompt | Fresh before | Fresh after | First token before, s | First token after, s |
+|---|---:|---:|---:|---:|---:|
+| 1 | 98 | 98 | 98 | 0.749 | 0.647 |
+| 2 | 186 | 186 | 90 | 1.205 | 0.592 |
+| 3 | 376 | 376 | 192 | 2.340 | 1.351 |
+
+Fresh input fell from 660 to 380 tokens. Both runs generated 305 tokens
+and accepted 37, 128 and 44 draft tokens by turn. GPU load varied.
+Another CUDA chat overlapped the last measurement. Turn three finished
+in 5.14 s after the change versus 4.60 s before, despite getting the
+first token sooner. Use the token counts to check reuse and measure
+decode throughput separately under a fixed load.
+
+Keep the most recent idle decoder available for a sequential client.
+Qwen4 keeps separate tool and conversation checkpoints of up to 8,192
+tokens each per worker. The final prompt tile still produces the first
+prediction. On CoPaw, saving the full prompt alone missed the next turn
+because the prior assistant message omitted four thinking markers and
+whitespace tokens. Saving the preceding recurrent state reused 19 of 23
+tokens on CPU and CUDA. The extra banks draw from the Flash memory budget.
+If space is tight, prefer the conversation boundary over exact repeats.
 
 ## Include the host fallback in PLE timing
 

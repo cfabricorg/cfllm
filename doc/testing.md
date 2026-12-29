@@ -191,6 +191,25 @@ mathematical reference. They do not execute the model examples.
 Compare [prompt and decode time](api.md#usage-and-timing) with the time
 the client waits for a visible answer.
 
+To test a resident Qwen4 Exuo server, run `./cfllm etc/qwen4-exuo.toml`
+and use a second terminal. The default profile listens on port 9999.
+The other commands below start their own temporary servers with local
+weights and check streamed repeats, extensions and edits against fresh
+generation.
+
+```sh
+python3 tools/bench-pmai.py 9999 --provider cfllm --model qwen4 --effort none --pause 0
+WORKERS=4 sh tests/dflash-cache.sh
+WORKERS=4 sh tests/dflash-cache.sh etc/qwen4.toml --mtp
+python3 tests/prompt-reuse.py etc/gpu/qwen3.toml
+python3 tests/prompt-reuse.py etc/gpu/gptoss.toml
+python3 tests/prompt-reuse.py etc/gpu/gemma4.toml
+python3 tests/prompt-reuse.py --cuda -j 4 -c 128 /path/to/CoPaw-Flash.gguf
+```
+
+See the [four-worker pmai run](rules/XP.md#measure-cache-hits-across-new-connections)
+for a comparison of input work and time to first token.
+
 With pmai installed, run a three-turn chat through any local OpenAI-compatible
 server. These examples assume GPT-OSS on port 9999.
 
