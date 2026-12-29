@@ -3419,3 +3419,94 @@ For one streaming token the generic four-row control took 87.0 µs,
 five rows took 81.0 µs and eight took 82.8 µs. Keep the candidate in
 the profiler. The three-token median regressed and a full decode still
 needs an isolated comparison with real routes, logits and token IDs.
+
+## Fuse dequantization into the dot, and let the compiler use FMA
+
+On a Ryzen 9 7950X3D the Flash CPU projections unpacked every packed
+row into FP32 scratch (`gg_unpack`) and then dotted scalar-wise. The
+binary contained no AVX instructions at all in those paths: CFabric
+emitted only SSE for its Chapel and C kernels. Apparently because hosted
+object output defaults to the baseline ISA unless `CF_X64_CPU` asks
+for host features, and its VFMA node emitted separate multiply and
+add even when AVX was enabled. CFabric `a6059a124` adds an `X64F_FMA`
+feature bit (cpuid leaf 1 ECX.12, gated on AVX/OSXSAVE) and emits
+single-rounding `vfmadd231` for packed and scalar multiply-add;
+CFLLM's Makefile exports `CF_X64_CPU=native` on x86_64. That alone
+moved Sophon-4B decode from 2.52 to 2.92 tok/s, which identified the
+unpack, not the multiply, as the bound.
+
+The fused kernels in `src/kernels/ggdot.c` (portable scalar) and
+`src/kernels/ggavx.c` (host-compiled AVX2/FMA, cpuid-dispatched)
+dequantize per group in registers and FMA against the activations,
+one packed pass per row. CFLLM `ba43406` took decode to 11.9 tok/s.
+Two accumulation details mattered: keep FP32 vector accumulators
+across the whole row (one horizontal reduction per activation), and
+share the dequantization over activation groups (four with AVX2,
+eight with AVX-512, whose 32 registers fit the accumulators that
+spill AVX2's 16). Oracle tests compare every supported type against
+`gg_unpack` within 1e-6 relative; the first AVX2 Q8_0 attempt loaded
+only 16 of 32 packed bytes per block and Q4_0 missed its −8 bias, both
+caught by unit-vector checks against the unpack oracle.
+
+Host-compiled objects also exposed a linker gap: GCC's
+`__builtin_cpu_supports` reads libgcc's `__cpu_model` global, which
+a CFabric-linked binary does not carry (`undefined symbol:
+__cpu_model` at load), and foreign `.init_array` sections were copied
+into the image but never called. CFabric `0f8dcb56e` synthesizes
+`__cpu_model`/`__cpu_features2` at link time from a host cpuid probe
+(native links only; `CF_NO_CPU_MODEL=1` or `CF_X64_CPU=baseline`
+opts out) and harvests `.init_array` entries into the entry init
+list. 40 of 42 probed features then match a GCC-linked binary
+exactly; RDPID and AVX512VPOPCNTDQ stay clear on AMD parts where
+libgcc enables them from its family table rather than CPUID bits.
+False negatives are the safe direction for feature probes.
+
+## Batch CPU prefill in chunks; profile before widening further
+
+CPU prompt ingestion used single steps, re-reading every weight
+matrix per token, because the tile path required GPU+GLM. The CPU
+tile verifier already existed for speculative decode; wiring prefill
+through it (with the head projection skipped, since tiles never cover
+the final token) and then generalizing to a 256-token chunk engine
+with per-projection activation grouping took Sophon-4B prefill from
+2.92 to 53.5 tok/s on the 7950X3D (Ollama on the same file and CPU:
+~400). Timer sections inside the chunk loop showed FFN projections
+at ~70% of chunk time, running at the streaming kernel rate, with
+norms, rotary and SiLU single-threaded at ~15% combined; those three
+now split over the lane pool with identical per-element arithmetic.
+F16C vectorized the FP16 cache expansion (read) and packing (write,
+bit-identical to scalar `narrow()` on tested values). Full numbers
+and reproduction commands are in [CPU performance](../flash.md#cpu-performance-sophon-4b-on-ryzen-9-7950x3d).
+
+## Hot-cache microbenchmarks do not predict streaming kernels
+
+Three locally-plausible optimizations won their microbenchmarks and
+lost end-to-end on the 7950X3D, and were reverted:
+
+- A VNNI integer dot (activations quantized to per-32 Q8 blocks,
+  `vpdpbusd` lane-domain accumulation) measured 1.2× the FP kernel
+  single-threaded and 1.5× threaded on an L3-resident matrix, but
+  decode fell from 13.4 to 5.9 tok/s in situ. A reformulation with
+  one accumulator per nibble group plus in-kernel prefetch reached
+  only parity (70 vs 65 GMAC/s threaded) on a 377MB streaming
+  matrix. Quantization overhead was excluded by measurement
+  (~1ms/token); the kernel loses specifically when distinct weights
+  stream from DRAM at 16 threads. Do not integrate integer dots on
+  hot-cache evidence alone.
+- Hoisting the FP16 cache expansion into an FP32 scratch slice
+  (unpack once per attend call instead of once per query head)
+  regressed a 613-token prompt from 50.1 to 41.5 tok/s prefill: the
+  scratch writes and re-reads cost more traffic than the redundant
+  in-register unpacks saved. The FP16 cache is the right format.
+- Pinning pool threads to physical cores (deduped via sysfs
+  topology) followed a `taskset` median of 67.5 tok/s prefill that
+  in-process pinning did not reproduce (pinned 48.4 vs unpinned
+  55.0 medians in the same session). This machine swings ±10%
+  between sessions; single-run and even median-of-3 comparisons
+  across sessions are not evidence. Alternate within one session
+  and distrust outliers above trend.
+
+AVX-512 dot1/dot4 for decode also measured parity with AVX2 on this
+CPU (Zen 4 double-pumps 512-bit ops), so the AVX2 forms remain the
+default there; AVX-512 pays only where register count matters
+(dot8, and CFabric's 256-bit vector preference is unaffected).

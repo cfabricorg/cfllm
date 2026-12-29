@@ -459,6 +459,75 @@ before merging, compared with about 4,160 microseconds for the earlier
 128-span implementation. These kernel times exclude the other layers
 and do not describe end-to-end throughput. See the [parallelism audit](parallelism.md#flash-gguf).
 
+## CPU performance: Sophon-4B on Ryzen 9 7950X3D
+
+The same pinned Sophon-4B Q4_K_M file (`sophon:4b`, 2,497,280,704 bytes,
+SHA-256 `c01eac9a05ec3ad98766110ef317da4d80a900305ec21098f13f6cbaffea7936`)
+runs on CPU in both CFLLM and Ollama 0.40.26 (the Ollama model is created
+from the identical file, so both report the same blob digest). Machine:
+Ryzen 9 7950X3D (16 Zen 4 cores, AVX-512 with VNNI, F16C), no GPU.
+Prompt: "Explain in simple terms why the sky is blue during the day and
+red at sunset." Temperature 0, 128 generated tokens, 8,192 context,
+one warmup and three alternating measured runs, medians reported.
+
+| | CFLLM before | CFLLM after | Ollama |
+|---|---:|---:|---:|
+| Decode tok/s | 2.52 | 12.8 | 15.9–16.1 |
+| Prefill tok/s | 2.92 | 53.5 | ~400 |
+| Time to first token | 10.3 s | 0.62 s | ~0.13 s warm |
+| Model load | 0.06 s | 0.06 s | 2.5–4.3 s cold |
+
+The optimizations behind the "after" column, in order:
+
+- CFabric emits hardware FMA (`vfmadd231`) for its vector and scalar
+  multiply-add nodes when the host supports it (`X64F_FMA`, gated by
+  `CF_X64_CPU`; CFLLM's Makefile now exports `CF_X64_CPU=native` on
+  x86_64). Worth about +16% decode on its own. CFLLM `ba43406` side:
+  this also made CFabric synthesize libgcc's `__cpu_model` and
+  `__cpu_features2` at link time (CFabric `0f8dcb56e`), because
+  host-compiled objects using `__builtin_cpu_supports` otherwise fail
+  with `undefined symbol: __cpu_model`, and foreign `.init_array`
+  entries are now harvested into the entry init list.
+- Fused dequantize-and-dot kernels (`src/kernels/ggdot.c`,
+  `src/kernels/ggavx.c`) replace `gg_unpack` into FP32 scratch plus a
+  scalar dot in the Flash CPU projection path. AVX2/FMA forms are
+  host-compiled and cpuid-dispatched; the 16-lane pool already
+  existed. Decode 2.52 → 11.9 tok/s in that step.
+- CPU prefill moved from single steps to batched chunks (now up to
+  256 positions, `flash_prefill_chunk`), with the Q/K/V/O projections
+  shared across tile positions and activations grouped through
+  `gg_dot4`/`gg_dot8`. An AVX-512 dot8 kernel dequantizes each packed
+  group once for eight activations (AVX2 registers spill beyond
+  four). Prefill 2.92 → 53.5 tok/s across these steps.
+- F16C vectorization of the attention cache: expansion on read,
+  packing on write (bit-identical to the scalar `narrow()` conversion
+  on tested values including subnormal/overflow edges), plus an AVX2
+  FP32 dot and fused softmax rescale. A 613-token prompt improved
+  from 20 to 50 tok/s prefill across these steps.
+- Weight rows are prefetched 48 rows ahead in the projection loop,
+  and RMS norm, rotary embedding and gated SiLU run over the lane
+  pool instead of one thread.
+
+Measured and rejected (see [XP](rules/XP.md)): a VNNI integer dot
+path (won hot-cache microbenchmarks, lost 2.2× in situ when streaming
+weights from DRAM), hoisting the FP16 cache expansion into an FP32
+scratch slice (extra memory traffic regressed long prompts), and
+pinning pool threads to physical cores (a taskset signal that did not
+reproduce in-process; this machine swings ±10% between sessions, so
+use alternating medians, not single runs).
+
+Reproduce:
+
+```sh
+make -C ../cfabric && make -j16 cfllm
+model=$(./cfllm pull sophon:4b)
+./cfllm --cpu --no-think -n 128 run "$model" \
+  'Explain in simple terms why the sky is blue during the day and red at sunset.'
+printf 'FROM %s\nPARAMETER temperature 0\nPARAMETER num_ctx 8192\n' "$model" > /tmp/Modelfile.sophon
+ollama create sophon4b-cmp -f /tmp/Modelfile.sophon
+curl -s http://127.0.0.1:11434/api/generate -d '{"model":"sophon4b-cmp","prompt":"Explain in simple terms why the sky is blue during the day and red at sunset.","stream":false,"options":{"temperature":0,"num_ctx":8192,"num_predict":128}}'
+```
+
 ## Reproduce the checks
 
 ```sh
