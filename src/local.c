@@ -230,7 +230,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
             char *value=guide_result(req->sampling.guide,o->stream,&call);
             if (!value) break;
             int bad=0;
-            if (call) bad=send_call(o,value);
+            if (call) { bad=send_call(o,value); o->count+=call-1; }
             else {
                 for (size_t i=0;value[i] && !bad;) {
                     char chunk[129];

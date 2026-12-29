@@ -74,7 +74,10 @@ curl -sS http://127.0.0.1:8184/v1/chat/completions \
 
 `tool_choice` accepts `auto` (default), `none`, `required`, or a named
 function such as `{"type":"function","function":{"name":"build_status"}}`.
-The guided decoder emits one call per turn. Ordinary non-strict
+Guided decoding defaults to one call per turn. Set `parallel_tool_calls`
+to `true` for up to 64 independent calls, including repeated calls to the
+same function. A completed batch arrives together, with a different
+`index` per streamed call. Submit every result before the next turn. Ordinary non-strict
 automatic requests use the native Qwen templates. Qwen3 and Qwen4 can
 return multiple calls. Set `parallel_tool_calls` to `false` to stop at the
 first valid call. Return a contiguous group of tool messages after the

@@ -165,6 +165,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
                 char *value=guide_result(sampling.guide,o.stream,&call);
                 if (!value) goto done;
                 int bad=call ? send_call(&o,value) : flash_emit(&o,value,tail,&pending,1);
+                if (call) o.count+=call-1;
                 free(value);
                 if (bad) goto done;
                 finish=call ? "\"tool_calls\"" : "\"stop\"";

@@ -18,7 +18,8 @@ void guide_free(Guide *g);
 int guide_auto_tools(const Guide *g);
 int guide_done(const Guide *g);
 int guide_feed(Guide *g,const char *data,size_t length);
-// Returns either plain content or the JSON serialization of one tool call.
+// Content when *call is zero, otherwise *call serialized objects separated
+// by commas for insertion into the response's tool_calls array.
 char *guide_result(Guide *g,int stream,int *call);
 typedef const char *(*PieceAt)(void *model,int row,size_t *length);
 int sample_row(const Sampling *s,unsigned *rng,const float *scores,int rows,PieceAt piece,void *model);

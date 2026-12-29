@@ -625,6 +625,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
     if (!automatic && !none && !eq(j,choice,"required") &&
         !(json_is(j,named,'"') && eq(j,json_get(j,choice,"type"),"function"))) return "Invalid tool_choice";
     int use=json_first(j,tools) && !none;
+    int batch=json_is(j,parallel,'t');
     if (!use && !automatic && !none) return "tool_choice requires a declared function";
     Rule *answer=NULL;
     if (format && !eq(j,type,"text")) {
@@ -650,7 +651,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
             size_t fn=json_get(j,i,"function"), name=json_get(j,fn,"name");
             size_t params=json_get(j,fn,"parameters");
             char *s=json_string(j,name);
-            int valid=s && *s && strlen(s)<=128 && !strpbrk(s," \r\n\t\"\\") && strcmp(s,"$answer");
+            int valid=s && *s && strlen(s)<=128 && !strpbrk(s," \r\n\t\"\\") && strcmp(s,"$answer") && strcmp(s,"$calls");
             int selected=!named || (valid && eq(j,named,s));
             free(s);
             if (!valid || !eq(j,json_get(j,i,"type"),"function")) return "Invalid function name or type";
@@ -661,6 +662,21 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
         }
         if (!root->count) return "Unknown function in tool_choice";
         if (native) return NULL; // The declared tools have passed validation.
+        if (batch) {
+            // Keep the item rule separate so neither nested batches nor
+            // final answers can appear inside a list of function calls.
+            Rule *items=root,*list=new_rule(g,ARRAY);
+            root=new_rule(g,OBJECT);
+            if (!list || !root) return "Cannot allocate parallel tool schema";
+            list->items=items;
+            list->min_items=1;
+            list->bounded=1;
+            list->max_items=OPTIONS;
+            root->closed=root->single=1;
+            if (!add(root,strdup("\"$calls\""),list)) return "Cannot allocate call list";
+            for (int k=0;k<items->count;k++)
+                if (!add(root,strdup(items->key[k]),items->child[k])) return "Too many parallel tools";
+        }
         if (automatic && !add(root,strdup("\"$answer\""),answer ? answer : &string_rule)) return "Too many tools";
         g->answer=answer!=NULL;
     }
@@ -672,6 +688,8 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
         if (!f) return "Cannot allocate instructions";
         if (use) {
             fputs("Respond with one JSON object. To call a tool use {\"FUNCTION_NAME\":{...arguments...}}. ",f);
+            if (batch) fputs("For independent calls use {\"$calls\":[{\"FUNCTION_NAME\":{...}},{\"FUNCTION_NAME\":{...}}]}. "
+                             "Wait for results before making dependent calls. ",f);
             if (automatic) fputs(answer ? "For a final reply use {\"$answer\":{...}}. " :
                 "For a final reply use {\"$answer\":\"your reply\"}. ",f);
             else fputs("You must call a tool. ",f);
@@ -681,7 +699,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
                 fputs("\nUse the available tools to obtain missing facts before answering. "
                       "For requests about files or the workspace, inspect the relevant files first. "
                       "Never invent file contents or tool results. Reuse results already in the conversation. "
-                      "Choose one action per turn. Use $answer only when you can answer from the evidence "
+                      "Use $answer only when you can answer from the evidence "
                       "or when no tool is needed.",f);
             }
         }
@@ -720,19 +738,30 @@ char *guide_result(Guide *g,int stream,int *call) {
     if (!g->tools) result=raw(&j,1);
     else if (eq(&j,2,"$answer")) result=g->answer ? raw(&j,3) : json_string(&j,3);
     else {
-        size_t n;
-        char *args=raw(&j,3);
-        FILE *f=args ? open_memstream(&result,&n) : NULL;
+        size_t n,list=eq(&j,2,"$calls") ? 3 : 0;
+        FILE *f=open_memstream(&result,&n);
         if (f) {
             struct timespec now;
             clock_gettime(CLOCK_REALTIME,&now);
-            fprintf(f,"{%s\"id\":\"call_%ld_%ld\",\"type\":\"function\",\"function\":{\"name\":",
-                stream ? "\"index\":0," : "",now.tv_sec,now.tv_nsec);
-            json_raw(f,&j,2); fputs(",\"arguments\":",f); json_quote(f,args); fputs("}}",f);
-            if (fclose(f)) { free(result); result=NULL; }
-            else *call=1;
+            int count=0,bad=0;
+            for (size_t t=list ? json_first(&j,list) : 1;t;t=list ? json_next(&j,list,t) : 0) {
+                char *args=raw(&j,t+2);
+                if (!args) { bad=1; break; }
+                if (count) fputc(',',f);
+                fputc('{',f);
+                if (stream) fprintf(f,"\"index\":%d,",count);
+                fprintf(f,"\"id\":\"call_%ld_%ld_%d\",\"type\":\"function\",\"function\":{\"name\":",
+                        now.tv_sec,now.tv_nsec,count);
+                json_raw(f,&j,t+1);
+                fputs(",\"arguments\":",f);
+                json_quote(f,args);
+                fputs("}}",f);
+                free(args);
+                count++;
+            }
+            if (fclose(f) || !count || bad) { free(result); result=NULL; }
+            else *call=count;
         }
-        free(args);
     }
     json_free(&j);
     return result;

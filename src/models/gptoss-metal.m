@@ -1060,12 +1060,15 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (!value) return stream ? 0 : 500;
         NSDictionary *delta;
         if (call) {
-            NSData *data=[NSData dataWithBytes:value length:strlen(value)];
-            id item=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if (!item) { free(value); return stream ? 0 : 500; }
+            NSString *list=[NSString stringWithFormat:@"[%s]",value];
+            NSData *data=[list dataUsingEncoding:NSUTF8StringEncoding];
+            NSArray *items=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![items isKindOfClass:NSArray.class] || items.count!=call) {
+                free(value); return stream ? 0 : 500;
+            }
             finish=@"tool_calls";
-            delta=@{@"tool_calls":@[item]};
-            message=@{@"role":@"assistant",@"content":NSNull.null,@"tool_calls":@[item]};
+            delta=@{@"tool_calls":items};
+            message=@{@"role":@"assistant",@"content":NSNull.null,@"tool_calls":items};
         } else {
             answer=[NSString stringWithUTF8String:value];
             if (!answer) { free(value); return stream ? 0 : 500; }
