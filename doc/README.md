@@ -18,6 +18,7 @@ a gateway that expects a separate server on port 8000.
 | Choose a model | [Flash GGUFs](flash.md) · [Gemma 4](getting-started.md#gemma-4-31b) · [Qwen3 NVFP4](tune.md#local-qwen3-8b-inference) · [Qwen4 profiles](qwen4.md) |
 | Connect an app | [Profiles, ports and workers](serving.md) · [Endpoints and model IDs](api.md) · [Streaming](api.md#stream-a-reply) · [Tools](api.md#tool-calls) · [JSON](api.md#structured-json) |
 | Choose a backend | [Forwarding](serving.md#forward-requests) · [Discovery and supervision](serving.md#discover-or-supervise-providers) · [System One decisions](api.md#system-one-decisions) |
+| Code with a local model | [Coding tools, edits and project-specific training](coding.md) |
 | Speed up generation | [Draft verification](gpu.md#automatic-speculative-decoding) · [Learn from replies](tune.md#learn-from-completed-server-replies) · [Measure the difference](testing.md#benchmark-generation) |
 | Change a model | [Distill chat examples](tune.md#distill-a-chat-teacher-into-a-smaller-model) · [Train a LoRA adapter](tune.md) · [Build and grade a smaller Gemma](gemma-specialization.md) |
 
