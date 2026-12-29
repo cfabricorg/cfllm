@@ -11,7 +11,10 @@ export proc cf_q3_rms(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
                       y: c_ptr(real(32)), n: int(32)) {
     const ss = + reduce [i in 0..<n] x[i] * x[i];
     const scale = 1.0:real(32) / sqrt(ss / n:real(32) + 1e-6:real(32));
-    forall i in 0..<n do y[i] = (x[i]*scale) * __builtin_cfabric_bf16(w[i]);
+    foreach i in 0..<n {
+        const z = x[i] * scale;
+        y[i] = z * __builtin_cfabric_bf16(w[i]);
+    }
 }
 
 // One normalized head. Rotate the two halves together in place.

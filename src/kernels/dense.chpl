@@ -7,7 +7,10 @@ export proc cf_rms_row(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
                        y: c_ptr(real(32)), n: int(32), eps: real(32)) {
     const ss = + reduce [i in 0..<n] x[i] * x[i];
     const scale = 1.0:real(32) / sqrt(ss / n:real(32) + eps);
-    forall i in 0..<n do y[i] = (x[i]*scale) * w[i];
+    foreach i in 0..<n {
+        const z = x[i] * scale;
+        y[i] = z * w[i];
+    }
 }
 
 export proc cf_rotate_halves(x: c_ptr(real(32)), angle: c_ptrConst(real(32)),
