@@ -77,7 +77,7 @@ static int encode_rows(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int 
     [enc setBuffer:x offset:0 atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    int group=m->type==GG_Q8_0 ? 4 : 2;
+    int group=m->type==GG_Q8_0 || (m->type==GG_Q4_K && n>1) ? 4 : 2;
     if (m->rows%group) return 1;
     launch(enc,packed[m->type][n],m->rows/group*32);
     return 0;
