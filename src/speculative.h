@@ -1,17 +1,30 @@
 #ifndef CFLLM_SPECULATIVE_H
 #define CFLLM_SPECULATIVE_H
 #include "sampling.h"
+#include "train/continuation.h"
 
 // Each request owns its guesses and target predictions. Backends own KV
 // storage and must rewind to start + committed before another target call.
 // Prompt-only matches can be weak. Allow a full tile only for
 // continuations supported by the learned history.
 enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32 };
+typedef struct {
+    int start,count,ids[CF_LEARN_ROWS];
+} CfToolDraft;
+
+typedef struct {
+    int begin,end;
+    // Convert a short prompt span to literal tokens inside a call.
+    int (*literal)(const void *tokenizer,const int *ids,int n,int *out,int capacity);
+    const void *tokenizer;
+} CfToolFormat;
+
 typedef struct CfMemory CfMemory;
 typedef struct {
     CfMemory *memory;
     int width,trace,delay,available,cursor,learned,sampled;
     int ids[CF_LEARN_ROWS],ready[CF_LEARN_ROWS];
+    CfToolDraft copy;
 } CfLookup;
 
 int cf_draft_enabled(void);
@@ -28,6 +41,11 @@ CfMemory *cf_memory_open(int online);
 void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated);
 void cf_memory_close(CfMemory *m);
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt);
+int cf_copy_span(const int *stored,int n,const int *live,int m,int *span);
+void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+                  const CfToolFormat *format,int trace);
+int cf_tool_extend(const CfToolDraft *d,const int *history,int n,int *out,int room);
+void cf_lookup_copy(CfLookup *d,const int *ids,int prompt,const CfToolFormat *format);
 void cf_lookup_emit(CfLookup *d,int id);
 void cf_lookup_finish(CfLookup *d);
 // history[n-1] is the last delivered token. Room includes the anchor.

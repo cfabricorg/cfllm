@@ -118,6 +118,47 @@ static int check_seed(void) {
     return 0;
 }
 
+static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity) {
+    if (n>capacity) return 0;
+    for (int i=0;i<n;i++) out[i]=ids[i];
+    return n;
+}
+
+static int check_copy(void) {
+    int e[]={1,2,3,4,5,6,7,8,90,11,12,13,14,15,16,17,18,40,90,41};
+    int q[]={1,2,3,4,5,6,7,8,22,23,11,12,13,14,15,16,17,18,40,22,23,41};
+    int span[4];
+    if (cf_copy_span(e,17,e,17,span)!=-1 ||
+        cf_copy_span(e,17,q,18,span)!=1 || span[0]!=8 || span[1]!=1 ||
+        span[2]!=8 || span[3]!=2 || cf_copy_span(e,16,q,17,span)!=0) return 1;
+    CfMemory *m=cf_memory_open(0);
+    if (!m) return 1;
+    CfLookup d;
+    Sampling s={0};
+    for (int i=0;i<4;i++) {
+        if (i==2) e[8]=e[18]=91;
+        if (i==3) { e[8]=e[18]=92; e[19]=99; }
+        cf_memory_seed(m,e,17,3);
+        cf_lookup_init(&d,&s,32);
+        cf_lookup_begin(&d,m,q,18);
+        CfToolFormat f={40,41,literal,NULL};
+        cf_lookup_copy(&d,q,18,&f);
+        // Two distinct sources must agree. Neither duplicates nor a
+        // third example with a different ending qualify.
+        if (d.copy.count!=(i==2 ? 4 : 0)) return 1;
+        if (i==2) {
+            if (cf_lookup_plan(&d,q,18,32,128,-1,-1)!=5 || !d.learned ||
+                d.ids[1]!=40 || d.ids[2]!=22 || d.ids[3]!=23 || d.ids[4]!=41) return 1;
+            if (cf_lookup_plan(&d,q,19,3,128,-1,-1)!=3 || d.ids[1]!=22) return 1;
+            q[18]=42;
+            if (cf_lookup_plan(&d,q,19,3,128,-1,-1)!=1) return 1;
+            q[18]=40;
+        }
+    }
+    cf_memory_close(m);
+    return 0;
+}
+
 static int check_fallback(void) {
     int committed=0;
     // Six tokens in the first four tiles, then a highly predictable run.
@@ -152,7 +193,7 @@ static int check_fallback(void) {
 }
 
 int main(void) {
-    if (check_lookup() || check_seed()) return 8;
+    if (check_lookup() || check_seed() || check_copy()) return 8;
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);

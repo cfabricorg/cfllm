@@ -1,5 +1,6 @@
 #include "speculative.h"
 #include "train/continuation.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,6 +45,7 @@ void cf_memory_close(CfMemory *m) { free(m); }
 
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
     d->memory=NULL;
+    d->copy.count=0;
     // A sampler can verify prompt guesses without contributing random
     // alternatives to the deterministic cross-request learner.
     if (!m || !d->width || d->sampled || !ids || prompt<1) return;
@@ -67,9 +69,90 @@ void cf_lookup_finish(CfLookup *d) {
     d->memory=NULL;
 }
 
+// Require one unambiguous token-aligned occurrence in a complete call.
+// The surrounding syntax stays unchanged. A new value may use more or
+// fewer tokens than the original, even for one word in the prompt.
+static int substitute(const CfToolFormat *f,const int *before,int n,const int *after,int m,
+                      const int *reply,int length,int *out) {
+    if (!length || reply[0]!=f->begin) return 0;
+    int end=1;
+    while (end<length && reply[end]!=f->end) end++;
+    if (end>=length || end>=2*CF_LEARN_ROWS) return 0;
+    int tmp[CF_LEARN_ROWS];
+    int width=f->literal(f->tokenizer,before,n,tmp,CF_LEARN_ROWS);
+    if (width<1 || width>CF_LEARN_ROWS) return 0;
+    int at=0;
+    for (int j=1;j+width<=end;j++) {
+        if (memcmp(reply+j,tmp,width*sizeof(int))) continue;
+        if (at) return 0;
+        at=j;
+    }
+    if (!at) return 0;
+    int size=f->literal(f->tokenizer,after,m,tmp,CF_LEARN_ROWS);
+    if (size<1 || size>CF_LEARN_ROWS || end+1-width+size>CF_LEARN_ROWS) return 0;
+    memcpy(out,reply,at*sizeof(int));
+    memcpy(out+at,tmp,size*sizeof(int));
+    memcpy(out+at+size,reply+at+width,(end+1-at-width)*sizeof(int));
+    return end+1-width+size;
+}
+
+// A copied value needs two different examples of the same operation.
+// An exact match or any disagreement leaves normal suffix lookup in charge.
+// The candidate is request-local and never bypasses target verification.
+void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+                  const CfToolFormat *format,int trace) {
+    d->count=0;
+    if (!r || r->count<2 || !ids || prompt<17) return;
+    int window=prompt<CF_PREFIX ? prompt : CF_PREFIX;
+    ids+=prompt-window;
+    int count=0,distinct=0,length=0;
+    const int *first=NULL;
+    for (int i=0;i<r->count;i++) {
+        const CfExample *e=r->examples+i;
+        int span[4],candidate[CF_LEARN_ROWS];
+        int match=cf_copy_span(e->ids,e->prompt,ids,window,span);
+        if (match<0) return;
+        if (!match) continue;
+        const int *value=e->ids+span[0];
+        int n=substitute(format,value,span[1],ids+span[2],span[3],
+                         e->ids+e->prompt,e->n-e->prompt,candidate);
+        if (!n) return;
+        if (!first) {
+            memcpy(d->ids,candidate,n*sizeof(int));
+            first=value;
+            length=span[1];
+            count=n;
+        } else {
+            if (n!=count || memcmp(d->ids,candidate,n*sizeof(int))) return;
+            if (span[1]!=length || memcmp(first,value,length*sizeof(int))) distinct=1;
+        }
+    }
+    if (distinct) {
+        d->start=prompt;
+        d->count=count;
+        if (trace) fprintf(stderr,"Drafting %d tokens with a value copied from the prompt\n",count);
+    }
+}
+
+void cf_lookup_copy(CfLookup *d,const int *ids,int prompt,const CfToolFormat *format) {
+    if (d->memory) cf_tool_copy(&d->copy,&d->memory->model.replay,ids,prompt,format,d->trace);
+}
+
+int cf_tool_extend(const CfToolDraft *d,const int *history,int n,int *out,int room) {
+    int used=n-d->start;
+    if (room<1 || used<0 || used>=d->count ||
+        memcmp(d->ids,history+d->start,used*sizeof(int))) return 0;
+    int count=d->count-used;
+    if (count>room) count=room;
+    memcpy(out,d->ids+used,count*sizeof(int));
+    return count;
+}
+
 // Extend a private suffix. Never overwrite live history or expose an
 // observed token without first scoring the proposed row on the target.
 static int learned_draft(CfLookup *d,const int *history,int n,int room) {
+    int copied=cf_tool_extend(&d->copy,history,n,d->ids+1,room-1);
+    if (copied) return copied;
     int ids[CF_PREFIX+CF_LEARN_ROWS];
     int prefix=n<CF_PREFIX ? n : CF_PREFIX;
     memcpy(ids,history+n-prefix,prefix*sizeof(int));
