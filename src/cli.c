@@ -128,6 +128,7 @@ static const Command commands[]={
         "  cfllm inspect --vocab [SPEC] MODEL [--limit N]   List tokens and protected IDs\n"
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
+        "  cfllm inspect --experts --cap tools MODEL   Route special markers or filter --ids by capability\n"
         "  cfllm -j inspect --expert-report MODEL --prompt TEXT -n 16   All four views in one pass\n"
         "  cfllm inspect --expert-trace MODEL --prompt TEXT   Ranked routes by position\n"
         "  cfllm inspect --expert-usage MODEL --file PATH    Active, unseen and disabled experts\n"

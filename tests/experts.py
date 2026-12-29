@@ -41,11 +41,23 @@ with tempfile.TemporaryDirectory() as tmp:
     (folder/"vocab.json").write_text(json.dumps({"A": 0, "B": 1, "C": 8192}))
     for spec in ("", "1-", "-2", "0x1", "0,1,", "9-3", "0-8192", "2", "8193"):
         assert "Use --ids" in cli("inspect", "--experts", "--ids", spec, folder, ok=False).stderr
+    assert "No tools markers" in cli("inspect", "--experts", "--cap", "tools", folder, ok=False).stderr
+    cli("inspect", "--experts", "--cap", "tools", folder, "--suggest-drop", "1",
+        "--vocab", "han", "--ids", "1", ok=False)
     cfg["exuo_experts_per_layer"] = [3]
     (folder/"config.json").write_text(json.dumps(cfg))
     cli("inspect", "--experts", folder, ok=False)
 
 if len(sys.argv)>1:
+    tools = json.loads(cli("inspect", "--cap", "tools", "-j", sys.argv[1]).stdout)["capabilities"][0]
+    auto = inspect("--cap", "tools", sys.argv[1], "--cuda", "--layer", "0")
+    assert auto["synthetic"] and auto["marker_positions"] == tools["markers"] > 0
+    assert sum(r["hits"] for r in auto["layers"][0]["experts"]) == tools["markers"] * auto["top_k"]
+    ids = ",".join("32," + str(t["id"]) for t in tools["tokens"])
+    args = ["--expert-trace", sys.argv[1], "--cuda", "--ids", ids, "--layer", "0"]
+    filtered = inspect("--cap", "tools", *args)
+    assert not filtered["synthetic"] and filtered["marker_positions"] == tools["markers"]
+    assert filtered["routes"] == inspect(*args)["routes"][1::2]
     prompt="The capital of Spain is"
     trace = json.loads(cli("inspect", "-j", "--expert-report", sys.argv[1], "--cuda",
                            "--prompt", prompt, "-n", "4", timeout=600).stdout)

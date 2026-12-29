@@ -1,6 +1,7 @@
 // Inventory reads only model metadata. Token associations come from actual
 // routing decisions in a forward pass, never from a guessed expert label.
 #include "experts.h"
+#include "capabilities.h"
 #include "expert_reports.h"
 #include "cli.h"
 #include "config.h"
@@ -139,6 +140,21 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
     int ids[CONTEXT];
     int generate=trace.generate;
     int n=input ? sequence(trace.vocab,input,ids) : 0;
+    if (!input && !prompt && trace.capability) {
+        int cap=capability_id(trace.capability);
+        for (int i=0;i<trace.vocab->size;i++) if (capability_marker(trace.vocab->words+i)==cap) {
+            if (n==CONTEXT-generate) {
+                fprintf(stderr,"Too many markers. Choose a subset with --ids\n");
+                return 1;
+            }
+            ids[n++]=i;
+        }
+        if (!n) {
+            fprintf(stderr,"No %s markers in this tokenizer\n",trace.capability);
+            return 1;
+        }
+        trace.synthetic=1;
+    }
     if (input && !n) {
         fprintf(stderr,"Use --ids with up to %d valid IDs or inclusive ranges separated by commas\n",CONTEXT);
         return 1;
@@ -157,10 +173,10 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
         QTokens t={0};
         QState *s=q_new();
         float *logits=malloc(q_vocab()*sizeof(float));
-        int bad=!s || !logits || (!input && (q_tokens(&t,CONTEXT) || q_text(&t,prompt)));
-        trace.prompt=input ? n : t.count;
+        int bad=!s || !logits || (!n && (q_tokens(&t,CONTEXT) || q_text(&t,prompt)));
+        trace.prompt=n ? n : t.count;
         int next=bad || trace.prompt>CONTEXT-generate ? -1 :
-            q_prefill(s,input ? ids : t.ids,trace.prompt,logits);
+            q_prefill(s,n ? ids : t.ids,trace.prompt,logits);
         for (int i=0;i<generate && next>=0 && next!=q_eos() && next!=q_eos()+2;i++)
             next=q_step(s,next,i+1<generate,logits);
         q_tokens_free(&t);
@@ -170,22 +186,22 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
     }
     if (m->ink) {
         InkOptions o={.device=device,.context=CONTEXT,.threads=threads,.limit=generate,.raw=1,
-                      .probe_ids=input ? ids : NULL,.probe_count=n,.probe_prompt=&trace.prompt};
-        return ink_run(m->path,input ? "" : prompt,&o);
+                      .probe_ids=n ? ids : NULL,.probe_count=n,.probe_prompt=&trace.prompt};
+        return ink_run(m->path,n ? "" : prompt,&o);
     }
     if (m->gpt) {
         if (device!=DEVICE_CUDA && device!=DEVICE_HIP) {
             fprintf(stderr,"Use CUDA or HIP for GPT-OSS probes\n"); return 1;
         }
         if (gpt_start(m->path,device,CONTEXT,0)) return 1;
-        trace.prompt=gpt_probe(prompt,input ? ids : NULL,n,generate);
+        trace.prompt=gpt_probe(prompt,n ? ids : NULL,n,generate);
         gpt_end();
         return trace.prompt<1;
     }
     FlashEngine engine;
     FlashSession session={0};
     if (fs_load(&engine,m->path,CONTEXT,device,m->cfg.memory_bytes,1)) return 1;
-    if (!input) n=ft_raw(engine.tokens,prompt,ids,CONTEXT);
+    if (!n) n=ft_raw(engine.tokens,prompt,ids,CONTEXT);
     trace.prompt=n;
     int bad=n<1 || n>CONTEXT-generate || fs_allocate(&session,&engine,n+generate,NULL) || fs_bind(&session);
     int next=0;
@@ -196,6 +212,19 @@ static int probe(const Layout *m,const char *prompt,const char *input,int device
     fs_free(&session);
     fs_unload(&engine);
     return bad;
+}
+
+// Keep the full causal context for inference, then restrict each report
+// to positions that actually carried a matching control token.
+static void marker_window(int cap) {
+    int n=0;
+    for (int i=0;i<trace.count;i++) {
+        ExpertRoute *r=trace.routes+i;
+        if (capability_marker(trace.vocab->words+trace.tokens[r->position])!=cap) continue;
+        if (!r->visit) trace.markers++;
+        trace.routes[n++]=*r;
+    }
+    trace.count=n;
 }
 
 static int by_expert(const void *a,const void *b) {
@@ -286,6 +315,7 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
             while (pos<total && hits[pos].key<key) pos++;
             int start=pos;
             while (pos<total && hits[pos].key==key) pos++;
+            if (trace.capability && expert<0 && start==pos) continue;
             if (cli_json && printed) putchar(',');
             row(hits,l,e,start,pos,limit,freq);
             printed++;
@@ -294,7 +324,7 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
     free(hits);
     free(freq);
     if (cli_json) puts("]}");
-    return !printed || ferror(stdout);
+    return (!printed && !trace.capability) || ferror(stdout);
 }
 
 // A single retained token (including a control token) vetoes an exclusion.
@@ -429,12 +459,17 @@ static int number(const char *s,int min,int max,int *value) {
 
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,view=VOCABULARY;
-    int generate=-1,phase=-1,mass=-1,min_hits=-1,sort=-1;
+    int generate=-1,phase=-1,mass=-1,min_hits=-1,sort=-1,cap=0;
     const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL,*input=NULL;
     for (int i=2;i<argc;i++) {
         const char *s=argv[i];
         if (!strcmp(s,"--experts")) continue;
+        if (!strcmp(s,"--cap") && !cap && i+1<argc) {
+            cap=capability_id(argv[++i]);
+            if (!cap) return 1;
+            continue;
+        }
         if (!strcmp(s,"--expert-vocab")) sample=1;
         else if ((!strcmp(s,"--expert-report") || !strcmp(s,"--report")) && !view) view=EXPERT_REPORT;
         else if ((!strcmp(s,"--expert-trace") || !strcmp(s,"--trace")) && !view) view=TIMELINE;
@@ -482,6 +517,7 @@ int inspect_experts(int argc,char **argv) {
         else goto usage;
     }
     if (!source || (input && (prompt || file))) goto usage;
+    if (cap && minimum>=0) goto usage;
     if (phase==PHASE_DECODE && generate<1) goto usage;
     if (view!=PAIRS && view!=TRANSITIONS && view!=EXPERT_REPORT && (min_hits>=0 || sort>=0)) goto usage;
     if (minimum>=0 && (!spec || (!file && !prompt && !input) || top || drop || view || limit>=0)) goto usage;
@@ -501,10 +537,17 @@ int inspect_experts(int argc,char **argv) {
     trace.phase=phase<0 ? PHASE_ALL : phase;
     trace.mass=mass>=0 ? mass : trace.generate ? model.cfg.expert_mass : 0;
     if (expert_policy.top) model.k=expert_policy.top;
-    if (!input && !prompt && !file && (sample || view || expert>=0 || spec || top || drop ||
+    if (cap) {
+        trace.capability=capability_name(cap);
+        if (!view && !sample) {
+            view=USAGE;
+            trace.brief=1;
+        }
+    }
+    if (!cap && !input && !prompt && !file && (sample || view || expert>=0 || spec || top || drop ||
                                       trace.generate || phase>=0 || mass>=0))
         prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
-    if (!input && !prompt && !file) return report(&model,layer,expert,0,0);
+    if (!cap && !input && !prompt && !file) return report(&model,layer,expert,0,0);
     char *text=file ? corpus(file) : NULL;
     if (file) prompt=text;
     Vocabulary v={0};
@@ -512,9 +555,10 @@ int inspect_experts(int argc,char **argv) {
     trace.k=model.k;
     trace.vocab=&v;
     expert_probe=observe;
-    int bad=(!input && (!prompt || !*prompt)) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
+    int bad=(file && !text) || (prompt && !*prompt) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
         probe(&model,prompt,input,device) || expert_window(&trace);
-    if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==VOCABULARY ? 6 : 10;
+    if (!bad && cap) marker_window(cap);
+    if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==VOCABULARY ? 6 : trace.brief ? 8 : 10;
     ExpertFilter filter={layer,expert,limit,min_hits<0 ? 1 : min_hits,sort<0 ? BY_HITS : sort};
     if (!bad) {
         if (view) bad=expert_render(&trace,&filter,view);

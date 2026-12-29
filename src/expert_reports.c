@@ -84,6 +84,15 @@ void expert_header(const ExpertLog *log) {
         else putchar((i-log->prompt)%8==7 || i==log->positions-1 ? '\n' : ' ');
     }
     if (cli_json) fputs("],",stdout);
+    if (log->capability) {
+        if (cli_json) printf("\"capability\":\"%s\",\"marker_positions\":%d,\"synthetic\":%s,",
+                             log->capability,log->markers,log->synthetic ? "true" : "false");
+        else {
+            printf("%s   %d marker positions   %s\n",log->capability,log->markers,
+                   log->synthetic ? "synthetic control sequence" : "filtered in context");
+            if (!log->markers) puts("No matching control IDs in this phase. Use --ids for exact markers.");
+        }
+    }
 }
 
 static int matches(const ExpertRoute *r,const ExpertFilter *f) {
@@ -166,6 +175,21 @@ static void usage_layer(const ExpertLog *log,const ExpertFilter *f,int layer,int
         else if (rows[i].hits) active[a++]=i;
         else unseen[u++]=i;
     }
+    qsort(rows,width,sizeof(Usage),busiest);
+    if (log->brief && !cli_json) {
+        printf("%5d %7d %7d  ",layer,decisions,a);
+        int shown=0;
+        for (int i=0;i<a && (!f->limit || shown<f->limit);i++) {
+            if (f->expert>=0 && f->expert!=rows[i].id) continue;
+            if (shown && !(shown%8)) printf("\n%23s","");
+            printf(" %3d×%d",rows[i].id,rows[i].hits);
+            shown++;
+        }
+        if (f->expert<0 && shown<a) printf("  +%d",a-shown);
+        else if (!shown) putchar('-');
+        putchar('\n');
+        return;
+    }
     if (cli_json) printf("{\"layer\":%d,\"width\":%d,\"decisions\":%d,",layer,width,decisions);
     else printf("\nLayer %d   %d decisions   %d experts\n",layer,decisions,width);
     membership("active",active,a);
@@ -173,7 +197,6 @@ static void usage_layer(const ExpertLog *log,const ExpertFilter *f,int layer,int
     membership("masked",masked,m);
     if (cli_json) fputs("\"experts\":[",stdout);
     else puts("   ID    HITS  PROMPT  DECODE   FIRST    KEPT   CTRL   COVER%   SHARE%");
-    qsort(rows,width,sizeof(Usage),busiest);
     int shown=0;
     for (int i=0;i<width && (!f->limit || shown<f->limit);i++) {
         const Usage *r=rows+i;
@@ -212,6 +235,7 @@ static int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
         }
     }
     if (cli_json) fputs("\"layers\":[",stdout);
+    else if (log->brief) puts("LAYER  ROUTES  ACTIVE   EXPERT × HITS");
     int shown=0;
     for (int l=0;l<EXPERT_LAYERS;l++) {
         if (!log->width[l] || (f->layer>=0 && f->layer!=l) || f->expert>=log->width[l]) continue;

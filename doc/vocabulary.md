@@ -365,3 +365,31 @@ The text table shows one example per row by default. Use `--cap NAME` for
 a single row with every marker or `--limit 0` for all rows with all markers.
 JSON lists every matching ID and spelling by default. Its `bytes` field
 is `null` for a GGUF tensor encoding of unknown size.
+
+## Find experts that process capability markers
+
+```sh
+./cfllm inspect --experts --cap tools etc/qwen4.toml
+./cfllm inspect --expert-vocab --cap voice etc/qwen4.toml --layer 1
+./cfllm -j inspect --expert-report --cap tools etc/qwen4.toml --ids 32,248058,33,248059
+```
+
+With no input, the probe feeds the matching protected IDs in tokenizer
+order as one synthetic sequence. The short table ranks experts in each
+layer by hits and then weight. For example, `67×4` means expert 67 ran
+four times. Use `--limit 0` to expand it or `-j` for full usage records.
+
+With `--ids`, `--prompt` or `--file`, inference sees the full context.
+Only positions containing a matching marker contribute to the report.
+The example uses the full Qwen4 tool call delimiters at positions 1 and
+3. Check `--cap tools` on your own model before reusing IDs. Raw text
+can tokenize a literal marker into ordinary pieces. JSON includes
+`capability`, `marker_positions` and `synthetic`. Layer, phase and expert
+filters work as in the other reports.
+
+These are routes for control tokens. An image placeholder supplies no
+pixels and a voice marker supplies no audio. For tools, compare against
+a full formatted call including arguments and the response without the
+marker filter. Protect the routes your application needs in the
+[pruning experiment](expert-pruning.md). Shared marker hits alone cannot
+establish an expert's sole function.
