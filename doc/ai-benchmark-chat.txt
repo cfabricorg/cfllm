@@ -1,0 +1,6 @@
+Write a Python function that merges two sorted lists. Include a docstring and two tests. Return code only.
+In production the inputs are generators, and len() fails. Show a streaming version using only iter() and next(). Keep duplicates and handle empty inputs.
+Add a pytest regression test that fails if the merge consumes an entire input before producing its first result. Explain the assertion in one sentence.
+We now merge (timestamp, source) records. Compare timestamps only and take the left input first on ties. Show the full revised function with a key argument.
+Review that implementation for an edge case involving exhausted iterators. Give a minimal reproducer and the smallest fix, or explain why it is safe.
+Write three short pytest tests for the final version covering empty inputs, tied timestamps and an infinite input. Use itertools.islice where needed. Return only code.

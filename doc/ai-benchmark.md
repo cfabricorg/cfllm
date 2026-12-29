@@ -47,6 +47,24 @@ model**. Consistent spelling keeps repeated runs together. Inspect the
 detected device before publishing. For GPU tests, verify sufficient free
 memory for the model. Include only models that fit.
 
+## Replay a coding conversation in the terminal
+
+The [six-turn conversation](ai-benchmark-chat.txt) starts with the same
+merge function, then asks for a streaming fix, a regression test, a new
+comparison key, a review and a final test suite. Each line is a user
+message. A single `cfllm chat` process retains the actual replies and
+can reuse previous tokens.
+
+```sh
+./cfllm chat etc/qwen4-exuo.toml < doc/ai-benchmark-chat.txt
+./cfllm chat --json --timings -n 512 etc/qwen4-exuo.toml < doc/ai-benchmark-chat.txt
+```
+
+Both commands run the conversation. The first prints terminal rates,
+the second gives per-turn JSON for scripts. Use the **decode** rate to
+compare generated tokens. Prefill counts new input tokens processed per
+second. The overall output rate includes time spent on the prompt.
+
 ## What gets measured
 
 The [runner](../tools/ai-benchmark.py) reads the [one-line coding prompt](ai-benchmark.txt).
