@@ -238,6 +238,19 @@ either output or query/value adapters. To serve OpenAI chat requests
 and [tool calls](gpu.md#tool-calls), start `./cfllm etc/gpu/qwen3.toml`.
 The HTTP server uses a single worker and reuses matching KV prefixes.
 
+For batched CUDA inference, add `--tensor-cores` or set
+`tensor_cores = true` in `[qwen3]`. Use `--no-tensor-cores` to override
+the profile. This is opt-in. The kernel splits FP32 activations into
+a leading part and a rounding residual, both FP16 for NVFP4 projections
+and both BF16 for the output head. It accumulates both products in
+FP32. Rounding and summation order can change a close token choice.
+One to three input rows still use the original FP32 path.
+
+```sh
+./cfllm --cuda --tensor-cores --learn etc/gpu/qwen3.toml
+python3 tests/q3learn.py "$QWEN3" --cuda --tensor-cores
+```
+
 By default the last argument is a user message. Use `--raw TEXT` for a
 plain continuation. Use `--chat FILE` for one compact JSON request with
 `messages` and optional `tools`, or `--chat -` for stdin. Chat mode
@@ -277,6 +290,16 @@ across requests. Use one process per trusted session. Stochastic sampling
 and constrained generation skip learning. Failed or truncated replies
 are discarded. Set `CFLLM_DRAFT_TRACE=1` to see proposal and match counts
 with `source=learned` or `source=prompt`.
+
+A learned draft can occupy up to 31 of 32 rows in a single forward pass.
+The last prompt tile can also verify guesses alongside the new prompt
+tokens. For tool calls, two distinct examples can teach the proposer to
+copy a variable value, such as a city, from a matching prompt. This
+requires one short change between matching spans, one occurrence of the
+old value in the call and agreement on the new call. The replacement is
+tokenized again, so a different number of tokens can fit. Ambiguity
+disables this shortcut. Use whole-response latency when comparing these
+runs. HTTP decode statistics exclude tokens verified during prefill.
 
 The model checks each draft and can replace a guessed city, function
 name or any other token. Its weights stay frozen. Use
@@ -433,7 +456,9 @@ multi-step tasks answer different questions.
 CPU is the default. Add `--cuda` to `tune qwen3` or `eval qwen3` for
 the output adapter to run the frozen projections, feed-forward layers
 and supported attention on the GPU. The CPU still computes the LoRA
-updates. Use the same backend when resuming an interrupted run. Floating
+updates. Add `--cuda --tensor-cores` to use the same split inputs as
+[batched inference](#local-qwen3-8b-inference). Resume with the same
+backend and Tensor Core setting as the original training run. Floating
 point results can vary slightly across backends. You can serve either
 adapter on CPU or GPU. Training query and value projections uses the CPU.
 

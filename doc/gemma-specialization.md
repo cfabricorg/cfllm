@@ -342,12 +342,24 @@ path. A miss emits the target correction. New contexts fall back to prompt
 lookup, the installed assistant or ordinary decoding. Batched and single-row
 arithmetic differ, so a change of verification width can affect close calls.
 
-For greedy CUDA Tensor Core requests, a partial final prompt tile with
-at least two rows can check three or more learned tokens in its spare
-rows. An identical prompt can reuse the cached prefix up to the final two
-rows. A one-row tail keeps its ordinary FP32 prediction. Sampling, guided
-output and calibration skip this optimization. Look for
+For short tool calls the learner can also propose a new argument. After
+two distinct examples of the same operation, a changed prompt span such
+as a city can replace its single occurrence in the draft. The tokenizer
+encodes the replacement in the call's context. Ambiguous changes and
+disagreement between examples fall back to ordinary lookup. Gemma still
+checks the result and the caller remains responsible for executing tools.
+
+For greedy CUDA Tensor Core requests, the last prompt tile can check
+three or more learned tokens in its spare rows. It reuses the matching
+KV prefix up to the changed argument, retaining at least two prompt
+rows for batched arithmetic. A ring wrap can shorten reuse. Look for
 `Gemma prefill source=learned` in the trace.
+
+A one-row final tile uses FP32. An immediately repeated, identical
+prompt can reuse its first prediction after a completed greedy response
+if enough learned tokens are available for the next verification tile.
+Any intervening prompt invalidates this shortcut. Sampling, guided
+output and calibration skip both optimizations.
 
 Measure elapsed time for the complete reply when comparing these runs.
 Verification in the prompt tile counts toward time to first token.
