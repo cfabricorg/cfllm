@@ -86,7 +86,7 @@ or run `make ai-benchmark AI_BENCH_ARGS='--backend cuda'` for NVIDIA.
 
 | Model | Hardware | Backend | Decode tokens | Median tok/s |
 |---|---|---|---:|---:|
-| TinyStories 260K | NVIDIA Jetson AGX Thor | CPU | 47 | 8,451.81 |
+| TinyStories 260K | NVIDIA Jetson AGX Thor | CPU | 47 | 8,363.66 |
 | BitNet 2B | NVIDIA Jetson AGX Thor | CUDA | 47 | 48.99 |
 | Bonsai 8B | NVIDIA Jetson AGX Thor | CUDA | 47 | 25.66 |
 | CoPaw Flash 9B | NVIDIA Jetson AGX Thor | CUDA | 47 | 18.33 |
