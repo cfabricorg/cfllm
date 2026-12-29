@@ -73,29 +73,34 @@ The [Metal profile](gpt-oss.md) also supports reasoning channels.
 
 ## Automatic speculative decoding
 
-Use the usual CLI or HTTP request. For greedy generation, eligible
-decoders can use earlier token sequences in the request to propose
-several tokens at once. The loaded target scores each position. On a
-miss, the worker emits the target correction, discards the remaining
-predictions and restores the valid cache length. Short tails, weak
-matches and poor acceptance can send the decoder back to ordinary steps.
-Prompt lookup requires no additional weights or conversion.
+Run the usual CLI command or HTTP request. With no extra model or
+conversion, prompt lookup can propose a continuation from earlier
+tokens in the request. The loaded target checks the guesses in one
+causal batch. A miss emits the target's correction and discards the
+remaining guesses. Weak matches, short tails and poor acceptance can
+send the decoder back to ordinary steps.
+
+For sampling, the worker draws from the target in order and stops at
+the first miss. Discarded rows consume no random draws. Guided output
+bypasses shared lookup. Batch arithmetic can affect close scores, so
+compare outputs with your own weights and seed.
 
 | Target | Available verification path |
 |---|---|
-| [Flash GGUF](flash.md#implementation-and-coverage) | Four positions on CUDA, CPU and staged GPU for non-recurrent text models. Includes GLM, Llama, dense and MoE Qwen and the staged Gemma 3 path |
-| Gemma 4 31B | Greedy lookup on CPU, staged GPU and full CUDA. Compatible CUDA profiles can also use the Gemma assistant |
+| [Flash GGUF](flash.md#implementation-and-coverage) | Four positions on CUDA, CPU and staged GPU, including GLM, Llama, dense and MoE Qwen, Qwen3.5 hybrids with spare memory and staged Gemma 3 |
+| Gemma 4 31B | CPU, staged GPU and full CUDA. Compatible CUDA profiles can also use the Gemma assistant |
 | Qwen3 8B NVFP4 | Up to eight positions on CPU or GPU, including the configured adapter when scoring |
-| Qwen4 | Configured DFlash2 or MTP takes priority. CUDA profiles without a drafter can use up to eight lookup positions. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback |
+| Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback |
 | GPT-OSS 20B | Up to four positions on CUDA or HIP using grouped experts. Metal retains its own verifier |
+| Native Inkling SQ15 | Two positions on CUDA for greedy decoding. Each position has its own convolution history and the local attention window stays at 1,024 tokens |
+| TinyStories 260K | Two positions on CUDA for strong matches. Ordinary greedy chunks still overlap host output |
 
-Lookup works in token IDs. Weight format matters to the target loader
-and kernels. A different GGUF architecture or unsupported quantization
-still needs a compatible decoder. GLM-4.6V can draft text after the
-image. Qwen3.5 Flash hybrids, native Inkling SQ15 and TinyStories keep
-their existing execution paths. Forwarded requests depend on the
-upstream engine. Shared lookup skips sampling and guided output.
-Gemma's existing assistant can also verify sampled tokens.
+Lookup operates on token IDs, so it works across the weight formats
+supported by each target's loader and kernels. A new GGUF architecture
+or unsupported quantization still needs a compatible decoder. GLM-4.6V
+can draft text after the image. Inkling and TinyStories keep their
+ordinary CPU and HIP paths. Forwarded requests depend on the upstream
+engine.
 
 Use `CFLLM_DRAFT_TRACE=1` for proposal counts and `CFLLM_NO_DRAFT=1`
 to disable speculation on these local paths. Set them before starting
@@ -115,23 +120,32 @@ may find nothing. Wall time includes startup, loading and prefill.
 When available, the decode rate starts after the first token. Backends
 that time the prompt and answer together report `including_prompt_tok_s`.
 
-On shared Jetson Thor hardware, three pairs of 40-token CUDA runs
-produced the following medians. GLM used the working build at `2ababd5`
-and the other runs used `8bc5e0a`. Output bytes matched within
-each comparison. Other GPU processes were present, so small changes
+To compare sampled HTTP responses, run
+`python3 tests/sample-draft.py etc/sophon-flash.toml` after pulling
+`sophon:4b`. This starts a worker in each mode, checks two fixed seeds,
+compares choices and completion lengths, and requires at least one
+proposal in automatic mode.
+
+On shared Jetson Thor hardware, three pairs of 40-token greedy CUDA
+runs produced the following medians. GLM used the working build at
+`2ababd5`, CoPaw used `b510de4` and the other runs used `8bc5e0a`.
+Output bytes matched within each comparison. Other GPU processes were present, so small changes
 can reflect load. The sky question asked why the sky appears blue in
 daylight and red at sunset.
 
 | Model and task | Disabled tok/s | Automatic tok/s | Accepted per automatic run |
 |---|---:|---:|---:|
 | GLM-4.7-Flash counting | 41.16 | 48.53 | 12 of 12 |
+| CoPaw Flash 9B counting | 12.40 | 20.43 | 12 of 12 |
 | Sophon-4B counting | 27.26 | 36.06 | 14 of 15 |
 | Llama 3.2 3B counting | 33.24 | 34.55 | 8 of 9 |
 | Sophon-4B sky explanation | 25.63 | 26.33 | No proposals |
 
 Speed depends on the number of predictions that can share each target
-pass and the cost of checking rejected guesses. The sky runs used
-ordinary decoding in both modes. See the [GLM and Qwen4 comparison](flash.md#why-qwen4-decodes-predictable-text-faster)
+pass and the cost of checking rejected guesses. CoPaw's median wall
+time including startup fell from 5.88 to 5.39 seconds. The sky runs
+used ordinary decoding in both modes. Sampled output and short pairs
+can cost more to verify than they save. See the [GLM and Qwen4 comparison](flash.md#why-qwen4-decodes-predictable-text-faster)
 for the effect of a trained draft model.
 
 ## Tool calls

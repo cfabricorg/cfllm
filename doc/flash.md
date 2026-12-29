@@ -102,7 +102,7 @@ download and accepts a local file or URL as well.
 Inputs up to 16 megapixels are resized to a fixed 336 by 336 RGB grid.
 Non-square images are stretched. The 24-layer encoder merges four patches
 per embedding and adds 144 visual positions plus two delimiters to the
-prompt. Greedy generation can draft from the text after the image.
+prompt. Greedy and sampled generation can draft from the text after the image.
 The verifier uses the same rotary positions as ordinary generation and
 keeps all 144 image rows in the cache. The estimate charges the
 projector and a further 256 MiB for image processing. Video,
@@ -137,7 +137,10 @@ copy, bounded prompt tiles and no draft model.
 The secondary targets use Q4_K_M. For conventional grouped-query
 attention, the FP16 cache costs `layers × KV heads × (key width + value
 width) × 2` bytes per token. For the hybrid models, count full-attention
-layers only and add the recurrent state. For GLM-4.7, use the compact
+layers only and add the recurrent state. The estimates above cover
+ordinary decoding. If the remaining budget permits it, lookup adds
+three recurrent snapshots per worker (158,072,832 bytes for CoPaw
+or 470,679,552 bytes for Micius). For GLM-4.7, use the compact
 cache calculation in [implementation and coverage](#implementation-and-coverage).
 
 The Sophon conversions contain the text
@@ -163,6 +166,14 @@ causal rows can share each dense projection. CUDA uses specialized
 Q4_K, Q5_K, Q6_K and Q8_0 kernels and a shared unpack for other
 supported formats. CPU and staged execution can verify with a bounded
 host buffer. With insufficient scratch they keep single-token decoding.
+
+For each Qwen3.5 recurrent layer, the verifier rotates through four
+copies of the convolution history and DeltaNet state. The fourth row
+can overwrite the starting state because verification always commits
+at least the confirmed input. After a mismatch the decoder selects the
+last valid state and shortens the attention cache to the same prefix.
+No replay is needed. If the snapshots do not fit, the model can still
+run one token at a time.
 
 - [GGUF bindings](../src/models/flash.c) validate dimensions and disjoint
   mapped views before device allocation. [CPU](../src/kernels/ggml.c)
@@ -212,7 +223,7 @@ host buffer. With insufficient scratch they keep single-token decoding.
 
 ## GLM-4.7 performance on Jetson AGX Thor
 
-### Greedy lookup, prefix hits and long attention
+### Prompt lookup, prefix hits and long attention
 
 With a compatible GLM-4.7 GGUF, full CUDA can verify up to three
 proposals alongside the last confirmed token. It uses only token
@@ -220,7 +231,10 @@ history from the current request. The model scores each position with
 its own causal limit. A mismatch keeps the target's correction and
 discards later KV positions. After a tile with fewer than two matched
 proposals, the decoder takes eight ordinary steps before trying again.
-Sampling and constrained output use the ordinary path.
+For temperature sampling, the verifier applies the same target sampler
+and seed as ordinary decoding. It stops drawing after the correction
+so a rejected suffix leaves the random sequence intact. Constrained
+output uses ordinary decoding.
 
 To see proposal matches and the time each target pass takes in
 `verify_ms`, run
@@ -454,6 +468,13 @@ byte for byte. The verification test also checks all four vocabulary
 rows against serial predictions, rejects a suffix and compares the
 entire cache after the correction. These checks cover graph replay
 and the transition to split attention.
+
+For Qwen3.5, `make check-flash-cuda` includes a reduced-width synthetic
+fixture with the fused 48-head projections. To check a full checkpoint
+with separate projections, run
+`./build/flash-parity-test "$(./cfllm pull copaw-flash:9b)"`.
+Both tests compare all four commit lengths, recurrent state, live KV
+and logits against serial CUDA, including the next prediction.
 
 A separate llama.cpp CPU run used the same Hub GGUF and the 15-token
 counting prompt. At each position, the three runs scored the same prefix
