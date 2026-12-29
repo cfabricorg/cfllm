@@ -35,6 +35,10 @@ class Teacher(BaseHTTPRequestHandler):
         if "tools" in body:
             args = {"city": "Paris"}
             if question == "wrong": args = {"other": "Paris"}
+            if question in ("ordered", "extra"):
+                args.update(days=3, unit="celsius")
+                if question == "extra":
+                    args["metadata"] = {"cities": ["a,b", "c"], "ref": None}
             fn = {"name": "weather", "arguments": args if question == "object" else json.dumps(args)}
             call = {"id": "call_1", "type": "function", "function": fn}
             message.update(content=None, tool_calls=[call])
@@ -112,6 +116,14 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Teacher)
         target.unlink()
         distill("", ok=True, source=source)
         assert json.loads(target.read_text())["messages"][0]["content"] == "from a file"
+        target.unlink()
+        forecast = json.loads((root/"tests/data/gemma4-forecast.json").read_text())
+        forecast["tools"][0]["function"]["name"] = "weather"
+        distill(encode(dict(forecast, **ask("ordered")), dict(forecast, **ask("extra"))), ok=True)
+        args = [json.loads(row)["messages"][-1]["tool_calls"][0]["function"]["arguments"]
+                for row in target.read_text().splitlines()]
+        assert list(args[0]) == ["city", "unit", "days"]
+        assert args[1] == dict(args[0], metadata={"cities": ["a,b", "c"], "ref": None})
     finally:
         http.shutdown()
 print("Teacher chat distillation, tool arguments, validation and private publication passed")
