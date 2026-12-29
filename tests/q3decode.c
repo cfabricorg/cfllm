@@ -1,6 +1,7 @@
 // Independent scalar checks and an optional full-checkpoint CPU regression.
 #include "../src/models/q3decode.c"
 #include <stdio.h>
+#include "../src/train/head.h"
 
 static int projection(int width) {
     unsigned char w[3*Q3_FF/2],scale[3*Q3_FF/16];
@@ -264,8 +265,49 @@ static int targets_check(void) {
     return 0;
 }
 
+// Different vocabulary and feature dimensions, both with tails. Compare
+// one full update with a serial sum of the per-token Chapel gradients.
+static int head_check(void) {
+    enum { rows=73,cols=29,n=17,params=(rows+cols)*HEAD_RANK };
+    float x[n*cols],base[n*rows],scores[n*rows],w[params]={0},m[params]={0},v[params]={0};
+    float grad[params]={0},serial[params]={0},weights[params],mean[params]={0},var[params]={0};
+    int labels[n];
+    for (int i=0;i<n*cols;i++) x[i]=(i%17-8)*.047f;
+    for (int i=0;i<n*rows;i++) base[i]=(i%13-6)*.021f;
+    for (int i=0;i<n;i++) labels[i]=(i*43)%rows;
+    head_init(w,cols);
+    for (int i=cols*HEAD_RANK;i<params;i++) w[i]=(i%7-3)*.035f;
+    memcpy(weights,w,sizeof(w));
+    HeadBatch job={rows,cols,n,labels,x,base,scores,grad,w,m,v};
+    if (head_batch(&job,0,1) || memcmp(w,weights,sizeof(w))) return 1;
+    for (int i=0;i<n;i++) {
+        float logits[rows],z[HEAD_RANK];
+        memcpy(logits,base+i*rows,sizeof(logits));
+        cf_lora_add(x+i*cols,w,z,logits,rows,cols,HEAD_RANK);
+        int best=0;
+        for (int j=1;j<rows;j++) if (logits[j]>logits[best]) best=j;
+        if (job.match[i]!=(best==labels[i]) || job.loss[i]!=cross_entropy(logits,rows,labels[i])) return 1;
+        cf_lora_backward(x+i*cols,w,z,logits,serial,rows,cols,HEAD_RANK);
+    }
+    double sum=0;
+    for (int i=0;i<params;i++) sum+=(double)serial[i]*serial[i];
+    double norm=sqrt(sum);
+    cf_adamw(weights,mean,var,serial,params,1.0/(norm>n ? norm : n),.001f,10,1000,.01f);
+    memcpy(scores,base,sizeof(scores));
+    job.frozen=NULL;
+    if (head_batch(&job,1,1) || memcmp(w,weights,sizeof(w)) ||
+        memcmp(m,mean,sizeof(m)) || memcmp(v,var,sizeof(v))) return 1;
+    for (int i=0;i<params;i++) if (grad[i]!=0) return 1;
+    job.n=HEAD_BATCH+1;
+    if (!head_batch(&job,2,0)) return 1;
+    job.n=1;
+    labels[0]=rows;
+    return !head_batch(&job,2,0);
+}
+
 int main(int argc,char **argv) {
     q_threads(12);
+    if (head_check()) { fprintf(stderr,"Head update failed\n"); return 1; }
     int rc=derivatives();
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");

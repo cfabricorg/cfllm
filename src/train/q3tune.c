@@ -6,12 +6,13 @@
 #include "q3lora.h"
 #include "qwen3.h"
 #include "lora.h"
+#include "head.h"
 #include "../models/qwen4.h"
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-enum { Rank=8, Params=(Q3_D+Q3_VOCAB)*Rank, MaxEpochs=10000, CachedBatches=64 };
+enum { Rank=HEAD_RANK, Params=(Q3_D+Q3_VOCAB)*Rank, MaxEpochs=10000, CachedBatches=64 };
 typedef Q3Id Id;
 struct Q3Adapter {
     char format[8];
@@ -219,72 +220,9 @@ static int features(Samples *d,const Q3Model *m,const char *path) {
 }
 
 typedef struct {
-    float grad[Params],scores[Q3_TILE*Q3_VOCAB],z[Q3_TILE*Rank],dz[Q3_TILE*Rank];
-    double loss[Q3_TILE];
-    int match[Q3_TILE];
+    float grad[Params],scores[Q3_TILE*Q3_VOCAB];
 } Work;
 typedef struct { long exact,calls; } Metrics;
-
-typedef struct {
-    const Q3Adapter *adapter;
-    const Batch *batch;
-    Work *work;
-    int measure,train;
-} HeadPass;
-
-// Each lane owns complete vocabulary rows. Reuse the temporary logit
-// tile for gradients and leave any cached frozen scores untouched.
-static void score_rows(void *arg,int lane,int lanes) {
-    HeadPass *job=arg;
-    const Batch *b=job->batch;
-    Work *w=job->work;
-    for (int i=lane;i<b->n;i+=lanes) {
-        float *y=w->scores+i*Q3_VOCAB;
-        if (b->scores) memcpy(y,b->scores+i*Q3_VOCAB,sizeof(float)*Q3_VOCAB);
-        cf_lora_add(b->hidden+i*Q3_D,job->adapter->w,w->z+i*Rank,y,Q3_VOCAB,Q3_D,Rank);
-        if (job->measure) {
-            int best=0;
-            for (int k=1;k<Q3_VOCAB;k++) if (y[k]>y[best]) best=k;
-            w->match[i]=best==b->labels[i];
-        }
-        w->loss[i]=cross_entropy(y,Q3_VOCAB,b->labels[i]);
-        if (job->train) cf_lora_dz8(job->adapter->w+Rank*Q3_D,y,w->dz+i*Rank,Q3_VOCAB);
-    }
-}
-
-static void head_gradient(void *arg,int lane,int lanes) {
-    HeadPass *job=arg;
-    Work *w=job->work;
-    int row=Q3_VOCAB*lane/lanes,col=Q3_D*lane/lanes;
-    int height=Q3_VOCAB*(lane+1)/lanes-row,width=Q3_D*(lane+1)/lanes-col;
-    cf_lora_batch8(job->batch->hidden+col,w->z,w->scores+row,w->dz,
-                   w->grad+col,w->grad+(Q3_D+row)*Rank,Q3_VOCAB,Q3_D,job->batch->n,height,width);
-}
-
-typedef struct {
-    Q3Adapter *a;
-    float *grad;
-    float scale,corr1,corr2;
-} Adam;
-
-static void adam_slice(void *arg,int lane,int lanes) {
-    Adam *job=arg;
-    Q3Adapter *a=job->a;
-    int start=Params*lane/lanes,n=Params*(lane+1)/lanes-start;
-    cf_adamw(a->w+start,a->m+start,a->v+start,job->grad+start,n,job->scale,0.001f,
-             job->corr1,job->corr2,0.01f);
-    memset(job->grad+start,0,sizeof(float)*n);
-}
-
-static void update(Q3Adapter *a,float *grad,int n) {
-    double sum=0;
-    for (int i=0;i<Params;i++) sum+=(double)grad[i]*grad[i];
-    double norm=sqrt(sum);
-    a->steps++;
-    Adam job={a,grad,1.0/(norm>n ? norm : n),
-              1.0/(1-pow(0.9,a->steps)),1.0/(1-pow(0.999,a->steps))};
-    q_parallel(adam_slice,&job);
-}
 
 // Cap the optional frozen-logit cache. Larger datasets recompute the
 // remaining head tiles each pass instead of retaining a vocabulary per label.
@@ -297,24 +235,21 @@ static double pass(Q3Adapter *a,const Q3Model *m,Samples *d,Work *w,int train,Me
             if (index<CachedBatches) b->scores=malloc(sizeof(float)*b->n*Q3_VOCAB);
             if (q3_head(m,b->hidden,b->scores ? b->scores : w->scores,b->n)) return -1;
         }
-        HeadPass job={a,b,w,metrics!=NULL,train};
-        if (b->n==1) score_rows(&job,0,1);
-        else q_parallel(score_rows,&job);
+        HeadBatch job={Q3_VOCAB,Q3_D,b->n,b->labels,b->hidden,b->scores,
+                       w->scores,w->grad,a->w,a->m,a->v};
+        if (head_batch(&job,train ? a->steps+1 : 0,metrics!=NULL)) return -1;
+        if (train) a->steps++;
         // Accumulate in dataset order for deterministic losses and updates.
         for (int i=0;i<b->n;i++) {
-            if (metrics && match) match=w->match[i];
+            if (metrics && match) match=job.match[i];
             if (metrics && b->end[i]) {
                 metrics->exact+=match;
                 if (b->end[i]==2) metrics->calls+=match;
                 match=1;
             }
-            loss+=w->loss[i];
+            loss+=job.loss[i];
         }
         if (!isfinite(loss)) return -1;
-        if (train) {
-            q_parallel(head_gradient,&job);
-            update(a,w->grad,b->n);
-        }
     }
     if (!d->targets) return 0.0;
     return loss/d->targets;
@@ -407,11 +342,7 @@ int q3_tune(int argc,char **argv) {
         a->rank=Rank;
         a->base=q3_identity(&m,argv[3]);
         if (!a->base) goto done;
-        unsigned rng=42;
-        for (int i=0;i<Q3_D*Rank;i++) {
-            rng=rng*1664525u+1013904223u;
-            a->w[i]=((int)(rng>>16)-32768)/2097152.0f;
-        }
+        head_init(a->w,Q3_D);
     }
     if (features(train,&m,argv[4])) goto done;
     if (resume && (a->data!=train->data || a->steps!=a->epochs*train->batches)) {
