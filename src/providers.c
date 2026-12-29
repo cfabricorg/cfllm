@@ -1,0 +1,290 @@
+// Named OpenAI chat providers. Reserve one backend at a time and never
+// replay a request after delivering any part of its response to the caller.
+#include "providers.h"
+#include "local.h"
+#include "timing.h"
+#include "json.h"
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+// Load libcurl only for the multi-provider profile. Use the stable easy
+// API option numbers so other builds need neither curl headers nor a link.
+enum {
+    WRITE_DATA=10001,URL=10002,WRITER=20011,TIMEOUT=13,POST_FIELDS=10015,
+    HEADERS=10023,CONNECT_TIMEOUT=78,NO_SIGNAL=99,NO_PROXY=10177,
+    RESPONSE_CODE=0x200002,CONTENT_TYPE=0x100012
+};
+static void *(*easy_init)(void);
+static void (*easy_cleanup)(void *);
+static int (*setopt)(void *,int,...);
+static int (*getinfo)(void *,int,...);
+static int (*perform)(void *);
+static void *(*append)(void *,const char *);
+static void (*free_list)(void *);
+
+int providers_init(void) {
+    void *lib=dlopen("libcurl.so.4",RTLD_NOW);
+    if (!lib) lib=dlopen("libcurl.4.dylib",RTLD_NOW);
+    if (!lib) return 1;
+    int (*init)(long)=dlsym(lib,"curl_global_init");
+    easy_init=dlsym(lib,"curl_easy_init");
+    easy_cleanup=dlsym(lib,"curl_easy_cleanup");
+    setopt=dlsym(lib,"curl_easy_setopt");
+    getinfo=dlsym(lib,"curl_easy_getinfo");
+    perform=dlsym(lib,"curl_easy_perform");
+    append=dlsym(lib,"curl_slist_append");
+    free_list=dlsym(lib,"curl_slist_free_all");
+    return !init || !easy_init || !easy_cleanup || !setopt || !getinfo || !perform ||
+           !append || !free_list || init(3);
+}
+
+typedef struct {
+    int active;
+    long calls,errors;
+    double delay[4],retry;
+} History;
+
+static History history[16];
+static int next;
+static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+
+void providers_list(int client,const Config *cfg,int metrics) {
+    char buf[8192];
+    int n=snprintf(buf,sizeof(buf),"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n"
+                   "{\"object\":\"list\",\"data\":[");
+    pthread_mutex_lock(&lock);
+    for (int i=metrics ? 0 : -1;i<cfg->count;i++) {
+        const char *name=i<0 ? "auto" : cfg->providers[i].name;
+        if (metrics) {
+            History *h=history+i;
+            n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"active\":%d,\"calls\":%ld,"
+                        "\"failures\":%ld,\"latency_ms\":[%.2f,%.2f,%.2f,%.2f]}",
+                        i ? "," : "",name,h->active,h->calls,h->errors,
+                        h->delay[0],h->delay[1],h->delay[2],h->delay[3]);
+        } else n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\"}",
+                          i<0 ? "" : ",",name);
+    }
+    pthread_mutex_unlock(&lock);
+    memcpy(buf+n,"]}\n",3);
+    send_all(client,buf,n+3);
+}
+
+// Prefer healthy primaries over fallbacks. For adaptive routing, measure
+// short/long and plain/tool traffic separately. Probe an unseen route
+// before comparing its elapsed time with already sampled routes.
+static int reserve(const Config *cfg,unsigned mask,int group,int pinned) {
+    int best=-1,tier=99;
+    double score=0,now=seconds();
+    pthread_mutex_lock(&lock);
+    for (int k=0;k<cfg->count;k++) {
+        int i=cfg->strategy==ROUTE_ROUND_ROBIN ? (next+k)%cfg->count : k;
+        if (!(mask&(1u<<i))) continue;
+        History *h=history+i;
+        int level=cfg->providers[i].fallback+2*(h->retry>now);
+        double value=0;
+        if (cfg->strategy==ROUTE_ADAPTIVE)
+            value=h->delay[group] ? h->delay[group]*(1+h->active) : h->active*1000.0;
+        if (level<tier || (level==tier && value<score)) {
+            best=i;
+            tier=level;
+            score=value;
+        }
+    }
+    if (!pinned) next=(best+1)%cfg->count;
+    history[best].active++;
+    history[best].calls++;
+    pthread_mutex_unlock(&lock);
+    return best;
+}
+
+static void finish(int i,int group,double ms,int failed) {
+    pthread_mutex_lock(&lock);
+    History *h=history+i;
+    h->active--;
+    if (failed) {
+        h->errors++;
+        h->retry=seconds()+10;
+    } else {
+        h->retry=0;
+        h->delay[group]=h->delay[group] ? .75*h->delay[group]+.25*ms : ms;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+typedef struct {
+    int fd,stream,started;
+    long status;
+    const char *name;
+    void *easy;
+    size_t used,cap;
+    char *data;
+} Response;
+
+static int deliver(Response *r,int stream) {
+    char header[320];
+    int n=snprintf(header,sizeof(header),"HTTP/1.1 %ld %s\r\nConnection: close\r\n"
+        "Content-Type: %s\r\nX-CFLLM-Backend: %s\r\n\r\n",r->status,r->status==200 ? "OK" : "Error",
+        stream ? "text/event-stream" : "application/json",r->name);
+    r->started=1;
+    return send_all(r->fd,header,n);
+}
+
+static size_t receive(char *ptr,size_t size,size_t count,void *arg) {
+    Response *r=arg;
+    size_t n=size*count;
+    if (!r->status) {
+        char *type=NULL;
+        if (getinfo(r->easy,RESPONSE_CODE,&r->status) || getinfo(r->easy,CONTENT_TYPE,&type)) return 0;
+        if (r->status==200 && r->stream && type && !strncasecmp(type,"text/event-stream",17))
+            if (deliver(r,1)) return 0;
+    }
+    if (r->started) return send_all(r->fd,ptr,n) ? 0 : n;
+    if (n>16777216-r->used) return 0;
+    if (r->used+n+1>r->cap) {
+        size_t cap=2*(r->used+n+1);
+        char *data=realloc(r->data,cap);
+        if (!data) return 0;
+        r->cap=cap;
+        r->data=data;
+    }
+    memcpy(r->data+r->used,ptr,n);
+    r->used+=n;
+    r->data[r->used]=0;
+    return n;
+}
+
+static int header(void **list,const char *value) {
+    void *updated=append(*list,value);
+    if (!updated) return 1;
+    *list=updated;
+    return 0;
+}
+
+static int post(const Provider *p,const char *body,Response *r) {
+    char auth[4096],url[560];
+    snprintf(url,sizeof(url),"%s/chat/completions",p->url);
+    r->easy=easy_init();
+    if (!r->easy) return 1;
+    void *list=NULL;
+    int bad=header(&list,"Content-Type: application/json") || header(&list,"Expect:");
+    if (*p->key_env) {
+        const char *key=getenv(p->key_env);
+        if (!key || !*key || strlen(key)>4000 || strpbrk(key,"\r\n")) bad=1;
+        else {
+            snprintf(auth,sizeof(auth),"Authorization: Bearer %s",key);
+            if (header(&list,auth)) bad=1;
+        }
+    }
+    void *e=r->easy;
+    bad=bad || setopt(e,URL,url) || setopt(e,NO_SIGNAL,1L) || setopt(e,NO_PROXY,"localhost,127.0.0.1") ||
+        setopt(e,CONNECT_TIMEOUT,5L) || setopt(e,TIMEOUT,(long)p->timeout) ||
+        setopt(e,HEADERS,list) || setopt(e,POST_FIELDS,body) ||
+        setopt(e,WRITE_DATA,r) || setopt(e,WRITER,receive) || perform(e);
+    easy_cleanup(e);
+    free_list(list);
+    return bad;
+}
+
+static int usable(Response *r) {
+    if (!r->used || memchr(r->data,0,r->used)) return 0;
+    Json j;
+    if (!json_parse(&j,r->data)) return 0;
+    size_t choice=json_first(&j,json_get(&j,1,"choices"));
+    size_t msg=json_get(&j,choice,"message");
+    char *text=json_string(&j,json_get(&j,msg,"content"));
+    int ok=!json_get(&j,1,"error") && ((text && text[strspn(text," \t\r\n")]) ||
+           json_first(&j,json_get(&j,msg,"tool_calls")) || json_first(&j,json_get(&j,msg,"content")));
+    free(text);
+    json_free(&j);
+    return ok;
+}
+
+static char *request(const Json *j,size_t model,const char *name) {
+    char *data=NULL;
+    size_t bytes;
+    FILE *f=open_memstream(&data,&bytes);
+    if (!f) return NULL;
+    if (model) {
+        fwrite(j->text,1,j->tokens[model].start,f);
+        json_quote(f,name);
+        fputs(j->text+j->tokens[model].end,f);
+    } else {
+        fputs("{\"model\":",f);
+        json_quote(f,name);
+        fputc(',',f);
+        fputs(j->text+j->tokens[1].start+1,f);
+    }
+    int bad=ferror(f);
+    if (fclose(f) || bad) { free(data); return NULL; }
+    return data;
+}
+
+void providers_chat(int client,const Config *cfg,const char *body,int length) {
+    Json j;
+    if (memchr(body,0,length) || !json_parse(&j,body)) { fail(client,400,"Invalid JSON"); return; }
+    size_t messages=json_get(&j,1,"messages"),model=json_get(&j,1,"model");
+    char *alias=json_string(&j,model),*user=NULL;
+    int stream=json_is(&j,json_get(&j,1,"stream"),'t');
+    int tools=json_first(&j,json_get(&j,1,"tools"))!=0;
+    int pinned=alias && strcmp(alias,"auto");
+    int duplicates=0,fields=0;
+    if (json_is(&j,1,'{')) for (size_t t=2;t<j.tokens[1].next;t=j.tokens[t+1].next) {
+        if (++fields>256) { duplicates=1; break; }
+        char *key=json_string(&j,t);
+        if (!key || json_get(&j,1,key)!=t+1) duplicates=1;
+        free(key);
+    }
+    if ((model && !alias) || !json_first(&j,messages) || duplicates) {
+        fail(client,400,"Expected a unique model and chat messages");
+        goto done;
+    }
+    for (size_t t=json_first(&j,messages);t;t=json_next(&j,messages,t)) {
+        char *role=json_string(&j,json_get(&j,t,"role"));
+        if (role && !strcmp(role,"user")) {
+            free(user);
+            user=json_string(&j,json_get(&j,t,"content"));
+        }
+        if ((role && !strcmp(role,"tool")) || json_first(&j,json_get(&j,t,"tool_calls"))) tools=1;
+        free(role);
+    }
+    int group=2*tools+(length>=4096);
+    unsigned mask=0;
+    for (int i=0;i<cfg->count;i++) {
+        const Provider *p=cfg->providers+i;
+        if (pinned) {
+            if (!strcmp(p->name,alias)) mask=1u<<i;
+        } else if ((!tools || p->tools) && length<=p->max_bytes &&
+                   (!*p->match || (user && strstr(user,p->match)))) mask|=1u<<i;
+    }
+    if (!mask) { fail(client,pinned ? 404 : 503,pinned ? "Unknown backend" : "No eligible backend"); goto done; }
+    while (mask) {
+        int i=reserve(cfg,mask,group,pinned);
+        const Provider *p=cfg->providers+i;
+        mask&=~(1u<<i);
+        double start=seconds();
+        char *payload=request(&j,model,p->model);
+        Response r={.fd=client,.name=p->name,.stream=stream};
+        int failed=!payload || post(p,payload,&r);
+        free(payload);
+        int retry=failed || !r.status || r.status==408 || r.status==429 || r.status>=500 ||
+                  (r.status==200 && !r.started && (stream || !usable(&r)));
+        double ms=1000*(seconds()-start);
+        finish(i,group,ms,retry);
+        if (!quiet) fprintf(stderr,"route %s status=%ld elapsed_ms=%.2f retry=%d\n",
+                            p->name,r.status,ms,retry && !r.started && mask);
+        if (!r.started && (!retry || !mask)) {
+            if (!failed && r.used && ((!retry && r.status==200) || r.status>=400)) {
+                if (!deliver(&r,0)) send_all(client,r.data,r.used);
+            } else fail(client,502,"No usable provider response");
+        }
+        free(r.data);
+        if (r.started || !retry) break;
+    }
+done:
+    free(alias);
+    free(user);
+    json_free(&j);
+}

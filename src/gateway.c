@@ -1,5 +1,6 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
+#include "providers.h"
 #include "pull.h"
 #include "models/gguf.h"
 #include "models/fsession.h"
@@ -239,7 +240,8 @@ static void serve(int client, Story *state) {
         send_all(client, ok, strlen(ok));
         return;
     }
-    int get = !strcmp(buf, "GET /v1/models HTTP/1.1");
+    int metrics=cfg.strategy && !strcmp(buf,"GET /v1/router/stats HTTP/1.1");
+    int get = metrics || !strcmp(buf, "GET /v1/models HTTP/1.1");
     if (!get && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
         strcmp(buf, "POST /v1/completions HTTP/1.1") && strcmp(buf, "POST /v1/responses HTTP/1.1")) {
         fail(client, 404, "Unknown route");
@@ -251,6 +253,7 @@ static void serve(int client, Story *state) {
         fail(client, 400, "Invalid request length");
         return;
     }
+    if (cfg.strategy && get) { providers_list(client,&cfg,metrics); return; }
     int local=!cfg.count;
     int gemma=cfg.profile==PROFILE_GEMMA4;
     int qwen3=cfg.profile==PROFILE_QWEN3;
@@ -269,6 +272,7 @@ static void serve(int client, Story *state) {
     char *chat = NULL;
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
+    if (cfg.strategy && !is_chat) { fail(client,404,"Router supports chat completions"); return; }
     if (local || (is_chat && !cfg.gptoss && !cfg.strata)) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
@@ -279,6 +283,11 @@ static void serve(int client, Story *state) {
             have += n;
         }
         chat[length] = 0;
+        if (cfg.strategy) {
+            providers_chat(client,&cfg,chat,length);
+            free(chat);
+            return;
+        }
         if (local) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
@@ -415,6 +424,10 @@ int ink_listen(int port,int context) {
 }
 
 static int start_server(int story_gpu) {
+    if (cfg.strategy && providers_init()) {
+        fprintf(stderr,"Cannot initialize libcurl for the provider router\n");
+        return 1;
+    }
     listener=local_socket(cfg.port,1);
     if (listener<0) { perror("bind"); return 1; }
     // In hybrid mode the main thread owns the GPU and its peers run on CPU.

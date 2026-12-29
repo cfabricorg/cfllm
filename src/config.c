@@ -104,6 +104,57 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
     return file_path(model,"weights",cfg->weights,config);
 }
 
+static int provider_field(CfPkgTomlValue *t,const char *key,char *dst,int cap) {
+    size_t n;
+    const char *s=cfpkg_toml_table_get_string(t,key,&n);
+    if (!s || !n || n>=cap || strlen(s)!=n || strpbrk(s,"\r\n")) return 1;
+    strcpy(dst,s);
+    return 0;
+}
+
+static int providers(CfPkgTomlValue *router,Config *cfg) {
+    if (router->kind!=CFPKG_TOML_TABLE || router->as.table.count!=2) return 1;
+    char strategy[32];
+    if (provider_field(router,"strategy",strategy,sizeof(strategy))) return 1;
+    if (!strcmp(strategy,"adaptive")) cfg->strategy=ROUTE_ADAPTIVE;
+    else if (!strcmp(strategy,"priority")) cfg->strategy=ROUTE_PRIORITY;
+    else if (!strcmp(strategy,"round_robin")) cfg->strategy=ROUTE_ROUND_ROBIN;
+    else return 1;
+    CfPkgTomlValue *array=cfpkg_toml_table_get(router,"backends");
+    if (!array || array->kind!=CFPKG_TOML_ARRAY || !array->as.array.count || array->as.array.count>16) return 1;
+    cfg->count=array->as.array.count;
+    for (int i=0;i<cfg->count;i++) {
+        CfPkgTomlValue *t=array->as.array.items[i];
+        Provider *p=cfg->providers+i;
+        if (t->kind!=CFPKG_TOML_TABLE ||
+            provider_field(t,"name",p->name,sizeof(p->name)) || !strcmp(p->name,"auto") ||
+            p->name[strspn(p->name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:")] ||
+            provider_field(t,"model",p->model,sizeof(p->model)) ||
+            provider_field(t,"url",p->url,sizeof(p->url))) return 1;
+        for (int j=0;j<i;j++) if (!strcmp(p->name,cfg->providers[j].name)) return 1;
+        CfPkgTomlValue *key=cfpkg_toml_table_get(t,"key_env"),*match=cfpkg_toml_table_get(t,"match");
+        CfPkgTomlValue *tools=cfpkg_toml_table_get(t,"tools"),*fallback=cfpkg_toml_table_get(t,"fallback");
+        CfPkgTomlValue *max=cfpkg_toml_table_get(t,"max_bytes"),*timeout=cfpkg_toml_table_get(t,"timeout");
+        if ((key && provider_field(t,"key_env",p->key_env,sizeof(p->key_env))) ||
+            (match && provider_field(t,"match",p->match,sizeof(p->match))) ||
+            (tools && tools->kind!=CFPKG_TOML_BOOL) || (fallback && fallback->kind!=CFPKG_TOML_BOOL) ||
+            t->as.table.count!=3+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
+        p->tools=tools && tools->as.boolean;
+        p->fallback=fallback && fallback->as.boolean;
+        p->max_bytes=max ? number(max,67108864) : cfg->max_body;
+        p->timeout=timeout ? number(timeout,3600) : cfg->idle;
+        if (!p->timeout || !p->max_bytes || strpbrk(p->url," ?#@\t\\") || p->url[strlen(p->url)-1]=='/') return 1;
+        // The gateway accepts OpenAI-compatible HTTPS endpoints and local HTTP workers.
+        if (!strncmp(p->url,"http://127.0.0.1:",17) || !strncmp(p->url,"http://localhost:",17)) {
+            char *end;
+            long port=strtol(p->url+17,&end,10);
+            if (port<1 || port>65535 || port==cfg->port || (*end && *end!='/')) return 1;
+            cfg->upstream[i]=port;
+        } else if (strncmp(p->url,"https://",8) || !p->url[8] || p->url[8]=='/') return 1;
+    }
+    return 0;
+}
+
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     const char *families[]={NULL,"qwen3","gemma4","inkling"};
@@ -156,6 +207,8 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (!cfg->port || !cfg->workers || !cfg->idle || !cfg->max_body) return 1;
     }
     if (cfg->profile) return 0;
+    CfPkgTomlValue *router=cfpkg_toml_table_get(root,"router");
+    if (router) return providers(router,cfg);
     CfPkgTomlValue *gptoss=cfpkg_toml_table_get(root,"gptoss");
     if (flash) {
         if (flash->kind!=CFPKG_TOML_TABLE) return 1;
@@ -295,7 +348,7 @@ int read_config(const char *file, Config *cfg) {
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [local], [gptoss], [strata] or [qwen4]\n", file);
+    if (rc) printf("Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [router], [local], [gptoss], [strata] or [qwen4]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }

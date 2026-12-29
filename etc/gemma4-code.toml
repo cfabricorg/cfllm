@@ -1,0 +1,11 @@
+# Experimental compact checkpoint from cfllm compact. Keep the parent on 8181.
+[server]
+port = 8182
+workers = 1
+max_body_bytes = 4194304
+idle_seconds = 120
+
+[gemma4]
+weights = "../build/models/gemma4-code-16128.gguf"
+device = "cuda"
+context = 8192

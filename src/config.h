@@ -4,8 +4,15 @@
 enum { DEVICE_AUTO=-1, DEVICE_CPU, DEVICE_CUDA, DEVICE_HYBRID, DEVICE_METAL, DEVICE_HIP };
 enum { PROFILE_DEFAULT, PROFILE_QWEN3, PROFILE_GEMMA4, PROFILE_INKLING };
 enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
+enum { ROUTE_PRIORITY=1, ROUTE_ROUND_ROBIN, ROUTE_ADAPTIVE };
+typedef struct {
+    char name[64],url[512],model[192],key_env[128],match[128];
+    int tools,fallback,max_bytes,timeout;
+} Provider;
 typedef struct {
     Sampling sampling;
+    int strategy;
+    Provider providers[16];
     int profile, raw, native_ink;
     int port, workers, warmup, max_body, idle, count;
     int flash,thinking;

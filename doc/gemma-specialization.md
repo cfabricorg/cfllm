@@ -104,3 +104,61 @@ collecting activity. Use a fresh output name for every revision. Only
 deploy after the command exits successfully and held-out checks pass.
 Subsequent builds from the full model can bring back previously dropped
 channels. A profile collected from a subset is specific to that subset.
+
+## Route requests with the auto model
+
+Run each command in its own terminal. The parent and compact server each
+allocate a KV cache. The router itself needs libcurl and no GPU.
+
+```sh
+./cfllm etc/gemma4.toml
+./cfllm etc/gemma4-code.toml
+./cfllm etc/auto.toml
+```
+
+Connect a client to `http://127.0.0.1:8180/v1`. Send `model: "auto"` or
+omit the model for routing. Pin `full` or `code` to test one backend
+directly. A pinned call never fails over. The `X-CFLLM-Backend` response
+header identifies the selected alias. The response body retains the
+provider's model ID. Check available aliases at `GET /v1/models` and
+per-backend counters at `GET /v1/router/stats`.
+
+```sh
+curl -sSi http://127.0.0.1:8180/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Write a Python function that adds two numbers."}],"max_tokens":64}'
+```
+
+In [the example](../etc/auto.toml), only short text requests containing
+`function` in the last user message are eligible for the compact model.
+Tools, longer inputs and other requests go to `full`. This is an example
+policy. Choose rules from your own held-out evaluation. To balance two
+replicas, give both the same eligibility rules and leave `fallback` off.
+
+Each `[[router.backends]]` table needs a unique `name`, the provider's
+`model` ID, and the API base `url` ending before `/chat/completions`.
+Use HTTPS for remote providers. Local HTTP workers use
+`http://127.0.0.1:PORT/v1` or `http://localhost:PORT/v1`. Set `key_env`
+to the name of an environment variable holding the provider's bearer
+token. The router never forwards incoming credentials or follows redirects.
+Requests, including tool arguments, can reach every configured eligible
+provider on retry. Only configure providers allowed to receive that data.
+
+- `max_bytes` bounds the original request body for automatic selection.
+  `match` requires a case-sensitive substring in the last user's text.
+  `tools = true` permits tool declarations and tool history. Direct aliases
+  bypass the automatic selection filters.
+- `fallback = true` reserves a backend until no healthy primary is eligible.
+  `timeout` limits the whole upstream request in seconds. Its default is
+  the server's `idle_seconds`.
+- `priority` uses configuration order. `round_robin` rotates eligible peers.
+  `adaptive` initially samples eligible peers, then minimizes moving average
+  elapsed time multiplied by one plus active requests. Latency buckets are
+  short plain, long plain, short tool and long tool, split at 4,096 bytes.
+  Metrics reset on restart. The router learns response time, and only the
+  configured rules define task suitability.
+- Connection failures, HTTP 408, 429 and 5xx, or unusable non-streamed
+  replies trigger another eligible backend and a ten-second cooldown.
+  Other client errors are returned directly. Non-streamed bodies are
+  limited to 16 MiB. SSE responses pass through as received. Once streaming
+  starts, the router cannot retry or assess correctness.

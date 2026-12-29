@@ -1,0 +1,23 @@
+# Start etc/gemma4.toml and etc/gemma4-code.toml separately.
+[server]
+port = 8180
+workers = 4
+max_body_bytes = 4194304
+idle_seconds = 120
+
+[router]
+strategy = "adaptive"
+
+[[router.backends]]
+name = "code"
+url = "http://127.0.0.1:8182/v1"
+model = "gemma4:31b"
+match = "function"
+max_bytes = 4096
+
+[[router.backends]]
+name = "full"
+url = "http://127.0.0.1:8181/v1"
+model = "gemma4:31b"
+tools = true
+fallback = true
