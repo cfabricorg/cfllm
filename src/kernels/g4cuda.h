@@ -5,10 +5,11 @@
 
 // The checked GGUF mapping must outlive the sequence. Each forward call
 // consumes n contiguous embeddings and angle rows, appends KV at pos and
-// scores the final outputs rows (zero through n). For sampling, scores
+// scores up to G4_TILE final rows. Batched CUDA can append verified
+// draft inputs to the last prompt tile. For sampling, scores
 // receives one or n rows valid until the next forward call. Sample only
 // the accepted prefix and the first correction.
-enum { G4_SAMPLE_ROWS=8 };
+enum { G4_SAMPLE_ROWS=8, G4_BATCH=2*G4_TILE };
 typedef struct G4Cuda G4Cuda;
 int cuda_g4_open(const G4Model *m,int cap,int tensor_cores,G4Cuda **result);
 int cuda_g4_uses_mma(const G4Cuda *g);

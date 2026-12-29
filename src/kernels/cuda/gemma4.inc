@@ -4,17 +4,25 @@
 #include "../../models/g4assistant.h"
 
 typedef struct {
-    float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
-    float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
-    float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF],logits[G4_TILE*G4_VOCAB];
-    float local[G4_TILE*256],global[G4_TILE*512];
-    unsigned packed[G4_TILE*G4_FF/2];
+    float x[G4_BATCH*G4_D],h[G4_BATCH*G4_D];
+    // The output head runs after all layers on this stream. Reuse its
+    // storage for wider prompt projections without allocating more VRAM.
+    union {
+        struct {
+            float q[G4_BATCH*G4_HEADS*512],a[G4_BATCH*G4_HEADS*512];
+            float gate[G4_BATCH*G4_FF],up[G4_BATCH*G4_FF];
+        };
+        float logits[G4_TILE*G4_VOCAB];
+    };
+    float local[G4_BATCH*256],global[G4_BATCH*512];
+    unsigned packed[G4_BATCH*G4_FF/2];
     float cache[];
 } G4Work;
 
 // Every enqueued grid reads a distinct record until the tile completes.
 // Prefill uses four packs and at most fourteen other grids per layer.
-// Global layers skip the V projection, leaving room for a merge.
+// Global layers skip V. Wide global tiles add two attention grids on
+// up to ten layers and never run together with profiling or distillation.
 // Decode may merge local attention too, but skips all four packs.
 // Profiling and distillation each add one grid per layer.
 // A mixed prompt and draft can use two head projections. Normalize,
@@ -37,7 +45,7 @@ struct G4Cuda {
     float *key[2],*value[2];
     float *partial;
     int pos,cap,used,touched;
-    void *pack,*mma4,*mma6;
+    void *pack,*mma4,*mma6,*long4,*long6;
     void *q4,*q6,*mv4,*mv6,*norm,*rope,*attend,*merge,*act,*top;
 };
 
@@ -164,8 +172,11 @@ static int g4_project(G4Cuda *g,const G4Matrix *w,const void *x,float *y,int n) 
     if (n==1) {
         return g4_grid(g,w->type==GG_Q4_K ? g->mv4 : g->mv6,(w->rows+3)/4,128,args,sizeof(args));
     }
-    if (x==g->work->packed)
-        return g4_grid(g,w->type==GG_Q4_K ? g->mma4 : g->mma6,w->rows/32,128,args,sizeof(args));
+    if (x==g->work->packed) {
+        void *fn=n>G4_TILE ? (w->type==GG_Q4_K ? g->long4 : g->long6) :
+                             (w->type==GG_Q4_K ? g->mma4 : g->mma6);
+        return g4_grid(g,fn,w->rows/32,128,args,sizeof(args));
+    }
     int warps=w->rows*((n+3)/4);
     return g4_grid(g,w->type==GG_Q4_K ? g->q4 : g->q6,(warps+3)/4,128,args,sizeof(args));
 }
@@ -201,6 +212,25 @@ static int g4_energy(G4Cuda *g,const G4Layer *b,int n) {
     return g4_grid(g,g->collect,b->gate.rows/256,256,args,sizeof(args));
 }
 
+// Only split global attention needs partial softmax storage. Reuse
+// the same 32 rows for the second half of a wide batch at long context.
+static int g4_attention(G4Cuda *g,float *keys,float *values,int n,int width,int parts) {
+    for (int first=0;first<n;) {
+        int count=n-first;
+        if (parts>1 && count>G4_TILE) count=G4_TILE;
+        int offset=first*G4_HEADS*width;
+        float *out=g->work->a+offset;
+        unsigned long attn[]={(unsigned long)(g->work->q+offset),(unsigned long)keys,
+            (unsigned long)values,(unsigned long)(parts>1 ? g->partial : out),g->pos+first,width,count,parts};
+        unsigned long merge[]={(unsigned long)g->partial,0,(unsigned long)out,
+                               parts,count*G4_HEADS,width,width};
+        if (g4_grid(g,g->attend,count*G4_HEADS*parts,256,attn,sizeof(attn)) ||
+            (parts>1 && g4_grid(g,g->merge,count*G4_HEADS*width/128,128,merge,sizeof(merge)))) return 1;
+        first+=count;
+    }
+    return 0;
+}
+
 static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) {
     G4Work *s=g->work;
     int slot=g4_slot(b,g->pos);
@@ -209,10 +239,6 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
     const float *angle=b->width==256 ? s->local : s->global;
     unsigned long rope[]={(unsigned long)s->q,(unsigned long)k,(unsigned long)v,
         g4_weight(g,b->qnorm),g4_weight(g,b->knorm),(unsigned long)angle,b->width,b->kv};
-    unsigned long attn[]={(unsigned long)s->q,(unsigned long)keys,(unsigned long)values,
-        (unsigned long)(parts>1 ? g->partial : s->a),g->pos,b->width,n,parts};
-    unsigned long merge[]={(unsigned long)g->partial,0,(unsigned long)s->a,
-                           parts,n*G4_HEADS,b->width,b->width};
     unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*b->gate.rows};
     if (g4_norm(g,n,s->x,b->input,s->h,0,NULL)) return 1;
     const void *input=g4_input(g,s->h,G4_D,n);
@@ -220,8 +246,7 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
         g4_project(g,&b->k,input,k,n) ||
         (b->v.data && g4_project(g,&b->v,input,v,n)) ||
         g4_grid(g,g->rope,n*(G4_HEADS+b->kv/b->width),b->width/2,rope,sizeof(rope)) ||
-        g4_grid(g,g->attend,n*G4_HEADS*parts,256,attn,sizeof(attn)) ||
-        (parts>1 && g4_grid(g,g->merge,n*G4_HEADS*b->width/128,128,merge,sizeof(merge))) ||
+        g4_attention(g,keys,values,n,b->width,parts) ||
         g4_project(g,&b->o,g4_input(g,s->a,b->o.cols,n),s->h,n) ||
         g4_norm(g,n,s->h,b->post,s->x,1,NULL) ||
         g4_norm(g,n,s->x,b->ffn,s->h,0,NULL)) return 1;
@@ -269,7 +294,13 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     int mixed=outputs>1 && outputs<n;
     if (mixed && scores) return 1;
     if (scores && (outputs<1 || outputs>G4_SAMPLE_ROWS)) return 1;
-    if (!g || (pos<0 || pos>g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
+    if (!g || pos<0 || pos>g->pos || n<1 || n>G4_BATCH || n>g->cap-pos ||
+        outputs>G4_TILE || !x || !local || !global) return 1;
+    if (n>G4_TILE) {
+        if (!g->pack || g->energy || g->mapped_features) return 1;
+        if ((!g->long4 && LOAD_KERNEL(g->long4,g4long4)) ||
+            (!g->long6 && LOAD_KERNEL(g->long6,g4long6))) return 1;
+    }
     if (pos%G4_RING+n>G4_RING) return 1;
     // The host checks both prefix identity and the retained local window before rewinding.
     g->pos=pos;
