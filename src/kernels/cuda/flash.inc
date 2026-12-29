@@ -4,17 +4,17 @@
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
-enum { FLASH_QUEUE=8, FLASH_PLANS=8 };
+enum { FLASH_QUEUE=8, FLASH_PLANS=8, FLASH_LAUNCHES=96*24+8 };
 typedef struct {
     float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[8192];
-    FAddr args[2048][12];
+    FAddr args[FLASH_LAUNCHES][12];
 } FlashControl;
 
 typedef struct { int op,blocks,threads; } FlashGrid;
 typedef struct {
     void *exec;
     int count;
-    FlashGrid grid[2048];
+    FlashGrid grid[FLASH_LAUNCHES];
 } FlashPlan;
 
 struct FlashGpu {
@@ -22,7 +22,7 @@ struct FlashGpu {
     FAddr weights,params;
     int (*put)(FAddr,const void *,size_t,void *);
     int (*get)(void *,FAddr,size_t,void *);
-    FlashGrid grid[2048];
+    FlashGrid grid[FLASH_LAUNCHES];
     FlashPlan plan[FLASH_PLANS];
     struct {
         int (*begin)(void *,int);
@@ -193,7 +193,7 @@ FAddr fg_weight(FlashState *s,const void *ptr) {
 void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes) {
     struct FlashGpu *g=s->gpu;
     if (g->bad) return;
-    if (g->used>=2048 || bytes>sizeof(g->host->args[0])) { g->bad=1; return; }
+    if (g->used>=FLASH_LAUNCHES || bytes>sizeof(g->host->args[0])) { g->bad=1; return; }
     int i=g->used++;
     memcpy(g->host[g->pending].args[i],args,bytes);
     g->grid[i].op=op;

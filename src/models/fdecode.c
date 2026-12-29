@@ -194,8 +194,23 @@ static void feed(FlashState *s,const FlashLayer *b) {
     int count=b->bias.data ? 4 : 8;
     project(s,&b->router,w->h,w->scores,1,0,0);
     route(s,b,count);
-    gated(s,&b->eg,&b->eu,count);
-    project(s,&b->ed,w->gate,w->experts,count,b->ed.cols,1);
+    if (s->ffn) {
+        const FlashMatrix *matrix[]={&b->eg,&b->eu,&b->ed};
+        for (int i=0;i<count;i++) {
+            LinearWeight weights[3];
+            for (int j=0;j<3;j++) {
+                const FlashMatrix *m=matrix[j];
+                const void *slice=m->data+(long)w->ids[i]*m->rows*m->stride;
+                weights[j]=(LinearWeight){m->type,slice,NULL,1};
+            }
+            int rc=s->ffn(weights,b->ed.rows,b->ed.cols,1,w->h,NULL,0,0,0,
+                          w->experts+i*b->ed.rows);
+            if (rc!=1) { s->failed=1; return; }
+        }
+    } else {
+        gated(s,&b->eg,&b->eu,count);
+        project(s,&b->ed,w->gate,w->experts,count,b->ed.cols,1);
+    }
     combine(s,count,b->ed.rows,b->down.data!=NULL);
 }
 
