@@ -311,6 +311,38 @@ function names and arguments. Caching a prompt can already speed up
 a repeat with learning off. A novel task may have no matches and
 still costs a full target decode.
 
+### Measure new tool arguments
+
+Start a fresh single worker, then run [the checked loopback
+test](../tests/tool-speed.py) in a second terminal. Repeat with
+`--no-learn` in place of `--learn`. The client checks every function and
+parsed argument without executing any tools.
+
+| Start the worker | Run the client |
+|---|---|
+| `./cfllm --cuda --no-mtp -c 2048 --learn etc/gemma4.toml` | `python3 tests/tool-speed.py` |
+| `./cfllm --cuda --tensor-cores --learn etc/gpu/qwen3.toml` | `python3 tests/tool-speed.py --weather -p 8183` |
+
+These Thor runs used greedy generation. Paris and Osaka were the first
+two examples. The next 13 cities were all different. The table counts
+all completion tokens divided by total wall time on those 13 requests.
+The client checks two additional calls separately, including a change
+to the city, duration and units in the forecast case.
+
+| Model and task | Learning | First two calls | Next 13 calls | Tokens/s on next 13 |
+|---|---|---:|---:|---:|
+| Gemma 4 31B, three arguments | Off | 10.03 s | 55.78 s | 6.29 |
+| Gemma 4 31B, three arguments | Online | 7.84 s | 6.07 s | 57.83 |
+| Qwen3 8B, one argument | Off | 4.92 s | 18.86 s | 12.78 |
+| Qwen3 8B, one argument | Online | 4.24 s | 2.81 s | 85.89 |
+| Qwen3 8B, one argument | Nine Gemma examples, read-only | 2.59 s | 2.83 s | 85.03 |
+
+The first pair includes cold inference after the server starts listening.
+The read-only run used `--learn-from` with nine other cities. Each model
+has a different tokenizer and tool format. Compare rows within a task.
+The speedup depends on a repeated template and correct guesses. For open
+text and new tools, measure cold requests and ordinary decode separately.
+
 ### Learn verified Qwen3 drafts in memory
 
 ```sh
