@@ -160,6 +160,22 @@ to disable that timer. `queue_seconds` limits waiting for capacity and
 queued requests, evictions, crashes, draft imports and memory estimates
 at `GET /v1/router/stats`.
 
+### Predict the next worker
+
+With room for more than one worker, enable predictive loading under
+`[workers]` with `predict_after = 4` and `predict_confidence = 75`.
+For each managed model the router remembers the next model used in its
+last 64 transitions. After at least four observations, a model that
+follows at least 75% of the time can start in a spare slot. This
+background load never evicts a resident worker. The counters
+`memory.prefetches` and `memory.prefetch_hits` show starts and subsequent
+foreground uses. Transition history stays in RAM and excludes local-only
+requests. The default `predict_after = 0` disables prediction.
+
+An idle resident can be replaced when a cold alternative has better
+quality or enough latency advantage to offset its measured startup time.
+The `startup_ms` field reports the last supervised startup.
+
 ## Learn from traffic
 
 To persist aggregate latency, failure and quality statistics, set
@@ -181,10 +197,11 @@ router sample has no teacher collection.
 
 Each `[[distill]]` rule reserves a local student for a task. Eligible
 automatic teacher responses append to a private 0600 JSONL file, up to
-`max_rows`. Collection requires a single user message, an optional system
-message, a complete text answer and a stop finish reason. Streaming,
-tools, private requests, explicit pins and incomplete responses are excluded.
-Use a separate file for each student. Keep one writer per file.
+`max_rows`. By default collection requires a single user message, an optional
+system message and a complete non-streamed text answer. Set `traces = true`
+to include multi-turn chats, completed streams and sequential tool traces.
+Local-only requests, explicit pins and incomplete responses are excluded.
+Use a separate file for each student and one writer per file.
 
 With `seed = true`, the supervisor starts the student with
 [`--learn-from`](tune.md#learn-from-completed-server-replies) and reloads
@@ -200,3 +217,97 @@ least 0.8 raises the share by five percentage points, capped at 75%.
 A mean below 0.8 pauses delegation. With no ratings the trial share
 stays fixed. Inspect `distill` in the stats response for row counts,
 target percentages and write errors. Pin a student directly for evaluation.
+
+## Compare a student in the background
+
+Set these options inside a `[[distill]]` rule to start with teacher-only
+traffic and evaluate a local student before delegating user requests.
+
+```toml
+shadow_percent = 25
+min_checks = 8
+min_quality = 0.9
+max_slowdown = 1.15
+grader = "auto"
+```
+
+Every fourth eligible teacher answer schedules a second inference. The
+client receives the teacher answer without waiting for the comparison.
+The router uses one background thread and a queue of four requests.
+It skips work when the queue or worker is busy or loading would require
+an eviction. A shadow uses the same request with streaming disabled.
+It never executes tools or generated programs. Shadow replies stay out of
+the training file. Use a student endpoint that runs locally.
+
+The `auto` grader compares stripped text exactly, canonical JSON for
+structured replies, Python syntax trees for Python fences and ordered
+function names and decoded arguments for tool calls. It checks declared
+names, required arguments, basic types, enums and nested fields. Choose
+`json`, `python` or `text` for a fixed text format. Punctuation matters for
+text. Different correct implementations can have different syntax trees.
+Agreement measures imitation and does not establish factual correctness.
+
+The example requires eight comparisons, at least 90% agreement, a median
+student/teacher latency ratio at most 1.15 and the configured number of
+teacher examples. Latencies exclude worker startup. Comparisons beyond
+the minimum count alongside ratings for traffic increases. The window
+holds the most recent 32 comparisons or `min_checks`, whichever is larger.
+A regression suspends delegation. The window starts fresh on restart and
+after each adapter change. Inspect `distill[].shadow` for counts, skipped
+work, errors, agreement and median slowdown. A malformed non-streaming
+student answer can fall back to the teacher before delivery.
+
+## Automatically train and roll back a Qwen3 adapter
+
+**Only enable [router-train.toml](../etc/router-train.toml) for trusted
+traffic.** Tool declarations, arguments, prior turns and tool results
+may include private data. This profile retains them on disk and uses them
+for training. Local-only applies to the whole request. Mark every turn
+that contains sensitive history. Keep one router per training directory.
+
+```sh
+./cfllm router --supervise --check etc/router-train.toml
+./cfllm router --supervise etc/router-train.toml
+curl -sS http://127.0.0.1:8180/v1/router/stats
+```
+
+The example needs Gemma 4 and [Qwen3 NVFP4](../etc/gpu/qwen3.toml).
+Choose `auto` for tool requests. The router stores eligible teacher
+examples in `build/router/tools/examples.jsonl`. A tool turn must use
+one declared call with a unique ID. Sequential calls need matching
+observations before the next assistant turn. The router can retain a
+single standalone call or a complete conversation ending in text.
+Parallel calls, truncated streams and streams above 1 MiB are skipped
+for collection. Streaming to the client continues independently.
+
+Use independent validation prompts with known assistant answers. The
+[six sample cases](../tests/data/coding-tools.jsonl) cover reading,
+searching and editing files. Replace them with representative cases for
+your tools. Each validation row uses the training JSONL format. The router
+excludes held-out user messages from collection and rejects overlap in an
+existing file. Changing the student profile, validation file or data path
+requires a fresh adapter directory.
+
+Under `[distill.train]`, `every = 32` triggers a new fit after 32 additional
+examples. The job starts when requests are idle and one extra student-sized
+slot fits the worker limits. It trains a fresh Qwen3 output LoRA on up to
+`window = 128` recent rows for `epochs = 1`. The base checkpoint stays
+read-only. When `max_rows` is reached, collection stops and any final
+partial batch becomes eligible. Shadow checks can continue.
+
+The router compares held-out loss and exact turns against the current
+adapter or base. Loss must improve without losing exact turns or exact
+tool turns. Two isolated workers then generate answers in sequence.
+The candidate must preserve every passing case, meet `min_quality` and
+stay within `max_slowdown`. `max_tokens` limits each validation answer.
+The default `timeout_seconds` for a training command is 1800 seconds.
+
+On success the router atomically updates the private `state.json`, keeps
+the previous adapter for rollback and reloads the student when idle.
+User traffic stays with the teacher until fresh shadow checks pass.
+A startup failure, three consecutive shadow transport errors or failed
+agreement or latency checks restore the previous adapter or base.
+`distill[].training` reports the latest validation, current revision,
+promotion and rejection counts, and evidence from the last rollback.
+Other supported students can use shadow comparisons and verified draft
+imports without enabling adapter training.

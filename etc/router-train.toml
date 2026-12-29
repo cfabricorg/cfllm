@@ -1,0 +1,48 @@
+# Opt-in experiment. Saves tool requests and results on this machine.
+# Use only for trusted traffic and non-sensitive data. See doc/router.md.
+# ./cfllm router --supervise etc/router-train.toml
+[server]
+port = 8180
+
+[provider.local]
+type = "cfllm"
+models = [
+  { profile = "gemma4.toml", memory_mb = 24576 },
+  { profile = "gpu/qwen3.toml", memory_mb = 12288 },
+]
+
+[workers]
+# Room for the teacher, the student and one training or validation job.
+max_loaded = 3
+memory_mb = 49152
+min_free_mb = 8192
+idle_seconds = 900
+
+[router]
+default = "local::gemma4:31b"
+history = "../build/router/tools/stats.sqlite"
+
+[[distill]]
+task = "tools"
+teacher = "local::gemma4:31b"
+student = "local::qwen3-8b"
+path = "../build/router/tools/examples.jsonl"
+traces = true
+max_rows = 1024
+shadow_percent = 25
+min_checks = 8
+min_examples = 32
+min_quality = 0.9
+max_slowdown = 1.15
+trial_percent = 5
+min_ratings = 4
+max_percent = 60
+
+[distill.train]
+# Supply independent cases representative of your own tools before deployment.
+validation = "../tests/data/coding-tools.jsonl"
+directory = "../build/router/tools/adapters"
+every = 32
+window = 128
+epochs = 1
+max_tokens = 128
