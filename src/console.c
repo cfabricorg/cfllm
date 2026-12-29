@@ -1,0 +1,151 @@
+// One model per process. Keep only completed user/assistant pairs in memory.
+#include "local.h"
+#include "models/fsession.h"
+#include "json.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct {
+    char *user,*answer;
+} Turn;
+
+static void message(FILE *out,const char *role,const char *text) {
+    fprintf(out,"{\"role\":\"%s\",\"content\":",role);
+    json_quote(out,text);
+    fputc('}',out);
+}
+
+// TinyStories is a completion model. Continue its prose across turns.
+// All chat tokenizers take structured messages and insert their own controls.
+static char *request(const Console *c,const char *system,Turn *history,int count,const char *user) {
+    char *body=NULL,*story=NULL;
+    size_t size;
+    FILE *f=open_memstream(&body,&size);
+    if (!f) return NULL;
+    fprintf(f,"{\"model\":\"%s\",\"max_tokens\":%d,",local_name(c->model),c->limit);
+    int bad=0;
+    if (c->story) {
+        size_t length;
+        FILE *s=open_memstream(&story,&length);
+        if (!s) { fclose(f); free(body); return NULL; }
+        if (*system) fprintf(s,"%s\n",system);
+        for (int i=0;i<count;i++) fprintf(s,"%s%s\n",history[i].user,history[i].answer);
+        fputs(user,s);
+        bad=ferror(s);
+        if (fclose(s)) bad=1;
+        fputs("\"prompt\":",f);
+        if (!bad) json_quote(f,story);
+        free(story);
+    } else {
+        fputs("\"messages\":[",f);
+        if (*system) {
+            message(f,"system",system);
+            fputc(',',f);
+        }
+        for (int i=0;i<count;i++) {
+            message(f,"user",history[i].user);
+            fputc(',',f);
+            message(f,"assistant",history[i].answer);
+            fputc(',',f);
+        }
+        message(f,"user",user);
+        fputc(']',f);
+    }
+    fputc('}',f);
+    bad|=ferror(f);
+    if (fclose(f) || bad) { free(body); return NULL; }
+    return body;
+}
+
+static char *respond(const Console *c,char *body) {
+    char *answer=NULL;
+    if (c->metal) {
+        int rc=c->metal(body,c->limit,&answer);
+        if (rc) fprintf(stderr,rc==400 ? "Invalid GPT-OSS chat or context exceeded\n" : "Metal decode failed\n");
+    } else if (c->flash) flash_reply(-1,c->flash,body,1,c->thinking,&c->sampling,&answer);
+    else if (c->model==LOCAL_INK) ink_reply(-1,body,1,c->context,&c->sampling,&answer);
+    else local_reply(-1,c->story,body,!c->story,&c->sampling,c->model,&answer);
+    return answer;
+}
+
+static void clear(Turn *history,int count) {
+    for (int i=0;i<count;i++) {
+        free(history[i].user);
+        free(history[i].answer);
+    }
+}
+
+int console_chat(const Console *c) {
+    int tty=c->interactive && isatty(0);
+    int count=0,capacity=0,rc=0;
+    Turn *history=NULL;
+    char *line=NULL,*system=strdup(c->system ? c->system : "");
+    size_t size=0;
+    const char *initial=c->initial;
+    if (!system) return 1;
+    if (tty) fprintf(stderr,"Type /help for commands or /bye to exit.\n");
+    for (;;) {
+        const char *user=initial;
+        initial=NULL;
+        if (!user) {
+            if (!c->interactive) break;
+            if (tty) { fputs(">>> ",stderr); fflush(stderr); }
+            long n=getline(&line,&size,stdin);
+            if (n<0) {
+                if (tty) fputc('\n',stderr);
+                if (!feof(stdin)) { perror("Reading chat input"); rc=1; }
+                break;
+            }
+            if (memchr(line,0,n)) { fprintf(stderr,"NUL in chat input\n"); rc=1; break; }
+            while (n && (line[n-1]=='\n' || line[n-1]=='\r')) line[--n]=0;
+            if (!line[strspn(line," \t")]) continue;
+            if (!strcmp(line,"/bye") || !strcmp(line,"/exit") || !strcmp(line,"/quit")) break;
+            if (!strcmp(line,"/help")) {
+                fputs("/clear        Start over with the same system prompt\n"
+                      "/system TEXT  Change the system prompt and start over\n"
+                      "/system       Remove the system prompt and start over\n"
+                      "/bye          Exit (or press Ctrl-D)\n",stderr);
+                continue;
+            }
+            int change=!strcmp(line,"/system") || !strncmp(line,"/system ",8);
+            if (change || !strcmp(line,"/clear")) {
+                if (change) {
+                    free(system);
+                    system=strdup(line[7] ? line+8 : "");
+                    if (!system) { rc=1; break; }
+                }
+                clear(history,count);
+                count=0;
+                if (tty) fputs("Started a new conversation.\n",stderr);
+                continue;
+            }
+            user=line;
+        }
+        char *body=request(c,system,history,count,user);
+        if (!body) { rc=1; break; }
+        char *answer=respond(c,body);
+        free(body);
+        if (!answer) {
+            fprintf(stderr,tty ? "Turn failed. Try a shorter prompt or /clear to reset the conversation.\n" :
+                                "Generation failed.\n");
+            if (!tty || ferror(stdout)) { rc=1; break; }
+            continue;
+        }
+        if (!c->interactive) { free(answer); break; }
+        if (count==capacity) {
+            capacity=capacity ? 2*capacity : 8;
+            Turn *p=realloc(history,capacity*sizeof(Turn));
+            if (!p) { free(answer); rc=1; break; }
+            history=p;
+        }
+        history[count]=(Turn){strdup(user),answer};
+        if (!history[count++].user) { rc=1; break; }
+    }
+    clear(history,count);
+    free(history);
+    free(system);
+    free(line);
+    return rc;
+}

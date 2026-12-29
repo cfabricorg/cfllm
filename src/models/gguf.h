@@ -2,6 +2,8 @@
 #define CFLLM_GGUF_H
 #include <stdio.h>
 
+enum { GGUF_MAX_STRING=16777216, GGUF_MAX_ARRAY=16000000 };
+
 typedef struct {
     char arch[128];
     unsigned version, alignment;

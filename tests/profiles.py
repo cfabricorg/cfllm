@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert help_text == invoke("--help", ok=True)
     index_names = set(re.findall(r"\b[A-Z][A-Z_0-9]+\b", help_text))
     assert len(help_text.splitlines()) <= 24
-    for cmd in ("run", "pull", "inspect", "inkling", "bench", "compact", "quantize",
+    for cmd in ("run", "chat", "pull", "inspect", "inkling", "bench", "compact", "quantize",
                 "distill", "prepare", "tune", "eval", "split", "merge"):
         detail = invoke("help", cmd, ok=True)
         assert detail == invoke(cmd, "--help", ok=True) == invoke(cmd, "-h", ok=True)

@@ -27,6 +27,7 @@ typedef struct {
     char learn[1024],learn_from[1024];
     char draft[1024];
     char weights[1024], tokenizer[1024];
+    char system[16384];
 } Config;
 int read_config(const char *file, Config *cfg);
 int set_gpt_effort(Config *cfg, const char *level);

@@ -1,5 +1,6 @@
 // Standalone, single-sequence decoder for SC117 Inkling 2 Mini SQ-15.
 #include "../cli.h"
+#include "../local.h"
 #include "../timing.h"
 #include "../pull.h"
 #include "inkling.h"
@@ -713,7 +714,7 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
     const char *dir=options->tokenizer;
     if ((device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
         port<0 || port>65535 || context<1 || context>32768 || threads<1 || threads>64 ||
-        limit<1 || limit>32768 || (!options->inspect && (!!port==!!prompt))) goto usage;
+        limit<1 || limit>32768 || (!options->inspect && !options->console && (!!port==!!prompt))) goto usage;
     char folder[1024];
     if (!dir) {
         const char *slash=strrchr(path,'/');
@@ -741,14 +742,21 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         m->upload=cuda_ink_upload;
     }
     QTokens t;
-    if (qtoken_inkling(dir) || (!port && q_tokens(&t,context))) {
+    if (qtoken_inkling(dir) || (!port && !options->console && q_tokens(&t,context))) {
         fprintf(stderr,"Cannot load Inkling o200k vocab, merges or PCRE2 from %s\n",dir);
         return 1;
     }
-    if (port) {
+    if (port || options->console) {
         if (prepare(m,context,threads)) return 1;
         server=m;
         server_context=context;
+        if (options->console) {
+            Console *c=options->console;
+            c->model=LOCAL_INK;
+            c->limit=limit;
+            c->context=context;
+            return console_chat(c);
+        }
         return ink_listen(port,context);
     }
     int bad=raw ? q_text(&t,prompt) :

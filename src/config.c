@@ -205,6 +205,14 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
 }
 
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
+    CfPkgTomlValue *chat=cfpkg_toml_table_get(root,"chat");
+    if (chat) {
+        size_t n;
+        if (chat->kind!=CFPKG_TOML_TABLE || chat->as.table.count!=1) return 1;
+        const char *system=cfpkg_toml_table_get_string(chat,"system",&n);
+        if (!system || n>=sizeof(cfg->system) || strlen(system)!=n) return 1;
+        strcpy(cfg->system,system);
+    }
     CfPkgTomlValue *server = cfpkg_toml_table_get(root, "server");
     const char *families[]={NULL,"qwen3","gemma4","inkling"};
     for (int i=PROFILE_QWEN3;i<=PROFILE_INKLING;i++) {
@@ -213,7 +221,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
             cfg->profile=i;
             if (checkpoint(table,cfg,config)) return 1;
             if (i!=PROFILE_INKLING && server) break;
-            return root->as.table.count!=1;
+            return root->as.table.count!=1+(chat!=NULL);
         }
     }
     CfPkgTomlValue *snapshot=cfpkg_toml_table_get(root,"snapshot");
@@ -242,7 +250,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         }
         if (count!=sampling->as.table.count) return 1;
     }
-    if (root->as.table.count != 1+(server!=NULL)+(sampling!=NULL)) return 1;
+    if (root->as.table.count != 1+(server!=NULL)+(sampling!=NULL)+(chat!=NULL)) return 1;
     if (server) {
         CfPkgTomlValue *workers=cfpkg_toml_table_get(server,"workers");
         CfPkgTomlValue *warmup=cfpkg_toml_table_get(server,"warmup");

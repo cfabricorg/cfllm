@@ -1,5 +1,6 @@
 #import "../kernels/gptoss-metal.h"
 #include <mach/mach.h>
+#include <string.h>
 #include <time.h>
 #include "../timing.h"
 #include "../speculative.h"
@@ -798,7 +799,7 @@ static int sample_metal(Sampling *sampling,unsigned *rng) {
 }
 
 static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NSString *effort,
-        int reasoningLimit,Sampling *sampling,int *decisionTokens) {
+        int reasoningLimit,Sampling *sampling,int *decisionTokens,char **reply) {
     Guide *guide=sampling ? sampling->guide : NULL;
     BOOL custom=guide || (sampling && sampling->temperature>0 && sampling->top_k!=1);
     unsigned rng=custom && sampling->seed<0 ? arc4random() : sampling ? sampling->seed : 0;
@@ -972,6 +973,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             else phase=OTHER;
         } else if (phase==FINAL_TEXT && next<199998) {
             if (!visible++) first=NSProcessInfo.processInfo.systemUptime-start;
+            if (reply && (fwrite(p.bytes,1,p.length,stdout)!=p.length || fflush(stdout))) return 500;
             if (!stream) [text appendData:p];
             else if (stream_piece(fd,event,@"content",text,p)) return 0;
         }
@@ -1050,6 +1052,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         benchmarkStats->generated=generated;
         benchmarkStats->timing=timing;
     }
+    if (reply && (putchar('\n')==EOF || fflush(stdout))) return 500;
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
     if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);
     if (traceMetal) fprintf(stderr,"Metal draft skipped=%d baseline_us=%d\n",skipped,cost[1]);
@@ -1060,6 +1063,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     NSString *answer=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] ?: @"";
     if (fd<0) {
         if (!answer.length) { fprintf(stderr,"No final answer within token budget\n"); return 400; }
+        if (reply) return (*reply=strdup(answer.UTF8String)) ? 0 : 500;
         puts(answer.UTF8String);
         return 0;
     }
@@ -1128,8 +1132,16 @@ int gpt_metal_decision(const char *prompt,Guide *guide) {
         if (!text || !guide) return -1;
         Sampling sampling={.top_p=1,.guide=guide};
         int n=0;
-        int rc=generate(-1,@[@{@"role":@"user",@"content":text}],1,NO,NO,@"none",0,&sampling,&n);
+        int rc=generate(-1,@[@{@"role":@"user",@"content":text}],1,NO,NO,@"none",0,&sampling,&n,NULL);
         return rc ? (rc==400 ? -1 : -2) : n;
+    }
+}
+
+int gpt_metal_console(const char *body,int limit,char **reply) {
+    @autoreleasepool {
+        NSData *data=[NSData dataWithBytesNoCopy:(void *)body length:strlen(body) freeWhenDone:NO];
+        NSDictionary *req=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        return generate(-1,req[@"messages"],limit,NO,NO,defaultEffort,defaultReasoningLimit,NULL,NULL,reply);
     }
 }
 
@@ -1138,7 +1150,7 @@ int gpt_metal_request(int fd,const char *body,int limit,Guide *guide) {
         if (fd<0) {
             NSString *text=[NSString stringWithUTF8String:body];
             return text ? generate(fd,@[@{@"role":@"user",@"content":text}],limit,NO,NO,
-                defaultEffort,defaultReasoningLimit,NULL,NULL) : 400;
+                defaultEffort,defaultReasoningLimit,NULL,NULL,NULL) : 400;
         }
         NSData *data=[NSData dataWithBytesNoCopy:(void *)body length:strlen(body) freeWhenDone:NO];
         id req=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -1169,6 +1181,6 @@ int gpt_metal_request(int fd,const char *body,int limit,Guide *guide) {
             CFGetTypeID((__bridge CFTypeRef)cap)==CFBooleanGetTypeID() ||
             [cap doubleValue]!=[cap intValue] || [cap intValue]<0 || [cap intValue]>context)) return 400;
         return generate(fd,req[@"messages"],[n intValue],[stream boolValue],
-            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit,&sampling,NULL);
+            [options[@"include_usage"] isEqual:@YES],effort,cap ? [cap intValue] : defaultReasoningLimit,&sampling,NULL,NULL);
     }
 }

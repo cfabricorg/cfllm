@@ -2,7 +2,7 @@
 
 **Local language models for your terminal and your apps.**
 
-Run a prompt from the command line or serve an OpenAI-compatible chat API
+Chat in the terminal, run a single prompt or serve an OpenAI-compatible API
 with streaming, tool calls, and structured JSON. Local profiles keep your
 prompts on your machine.
 
@@ -54,8 +54,8 @@ To [benchmark](doc/testing.md#benchmark-generation) the demo, run
 
 ## Run a GGUF
 
-Pass a local file, a direct URL or a GitHub file link to `inspect` or
-`run`. To [choose a file on Hugging Face](doc/getting-started.md#pull-a-gguf-or-use-a-local-file),
+Pass a local file, a direct URL or a GitHub file link to `inspect`, `chat`
+or `run`. To [choose a file on Hugging Face](doc/getting-started.md#pull-a-gguf-or-use-a-local-file),
 use `./cfllm pull OWNER/REPO FILE.gguf`. It prints the cached path.
 Run `./cfllm pull --list` to see shortcuts, download sizes and local
 cache paths without contacting the Hub.
@@ -75,6 +75,15 @@ The default memory estimate limit is 32 GB. The GLM shortcut downloads
 
 ```sh
 ./cfllm --cuda -n 64 run glm-4.7-flash 'Explain why the sky is blue.'
+```
+
+For a [multi-turn conversation](doc/getting-started.md#chat-in-the-terminal),
+use `chat`. Type `/clear` to start over or `/bye` to exit. You can set a
+default system prompt in the TOML profile and inspect the tokenizer's markers.
+
+```sh
+./cfllm chat --system 'Keep replies short.' sophon:4b
+./cfllm inspect --special sophon:4b
 ```
 
 See the [supported layouts](doc/getting-started.md#model-files) before

@@ -45,6 +45,7 @@ static const char *worker_examples;
 static int ink_context;
 static int decision_bridge;
 static int (*metal_chat)(int,const char *,int,Guide *);
+static int (*metal_console)(const char *,int,char **);
 static int (*metal_warmup)(void);
 static int (*metal_decision)(const char *,Guide *);
 static int (*prepare_next)(void);
@@ -55,6 +56,7 @@ static int metal_open(int warmup,int rows) {
     if (!lib) { fprintf(stderr,"Cannot load GPT-OSS Metal backend (make metal): %s\n",dlerror()); return 1; }
     int (*init)(const char *,int (*)(int,const char *,int),int,int,int)=dlsym(lib,"gpt_metal_init");
     metal_chat=dlsym(lib,"gpt_metal_request");
+    metal_console=dlsym(lib,"gpt_metal_console");
     metal_warmup=dlsym(lib,"gpt_metal_warmup");
     metal_decision=dlsym(lib,"gpt_metal_decision");
     if (warmup) {
@@ -169,6 +171,7 @@ int send_all(int fd, const char *data, int n) {
 }
 
 void fail(int fd, int code, const char *message) {
+    if (fd<0) { fprintf(stderr,"%s\n",message); return; }
     char buf[512];
     int n = snprintf(buf, sizeof(buf), "HTTP/1.1 %d Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"%s\"}}\n", code, message);
     send_all(fd, buf, n);
@@ -332,14 +335,14 @@ static void serve(int client, Story *state) {
             else if (!strcmp(buf,"POST /v1/responses HTTP/1.1"))
                 fail(client,404,"Local model supports completions and chat completions");
             else if (error) fail(client,400,error);
-            else if (ink_context) ink_reply(client,chat,is_chat,ink_context,&sampling);
-            else if (cfg.flash) flash_reply(client,flash_session,chat,is_chat,cfg.thinking,&sampling);
+            else if (ink_context) ink_reply(client,chat,is_chat,ink_context,&sampling,NULL);
+            else if (cfg.flash) flash_reply(client,flash_session,chat,is_chat,cfg.thinking,&sampling,NULL);
             else if (metal_chat) {
                 int rc=metal_chat(client,chat,0,sampling.guide);
                 if (rc==404) fail(client,404,"Model not available. This server provides gpt-oss:20b. Check the chat and tool agent models.");
                 else if (rc) fail(client,rc,rc==400 ? "Invalid GPT-OSS messages, sampling options or context length" : "Metal decode failed");
             }
-            else local_reply(client,state,chat,is_chat,&sampling,model);
+            else local_reply(client,state,chat,is_chat,&sampling,model,NULL);
             guide_free(sampling.guide);
             free(chat);
             return;
@@ -512,7 +515,29 @@ static int memory_override(const char *learn) {
     return 0;
 }
 
-static int serve_flash(const char *path,int warmup) {
+static int converse(Console *c,int model,int default_limit) {
+    c->model=model;
+    c->sampling=cfg.sampling;
+    c->thinking=cfg.thinking;
+    if (!c->limit) {
+        if (c->interactive && model!=LOCAL_STORY)
+            default_limit=cfg.context>1 && cfg.context<1024 ? cfg.context/2 : 512;
+        c->limit=default_limit;
+    }
+    if ((model==LOCAL_QWEN || model==LOCAL_GPT || model==LOCAL_FLASH) &&
+        (cfg.learn[0] || worker_examples) &&
+        local_learn(model,c->flash,cfg.learn[0]!=0,worker_examples)) return 1;
+    return console_chat(c);
+}
+
+static int start_flash(const char *path,int warmup,Console *console) {
+    if (console) {
+        cfg.workers=1;
+        if (console->limit>=cfg.context) {
+            fprintf(stderr,"Flash output limit must be smaller than the context\n");
+            return 1;
+        }
+    }
     if (fs_load(&flash_engine,path,cfg.context,cfg.device,cfg.memory_bytes,cfg.workers)) return 1;
     int n=0,rc=1;
     while (n<cfg.workers) {
@@ -525,9 +550,15 @@ static int serve_flash(const char *path,int warmup) {
             if (k<1 || fs_begin(q,k,&cfg.sampling,-1)) goto done;
         }
     }
-    if (!quiet) fprintf(stderr,"%s Flash server on %s, estimated %ld bytes for %d worker(s)\n",
-        flash_engine.model.shape->name,flash_engine.backend,flash_engine.estimate,n);
-    rc=start_server(0);
+    if (console) {
+        console->flash=flash_workers;
+        if (fs_bind(console->flash)) goto done;
+        rc=converse(console,LOCAL_FLASH,64);
+    } else {
+        if (!quiet) fprintf(stderr,"%s Flash server on %s, estimated %ld bytes for %d worker(s)\n",
+            flash_engine.model.shape->name,flash_engine.backend,flash_engine.estimate,n);
+        rc=start_server(0);
+    }
 done:
     while (n>0) fs_free(flash_workers+--n);
     fs_unload(&flash_engine);
@@ -535,26 +566,30 @@ done:
 }
 
 int inference(int argc,char **argv) {
-    // Qwen3 has its own adapter and chat parser. Move leading run options
-    // behind the model directory while leaving the prompt untouched.
-    int first=1;
+    // Qwen3 has its own adapter and chat parser. Move options before
+    // the command or model behind the directory, preserving the prompt.
+    int first=1,command=0;
     while (first<argc) {
-        if (!strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
+        if (!command && (!strcmp(argv[first],"run") || !strcmp(argv[first],"chat")))
+            command=first++;
+        else if (!strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
             !strcmp(argv[first],"--hip") || !strcmp(argv[first],"-q") ||
             !strcmp(argv[first],"--tensor-cores") || !strcmp(argv[first],"--no-tensor-cores") ||
             !strcmp(argv[first],"--learn") || !strcmp(argv[first],"--no-learn") ||
             !strncmp(argv[first],"--learn=",8)) first++;
         else if (!strcmp(argv[first],"-n") || !strcmp(argv[first],"--adapter") ||
-                 !strcmp(argv[first],"--threads") || !strcmp(argv[first],"--learn-from")) first+=2;
+                 !strcmp(argv[first],"--threads") || !strcmp(argv[first],"--system") ||
+                 !strcmp(argv[first],"--learn-from")) first+=2;
         else break;
     }
-    if (first+2<argc && !strcmp(argv[first],"run") && !strcmp(argv[first+1],"qwen3")) {
-        char *command=argv[first], *model=argv[first+1], *dir=argv[first+2];
-        memmove(argv+4,argv+1,(first-1)*sizeof(*argv));
-        argv[1]=command; argv[2]=model; argv[3]=dir;
+    if (command && first+1<argc && !strcmp(argv[first],"qwen3")) {
+        char *name=argv[command], *model=argv[first], *dir=argv[first+1];
+        memmove(argv+command+3,argv+command+1,(first-command-1)*sizeof(*argv));
+        memmove(argv+4,argv+1,(command-1)*sizeof(*argv));
+        argv[1]=name; argv[2]=model; argv[3]=dir;
         return q3_run(argc,argv);
     }
-    const char *adapter=NULL,*learn=NULL,*examples=NULL;
+    const char *adapter=NULL,*learn=NULL,*examples=NULL,*system=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -569,7 +604,10 @@ int inference(int argc,char **argv) {
             return cli_help(NULL);
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (!strcmp(argv[i],"--think") || !strcmp(argv[i],"--no-think")) {
+        else if (!strcmp(argv[i],"--system")) {
+            if (system || !argv[++i]) { fprintf(stderr,"Specify --system once with text\n"); return 1; }
+            system=argv[i];
+        } else if (!strcmp(argv[i],"--think") || !strcmp(argv[i],"--no-think")) {
             if (thinking>=0) { fprintf(stderr,"Specify one thinking mode\n"); return 1; }
             thinking=!strcmp(argv[i],"--think");
         } else if (!strcmp(argv[i],"--image") || !strcmp(argv[i],"--mmproj")) {
@@ -704,10 +742,17 @@ int inference(int argc,char **argv) {
         args--;
     }
     argc=args;
-    int run = argc == 4 && !strcmp(argv[1],"run");
+    int chat = argc>1 && !strcmp(argv[1],"chat");
+    if (chat && (argc<3 || argc>4 || argv[2][0]=='-' || (argc==4 && argv[3][0]=='-')))
+        return cli_usage("chat");
+    int run = chat || (argc == 4 && !strcmp(argv[1],"run"));
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
     if (argc>1 && !run && !strcmp(argv[1],"run")) return cli_usage("run");
     if (argc>1 && !inspect && !strcmp(argv[1],"inspect")) return cli_usage("inspect");
+    if (system && (!run || chat_mode)) {
+        fprintf(stderr,"--system requires chat or a plain run prompt\n");
+        return 1;
+    }
     if (adapter && inspect) { fprintf(stderr,"--adapter requires generation\n"); return 1; }
     if ((limit && !run) || ((port || workers) && (run || inspect)) || (!run && !inspect && argc > 2)) {
         cli_help(NULL);
@@ -746,6 +791,13 @@ int inference(int argc,char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
+    if (!system) system=cfg.system;
+    Console session={.interactive=chat,.initial=argc==4 ? argv[3] : NULL,.system=system,.limit=limit};
+    Console *console=run && !chat_mode && (chat || *system) ? &session : NULL;
+    if (console && (cfg.count || image)) {
+        fprintf(stderr,"Chat and system prompts require a local text model\n");
+        return 1;
+    }
     if (examples && (inspect || (learn && !*learn) || !*examples || !strcmp(examples,"-") ||
         (!gguf && !cfg.gptoss && !cfg.snapshot && !cfg.flash &&
          cfg.profile!=PROFILE_QWEN3 && cfg.profile!=PROFILE_GEMMA4))) {
@@ -753,11 +805,11 @@ int inference(int argc,char **argv) {
         return 1;
     }
     if (!inspect && !examples && cfg.learn_from[0] && (!learn || *learn)) examples=cfg.learn_from;
-    if (examples && run && (cfg.gptoss || cfg.snapshot || cfg.flash)) {
+    if (examples && run && !console && (cfg.gptoss || cfg.snapshot || cfg.flash)) {
         fprintf(stderr,"Qwen4, GPT-OSS and Flash draft imports require a local server\n");
         return 1;
     }
-    if (!run) worker_examples=examples;
+    if (!run || console) worker_examples=examples;
     if (learn && !gguf && !cfg.gptoss && !cfg.snapshot && !cfg.flash &&
         cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
         fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4, Flash or local GPT-OSS generation\n");
@@ -783,6 +835,10 @@ int inference(int argc,char **argv) {
             }
             int tiles=device==DEVICE_CUDA && (tensor_cores<0 ? cfg.tensor_cores : tensor_cores);
             if (q3_learn(learn ? learn : cfg.learn,examples)) return 1;
+            if (console) {
+                if (q3_start(cfg.weights,device,cfg.threads,adapter,tiles)) return 1;
+                return converse(console,LOCAL_QWEN3,128);
+            }
             if (run) return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,
                                         cfg.threads,adapter,cfg.raw,chat_mode,tiles);
             if (workers) cfg.workers=workers;
@@ -837,9 +893,13 @@ int inference(int argc,char **argv) {
                 fprintf(stderr,"Native Inkling does not use a draft model or Flash options\n");
                 return 1;
             }
-            InkOptions opts={.device=device,.port=port,.context=context,.limit=limit ? limit : 32,
+            InkOptions opts={.device=device,.port=port,.context=context,.limit=limit ? limit : 32,.console=console,
                              .threads=cfg.threads,.inspect=inspect};
-            return ink_run(path,run ? argv[3] : NULL,&opts);
+            return ink_run(path,run ? session.initial : NULL,&opts);
+        }
+        if (console) {
+            fprintf(stderr,"Use the native Inkling profile for chat or system prompts\n");
+            return 1;
         }
         if (bench_stats) {
             fprintf(stderr,"Use cfllm bench -p PORT for an external Strata server\n");
@@ -851,7 +911,7 @@ int inference(int argc,char **argv) {
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
         int gpt=!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss");
-        if ((chat_mode || (examples && run) || ((learn || examples) && !gpt && !flash_candidate(&info)) ||
+        if ((chat_mode || (examples && run && !console) || ((learn || examples) && !gpt && !flash_candidate(&info)) ||
              cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
             fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
             return 1;
@@ -878,12 +938,13 @@ int inference(int argc,char **argv) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
             }
-            if (!run) {
+            if (!run || console) {
                 cfg.flash=1;
+                cfg.device=device;
                 cfg.context=context ? context : 8192;
                 cfg.memory_bytes=flash_budget;
                 cfg.thinking=thinking>0;
-                return serve_flash(path,warmup>0);
+                return start_flash(path,warmup>0,console);
             }
             return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device,image,projector,NULL);
         }
@@ -922,6 +983,10 @@ int inference(int argc,char **argv) {
             }
             if (chat_mode) return g4_chat_cli(path,argv[3],limit ? limit : 128,
                                             device<0 ? DEVICE_CPU : device,chat_mode==2,cfg.context);
+            if (console) {
+                if (g4_start(path,device,cfg.context)) return 1;
+                return converse(console,LOCAL_GEMMA4,64);
+            }
             if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device,cfg.context);
             if (cfg.workers!=1) { fprintf(stderr,"Gemma 4 requires one worker\n"); return 1; }
             cfg.profile=PROFILE_GEMMA4;
@@ -970,9 +1035,9 @@ int inference(int argc,char **argv) {
         }
         if (!(path=model_path(cfg.weights,cache))) return 1;
         if (inspect) return flash_inspect(path,cfg.context);
-        if (run) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
+        if (run && !console) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
                                   cfg.memory_bytes,cfg.device,NULL,NULL,&cfg.sampling);
-        return serve_flash(path,warmup>=0 ? warmup : cfg.warmup);
+        return start_flash(path,!console && (warmup>=0 ? warmup : cfg.warmup),console);
     }
     if (thinking>=0 || flash_budget) {
         fprintf(stderr,"Thinking and memory overrides require a Flash profile\n");
@@ -1153,6 +1218,7 @@ int inference(int argc,char **argv) {
             fprintf(stderr,"Incompatible or missing Qwen4 DFlash2 checkpoint\n");
             return 1;
         }
+        if (console) return converse(console,LOCAL_QWEN,16);
         if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
     }
     if (cfg.gptoss) {
@@ -1165,6 +1231,7 @@ int inference(int argc,char **argv) {
                 return 1;
             }
             if (gpt_start(cfg.weights,cfg.device,cfg.context,vocab)) return 1;
+            if (console) return converse(console,LOCAL_GPT,512);
             if (run) return gpt_run(argv[3],limit ? limit : 512,&cfg.sampling);
         } else if (run || !cfg.count) {
             if ((device>=0 && device!=DEVICE_METAL) || (!run && cfg.workers!=1)) {
@@ -1172,6 +1239,11 @@ int inference(int argc,char **argv) {
                 return 1;
             }
             if (metal_open(warmup,vocab)) return 1;
+            if (console) {
+                if (!metal_console) { fprintf(stderr,"Rebuild GPT-OSS chat with make metal\n"); return 1; }
+                console->metal=metal_console;
+                return converse(console,LOCAL_GPT,512);
+            }
             if (run) return metal_chat(-1,argv[3],limit ? limit : 512,NULL)!=0;
             if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, %d tokens\n",cfg.context);
         } else if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);
@@ -1211,8 +1283,13 @@ int inference(int argc,char **argv) {
         if (story_gpu && !(state->cuda=cuda_story_open())) { free(state); return 1; }
         state->sampling=cfg.sampling;
         state->limit=limit ? limit : 64;
-        double start=seconds();
         int rc=1;
+        if (console) {
+            console->story=state;
+            rc=converse(console,LOCAL_STORY,64);
+            goto done;
+        }
+        double start=seconds();
         int prompt=stories_begin(state,argv[3]);
         if (prompt<0) goto done;
         double first=seconds();

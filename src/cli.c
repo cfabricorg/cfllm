@@ -41,7 +41,17 @@ static int quantize(int argc,char **argv) {
                                   argc==5 ? argv[4] : "q4_k");
 }
 
+static int special_flag(const char *arg) {
+    return !strcmp(arg,"--special") || !strcmp(arg,"--special-tokens");
+}
+
 static int inspect(int argc,char **argv) {
+    if (argc>=3 && (special_flag(argv[2]) || special_flag(argv[argc-1]))) {
+        int i=special_flag(argv[2]) ? 3 : 2;
+        if (argc==5 && !strcmp(argv[i],"qwen3")) i++;
+        else if (argc!=4) return cli_usage("inspect");
+        return special_flag(argv[i]) ? cli_usage("inspect") : inspect_special(argv[i]);
+    }
     if (argc==4 && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
     if (argc>3 && (!strcmp(argv[3],"--keep") || !strcmp(argv[3],"--replay")))
         return g4_activity(argc,argv);
@@ -77,6 +87,12 @@ typedef struct {
 } Command;
 
 static const Command commands[]={
+    {"chat","Chat with a local model","[options] chat MODEL [MESSAGE]\n"
+        "  cfllm [options] chat qwen3 MODEL_DIR [MESSAGE]\n"
+        "  cfllm chat --system 'Keep replies short.' sophon:4b\n"
+        "  Each line starts a turn. Use /clear, /system TEXT, /help or /bye.\n"
+        "  Use -n to limit each reply and -q to hide timings.\n"
+        "  The model supplies the message template. Set system under [chat] in a profile.",inference},
     {"run","Generate text","[options] run MODEL PROMPT\n"
         "  cfllm [options] run MODEL (--chat FILE | --chat-stream FILE)\n"
         "  cfllm run qwen3 MODEL_DIR [options] [--threads N] [--learn-from FILE] [--raw] PROMPT\n"
@@ -96,7 +112,8 @@ static const Command commands[]={
         "  SQ15 downloads the pack and tokenizer. Supply PACK to reuse a local file.\n"
         "  --tokenizer and --draft require a pack. --check validates files offline.\n"
         "  Add --verify for the complete pack digest.",pull_model},
-    {"inspect","Show model or activity statistics","inspect MODEL\n"
+    {"inspect","Show model, tokenizer or activity statistics","inspect MODEL\n"
+        "  cfllm inspect --special MODEL   List special token IDs, types and spellings\n"
         "  cfllm inspect qwen3 MODEL_DIR\n"
         "  cfllm inspect PROFILE.stats [--keep FRACTION] [--replay FILE]",inspect},
     {"bench","Benchmark a model or local server","bench [options] MODEL [PROMPT]\n"
@@ -144,6 +161,7 @@ static void options(void) {
          "  -p PORT  -j WORKERS             Server port and workers (1 to 64, default 4)\n"
          "  --warmup  --no-warmup           Run or skip inference before listening\n"
          "  -n N  -q                        Limit output tokens and silence timing reports\n"
+         "  --system TEXT                   Override [chat] system for chat or plain run\n"
          "  --adapter FILE                  Apply an output adapter\n"
          "  --vocab N                       Limit output rows (approximate)");
     printf("  -c N  --context N               Context limit, Qwen4 up to %d (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
@@ -176,9 +194,8 @@ int cli_help(const char *topic) {
     if (!topic) {
         puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
         for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
-        puts("  -p PORT  -j WORKERS  -n TOKENS  -c CONTEXT  -q  --cpu --cuda --hip --metal\n"
-             "Run without a command to start a server. See cfllm help COMMAND, options or all.\n"
-             "Environment variables (cfllm help env)");
+        puts("  -p PORT -j N -n TOKENS -c N -q --system TEXT --cpu --cuda --hip --metal\n"
+             "Run cfllm alone to start a server. See cfllm help COMMAND, options, env or all.");
         environment(1);
         return 0;
     }

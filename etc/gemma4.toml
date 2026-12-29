@@ -1,4 +1,8 @@
 # ./cfllm etc/gemma4.toml serves gemma4:31b at http://127.0.0.1:8181/v1
+# Optional CLI default. Override with --system TEXT.
+# [chat]
+# system = "Give short answers and include a concrete example."
+
 [server]
 port = 8181
 workers = 1

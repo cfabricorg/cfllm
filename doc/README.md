@@ -3,7 +3,8 @@
 [First run](getting-started.md) · [Optimization decisions](decisions.md#results-that-shaped-the-implementation)
 · [Source map](decisions.md#where-to-change-code) · [Engineering rules](#engineering-rules)
 
-Use `./cfllm run MODEL PROMPT` for one prompt. **Choose a profile when serving.** For example,
+Use `./cfllm run MODEL PROMPT` for one prompt and `./cfllm chat MODEL`
+for a conversation. **Choose a profile when serving.** For example,
 `./cfllm etc/gguf.toml` serves TinyStories on CPU. Bare `./cfllm` starts
 a gateway that expects a separate server on port 8000.
 
@@ -11,7 +12,7 @@ a gateway that expects a separate server on port 8000.
 
 | Task | Start here |
 |---|---|
-| First run | [Build CFLLM](getting-started.md#build-cfllm) → [generate a story](getting-started.md#generate-a-story) → [serve it](getting-started.md#serve-the-same-model) |
+| First run | [Build CFLLM](getting-started.md#build-cfllm) → [generate a story](getting-started.md#generate-a-story) → [chat](getting-started.md#chat-in-the-terminal) or [serve it](getting-started.md#serve-the-same-model) |
 | Use your weights | [Supported layouts](getting-started.md#model-files) · [Download and cache a GGUF](getting-started.md#pull-a-gguf-or-use-a-local-file) · [Convert weights](getting-started.md#convert-a-gguf-for-the-packed-cuda-path) |
 | Choose hardware | [CUDA and HIP profiles](gpu.md#choose-a-profile) · [Radeon and Inkling](radeon.md) · [GPT-OSS on Metal](gpt-oss.md) · [Qwen4 Metal index scoring](qwen4.md#index-scoring-on-apple-silicon) |
 | Choose a model | [Flash GGUFs](flash.md) · [Gemma 4](getting-started.md#gemma-4-31b) · [Qwen3 NVFP4](tune.md#local-qwen3-8b-inference) · [Qwen4 profiles](qwen4.md) |

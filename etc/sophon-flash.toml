@@ -1,3 +1,7 @@
+# Optional default for ./cfllm chat and plain run prompts.
+# [chat]
+# system = "Answer in Spanish. Keep replies under three sentences."
+
 [flash]
 weights = "sophon:4b"
 device = "cuda"

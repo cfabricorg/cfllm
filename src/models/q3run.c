@@ -1,5 +1,6 @@
 // Local Qwen3 inference. The caller handles all function execution.
 #include "../cli.h"
+#include "../local.h"
 #include "qwen3.h"
 #include "../config.h"
 #include "../guide.h"
@@ -395,12 +396,16 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
 }
 
 int q3_run(int argc,char **argv) {
-    int limit=128,threads=8,raw=0,json=0,device=-1,tensor_cores=-1;
-    const char *path=NULL,*learn=NULL,*examples=NULL;
-    if (argc<5) goto usage;
-    for (int i=4;i<argc-1;i++) {
+    int chat=!strcmp(argv[1],"chat");
+    int limit=chat ? 512 : 128,threads=8,raw=0,json=0,device=-1,tensor_cores=-1;
+    const char *path=NULL,*learn=NULL,*examples=NULL,*system=NULL;
+    const char *initial=chat ? NULL : argv[argc-1];
+    if (argc<5 && !chat) goto usage;
+    int end=chat ? argc : argc-1;
+    for (int i=4;i<end;i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
-        else if (i+2<argc && !examples && !strcmp(argv[i],"--learn-from")) examples=argv[++i];
+        else if (i+1<end && !system && !strcmp(argv[i],"--system")) system=argv[++i];
+        else if (i+1<end && !examples && !strcmp(argv[i],"--learn-from")) examples=argv[++i];
         else if (!learn && !strcmp(argv[i],"--learn")) learn=":memory:";
         else if (!learn && !strcmp(argv[i],"--no-learn")) learn="";
         else if (!learn && !strncmp(argv[i],"--learn=",8) && argv[i][8]) learn=argv[i]+8;
@@ -412,15 +417,17 @@ int q3_run(int argc,char **argv) {
         else if (!strcmp(argv[i],"--raw") && !raw && !json) raw=1;
         else if (!strcmp(argv[i],"--chat") && !raw && !json) json=1;
         else if (!strcmp(argv[i],"--chat-stream") && !raw && !json) json=2;
-        else if (i+2<argc && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
-        else if (i+2<argc && (!strcmp(argv[i],"-n") || !strcmp(argv[i],"--threads"))) {
+        else if (i+1<end && !strcmp(argv[i],"--adapter") && !path) path=argv[++i];
+        else if (i+1<end && (!strcmp(argv[i],"-n") || !strcmp(argv[i],"--threads"))) {
             int length=!strcmp(argv[i],"-n");
             const char *v=argv[++i];
             if (strlen(v)>5 || strspn(v,"0123456789")!=strlen(v) || atoi(v)<1) goto usage;
             if (length) limit=atoi(v);
             else threads=atoi(v);
-        } else goto usage;
+        } else if (chat && !initial && argv[i][0]!='-') initial=argv[i];
+        else goto usage;
     }
+    if ((chat || system) && (raw || json)) goto usage;
     if (threads>16 || limit>Q3_CONTEXT) goto usage;
     if (learn && !*learn && examples) goto usage;
     if (tensor_cores==1 && device!=DEVICE_CUDA) {
@@ -428,7 +435,12 @@ int q3_run(int argc,char **argv) {
         return 1;
     }
     if (q3_learn(learn,examples)) return 1;
+    if (chat || (system && *system)) {
+        if (q3_start(argv[3],device,threads,path,tensor_cores==1)) return 1;
+        Console c={.interactive=chat,.initial=initial,.system=system,.model=LOCAL_QWEN3,.limit=limit};
+        return console_chat(&c);
+    }
     return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json,tensor_cores==1);
 usage:
-    return cli_usage("run");
+    return cli_usage(argv[1]);
 }

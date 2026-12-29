@@ -92,9 +92,10 @@ static int flash_tagged(Output *o,const char *piece,int reka,char *held,char *ta
     return 0;
 }
 
-void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const Sampling *defaults) {
+void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const Sampling *defaults,char **answer) {
     Json j={0};
     Output o={0};
+    o.answer=answer;
     Sampling sampling=*defaults;
     o.fd=client;
     o.chat=chat;
@@ -146,7 +147,7 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     clock_gettime(CLOCK_REALTIME,&now);
     snprintf(o.header,sizeof(o.header),"{\"id\":\"cmpl-%ld-%ld\",\"object\":\"%s\",\"created\":%ld,\"model\":\"flash\",",
              now.tv_sec,now.tv_nsec,chat ? (o.stream ? "chat.completion.chunk" : "chat.completion") : "text_completion",now.tv_sec);
-    if (send_text(client,o.stream ?
+    if (!answer && send_text(client,o.stream ?
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nCache-Control: no-cache\r\n\r\n" :
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n")) goto done;
     FlashTokens *t=q->engine->tokens;
@@ -189,10 +190,12 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
             if (flash_emit(&o,ft_piece(t,q->token),tail,&pending,0)) goto done;
         }
         struct pollfd fd={client,0,0};
-        if (poll(&fd,1,0)>0 && (fd.revents&(POLLERR|POLLHUP))) goto done;
+        if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLERR|POLLHUP))) goto done;
         if (generated<limit && fs_next(q,limit-generated)) goto done;
     }
     if (flash_emit(&o,held,tail,&pending,0) || flash_emit(&o,turn.held,tail,&pending,1)) goto done;
+    if (answer && (putchar('\n')==EOF || fflush(stdout))) goto done;
+    if (answer) report_rate("chat",start,generated);
     GenerationTiming timing;
     generation_timing(&timing,prompt,q->cached,generated,0,start,first,last);
     if (!finish_reply(&o,prompt,generated,reason,finish,usage,&timing) && complete)

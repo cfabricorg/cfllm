@@ -130,6 +130,9 @@ static int append(Buffer *b,const char *s) {
 
 typedef struct {
     int fd, chat, stream, thinking, calling, count;
+    // A terminal turn streams visible text and transfers it to history
+    // only after decoding succeeds. HTTP replies use fd instead.
+    char **answer;
     Buffer text, reason, calls, function;
     char header[256];
 } Output;
@@ -145,6 +148,10 @@ static int event(Output *o,const char *field,const char *value,const char *finis
 
 static int emit(Output *o,const char *raw) {
     if (o->calling) return append(&o->function,raw);
+    if (o->answer) {
+        if (o->thinking) return 0;
+        return append(&o->text,raw) || fputs(raw,stdout)<0 || fflush(stdout);
+    }
     char escaped[136*6+3];
     int n=quote_piece(escaped+1,raw);
     if (!o->stream) return append(o->thinking ? &o->reason : &o->text,escaped+1);
@@ -155,6 +162,7 @@ static int emit(Output *o,const char *raw) {
 }
 
 static int send_call(Output *o,const char *call) {
+    if (o->answer) return 1;
     int bad=0;
     if (o->stream) {
         bad=send_text(o->fd,"data: ") || send_text(o->fd,o->header) ||
@@ -197,6 +205,19 @@ static int end_call(Output *o,QChat *chat,long id,int complete) {
 
 static int finish_reply(Output *o,int prompt,int generated,int reasoning,const char *finish,
         int usage,const GenerationTiming *t) {
+    if (o->answer) {
+        if (bench_stats) {
+            bench_stats->generated=generated;
+            bench_stats->timing=*t;
+        }
+        if (!o->text.used) {
+            fprintf(stderr,"No visible reply. Try increasing -n.\n");
+            return 1;
+        }
+        *o->answer=o->text.data;
+        o->text.data=NULL;
+        return 0;
+    }
     char counts[512];
     snprintf(counts,sizeof(counts),"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,"
              "\"completion_tokens_details\":{\"reasoning_tokens\":%d}},"
@@ -239,8 +260,8 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     const char *headers = req->stream ?
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" :
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
-    int deferred=gemma && !o->stream;
-    if (!deferred && send_text(o->fd,headers)) return;
+    int deferred=gemma && !o->stream && !o->answer;
+    if (!o->answer && !deferred && send_text(o->fd,headers)) return;
     char raw[136];
     int generated=0, pending=0, reasoning=0;
     int complete_reply=0,invalid_call=0;
@@ -257,7 +278,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
             char *call=NULL;
             int kind=token>0 ? g4_chat_token(gc,token,1,o->stream,&call) : 0;
             if (token<0 || kind<0 || (!token && !g4_chat_complete(gc))) {
-                if (deferred) fail(o->fd,500,"Invalid or incomplete Gemma 4 assistant output");
+                if (deferred || o->answer) fail(o->fd,500,"Invalid or incomplete Gemma 4 assistant output");
                 else send_text(o->fd,"data: {\"error\":{\"message\":\"Invalid Gemma 4 output\"}}\n\ndata: [DONE]\n\n");
                 return;
             }
@@ -345,6 +366,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         }
     }
     if (o->calling && end_call(o,chat,id,0)) return;
+    if (o->answer && (putchar('\n')==EOF || fflush(stdout))) return;
     if (o->count) finish="\"tool_calls\"";
     const char *label=o->chat ? "chat" : "completion";
     if (s && s->cuda) label=o->chat ? "chat (CUDA)" : "completion (CUDA)";
@@ -368,7 +390,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     }
 }
 
-void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model) {
+void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model,char **answer) {
     Request req;
     req.model=model;
     req.sampling=*defaults;
@@ -408,7 +430,8 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         }
         q_tokens_free(&t);
         if (error) {
-            if (t.overflow) {
+            if (t.overflow && answer) error="Qwen4 input exceeds the configured context";
+            if (t.overflow && !answer) {
                 char response[384];
                 snprintf(response,sizeof(response),
                     "HTTP/1.1 400 Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
@@ -432,6 +455,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
                             model==LOCAL_GPT ? "Invalid GPT-OSS prompt or context limit exceeded" : "Empty Qwen4 prompt");
     else if (prompt>0) {
         Output o={0};
+        o.answer=answer;
         o.fd=client;
         o.chat=chat;
         o.stream=req.stream;
@@ -449,7 +473,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     json_free(&c.json);
 }
 
-void ink_reply(int client,char *json,int chat,int context,const Sampling *defaults) {
+void ink_reply(int client,char *json,int chat,int context,const Sampling *defaults,char **answer) {
     Request req={0};
     req.sampling=*defaults;
     if (parse_ink(json,chat,&req)) {
@@ -463,6 +487,7 @@ void ink_reply(int client,char *json,int chat,int context,const Sampling *defaul
         return;
     }
     Output o={0};
+    o.answer=answer;
     o.fd=client;
     o.chat=chat;
     o.stream=req.stream;

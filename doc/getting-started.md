@@ -1,7 +1,7 @@
 # Getting started
 
 [Build CFLLM](#build-cfllm), [generate a story](#generate-a-story), then
-[start the HTTP server](#serve-the-same-model).
+[chat in the terminal](#chat-in-the-terminal) or [start the HTTP server](#serve-the-same-model).
 TinyStories 260K runs offline on CPU after a 1.2 MB download.
 
 ## Build CFLLM
@@ -48,6 +48,67 @@ counts new tokens. You can replace `etc/gguf.toml` with
 
 Use `./cfllm -h` for commands and `./cfllm help run` for prompt options.
 Running `./cfllm` alone starts a [forwarding gateway](serving.md#forward-requests).
+
+## Chat in the terminal
+
+Run `./cfllm -n 32 chat etc/gguf.toml` and type `Once upon a time`.
+Each line starts a turn. TinyStories continues the story. For conversation
+with an instruction model, use a [chat profile](serving.md#local-profiles).
+Use `/clear` to reset history, `/system TEXT` to change the system prompt
+and start over, or `/bye` to exit. See `./cfllm help chat`.
+
+The model stays loaded until you leave the session. You can pass the
+first message after the model or pipe in lines. The Sophon 4B shortcut
+downloads 2.50 GB on first use.
+
+```sh
+./cfllm --cuda -n 256 chat etc/gemma4.toml 'Suggest three names for a cat.'
+./cfllm chat --system 'Answer in Spanish.' sophon:4b
+printf 'My name is Alice.\nWhat is my name?\n' | ./cfllm -q chat sophon:4b
+```
+
+At `>>>`, try asking “Which name is the shortest?” after the cat question.
+Each turn includes your earlier messages and the assistant's visible
+replies. The terminal keeps history in memory. A separately enabled
+[Gemma replay file](gemma-specialization.md) can still record token IDs.
+
+To set a default for `chat` and plain `run` prompts, add this section to
+a local profile such as [etc/sophon-flash.toml](../etc/sophon-flash.toml).
+
+```toml
+[chat]
+system = "Answer in Spanish. Keep replies under three sentences."
+```
+
+`--system TEXT` overrides the profile for one launch. Use `--system ''` to
+disable the default. During a conversation, `/clear` keeps the current
+system prompt and `/system` alone removes it. HTTP requests and
+`run --chat` or `--chat-stream` files provide their own messages.
+
+`-n` limits each reply. The whole conversation, including template tokens,
+must fit the context. If a turn is too long, shorten it, use `/clear` or
+restart with a larger `-c` where supported. TinyStories continues plain
+text across lines with a 512-token context. Its system prompt is a text
+prefix. For Inkling use [the native profile](../etc/gpu/inkling-native.toml).
+
+### Inspect special tokens
+
+```sh
+./cfllm inspect --special sophon:4b
+./cfllm inspect --special etc/gemma4.toml
+./cfllm inspect --special qwen3 /path/to/qwen3-8b
+```
+
+Each row gives the token ID, type and JSON-quoted spelling. GGUF rows
+also show named roles such as `bos` (beginning of sequence) and `eos`
+(end of sequence). The list includes user-defined tokens and unused
+slots. Qwen tokenizer directories also list added tokens such as
+`<think>` even when the tokenizer marks them as ordinary additions.
+
+CFLLM selects a built-in chat template for the model. For example, on
+Sophon the template inserts `<|im_start|>` and `<|im_end|>` around turns.
+Typing those spellings in a message sends literal text. Use `--system`
+to supply instructions in the template's system position.
 
 ## Serve the same model
 
@@ -381,6 +442,12 @@ GPT-OSS, TinyStories and the native and Strata engines for Inkling.
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Run `etc/stories.toml` or pass `build/models/stories260K.bin` directly with `tok512.bin` in the same directory. |
 | Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor, or offload projections to CUDA or HIP. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |
 
-Use `./cfllm inspect build/models/stories260K.gguf` to read model metadata.
+Pass the GGUF file to inspect metadata or [list special token IDs](#inspect-special-tokens).
+
+```sh
+./cfllm inspect build/models/stories260K.gguf
+./cfllm inspect --special build/models/stories260K.gguf
+```
+
 Profile paths resolve relative to the TOML file. A leading `~/` uses
 the current home directory.

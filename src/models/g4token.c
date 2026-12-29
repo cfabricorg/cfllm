@@ -62,7 +62,7 @@ G4Tokenizer *g4_tokenizer(FILE *f,const GgufInfo *info) {
         memmove(sep,sep+1,strlen(sep+1)+1);
         int merged=id(t,s);
         if (a<0 || b<0 || merged<0) goto bad;
-        if (merged<107) continue; // Only the template emits control tokens.
+        if (merged<G4_FIRST_TEXT) continue; // Only the template emits control tokens.
         Pair *p=bpe_pair(t->pairs,a,b);
         if (p->rank) goto bad;
         p->a=a; p->b=b; p->rank=i; p->id=merged;
@@ -83,7 +83,7 @@ static int symbols(const G4Tokenizer *t,const unsigned char *s,int len,int *out)
         char key[5]={0};
         memcpy(key,s+i,n);
         int token=id(t,c==' ' ? "▁" : key);
-        if (token>=107) out[count++]=token;
+        if (token>=G4_FIRST_TEXT) out[count++]=token;
         else for (int j=0;j<n;j++) out[count++]=BYTE0+s[i+j];
         i+=n;
     }

@@ -38,6 +38,7 @@ int ink_next(const char **piece,int *marker,const Sampling *sampling,int remaini
 typedef struct {
     int device,port,context,limit,threads,raw,inspect;
     const char *tokenizer;
+    struct Console *console;
 } InkOptions;
 int ink_run(const char *path,const char *prompt,const InkOptions *options);
 int ink_main(int argc,char **argv);

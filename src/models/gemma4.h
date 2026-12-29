@@ -25,6 +25,7 @@ static inline int g4_slot(const G4Layer *b,int pos) {
     return b->width==256 ? pos%G4_RING : pos;
 }
 
+enum { G4_FIRST_TEXT=107 };
 typedef struct G4Tokenizer G4Tokenizer;
 typedef struct {
     void *mapping;

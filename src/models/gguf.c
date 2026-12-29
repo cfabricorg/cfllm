@@ -17,14 +17,14 @@ int gguf_string(FILE *f, char *s, long cap) {
 
 static int skip(FILE *f, unsigned type, long count) {
     int sizes[]={1,1,2,2,4,4,4,1,0,0,8,8,8};
-    if (type>=13 || count<0 || count>16000000 || type==9) return 1;
+    if (type>=13 || count<0 || count>GGUF_MAX_ARRAY || type==9) return 1;
     if (type!=8) return fseek(f,count*sizes[type],SEEK_CUR);
     // Keep tokenizer strings in the stdio read buffer. Seeking for each
     // short token or merge can discard the rest of the buffered page.
     unsigned char scratch[256];
     for (long i=0; i<count; i++) {
         long n;
-        if (fread(&n,8,1,f)!=1 || n<0 || n>16777216) return 1;
+        if (fread(&n,8,1,f)!=1 || n<0 || n>GGUF_MAX_STRING) return 1;
         if (n>sizeof(scratch)) {
             // Read the last byte too, since a seek can pass EOF.
             if (fseek(f,n-1,SEEK_CUR)) return 1;

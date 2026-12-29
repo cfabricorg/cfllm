@@ -11,7 +11,7 @@ the state. Several models use the same HTTP ID or loader. Check the
 
 | Change | Read first | Check |
 |---|---|---|
-| Command, usage or default | [Command table](../src/cli.c), [generation flags](../src/gateway.c), [profile parser](../src/config.c) | [Profiles](../tests/profiles.py), [context overrides](../tests/qcontext.sh) |
+| Command, usage or default | [Command table](../src/cli.c), [console](../src/console.c), [generation flags](../src/gateway.c), [profile parser](../src/config.c) | [Profiles](../tests/profiles.py), [terminal chat](../tests/chat.py), [context overrides](../tests/qcontext.sh) |
 | Download, layout or conversion | [Pull and cache](../src/pull.c), [GGUF](../src/models/gguf.c), [SafeTensors](../src/models/safetensors.c), [quantization](../src/models/quantize.c) | [Offline pulls](../tests/pull.py), [conversion fixtures](../tests/quantize.py), [layout checks](testing.md#tinystories) |
 | HTTP or routing | [Connection worker](../src/gateway.c), [pool selection](../src/route.c), [named providers](../src/providers.c) | [Provider fallback and SSE](../tests/providers.py), [worker checks](../tests/workers.sh) |
 | Provider discovery and supervision | [Catalog](../tools/router/catalog.py), [policy](../tools/router/policy.py), [worker processes](../tools/router/workers.py) | [Offline validation and launch modes](serving.md#discover-or-supervise-providers) |
