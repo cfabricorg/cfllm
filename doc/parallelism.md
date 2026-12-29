@@ -463,6 +463,13 @@ per 256-column block. Q4_K loads aligned words, Q6_K loads halfwords
 because its blocks are 210 bytes. Each token has its own FP32 dot product
 and full-warp reduction. The last group reads only live inputs.
 
+For a single decode token, `g4mv4` and `g4mv6` assign one warp to
+each output row. For speculation, `cf_g4_rows` limits the anchor and
+proposals to the remaining budget and contiguous KV space. It stops
+before an end marker and caps five to seven inputs at four to avoid
+a second scalar group. Check end markers and ring boundaries at each
+transition between the scalar and Tensor Core kernels.
+
 For Tensor Core prompt tiles, `g4pack` packs FP16 input pairs in
 16 × 16 fragments and zeroes inactive rows. `g4mma4` and `g4mma6`
 decode Q4_K and Q6_K weights in the warp that consumes them. Eight
