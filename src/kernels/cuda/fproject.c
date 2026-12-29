@@ -1,5 +1,5 @@
 #include "cf_cuda.h"
-#include "../ggml.h"
+#include "ggvalue.h"
 
 // One warp per packed row. A slice is a head or a selected expert and
 // stays in the checkpoint's original orientation. Step counts FP32 inputs.
@@ -27,19 +27,7 @@ void fproject(const unsigned char *w,const float *x,float *y,unsigned type,
     w+=((unsigned long)slice*rows+warp%rows)*stride;
     x+=step*group;
     float sum=0;
-    for (unsigned j=lane;j<cols;j+=32) {
-        float v;
-        if (type==GG_F32) v=((const float *)w)[j];
-        else if (type==GG_F16) v=cf_cuda_from_f16(((const unsigned short *)w)[j]);
-        else if (type==GG_BF16) v=cf_cuda_from_bf16(((const unsigned short *)w)[j]);
-        else { // Q5_0
-            const unsigned char *p=w+(j/32)*22;
-            unsigned hi=(p[2+lane/8]>>(lane%8))&1,lo=(p[6+lane%16]>>(lane/16*4))&15;
-            float code=cf_cuda_uint_as_float(0x4b000000u|lo|(hi<<4))-8388624.0f;
-            v=cf_cuda_from_f16(*(const unsigned short *)p)*code;
-        }
-        sum+=x[j]*v;
-    }
+    for (unsigned j=lane;j<cols;j+=32) sum+=x[j]*gg_value(w,type,j);
     sum=cf_cuda_warp_sum(sum);
     if (!lane) y[warp]=sum;
 }

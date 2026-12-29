@@ -53,19 +53,23 @@ int gg_unpack(const unsigned char *src,int type,float *out,int width) {
             v.u=((unsigned)src[0]<<16)|((unsigned)src[1]<<24);
             out[i]=type==GG_F16 ? half(src) : v.f;
         }
-    } else if (type==GG_Q8_0 || type==GG_Q5_0) {
-        for (int i=0;i<width;i+=32) {
-            float scale=half(src);
+    } else if (type<=GG_Q8_0) {
+        int high=type==GG_Q5_0 || type==GG_Q5_1;
+        int affine=type==GG_Q4_1 || type==GG_Q5_1;
+        int stride=gg_row_bytes(type,32);
+        for (int i=0;i<width;i+=32,src+=stride) {
+            float scale=half(src),min=affine ? half(src+2) : 0;
+            const unsigned char *p=src+2+2*affine;
             for (int j=0;j<32;j++) {
                 int v;
-                if (type==GG_Q8_0) v=(signed char)src[2+j];
+                if (type==GG_Q8_0) v=(signed char)p[j];
                 else {
-                    int high=(src[2+j/8]>>(j%8))&1;
-                    v=((src[6+j%16]>>(j/16*4))&15)+16*high-16;
+                    v=(p[4*high+j%16]>>(j/16*4))&15;
+                    if (high) v|=((p[j/8]>>(j%8))&1)<<4;
+                    if (!affine) v-=high ? 16 : 8;
                 }
-                out[i+j]=scale*v;
+                out[i+j]=scale*v+min;
             }
-            src+=type==GG_Q8_0 ? 34 : 22;
         }
     } else {
         for (int i=0;i<width;i+=256) {

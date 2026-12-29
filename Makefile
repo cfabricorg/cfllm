@@ -342,7 +342,7 @@ $(BUILD)/fsq4.ptx $(BUILD)/fsq5.ptx $(BUILD)/fsq6.ptx: src/kernels/cuda/ggprojec
 
 $(BUILD)/fmla.ptx: src/kernels/cuda/fattend.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DFLASH_MLA --gpu=cuda --gpu-kernel=fattend $< -o $@
-$(BUILD)/fproject.ptx: src/kernels/ggml.h
+$(BUILD)/fproject.ptx: src/kernels/ggml.h src/kernels/cuda/ggvalue.h
 $(BUILD)/fnorm.ptx: src/kernels/cuda/scratch.h
 $(BUILD)/cuda.o cfllm $(BUILD)/flashcuda-test: src/kernels/cuda/vision.inc
 $(BUILD)/cuda.o cfllm: src/kernels/cuda/flash.inc src/kernels/fcuda.h src/models/fdecode.h src/models/flash.h
