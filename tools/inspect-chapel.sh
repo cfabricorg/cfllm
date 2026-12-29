@@ -5,7 +5,8 @@ cf=$1
 build=$2
 out=$build/asm/after
 mkdir -p "$out"
-for file in src/kernels/*.chpl src/models/*.chpl; do
+for file in src/kernels/*.chpl src/models/*.chpl src/train/*.chpl; do
+    grep -q '^export proc ' "$file" || continue
     name=$(basename "$file" .chpl)
     "$cf" -c "$file" -o "$out/$name.o"
     otool -tvV "$out/$name.o" > "$out/$name.s"

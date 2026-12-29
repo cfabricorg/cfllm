@@ -220,10 +220,11 @@ $(BUILD)/gptoss-test: tests/gptoss.c $(GPT_SRC) src/models/gptoss.h src/models/f
 check-gpt-oss-cpu: $(BUILD)/gptoss-test
 	./$< build/models/gpt-oss-20b.gguf
 
-$(BUILD)/gpt-linear.metal: src/kernels/gptoss.chpl $(CF) | $(BUILD)
+GPT_WEIGHTS := src/kernels/GptWeights.chpl
+$(BUILD)/gpt-linear.metal: src/kernels/gptoss.chpl $(GPT_WEIGHTS) $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_linear $< -o $@.new && mv $@.new $@
 
-$(BUILD)/gpt-%.metal: src/kernels/gpt_%.chpl $(CF) | $(BUILD)
+$(BUILD)/gpt-%.metal: src/kernels/gpt_%.chpl $(GPT_WEIGHTS) $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=gpt_$* $< -o $@.new && mv $@.new $@
 
 GPT_METAL := $(addprefix $(BUILD)/gpt-,linear.metal head.metal vocab.metal batch.metal bias.metal residual.metal)
@@ -510,7 +511,10 @@ check-gpt-oss-verify: $(BUILD)/gptoss-verify
 inspect-chapel: cfllm $(BUILD)/gptoss.dylib $(BUILD)/qscore.ptx $(BUILD)/qscore.metal
 	sh tools/inspect-chapel.sh "$(CF)" "$(BUILD)"
 
-.PHONY: check-chapel-reference
+.PHONY: check-chapel-reference check-chapel-tune
+check-chapel-tune: $(CF) | $(BUILD)
+	sh tests/chapel-tune.sh $(CF) $(BUILD)
+
 check-chapel-reference: $(BUILD)/chpl/libreference.a
 	sed 's/gpt_draft/cf_draft/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
 	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
@@ -519,12 +523,12 @@ check-chapel-reference: $(BUILD)/chpl/libreference.a
 	sed 's/cf_vocab_pages/fabric_vocab_pages/g' src/kernels/shortlist.chpl >$(BUILD)/chpl/shortlist.chpl
 	$(CF) -c $(BUILD)/chpl/shortlist.chpl -o $(BUILD)/chpl/shortlist.o
 	sed 's/gpt_head/cf_head/g' src/kernels/gpt_head.chpl >$(BUILD)/chpl/head.chpl
-	$(CF) -c $(BUILD)/chpl/head.chpl -o $(BUILD)/chpl/head.o
+	$(CF) -Msrc/kernels -c $(BUILD)/chpl/head.chpl -o $(BUILD)/chpl/head.o
 	sed 's/gpt_batch/cf_batch/g' src/kernels/gpt_batch.chpl >$(BUILD)/chpl/batch.chpl
-	$(CF) -c $(BUILD)/chpl/batch.chpl -o $(BUILD)/chpl/batch.o
+	$(CF) -Msrc/kernels -c $(BUILD)/chpl/batch.chpl -o $(BUILD)/chpl/batch.o
 	$(MAKE) -f tests/chapel-reference.mk check-reference
 
-$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl src/kernels/verify.chpl src/kernels/shortlist.chpl tests/chapel-bf16.h | $(BUILD)
+$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl src/kernels/verify.chpl src/kernels/shortlist.chpl $(GPT_WEIGHTS) tests/chapel-bf16.h | $(BUILD)
 	mkdir -p $(BUILD)/chpl
 	chpl --fast --library --library-makefile --library-dir $(BUILD)/chpl -o reference $^
 
@@ -535,7 +539,7 @@ $(BUILD)/ane-project: tools/ane-project.m | $(BUILD)
 .PHONY: hip check-hip bench-hip check-hip-wave
 hip: cfllm
 
-$(BUILD)/gfx1030.hsaco: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
+$(BUILD)/gfx1030.hsaco: src/kernels/gpt_batch.chpl $(GPT_WEIGHTS) $(CF) | $(BUILD)
 	$(CF) --gpu=gfx1030 --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
 $(BUILD)/embed-hsaco: tools/embed-hsaco.c $(CF) | $(BUILD)
@@ -581,7 +585,7 @@ $(BUILD)/hip-wave: tests/hip-wave.c tests/hip-project.c tests/ink-indexed.h src/
 $(BUILD)/hip-cache: tests/hip-cache.c src/kernels/hip-cache.h $(CF) | $(BUILD)
 	$(CF) --link -o $@ $<
 
-$(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(CF) | $(BUILD)
+$(BUILD)/batch.hip.inc: src/kernels/gpt_batch.chpl $(GPT_WEIGHTS) $(CF) | $(BUILD)
 	$(CF) --gpu=hip --gpu-auto-loop --gpu-kernel=gpt_batch $< -o $@.new && mv $@.new $@
 
 # Standalone Clang with the AMDGPU target, no ROCm SDK needed.

@@ -138,9 +138,42 @@ exercise C pointer interop in real code. The projection benchmark separately
 isolates the effect of loop order and SIMD. GPU execution remains a separate
 qualification step.
 
-See `docs/chapel.md` and `src/frontend/chapel/PLAN.md` in the sibling CFabric
-checkout for the implemented subset. Array exports, general slicing, parameter
-specialization and GPU placement were open in the tested build.
+The sibling CFabric checkout documents its current subset in
+`docs/chapel.md`. This includes strided read-only array exports, zero-copy
+slices, constrained generics, parameter specialization and CUDA placement.
+CFLLM uses pointer exports for its existing C callers. Internal procedures
+can specialize without changing the host ABI.
+
+## Optional CUDA projection tuning
+
+The [GPT-OSS projections](../src/kernels/gpt_vocab.chpl) share
+[GptWeights](../src/kernels/GptWeights.chpl). Its constrained inline
+conversion keeps BF16 weights packed until the dot product and rejects
+incompatible storage formats during compilation.
+
+On Linux with CUDA, run `make check-chapel-tune` to verify the two projection
+shapes and replay their profiles. The test uses a small 257-row sample.
+It checks each candidate against CFabric's CPU reference and compares
+the replayed PTX byte for byte. It leaves the production kernels alone.
+
+The CFabric-specific `@cfabric.tune` annotation compares runtime and fixed
+2,880-column reductions for the vocabulary projection. Regular builds use
+the runtime width and never benchmark the GPU. To tune for the full GPT-OSS
+vocabulary on the deployment GPU, use the actual row count and BF16 storage.
+
+```sh
+mkdir -p build
+../cfabric/cfabric --gpu=cuda --gpu-auto-loop --gpu-tune --gpu-schedule=warp \
+  --gpu-rows=201088 --gpu-cols=2880 -sweightFormat=BF16 \
+  --gpu-profile-out=build/vocab.json -o build/vocab.ptx src/kernels/gpt_vocab.chpl
+../cfabric/cfabric --gpu=cuda --gpu-auto-loop --gpu-profile=build/vocab.json \
+  -o build/vocab-replay.ptx src/kernels/gpt_vocab.chpl
+```
+
+This measurement requires about 1.08 GiB for weights alone. Use the
+reported launch geometry and the profiled dimensions. The batched
+projection takes `--gpu-batch=N` and uses thread scheduling. See
+[the tuning test](../tests/chapel-tune.sh) for both commands.
 
 ## Qwen4 value cache
 
