@@ -386,7 +386,15 @@ the profile. This is opt-in. The kernel splits FP32 activations into
 a leading part and a rounding residual, both FP16 for NVFP4 projections
 and both BF16 for the output head. It accumulates both products in
 FP32. Rounding and summation order can change a close token choice.
-One to three input rows still use the original FP32 path.
+One to three input rows still use the original FP32 projections.
+
+This option also splits Qwen3 inference attention across the visible
+prefix when it exceeds 256 tokens and fits the CUDA KV mirror. Each
+position uses the same range boundaries in a prompt, a draft tile and
+a single decode step. The split uses the existing 32 MiB staging
+buffer. Its FP32 summation order differs from `--no-tensor-cores`.
+Training and `eval` retain their original attention order so existing
+optimizer checkpoints and cached features remain compatible.
 
 ```sh
 ./cfllm --cuda --tensor-cores --learn etc/gpu/qwen3.toml

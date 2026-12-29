@@ -159,7 +159,8 @@ int q3_start(const char *dir,int device,int threads,const char *path,int tensor_
         else decoder.adapter=q3_adapter(path,m,dir);
         if (!decoder.adapter && !decoder.qv) return 1;
     }
-    return device>DEVICE_CPU && q3_enable_gpu(m,device,tensor_cores);
+    if (device>DEVICE_CPU && q3_enable_gpu(m,device,tensor_cores)) return 1;
+    return tensor_cores && m->attend && linear_split_attention();
 }
 
 static const char *q3_piece(void *unused,int row,size_t *len) {
