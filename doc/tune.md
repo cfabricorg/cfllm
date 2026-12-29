@@ -256,6 +256,41 @@ the exact shared token prefix. The stream reserves address space for
 40,960 positions. Invalid input or an incomplete generation ends the
 process with a nonzero status. No partial reply is emitted for that turn.
 
+### Learn verified Qwen3 drafts in memory
+
+```sh
+./cfllm --learn etc/gpu/qwen3.toml
+# Or keep one CPU process open for a stream of JSONL requests
+./cfllm --cpu --learn run qwen3 "$QWEN3" --chat-stream -
+```
+
+Set `learn = true` in `[qwen3]` for the same behavior. Learning defaults
+to off. `--no-learn` overrides TOML. Both the CLI stream and the single
+HTTP worker can learn repeated continuations, including tool call syntax.
+Each new process starts empty. File replay and `CFLLM_G4_LEARN` apply
+only to [Gemma](gemma-specialization.md#learn-draft-continuations-during-inference).
+
+The worker remembers up to 64 completed greedy responses. Each record
+holds the last 128 prompt tokens and the start of the response, up to 512
+tokens total. This memory can contain private text and tool arguments
+across requests. Use one process per trusted session. Stochastic sampling
+and constrained generation skip learning. Failed or truncated replies
+are discarded. Set `CFLLM_DRAFT_TRACE=1` to see proposal and match counts
+with `source=learned` or `source=prompt`.
+
+The model checks each draft and can replace a guessed city, function
+name or any other token. Its weights stay frozen. Use
+[distillation](#distill-a-chat-teacher-into-a-smaller-model) to train a
+separate student that can run after shutting down the teacher.
+
+Run `python3 tests/q3learn.py "$QWEN3"` to compare five tool calls
+with and without learning. Add `--cuda` for NVIDIA. In one eight-thread
+CPU run on Thor, the four requests after the initial Paris example took
+60.5 seconds with learning off and 25.5 seconds with it on. The two
+requests for new cities took 32.5 and 15.7 seconds respectively. All five
+outputs matched byte for byte. These are elapsed times on a shared host
+for a repetitive tool task. A new task may have no useful drafts.
+
 ## Tune Qwen3 query and value projections
 
 Use the local two-shard Qwen3-8B ModelOpt NVFP4 directory as `QWEN3`.
