@@ -11,8 +11,11 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("model", type=Path)
 parser.add_argument("--cuda", action="store_true")
+parser.add_argument("--tensor-cores", action="store_true")
 parser.add_argument("--adapter", type=Path)
 args = parser.parse_args()
+if args.tensor_cores and not args.cuda:
+    parser.error("--tensor-cores requires --cuda")
 device = "cuda" if args.cuda else "cpu"
 env = dict(os.environ, CFLLM_DRAFT_TRACE="1")
 env.pop("CFLLM_NO_DRAFT", None)
@@ -44,8 +47,11 @@ with tempfile.TemporaryDirectory() as tmp:
     profile.write_text(f'[qwen3]\nweights = {json.dumps(str(args.model.resolve()))}\n'
                        f'device = "{device}"\nlearn = true\n')
     online = profile.read_text()
+    if args.tensor_cores:
+        online += "tensor_cores = true\n"
     profile.write_text(online + 'learn_from = "absent.jsonl"\n')
-    baseline, disabled = run(profile, "--no-learn")
+    # Compare opt-in Tensor Core verification to the original FP32 path too.
+    baseline, disabled = run(profile, "--no-learn", "--no-tensor-cores")
     profile.write_text(online)
     learned, matches = run(profile)
     assert not disabled and baseline == learned

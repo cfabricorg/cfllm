@@ -89,6 +89,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "File replay requires Gemma 4" in invoke("--learn=state", gpu/"qwen3.toml")
     assert "File replay requires Gemma 4" in invoke("--learn=state", "run", "qwen3", "absent", "hi")
     qwen = (gpu/"qwen3.toml").read_text()
+    for value in ("true", "false"):
+        profile.write_text(qwen.replace("raw = false", "raw = false\ntensor_cores = " + value))
+        assert "absent.json" in invoke("run", profile, "--chat", "absent.json")
+    profile.write_text(qwen.replace("raw = false", "raw = false\ntensor_cores = 1"))
+    assert "Invalid" in invoke("run", profile, "--chat", "absent.json")
+    for model in ((gpu/"qwen3.toml",), ("qwen3", "absent")):
+        assert "require CUDA" in invoke("--cpu", "--tensor-cores", "run", *model, "hi")
+        for flag in ("--tensor-cores", "--no-tensor-cores"):
+            assert "absent.json" in invoke("--cuda", flag, "run", *model, "--chat", "absent.json")
     for value in ('true', 'false', '":memory:"', '1', '[]', '""', '"state"'):
         profile.write_text(qwen.replace("raw = false", "raw = false\nlearn = " + value))
         log = invoke("inspect", profile)
