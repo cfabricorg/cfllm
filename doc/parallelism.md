@@ -346,6 +346,11 @@ causal query head. Qwen3 uses 128 channels per head and GPT-OSS uses
 value sums in registers as the warp updates the online softmax. Check
 the first visible key and the causal end for each row in a prompt tile.
 
+`wideattend` uses one warp per row and query head for Qwen4 indexed
+attention and Gemma 4 local or global attention. Check selected indices
+and local ring wraparound. In staged feed-forward layers, `ffstage`
+uses one warp per normalization row or one lane per activation product.
+
 The [linear](../src/kernels/cuda/linear.c) grid uses four 32-lane
 groups per block. Each group reduces one input and weight row in FP32.
 The input is a contiguous tile of 1–32 rows. NVFP4 stores adjacent pairs,
@@ -469,6 +474,11 @@ proposals to the remaining budget and contiguous KV space. It stops
 before an end marker. With Tensor Core support, verification can pack
 as few as two inputs. Check end markers and ring boundaries across
 the scalar and Tensor Core paths.
+
+`cf_g4_window` adjusts the next verification width after each accepted
+prefix. A complete tile can grow by four up to 16 rows. During profiling
+`g4energy` assigns a channel to each thread and accumulates its squared
+activations across successive tiles in stream order.
 
 The Chapel assistant projection `g4draft` assigns each output row a
 reduction over the embedding and preceding normalized state. It reads
