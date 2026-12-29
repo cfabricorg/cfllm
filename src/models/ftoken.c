@@ -1,4 +1,5 @@
 #include "ftoken.h"
+#define MASK 2097151
 #include "bpe.h"
 #include <dlfcn.h>
 
@@ -6,7 +7,8 @@ struct FlashTokens {
     const FlashShape *s;
     Pair *pairs;
     int bytes[256],ordinary;
-    char **pieces;
+    char **pieces,**encoded;
+    int *index,start,end;
     void *lib,*pattern;
     void *(*create)(void *,void *);
     void (*release)(void *),(*destroy)(void *);
@@ -47,12 +49,145 @@ static int read_word(const Flash *m,long *off,char *out) {
     return 0;
 }
 
-static int *lookup(FlashTokens *t,int *table,const char *word) {
+static int *word_slot(char **pieces,int *table,const char *word) {
     unsigned h=0;
     for (int i=0;word[i];i++) h=h*31+(unsigned char)word[i];
     h&=MASK;
-    while (table[h] && strcmp(t->pieces[table[h]-1],word)) h=(h+1)&MASK;
+    while (table[h] && strcmp(pieces[table[h]-1],word)) h=(h+1)&MASK;
     return table+h;
+}
+
+static int *lookup(FlashTokens *t,int *table,const char *word) {
+    return word_slot(t->pieces,table,word);
+}
+
+// Gemma 3 exports either scored SentencePiece BPE or explicit UTF-8 merges.
+// Generate ranks for every valid split once, then use the same merge heap.
+typedef struct { float score; int id; } ScoredPiece;
+static int higher_score(const void *a,const void *b) {
+    float x=((const ScoredPiece *)a)->score,y=((const ScoredPiece *)b)->score;
+    return (x<y)-(x>y);
+}
+
+static int gemma_pairs(FlashTokens *t,ScoredPiece *order) {
+    int count=0,rank=1;
+    qsort(order,t->ordinary,sizeof(*order),higher_score);
+    for (int j=0;j<t->ordinary;j++) {
+        if (j && order[j].score!=order[j-1].score) rank=j+1;
+        int id=order[j].id;
+        const char *word=t->pieces[id];
+        if (!word) continue;
+        char left[2049];
+        strcpy(left,word);
+        for (int i=1;word[i];i++) {
+            if ((word[i]&192)==128) continue;
+            left[i]=0;
+            int a=*lookup(t,t->index,left)-1;
+            left[i]=word[i];
+            if (a<0) continue;
+            int b=*lookup(t,t->index,word+i)-1;
+            if (b<0) continue;
+            if (++count>MASK*3/4) return 1;
+            *bpe_pair(t->pairs,a,b)=(Pair){a,b,id,rank};
+        }
+    }
+    return !count;
+}
+
+static int gemma_vocab(FlashTokens *t,const Flash *m) {
+    long off=m->info.tokens;
+    const char *map=m->map;
+    char word[2049];
+    if (m->types>m->size-4L*t->ordinary || m->scores>m->size-4L*t->ordinary) return 1;
+    for (int i=0;i<256;i++) t->bytes[i]=-1;
+    for (int i=0;i<t->ordinary;i++) {
+        int type;
+        memcpy(&type,map+m->types+4L*i,4);
+        if (read_word(m,&off,word)) return 1;
+        if ((i==1 && strcmp(word,"<eos>")) || (i==2 && strcmp(word,"<bos>"))) return 1;
+        if (!strcmp(word,"<start_of_turn>")) { t->start=i; continue; }
+        if (!strcmp(word,"<end_of_turn>")) { t->end=i; continue; }
+        unsigned byte;
+        if (strlen(word)==6 && word[5]=='>' && sscanf(word,"<0x%2x>",&byte)==1 && byte<256) {
+            t->bytes[byte]=i;
+            continue;
+        }
+        if (!i || (type!=1 && type!=4) || (type==4 && word[0]=='<')) continue;
+        int *slot=lookup(t,t->index,word);
+        if (*slot || !(t->pieces[i]=strdup(word))) return 1;
+        *slot=i+1;
+    }
+    if (!t->start || !t->end || (t->s->eos!=1 && t->s->eos!=t->end)) return 1;
+    for (int i=0;i<256;i++) if (t->bytes[i]<0) return 1;
+    if (m->scores) {
+        ScoredPiece *order=malloc(t->ordinary*sizeof(*order));
+        if (!order) return 1;
+        for (int i=0;i<t->ordinary;i++) {
+            order[i].id=i;
+            memcpy(&order[i].score,map+m->scores+4L*i,4);
+            if (!(order[i].score>=-1e20f && order[i].score<=1e20f)) { free(order); return 1; }
+        }
+        int bad=gemma_pairs(t,order);
+        free(order);
+        if (bad) return 1;
+    } else {
+        off=m->info.merges;
+        for (int i=1;i<=m->info.pairs;i++) {
+            if (read_word(m,&off,word)) return 1;
+            char *sep=strchr(word,' ');
+            if (!sep) return 1;
+            *sep=0;
+            int a=*lookup(t,t->index,word)-1,b=*lookup(t,t->index,sep+1)-1;
+            memmove(sep,sep+1,strlen(sep+1)+1);
+            int id=*lookup(t,t->index,word)-1;
+            if (a<0 || b<0 || id<0) continue;
+            *bpe_pair(t->pairs,a,b)=(Pair){a,b,id,i};
+        }
+    }
+    // Keep the index in its encoded form. Only the displayed pieces change.
+    t->encoded=t->pieces;
+    t->pieces=calloc(t->ordinary,sizeof(char *));
+    if (!t->pieces) return 1;
+    for (int i=0;i<t->ordinary;i++) if (t->encoded[i]) {
+        const char *p=t->encoded[i];
+        char *q=t->pieces[i]=strdup(p);
+        if (!q) return 1;
+        while (*p) {
+            if (!strncmp(p,"▁",3)) { *q++=' '; p+=3; }
+            else *q++=*p++;
+        }
+        *q=0;
+        if (q-t->pieces[i]>512) return 1;
+    }
+    for (int i=0;i<256;i++) {
+        char bytes[2]={(char)i,0};
+        if (!(t->pieces[t->bytes[i]]=strdup(bytes))) return 1;
+    }
+    return 0;
+}
+
+static int gemma_text(FlashTokens *t,const char *s,int *out,int cap) {
+    size_t len=strlen(s);
+    if (!len) return 0;
+    if (cap<1 || len>512L*cap || len>16777216) return -1;
+    int *symbols=malloc(len*sizeof(int)),n=0,result=-1;
+    if (!symbols) return -1;
+    for (size_t i=0;i<len;) {
+        unsigned c=(unsigned char)s[i];
+        int k=c<128 ? 1 : c<194 ? 0 : c<224 ? 2 : c<240 ? 3 : c<=244 ? 4 : 0;
+        if (!k || i+k>len) goto done;
+        for (int j=1;j<k;j++) if ((s[i+j]&192)!=128) goto done;
+        char key[5]={0};
+        memcpy(key,s+i,k);
+        int id=*word_slot(t->encoded,t->index,c==' ' ? "▁" : key)-1;
+        if (id>=0) symbols[n++]=id;
+        else for (int j=0;j<k;j++) symbols[n++]=t->bytes[(unsigned char)s[i+j]];
+        i+=k;
+    }
+    result=long_span(t->pairs,symbols,NULL,n,out,cap);
+done:
+    free(symbols);
+    return result;
 }
 
 static int vocab(FlashTokens *t,const Flash *m,int *table) {
@@ -114,6 +249,9 @@ void ft_close(FlashTokens *t) {
     if (t->pieces) for (int i=0;i<t->ordinary;i++) free(t->pieces[i]);
     if (t->pattern) t->destroy(t->pattern);
     if (t->lib) dlclose(t->lib);
+    if (t->encoded) for (int i=0;i<t->ordinary;i++) free(t->encoded[i]);
+    free(t->encoded);
+    free(t->index);
     free(t->pieces);
     free(t->pairs);
     free(t);
@@ -125,11 +263,18 @@ FlashTokens *ft_open(const Flash *m) {
     t->s=m->shape;
     int f=t->s->family;
     t->ordinary=f==FLASH_LLAMA3 ? 128000 : f==FLASH_REKA ? 100256 : f==FLASH_HYBRID ? 248044 : f<=FLASH_V ? t->s->eos : 151643;
+    if (f==FLASH_GEMMA3) t->ordinary=t->s->vocab;
     int *table=calloc(MASK+1,sizeof(int));
     t->pairs=calloc(MASK+1,sizeof(Pair));
     t->pieces=calloc(t->ordinary,sizeof(char *));
-    int bad=!table || !t->pairs || !t->pieces || splitter(t) || vocab(t,m,table);
-    free(table);
+    int bad=!table || !t->pairs || !t->pieces;
+    if (f==FLASH_GEMMA3) {
+        t->index=table;
+        bad=bad || gemma_vocab(t,m);
+    } else {
+        bad=bad || splitter(t) || vocab(t,m,table);
+        free(table);
+    }
     if (bad) {
         fprintf(stderr,"Invalid Flash BPE vocabulary or PCRE2 unavailable\n");
         ft_close(t);
@@ -139,6 +284,7 @@ FlashTokens *ft_open(const Flash *m) {
 }
 
 int ft_stop(const FlashTokens *t,int id) {
+    if (t->s->family==FLASH_GEMMA3) return id==1 || id==t->end;
     if (id==t->s->eos) return 1;
     if (t->s->family==FLASH_LLAMA3) return id==128001 || id==128008 || id==128009;
     if (t->s->family<=FLASH_V) return id==t->ordinary+7 || id==t->ordinary+9;
@@ -148,7 +294,7 @@ int ft_stop(const FlashTokens *t,int id) {
 
 const char *ft_piece(const FlashTokens *t,int id) {
     if (id<0 || id>=t->ordinary) return "";
-    return t->pieces[id];
+    return t->pieces[id] ? t->pieces[id] : "";
 }
 
 // Reka's chat separator is ordinary BPE text. Keep only a potential
@@ -175,6 +321,12 @@ const char *ft_reka_turn(FlashTurn *turn,const char *piece) {
 }
 
 static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap) {
+    if (t->s->family==FLASH_GEMMA3) {
+        int count=gemma_text(t,s,ids+*n,cap-*n);
+        if (count<0) return 1;
+        *n+=count;
+        return 0;
+    }
     size_t len=strlen(s),pos=0;
     if (len>512L*(cap-*n)) return 1;
     while (pos<len) {
@@ -192,11 +344,12 @@ static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap
 // Literal control strings in user content are always byte-pair encoded.
 int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap) {
     if (count<1 || cap<1) return -1;
-    void *match=t->create(t->pattern,NULL);
-    if (!match) return -1;
+    void *match=t->create ? t->create(t->pattern,NULL) : NULL;
+    if (t->create && !match) return -1;
     int f=t->s->family,n=0,b=t->ordinary;
 #define ID(x) do { if (n>=cap) goto fail; ids[n++]=(x); } while (0)
 #define TEXT(x) do { if (text(t,match,x,ids,&n,cap)) goto fail; } while (0)
+    if (f==FLASH_GEMMA3) ID(2);
     if (f==FLASH_LLAMA3) ID(128000);
     if (f<=FLASH_V) { ID(b+2); ID(b+4); }
     if (f==FLASH_SKY && strcmp(messages[0].role,"system")) {
@@ -208,7 +361,17 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
         int system=!strcmp(role,"system") || !strcmp(role,"developer");
         int assistant=!strcmp(role,"assistant");
         if (!system && !assistant && strcmp(role,"user")) goto fail;
-        if (f==FLASH_LLAMA3) {
+        if (f==FLASH_GEMMA3) {
+            ID(t->start); TEXT(assistant ? "model\n" : "user\n");
+            while (system) {
+                TEXT(body); TEXT("\n\n");
+                if (++i==count) goto fail;
+                role=messages[i].role; body=messages[i].body;
+                system=!strcmp(role,"system") || !strcmp(role,"developer");
+                if (!system && strcmp(role,"user")) goto fail;
+            }
+            TEXT(body); ID(t->end); TEXT("\n");
+        } else if (f==FLASH_LLAMA3) {
             ID(128006); TEXT(system ? "system" : assistant ? "assistant" : "user");
             ID(128007); TEXT("\n\n"); TEXT(body); ID(128009);
         } else if (f<=FLASH_V) {
@@ -249,7 +412,9 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
             TEXT(body); ID(b+2); TEXT("\n");
         }
     }
-    if (f==FLASH_LLAMA3) {
+    if (f==FLASH_GEMMA3) {
+        ID(t->start); TEXT("model\n");
+    } else if (f==FLASH_LLAMA3) {
         ID(128006); TEXT("assistant"); ID(128007); TEXT("\n\n");
     } else if (f<=FLASH_V) {
         ID(b+8);
@@ -266,10 +431,10 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     }
 #undef ID
 #undef TEXT
-    t->release(match);
+    if (match) t->release(match);
     return n;
 fail:
-    t->release(match);
+    if (match) t->release(match);
     return -1;
 }
 
@@ -279,18 +444,24 @@ int ft_prompt(FlashTokens *t,const char *user,int think,int *ids,int cap) {
 }
 
 int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
+    if (t->s->family==FLASH_GEMMA3) {
+        if (cap<1) return -1;
+        ids[0]=2;
+        int n=gemma_text(t,prompt,ids+1,cap-1);
+        return n<0 ? -1 : n+1;
+    }
     void *match=t->create(t->pattern,NULL);
     if (!match) return -1;
     int n=0;
     if (t->s->family==FLASH_LLAMA3 && cap>0) ids[n++]=128000;
     int bad=text(t,match,prompt,ids,&n,cap);
-    t->release(match);
+    if (match) t->release(match);
     return bad ? -1 : n;
 }
 
 int ft_think(const FlashTokens *t,int id) {
     int f=t->s->family;
-    if (f==FLASH_REKA || f==FLASH_SKY || f==FLASH_LLAMA3) return 0;
+    if (f==FLASH_REKA || f==FLASH_SKY || f==FLASH_LLAMA3 || f==FLASH_GEMMA3) return 0;
     int first=t->ordinary+(f<=FLASH_V ? 21 : 24);
     return id==first ? 1 : id==first+1 ? -1 : 0;
 }

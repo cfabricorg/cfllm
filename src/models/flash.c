@@ -28,6 +28,7 @@ static int dense_qwen(const GgufInfo *g) {
 }
 
 int flash_candidate(const GgufInfo *info) {
+    if (!strcmp(info->arch,"gemma3")) return 1;
     if (!strcmp(info->arch,"llama") && info->vocab==128256) return 1;
     if (dense_qwen(info)) return 1;
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
@@ -51,11 +52,26 @@ typedef struct {
     int stats,scaled;
     GgufTensor t[1536];
     int used[1536];
-    long base;
+    long base,scores,types,nscores,ntypes;
 } Directory;
 
 static int meta(FILE *f,const char *key,unsigned type,void *arg) {
     Directory *d=arg;
+    if (!strcmp(key,"tokenizer.ggml.scores") || !strcmp(key,"tokenizer.ggml.token_type")) {
+        int scores=!strcmp(key,"tokenizer.ggml.scores");
+        unsigned kind;
+        long n;
+        if (type!=9 || fread(&kind,4,1,f)!=1 || kind!=(scores ? 6 : 5) ||
+            fread(&n,8,1,f)!=1 || n<0 || n>1048576) return -1;
+        if (scores) { d->scores=ftell(f); d->nscores=n; }
+        else { d->types=ftell(f); d->ntypes=n; }
+        return fseek(f,4*n,SEEK_CUR) ? -1 : 1;
+    }
+    if (!strcmp(key,"gemma3.rope.scaling.type")) {
+        char scaling[64];
+        if (type!=8 || gguf_string(f,scaling,sizeof(scaling))) return -1;
+        return strcmp(scaling,"none") && strcmp(scaling,"linear") ? -1 : 1;
+    }
     if (!strcmp(key,"qwen3.rope.scaling.type") || !strcmp(key,"qwen2.rope.scaling.type")) {
         char scaling[64];
         if (type!=8 || gguf_string(f,scaling,sizeof(scaling))) return -1;
@@ -146,6 +162,40 @@ static const FlashShape *llama3_shape(Flash *m,Directory *d) {
     return &m->dense;
 }
 
+static const FlashShape *gemma3_shape(Flash *m,Directory *d) {
+    const char *a=m->info.arch;
+    int width=dimension(field(d,a,"embedding_length"),8192);
+    int layers=dimension(field(d,a,"block_count"),80);
+    int ff=dimension(field(d,a,"feed_forward_length"),32768);
+    int heads=dimension(field(d,a,"attention.head_count"),48);
+    int kv=dimension(field(d,a,"attention.head_count_kv"),16);
+    int head=dimension(field(d,a,"attention.key_length"),256);
+    int eos=dimension(field(d,"tokenizer.ggml","eos_token_id"),262143);
+    double base=field(d,a,"rope.freq_base"),eps=field(d,a,"attention.layer_norm_rms_epsilon");
+    double local=field(d,a,"rope.freq_base_swa"),scale=field(d,a,"rope.scaling.factor");
+    double period=field(d,a,"attention.sliding_window_pattern");
+    m->window=dimension(field(d,a,"attention.sliding_window"),1048576);
+    m->period=period<0 ? 6 : dimension(period,80);
+    m->local_base=local<0 ? 10000 : local;
+    m->rope_scale=scale<0 ? 1 : scale;
+    if (!width || !ff || ff%32 || !heads || !kv || heads%kv || (head!=128 && head!=256) ||
+        (layers!=18 && layers!=26 && layers!=34 && layers!=48 && layers!=62) ||
+        !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) || !m->period ||
+        !(m->local_base>=1 && m->local_base<=1e9) || !(m->rope_scale>=1 && m->rope_scale<=1024) ||
+        field(d,a,"final_logit_softcapping")>0 || field(d,"tokenizer.ggml","bos_token_id")!=2 ||
+        !eos || eos>=m->info.vocab || m->info.vocab>262144 || !m->info.tokens ||
+        d->ntypes!=m->info.vocab || d->types<=0) return NULL;
+    if (!strcmp(d->model,"llama")) {
+        if (d->nscores!=m->info.vocab || d->scores<=0) return NULL;
+        m->scores=d->scores;
+    } else if (strcmp(d->model,"gpt2") || !m->info.merges ||
+               m->info.pairs<1 || m->info.pairs>524288) return NULL;
+    m->types=d->types;
+    m->dense=(FlashShape){a,"Gemma 3","gemma3",FLASH_GEMMA3,layers,width,ff,heads,kv,
+        head,head,m->info.vocab,eos,base,eps,m->info.tensors};
+    return &m->dense;
+}
+
 static int identify(Flash *m,Directory *d) {
     const char *a=m->info.arch;
     int per=dense_qwen(&m->info);
@@ -153,9 +203,10 @@ static int identify(Flash *m,Directory *d) {
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
         if (!strcmp(a,shapes[i].arch) && field(d,a,"embedding_length")==shapes[i].width) s=shapes+i;
     if (!strcmp(a,"llama") && m->info.vocab==128256) s=llama3_shape(m,d);
-    if (!s || strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
+    if (!strcmp(a,"gemma3")) s=gemma3_shape(m,d);
+    if (!s || (s->family!=FLASH_GEMMA3 && (strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
         !m->info.tokens || !m->info.merges || m->info.pairs<1 || m->info.pairs>480000 ||
-        field(d,"tokenizer.ggml","eos_token_id")!=s->eos) return 1;
+        field(d,"tokenizer.ggml","eos_token_id")!=s->eos))) return 1;
     m->shape=s;
 #define EXPECT(key,value) if (field(d,a,key)!=(value)) { fprintf(stderr,"Incompatible %s.%s\n",a,key); return 1; }
     EXPECT("block_count",s->layers)
@@ -234,7 +285,7 @@ static int bind_model(Flash *m,Directory *d) {
     if (bind_view(m,d,&m->embed,-1,"token_embd.weight",x,s->vocab,0) ||
         bind_view(m,d,&m->final,-1,"output_norm.weight",x,0,0)) return 1;
     int tied=(f==FLASH_Q3 || f==FLASH_SKY) && m->info.tensors==2+s->layers*(f==FLASH_Q3 ? 11 : 12);
-    if (f==FLASH_LLAMA3) {
+    if (f==FLASH_LLAMA3 || f==FLASH_GEMMA3) {
         tied=1;
         for (int i=0;i<m->info.tensors;i++) {
             const char *name=d->t[i].name;
@@ -296,7 +347,12 @@ static int bind_model(Flash *m,Directory *d) {
             if (f==FLASH_V) {
                 W(post,"post_attention_norm",x,0); W(postff,"post_ffw_norm",x,0);
                 W(up,"ffn_up",x,2*s->ff);
-            } else { W(gate,"ffn_gate",x,s->ff); W(up,"ffn_up",x,s->ff); }
+            } else {
+                if (f==FLASH_GEMMA3) {
+                    W(post,"post_attention_norm",x,0); W(postff,"post_ffw_norm",x,0);
+                }
+                W(gate,"ffn_gate",x,s->ff); W(up,"ffn_up",x,s->ff);
+            }
             W(down,"ffn_down",s->ff,x);
         }
 #undef W

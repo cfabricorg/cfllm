@@ -23,7 +23,7 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     if (flash_open(m,path)) return 1;
     e->cap=cap ? cap : 8192;
     const char *staged=getenv("CFLLM_CUDA_STAGED");
-    e->cuda=device==DEVICE_CUDA && !(staged && !strcmp(staged,"1"));
+    e->cuda=device==DEVICE_CUDA && m->shape->family!=FLASH_GEMMA3 && !(staged && !strcmp(staged,"1"));
     e->backend=e->cuda ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" :
         device==DEVICE_HIP ? "HIP" : "CPU";
     e->workers=workers;

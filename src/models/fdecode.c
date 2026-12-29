@@ -166,10 +166,12 @@ static void gated_rows(void *arg,int lane,int lanes) {
 
 static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,int n) {
     FlashWork *w=s->w;
-    if (s->gpu || s->linear) {
+    int gemma=s->model->shape->family==FLASH_GEMMA3;
+    if (s->gpu || s->linear || gemma) {
         project(s,gate,w->h,w->gate,n,0,n>1);
         project(s,up,w->h,w->up,n,0,n>1);
-        activate(s,w->gate,w->up,gate->rows*n);
+        if (gemma) cf_geglu(w->gate,w->up,gate->rows*n);
+        else activate(s,w->gate,w->up,gate->rows*n);
     } else {
         const int *ids=n>1 ? w->ids : NULL;
         Rows pair[]={{gate,w->h,w->gate,ids,n,0},{up,w->h,w->up,ids,n,0}};
@@ -244,7 +246,7 @@ static void heads(void *arg,int lane,int lanes) {
     FlashWork *w=a->w;
     int mla=p->family==FLASH_GLM,d=mla ? 512 : p->head;
     int stride=mla ? 576 : 2*p->kv*d;
-    float scale=1/sqrtf(p->head);
+    float scale=1/sqrtf(p->family==FLASH_GEMMA3 && p->layers==62 ? p->width/p->heads : p->head);
     for (int h=lane;h<p->heads;h+=lanes) {
         int offset=mla ? 0 : h/(p->heads/p->kv)*d;
         float *q=mla ? w->tmp+h*d : w->q+h*d*(p->family==FLASH_HYBRID ? 2 : 1);
@@ -295,6 +297,10 @@ static void attend(FlashState *s,unsigned short *cache) {
     }
     for (int i=0;i<stride;i++) cache[(long)s->pos*stride+i]=narrow(i<k ? w->k[i] : w->v[i-k]);
     Attend a={p,w,cache,s->pos+1};
+    if (s->window && a.visible>s->window) {
+        a.cache+=(long)(a.visible-s->window)*stride;
+        a.visible=s->window;
+    }
     q_parallel(heads,&a);
 }
 
@@ -527,18 +533,34 @@ int flash_step(FlashState *s,int token,int *best) {
     if (visual) memcpy(x,s->image+patch*FV_WIDTH,FV_WIDTH*sizeof(float));
     else if (m->embed.type==GG_F32) memcpy(x,embed,4*p->width);
     else if (gg_unpack(embed,m->embed.type,x,p->width)) return 1;
+    float local[256];
+    if (p->family==FLASH_GEMMA3) {
+        float gain=sqrtf(p->width);
+        for (int i=0;i<p->width;i++) x[i]*=gain;
+    }
     for (int i=0;i<p->rot/2;i++) {
         int pos=s->pos;
         if (visual) pos=s->image_start+(i<8 ? 0 : i<20 ? patch/12 : patch%12);
         else if (s->image && patch>=FV_TOKENS) pos-=FV_TOKENS-12;
         double a=pos*pow(p->base,-2.0*i/p->rot);
+        if (p->family==FLASH_GEMMA3) {
+            double b=pos*pow(m->local_base,-2.0*i/p->rot);
+            local[i]=cos(b); local[i+p->rot/2]=sin(b);
+            a/=m->rope_scale;
+        }
         if (m->freqs.data) a/=((const float *)m->freqs.data)[i];
         s->angle[i]=cos(a); s->angle[i+p->rot/2]=sin(a);
     }
+    float global[256];
+    if (p->family==FLASH_GEMMA3) memcpy(global,s->angle,4*p->rot);
     if (s->gpu) fg_begin(s,x);
     unsigned short *cache=w->cache;
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
+        if (p->family==FLASH_GEMMA3) {
+            s->window=(l+1)%m->period ? m->window : 0;
+            memcpy(s->angle,s->window ? local : global,4*p->rot);
+        }
         norm(s,w->x,&b->norm,w->h,1,0);
         if (b->conv.data) {
             recurrent(s,b,(float *)cache);
