@@ -97,10 +97,11 @@ or run `make update-readme-benchmark`. Numbers are **tok/s**. A dash means unmea
 | Gemma 4 31B Q4_K | — | 3.48 |
 | Gemma 4 31B Q4_K_M | — | 7.15 |
 | Gemma 4 compact, FFN 16128 | — | 6.47 |
+| Inkling 2 Mini SQ15 | — | 1.33 |
 | Qwen3 8B NVFP4 | — | 18.47 |
 | Qwen4 35B A3B NVFP4 | — | 20.00 |
 | Sophon 4B | — | 31.75 |
-| TinyStories 260K | 8,363.66 | — |
+| TinyStories 260K | 8,363.66 | 2,611.55 |
 <!-- ai-benchmark:end -->
 
 Other workloads have separate results. [Verified edits](doc/coding.md#check-correctness-and-elapsed-time)
