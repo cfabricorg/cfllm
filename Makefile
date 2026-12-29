@@ -20,6 +20,7 @@ LSP := $(dir $(CF))src/lsp
 QWEN4 := $(BUILD)/qwen4.o
 DENSE := $(BUILD)/dense.o
 VERIFY := $(BUILD)/verify.o
+GPT_DRAFT := $(BUILD)/gpt-draft.o
 SHORTLIST := $(BUILD)/shortlist.o
 EXUO := $(BUILD)/exuo.o
 STORIES := $(BUILD)/stories.o
@@ -38,6 +39,7 @@ LIBCF := $(dir $(CF))libcfabric.dylib
 QWEN4 := $(BUILD)/qwen4.chpl.c
 DENSE := $(BUILD)/dense.chpl.c
 VERIFY := $(BUILD)/verify.chpl.c
+GPT_DRAFT := $(BUILD)/gpt_draft.chpl.c
 SHORTLIST := $(BUILD)/shortlist.chpl.c
 EXUO := $(BUILD)/exuo.chpl.c
 STORIES := $(BUILD)/stories.chpl.c
@@ -57,7 +59,7 @@ metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 $(BUILD)/chapel-c: tools/chapel-c.c $(CHAPEL)/internal.h $(CHAPEL)/chapel.h $(CF) $(LIBCF) | $(BUILD)
 	$(CF) -I$(CHAPEL) $(shell grep -q ChapelOptions $(CHAPEL)/internal.h && echo -DCFLLM_CHAPEL_OPTIONS) --link -o $@ $<
 
-$(QWEN4) $(DENSE) $(VERIFY) $(SHORTLIST) $(EXUO): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
+$(QWEN4) $(DENSE) $(VERIFY) $(SHORTLIST) $(EXUO) $(GPT_DRAFT): $(BUILD)/%.chpl.c: src/kernels/%.chpl $(BUILD)/chapel-c
 	$(BUILD)/chapel-c $(LIBCF) $< > $@.new && mv $@.new $@
 
 $(STORIES) $(QWEN3_OPS): $(BUILD)/%.chpl.c: src/models/%.chpl $(BUILD)/chapel-c
@@ -133,7 +135,7 @@ cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/expert_reports.
 SERVER += src/capabilities.c
 SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c src/list.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
-OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
+OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(GPT_DRAFT)
 
 # Use the host compiler for the x86 and Arm intrinsics. Preserve the
 # scalar Arm reduction order when converting the cache and scoring rows.
@@ -254,14 +256,14 @@ $(BUILD)/bench-ple: tests/bench-ple.c src/kernels/qwen4.c src/kernels/qwen4.h sr
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/speculative-test: tests/speculative.c src/prediction.c src/prediction.h $(BUILD)/json.o src/timing.h src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(BUILD)/gpt-draft.o
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/prediction.c $(BUILD)/json.o src/speculative.c src/train/continuation.c $(VERIFY) $(BUILD)/gpt-draft.o
+$(BUILD)/speculative-test: tests/speculative.c src/prediction.c src/prediction.h $(BUILD)/json.o src/timing.h src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(GPT_DRAFT)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/prediction.c $(BUILD)/json.o src/speculative.c src/train/continuation.c $(VERIFY) $(GPT_DRAFT)
 
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 STORY_INPUTS := src/guide.c $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA) $(LORA) src/train/lora.h
-STORY_INPUTS += src/timing.h src/speculative.h src/speculative.c src/train/continuation.h src/train/continuation.c $(VERIFY) $(BUILD)/gpt-draft.o
+STORY_INPUTS += src/timing.h src/speculative.h src/speculative.c src/train/continuation.h src/train/continuation.c $(VERIFY) $(GPT_DRAFT)
 $(BUILD)/story-test: tests/stories.c $(STORY_INPUTS) src/models/formats.h src/models/stories.h
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $< $(filter-out %.h,$(STORY_INPUTS))
 
