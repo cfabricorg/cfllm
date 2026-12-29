@@ -239,12 +239,12 @@ static void attend(FlashState *s,unsigned short *cache) {
         FAddr store[]={(FAddr)(cache+(long)s->pos*stride),(FAddr)w->k,(FAddr)w->v,k,stride};
         fg_launch(s,FSTORE,(stride+255)/256,256,store,sizeof(store));
         int d=mla ? 512 : p->head;
-        int parts=s->pos<32 ? 1 : s->parts;
+        int parts=s->pos<fg_window(p) ? 1 : s->parts;
         int step=d*(p->family==FLASH_HYBRID ? 2 : 1);
         FAddr args[]={(FAddr)(mla ? w->tmp : w->q),mla ? (FAddr)w->q : 0,(FAddr)cache,
                       (FAddr)(parts>1 ? s->partial : w->a),s->pos+1,p->heads,p->kv,d,step,
                       fg_float(1/sqrtf(p->head)),parts};
-        fg_launch(s,FATTEND,(p->heads*parts+3)/4,128,args,sizeof(args));
+        fg_launch(s,mla ? FMLA : FATTEND,(p->heads*parts+3)/4,128,args,sizeof(args));
         if (parts>1) {
             FAddr merge[]={(FAddr)s->partial,(FAddr)w->q,(FAddr)w->a,parts,p->heads,d,step};
             fg_launch(s,FMERGE,(p->heads*d+127)/128,128,merge,sizeof(merge));

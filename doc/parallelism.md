@@ -498,7 +498,9 @@ and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
 `fstore` one lane per cache channel and `fattend` one warp per head
 for the first 32 positions. Longer contexts split each head over 32–128
-warps. `fmerge` rescales partial softmax sums before gating. CUDA graphs
+warps. GLM uses `fmla` to group all 20 heads reading the same latent
+keys, splitting into 16 spans after eight positions. `fmerge` rescales
+partial softmax sums before gating. CUDA graphs
 are private to each worker and keyed by the launch sequence and sizes.
 `froute` uses one warp for deterministic selection across 64 or 128
 experts. `fvec` assigns one lane to each residual, activation or mixture

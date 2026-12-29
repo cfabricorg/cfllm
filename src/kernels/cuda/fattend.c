@@ -5,6 +5,18 @@
 void fattend(const float *q,const float *rotary,const unsigned short *cache,float *y,
              unsigned visible,unsigned heads,unsigned kv,unsigned d,unsigned step,float scale,
              unsigned parts) {
+#ifdef FLASH_MLA
+    // Twenty queries share the same 576 half-precision values. Schedule them together
+    // on each span so adjacent warps reuse its cache lines.
+    unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32,h=warp%20;
+    unsigned part=warp/20;
+    if (part>=parts) return;
+    unsigned first=visible*part/parts,end=visible*(part+1)/parts;
+    d=512; step=512;
+    q+=h*512;
+    y+=parts==1 ? h*512 : (h*parts+part)*514;
+    unsigned stride=576;
+#else
     unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32,h=warp/parts;
     if (h>=heads) return;
     unsigned stride=rotary ? 576 : 2*kv*d;
@@ -13,6 +25,7 @@ void fattend(const float *q,const float *rotary,const unsigned short *cache,floa
     unsigned first=visible*part/parts,end=visible*(part+1)/parts;
     y+=parts==1 ? h*d : warp*(d+2);
     if (!rotary) cache+=h/(heads/kv)*d;
+#endif
     float peak=-1e30f,mass=0;
     // Constant indices keep the 16 accumulators and values in registers.
     // The width guards are uniform across the entire launch.
@@ -20,9 +33,20 @@ void fattend(const float *q,const float *rotary,const unsigned short *cache,floa
                     F(8) F(9) F(10) F(11) F(12) F(13) F(14) F(15)
 #define DECLARE(i) float sum##i=0,val##i=0;
     CHANNELS(DECLARE)
+#ifdef FLASH_MLA
+#define QUERY(i) float query##i=q[i*32+lane];
+    CHANNELS(QUERY)
+    float r0=rotary[h*256+192+lane],r1=rotary[h*256+224+lane];
+#endif
     for (unsigned t=first;t<end;t++) {
         const unsigned short *k=cache+(unsigned long)t*stride;
         float z=0;
+#ifdef FLASH_MLA
+#define KEY(i) val##i=cf_cuda_from_f16(k[i*32+lane]); z+=query##i*val##i;
+        CHANNELS(KEY)
+        z+=r0*cf_cuda_from_f16(k[512+lane]);
+        z+=r1*cf_cuda_from_f16(k[544+lane]);
+#else
 #define KEY(i) if (d>i*32) { \
             unsigned j=i*32+lane; \
             float key=cf_cuda_from_f16(k[j]); \
@@ -34,6 +58,7 @@ void fattend(const float *q,const float *rotary,const unsigned short *cache,floa
             z+=rotary[h*256+192+lane]*cf_cuda_from_f16(k[512+lane]);
             z+=rotary[h*256+224+lane]*cf_cuda_from_f16(k[544+lane]);
         }
+#endif
         z=cf_cuda_warp_sum(z)*scale;
         float high=z>peak ? z : peak;
         float old=cf_cuda_exp2((peak-high)*1.44269504f);

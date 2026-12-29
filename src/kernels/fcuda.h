@@ -2,9 +2,12 @@
 #define CFLLM_FCUDA_H
 #include "../models/fdecode.h"
 
-enum { FPROJECT,FQ4,FQ6,FNORM,FROPE,FSTORE,FATTEND,FMERGE,FVEC,FROUTE,FPEAKS,FSQ4,FSQ5,FSQ6,FQ8,FCONV,FDELTA,
+enum { FPROJECT,FQ4,FQ6,FNORM,FROPE,FSTORE,FATTEND,FMLA,FMERGE,FVEC,FROUTE,FPEAKS,FSQ4,FSQ5,FSQ6,FQ8,FCONV,FDELTA,
        VLINEAR,VPATCH,VATTEND,VGRID,VPOST,FKERNELS };
 typedef unsigned long FAddr;
+static inline int fg_window(const FlashShape *p) {
+    return p && p->family==FLASH_GLM ? 8 : 32;
+}
 int fg_vision(const FlashVision *v,const float *pixels,const float *angles,float *out);
 int fg_open(FlashState *s,long bytes,FlashState *peer);
 int fg_bind(void);

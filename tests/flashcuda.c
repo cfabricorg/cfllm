@@ -5,10 +5,10 @@
 typedef struct {
     FAddr args[12];
     unsigned char weights[3*7*512*4];
-    float x[512*4],y[4096],bias[128],prob[8];
+    float x[20*512+20*256],y[10240],bias[128],prob[8];
     int ids[8];
     unsigned short cache[576*3];
-    float partial[2*128*514];
+    float partial[20*16*514];
     float packed[10240],state[48*128*128],output[6144],a[48],dt[48];
 } Data;
 static Data *cpu,*gpu;
@@ -73,6 +73,22 @@ static int latent(void *fn) {
     GRID(merge,8,128,ADDR(partial),ADDR(x),ADDR(y),128,2,512,512);
     for (int i=0;i<1024;i++)
         if (close_value(cpu->y[i],i<512 ? 1+1/(1+exp(-1)) : 1.5)) return 1;
+    // The specialized GLM kernel traverses time and head axes in a
+    // different order. Check every head both before and after splitting.
+    void *mla;
+    if (LOAD_KERNEL(mla,fmla)) return 1;
+    memset(cpu->x,0,sizeof(cpu->x));
+    for (int h=0;h<20;h++) {
+        cpu->x[h*512]=h;
+        cpu->x[10240+h*256+192]=1;
+    }
+    for (int n=1;n<=16;n*=16) {
+        GRID(mla,5*n,128,ADDR(x),ADDR(x+10240),ADDR(cache),n==1 ? ADDR(y) : ADDR(partial),
+             2,20,1,512,512,fg_float(0.0625f),n);
+        if (n>1) GRID(merge,80,128,ADDR(partial),ADDR(x),ADDR(y),16,20,512,512);
+        for (int j=0;j<10240;j++)
+            if (close_value(cpu->y[j],1+1/(1+exp(-(j/512+1)/16.0)))) return 1;
+    }
     return 0;
 }
 
