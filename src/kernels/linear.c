@@ -38,7 +38,7 @@ static struct {
     unsigned long room;
     int count,cuda;
     Address slab,x,y,z,kv,packed;
-    int cap,stride,layers,valid[64];
+    int cap,stride,layers,valid[64],split;
     float *tile;
 } state;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
@@ -381,15 +381,26 @@ static int attend_tile(int layer,int pos,int n,const float *q,const float *keys,
     unsigned long offset=first*stride,bytes=(pos+n-first)*stride;
     unsigned long query=n*4096*sizeof(float);
     Address sink=sinks ? state.x+query : 0;
+    Address output=state.split ? state.slab : state.y;
     pthread_mutex_lock(&lock);
     int bad=d->activate() || d->put(k+offset,keys+first*state.stride,bytes) ||
         d->put(v+offset,values+first*state.stride,bytes) || d->put(state.x,q,query) ||
         (sinks && d->put(sink,sinks,64*sizeof(float))) ||
-        d->attend(state.x,k,v,state.y,sink,pos,n,window) || d->get(out,state.y,query);
+        d->attend(state.x,k,v,output,sink,pos,n,window) || d->get(out,output,query);
     pthread_mutex_unlock(&lock);
     if (bad) return -1;
     state.valid[layer]=pos+n;
     return 1;
+}
+
+// Projections and attention hold the same lock. Use the inactive
+// staging slab for the output and all unnormalized partials.
+typedef char KvPartsFit[sizeof(float)*TILE*(4096+32*LINEAR_KV_PARTS*130)<=SLAB ? 1 : -1];
+int linear_split_attention(void) {
+    if (!state.cuda || !state.kv || state.stride!=1024 || !state.packed) return 1;
+    if (!state.split && cuda_linear_split(&state.driver)) return 1;
+    state.split=1;
+    return 0;
 }
 
 LinearAttention linear_attention(int layers,int stride,int context) {

@@ -373,6 +373,17 @@ causal query head. Qwen3 uses 128 channels per head and GPT-OSS uses
 64 with an attention sink. Both share eight KV heads. A lane keeps its
 value sums in registers as the warp updates the online softmax. Check
 the first visible key and the causal end for each row in a prompt tile.
+The CUDA loop fetches sixteen independent keys and values before its
+ordered reductions. HIP uses the single-key loop.
+
+With Qwen3 CUDA Tensor Core inference, `kvpart` distributes prefixes
+longer than 256 tokens across up to 56 warps per head and row. Each
+warp keeps a weighted sum, peak and mass. `fmerge` rescales them to
+a common peak before division. Ranges depend on each row's causal end,
+including tiles straddling a split boundary. Training and evaluation
+retain the single-warp reduction for reproducible adapter checkpoints.
+The split changes FP32 rounding. Test individual rows against replayed
+tiles, an independent reference, and the staging slab bound.
 
 `wideattend` uses one warp per row and query head for Qwen4 indexed
 attention and Gemma 4 local or global attention. Check selected indices

@@ -5,6 +5,25 @@
 #define KV_GRID __global__
 #endif
 
+#ifdef KV_PART
+// Each warp owns one range of a Qwen3 head. Range boundaries depend
+// only on the visible prefix. Extra ranges in a multi-row launch emit
+// zero mass, so a replayed row uses the same reduction as a single.
+void kvpart(const float *query,const float *keys,const float *values,float *out,
+            unsigned pos,unsigned n,unsigned parts,unsigned span) {
+    unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
+    unsigned part=warp/(32*n);
+    warp%=32*n;
+    unsigned row=warp/32,h=warp%32;
+    unsigned end=pos+row+1,count=(end+span-1)/span;
+    if (count>parts) count=parts;
+    unsigned first=part*end/count;
+    end=part<count ? (part+1)*end/count : first;
+    unsigned offset=(h/4)*128+lane;
+    const unsigned d=128;
+    const float *sinks=0;
+    out+=(warp*parts+part)*(d+2);
+#else
 // One warp per causal query head. Both models have 4096 query channels
 // and eight KV heads. GPT-OSS has 64-channel heads with attention sinks,
 // Qwen3 has 128-channel heads. Keep the online softmax in registers.
@@ -16,8 +35,9 @@ KV_GRID void kvattend(const float *query,const float *keys,const float *values,f
     if (row>=n) return;
     unsigned end=pos+row+1,first=window && end>window ? end-window : 0;
     unsigned offset=(h/(heads/8))*d+lane;
-    query+=warp*d+lane;
     out+=warp*d+lane;
+#endif
+    query+=warp*d+lane;
     float q0=query[0],q1=query[32],q2=0,q3=0;
     if (!sinks) { q2=query[64]; q3=query[96]; }
     float high=sinks ? sinks[h] : -1e30f,mass=sinks ? 1 : 0;
@@ -66,8 +86,16 @@ KV_GRID void kvattend(const float *query,const float *keys,const float *values,f
     }
 #undef KV_FETCH
 #undef KV_UPDATE
+#ifdef KV_PART
+    if (!lane) { out[d]=high; out[d+1]=mass; }
+    out[lane]=a;
+    out[lane+32]=b;
+    out[lane+64]=c;
+    out[lane+96]=e;
+#else
     out[0]=a/mass;
     out[32]=b/mass;
     if (!sinks) { out[64]=c/mass; out[96]=e/mass; }
+#endif
 }
 #undef KV_GRID

@@ -58,6 +58,11 @@ typedef int (*LinearAttention)(int layer,int pos,int n,const float *q,const floa
 LinearAttention linear_attention(int layers,int stride,int context);
 int linear_verify_room(int pos,int room);
 int linear_attention_capacity(void);
+// Split long Qwen3 attention ranges only for fast CUDA inference.
+// Training caches and resumable optimizers retain the original order.
+enum { LINEAR_KV_PARTS=56 };
+int linear_split_attention(void);
+int cuda_linear_split(LinearDriver *driver);
 // Single-token tied or BF16 head without a logit adapter or schema mask.
 typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);

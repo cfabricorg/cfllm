@@ -1286,6 +1286,27 @@ static int linear_attend(Address q,Address k,Address v,Address out,Address sinks
     return enqueue_values(linear_kv,args,warps/4,128,NULL);
 }
 
+static void *kv_parts,*kv_merge;
+
+static int split_attend(Address q,Address k,Address v,Address out,Address sinks,int pos,int n,int window) {
+    enum { span=256 };
+    if (sinks || window || pos+n<=span) return linear_attend(q,k,v,out,sinks,pos,n,window);
+    int parts=(pos+n+span-1)/span;
+    if (parts>LINEAR_KV_PARTS) parts=LINEAR_KV_PARTS;
+    Address temp=out+4096*n*sizeof(float);
+    Address args[]={q,k,v,temp,pos,n,parts,span};
+    Address merge[]={temp,q,out,parts,n*32,128,128};
+    return linear_upload(linear_params,merge,sizeof(merge)) ||
+        enqueue_values(kv_parts,args,n*8*parts,128,NULL) ||
+        enqueue(kv_merge,(Address *)linear_params,n*32,128,NULL);
+}
+
+int cuda_linear_split(LinearDriver *d) {
+    if (d->attend!=linear_attend || LOAD_KERNEL(kv_parts,kvpart) || LOAD_KERNEL(kv_merge,fmerge)) return 1;
+    d->attend=split_attend;
+    return 0;
+}
+
 static int linear_peaks(Address scores,Address winners,int rows) {
     Address args[]={scores,winners,rows};
     int warps=(rows+HEAD_SLICE-1)/HEAD_SLICE;

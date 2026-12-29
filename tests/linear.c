@@ -300,8 +300,9 @@ static int greedy_rows(void) {
 
 // Qwen3 and GPT-OSS share this mirror. Check a causal tile against a
 // double-precision reference and then replay its rows one at a time.
-static int attention_tile(int device,int stride) {
-    enum { length=2051, width=4096, tile=32 };
+static int attention_tile(int device,int stride,int split) {
+    enum { width=4096, tile=32 };
+    int length=split ? 256*LINEAR_KV_PARTS+tile-1 : 2051;
     int d=stride/8,heads=width/d;
     float *k=malloc(length*stride*sizeof(float)),*v=malloc(length*stride*sizeof(float));
     float *q=malloc(tile*width*sizeof(float)),*a=malloc((tile*width+2)*sizeof(float));
@@ -309,6 +310,7 @@ static int attention_tile(int device,int stride) {
     if (!k || !v || !q || !a || !linear_open(device,0)) return 1;
     LinearAttention run=linear_attention(1,stride,length);
     if (!run || linear_attention_capacity()!=length) return 1;
+    if (split && (linear_tensor_cores() || linear_split_attention())) return 1;
     for (int i=0;i<length*stride;i++) {
         k[i]=(i*97U%523-261.0f)*.006f;
         v[i]=(i*707U%383-191.0f)*.01f;
@@ -317,7 +319,8 @@ static int attention_tile(int device,int stride) {
     for (int h=0;h<64;h++) sinks[h]=h*.18f-6;
     const float *sink=d==64 ? sinks : NULL;
     if (run(0,0,1,q,k,v,a,sink,0) || run(0,length,1,q,k,v,a,sink,0)) return 1;
-    int cases[][3]={{63,1,0},{113,32,0},{510,5,0},{length-2,2,0},{124,9,128},{133,1,1}};
+    int cases[][3]={{63,1,0},{113,32,0},{241,32,0},{510,5,0},{1013,32,0},
+                    {length-tile,tile,0},{124,9,128},{133,1,1}};
     for (int t=0;t<sizeof(cases)/sizeof(cases[0]);t++) {
         int pos=cases[t][0],n=cases[t][1],window=cases[t][2];
         a[0]=a[1+n*width]=123;
@@ -329,7 +332,10 @@ static int attention_tile(int device,int stride) {
             const float *actual=a+1+r*width;
             if (run(0,end-1,1,q+r*width,k,v,row,sink,window)!=1 ||
                 memcmp(row,actual,sizeof(row))) return 1;
+            // At maximum scratch occupancy compare every channel to
+            // replay, and check one rotating head per row in double.
             for (int h=0;h<heads;h++) {
+                if (end>2048 && h!=r) continue;
                 int offset=(h/(heads/8))*d;
                 double sum[128]={0},mass=sink ? exp(sink[h]) : 0;
                 for (int i=first;i<end;i++) {
@@ -359,7 +365,8 @@ static int attention_tile(int device,int stride) {
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     int device=!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA;
-    if (attention_tile(device,1024) || attention_tile(device,512)) return 1;
+    if (attention_tile(device,1024,0) || attention_tile(device,512,0) ||
+        (device==DEVICE_CUDA && attention_tile(device,1024,1))) return 1;
     Linear project=linear_open(device,0);
     if (!project || test(project) || packed_tiles(project) || joined_qkv(project)) return 1;
     if (!strcmp(argv[1],"--cuda")) {
