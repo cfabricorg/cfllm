@@ -22,46 +22,9 @@ struct Q3Adapter {
     Id checksum;
 };
 
-static const Id seed=14695981039346656037ULL;
-static inline Id hash_byte(Id h,unsigned char byte) {
-    return (h^byte)*1099511628211ULL;
-}
-
-Id q3_hash(Id h,const void *ptr,size_t bytes) {
-    const unsigned char *p=ptr;
-    for (size_t i=0;i<bytes;i++) h=hash_byte(h,p[i]);
-    return h;
-}
-
-// Compatibility fingerprints, independent of lane count. Include the
-// complete mapped bytes and all three tokenizer inputs in fixed order.
-typedef struct { const Q3Model *m; Id sums[32]; } Identity;
-static void digest(void *ctx,int lane,int lanes) {
-    Identity *d=ctx;
-    for (int i=lane;i<32;i+=lanes) {
-        const TensorFile *f=d->m->shards+i/16;
-        long lo=f->size*(i%16)/16,hi=f->size*(i%16+1)/16;
-        // Interleave two independent chunks from the same shard. Keep
-        // their original boundaries, order and any extra byte at the end.
-        if (i%16+lanes<16) {
-            long next=f->size*(i%16+lanes)/16,end=f->size*(i%16+lanes+1)/16;
-            long n=f->size/16;
-            Id a=seed,b=seed;
-            for (long j=0;j<n;j++) {
-                a=hash_byte(a,f->data[lo+j]);
-                b=hash_byte(b,f->data[next+j]);
-            }
-            d->sums[i]=q3_hash(a,f->data+lo+n,hi-lo-n);
-            i+=lanes;
-            d->sums[i]=q3_hash(b,f->data+next+n,end-next-n);
-        } else d->sums[i]=q3_hash(seed,f->data+lo,hi-lo);
-    }
-}
-
 Id q3_identity(const Q3Model *m,const char *dir) {
-    Identity d={m};
-    q_parallel(digest,&d);
-    Id h=q3_hash(seed,d.sums,sizeof(d.sums));
+    Id h=HEAD_SEED;
+    for (int i=0;i<2;i++) h=head_shard(h,m->shards[i].data,m->shards[i].size);
     const char *names[]={"vocab.json","merges.txt","tokenizer_config.json"};
     for (int i=0;i<3;i++) {
         char path[1200],buf[65536];
@@ -69,7 +32,7 @@ Id q3_identity(const Q3Model *m,const char *dir) {
         FILE *f=fopen(path,"rb");
         if (!f) return 0;
         size_t n;
-        while ((n=fread(buf,1,sizeof(buf),f))) h=q3_hash(h,buf,n);
+        while ((n=fread(buf,1,sizeof(buf),f))) h=head_hash(h,buf,n);
         int bad=ferror(f);
         fclose(f);
         if (bad) return 0;
@@ -86,7 +49,7 @@ static int valid(const Q3Adapter *a) {
 }
 
 static Id checksum(const Q3Adapter *a) {
-    return q3_hash(seed,a,sizeof(*a)-sizeof(Id));
+    return head_hash(HEAD_SEED,a,sizeof(*a)-sizeof(Id));
 }
 
 Q3Adapter *q3_adapter(const char *path,const Q3Model *m,const char *dir) {
@@ -180,9 +143,9 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
     if (start<1 || start>=t->count) return 1;
     if (turn==1) d->rows++;
     d->turns++;
-    d->data=q3_hash(d->data,&start,sizeof(start));
-    d->data=q3_hash(d->data,&t->count,sizeof(t->count));
-    d->data=q3_hash(d->data,t->ids,t->count*sizeof(int));
+    d->data=head_hash(d->data,&start,sizeof(start));
+    d->data=head_hash(d->data,&t->count,sizeof(t->count));
+    d->data=head_hash(d->data,t->ids,t->count*sizeof(int));
     int call=0,pos=0;
     for (int i=start;i<t->count;i++) if (t->ids[i]==q_control(Q_CALL)) call=1;
     d->calls+=call;
@@ -206,8 +169,8 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
 // A resumed optimizer must see the same projection reduction order.
 // Keep existing CPU identities. Device choice is independent at inference.
 Q3Id q3_training_seed(const Q3Model *m) {
-    return m->tensor_cores ? q3_hash(seed,"cuda-mma",8) :
-           m->linear ? q3_hash(seed,"cuda",4) : seed;
+    return m->tensor_cores ? head_hash(HEAD_SEED,"cuda-mma",8) :
+           m->linear ? head_hash(HEAD_SEED,"cuda",4) : HEAD_SEED;
 }
 
 static int features(Samples *d,const Q3Model *m,const char *path) {

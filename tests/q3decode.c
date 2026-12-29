@@ -305,9 +305,26 @@ static int head_check(void) {
     return !head_batch(&job,2,0);
 }
 
+static int fingerprint_check(void) {
+    unsigned char data[517];
+    for (int i=0;i<517;i++) data[i]=(i*73+11)%251;
+    HeadId sums[32],h=HEAD_SEED;
+    for (int k=0;k<2;k++) {
+        int n=517-6*k;
+        for (int i=0;i<16;i++) {
+            HeadId part=HEAD_SEED;
+            for (int j=n*i/16;j<n*(i+1)/16;j++) part=(part^data[j])*1099511628211ULL;
+            sums[16*k+i]=part;
+        }
+        h=head_shard(h,data,n);
+    }
+    return h!=head_hash(HEAD_SEED,sums,sizeof(sums));
+}
+
 int main(int argc,char **argv) {
+    if (fingerprint_check()) return 1;
     q_threads(12);
-    if (head_check()) { fprintf(stderr,"Head update failed\n"); return 1; }
+    if (fingerprint_check() || head_check()) { fprintf(stderr,"Head update failed\n"); return 1; }
     int rc=derivatives();
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");

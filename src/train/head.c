@@ -5,6 +5,50 @@
 #include "../models/qwen4.h"
 #include <string.h>
 
+static inline HeadId hash_byte(HeadId h,unsigned char byte) {
+    return (h^byte)*1099511628211ULL;
+}
+
+HeadId head_hash(HeadId h,const void *ptr,size_t bytes) {
+    const unsigned char *p=ptr;
+    for (size_t i=0;i<bytes;i++) h=hash_byte(h,p[i]);
+    return h;
+}
+
+// Keep the same 16 boundaries per file on any number of lanes. Interleave
+// two independent byte streams where possible. Existing Qwen3 checkpoints
+// combine these partial sums in shard order before reading the tokenizer.
+typedef struct {
+    const unsigned char *data;
+    long size;
+    HeadId sums[16];
+} Shard;
+
+static void digest(void *ctx,int lane,int lanes) {
+    Shard *s=ctx;
+    for (int i=lane;i<16;i+=lanes) {
+        long lo=s->size*i/16,hi=s->size*(i+1)/16;
+        if (i+lanes<16) {
+            long next=s->size*(i+lanes)/16,end=s->size*(i+lanes+1)/16;
+            long n=s->size/16;
+            HeadId a=HEAD_SEED,b=HEAD_SEED;
+            for (long j=0;j<n;j++) {
+                a=hash_byte(a,s->data[lo+j]);
+                b=hash_byte(b,s->data[next+j]);
+            }
+            s->sums[i]=head_hash(a,s->data+lo+n,hi-lo-n);
+            i+=lanes;
+            s->sums[i]=head_hash(b,s->data+next+n,end-next-n);
+        } else s->sums[i]=head_hash(HEAD_SEED,s->data+lo,hi-lo);
+    }
+}
+
+HeadId head_shard(HeadId h,const unsigned char *data,long size) {
+    Shard shard={data,size};
+    q_parallel(digest,&shard);
+    return head_hash(h,shard.sums,sizeof(shard.sums));
+}
+
 typedef struct {
     HeadBatch *b;
     float z[HEAD_BATCH*HEAD_RANK],dz[HEAD_BATCH*HEAD_RANK];

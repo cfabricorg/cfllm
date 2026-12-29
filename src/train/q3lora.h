@@ -1,10 +1,10 @@
 #ifndef CFLLM_Q3LORA_H
 #define CFLLM_Q3LORA_H
 #include "../models/qwen3.h"
+#include "head.h"
 
 // Shared base and tokenizer fingerprint used by both local formats.
-typedef unsigned long long Q3Id;
-Q3Id q3_hash(Q3Id h,const void *ptr,size_t bytes);
+typedef HeadId Q3Id;
 Q3Id q3_training_seed(const Q3Model *m);
 Q3Id q3_identity(const Q3Model *m,const char *dir);
 

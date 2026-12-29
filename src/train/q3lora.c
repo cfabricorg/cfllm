@@ -11,7 +11,6 @@
 extern int link(const char *,const char *);
 
 enum { MaxEpochs=10000, MaxAccum=65536, PrefixBytes=512*1024*1024 };
-static const Q3Id seed=14695981039346656037ULL;
 
 typedef struct {
     char format[8];
@@ -45,8 +44,8 @@ static int finite_state(const Adapter *a) {
 }
 
 static Q3Id checksum(const Adapter *a) {
-    Q3Id h=q3_hash(seed,&a->h,sizeof(Header));
-    return q3_hash(h,a->w,3*a->h.count*sizeof(float));
+    Q3Id h=head_hash(HEAD_SEED,&a->h,sizeof(Header));
+    return head_hash(h,a->w,3*a->h.count*sizeof(float));
 }
 
 int q3_is_qv(const char *path) {
@@ -189,9 +188,9 @@ static int collect(void *ctx,const QTokens *tokens,int start,long line,int turn)
     d->turns++;
     d->calls+=t->call;
     d->targets+=count-start;
-    d->data=q3_hash(d->data,&start,sizeof(start));
-    d->data=q3_hash(d->data,&count,sizeof(count));
-    d->data=q3_hash(d->data,t->ids,count*sizeof(int));
+    d->data=head_hash(d->data,&start,sizeof(start));
+    d->data=head_hash(d->data,&count,sizeof(count));
+    d->data=head_hash(d->data,t->ids,count*sizeof(int));
     if (d->last) d->last->next=t;
     else d->first=t;
     d->last=t;
@@ -263,20 +262,20 @@ static int prefix_io(FILE *f,int write_cache,const PrefixKey *key,Dataset *train
     if (write_cache) {
         if (fwrite(key,sizeof(*key),1,f)!=1) return 1;
     } else if (fread(&header,sizeof(header),1,f)!=1 || memcmp(&header,key,sizeof(header))) return 1;
-    Q3Id sum=q3_hash(seed,key,sizeof(*key));
+    Q3Id sum=head_hash(HEAD_SEED,key,sizeof(*key));
     Dataset *sets[]={train,held};
     for (int i=0;i<2 && sets[i];i++) {
         for (Turn *t=sets[i]->first;t;t=t->next) {
             // Derive every size from the current dataset and cache budget.
             // Include skipped turns so a different allocation plan fails.
             int n=t->prefix ? t->count-1 : 0;
-            sum=q3_hash(sum,&n,sizeof(n));
+            sum=head_hash(sum,&n,sizeof(n));
             if (!n) continue;
             size_t bytes=sizeof(float)*n*Q3_D;
             if (write_cache) {
                 if (fwrite(t->prefix,bytes,1,f)!=1) return 1;
             } else if (fread(t->prefix,bytes,1,f)!=1) return 1;
-            sum=q3_hash(sum,t->prefix,bytes);
+            sum=head_hash(sum,t->prefix,bytes);
         }
     }
     if (write_cache) return fwrite(&sum,sizeof(sum),1,f)!=1;
