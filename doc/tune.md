@@ -548,22 +548,56 @@ the resulting adapter.
 ```
 
 The GPU runs the matrix projections, including transposed BF16 and
-NVFP4 products for gradients when weights are resident. The backward
-pass uses those same packed matrices without making a transposed copy.
-Staged weights use CPU gradients. Adapted blocks use the same host
-attention, normalization and activation functions on both passes.
-The CPU updates the LoRA factors.
+NVFP4 products for gradients when weights are resident. These products
+read the original packed weights. The unused weight upload buffer holds
+the full vocabulary for up to 32 token positions on both passes. Staged
+weights use CPU gradients. Adapted blocks use the same host attention,
+normalization and activation functions on both passes. CPU workers
+compute independent vocabulary losses and SwiGLU rows in parallel.
+The trainer sums losses in token order and updates the LoRA factors
+on the CPU.
 
-On Thor, one epoch on two 31B teacher forecast calls and evaluation
-on a third took 90.4 seconds on eight CPU threads, 18.9 seconds with
-`--cuda` and 11.2 seconds with `--cuda --tensor-cores`. These runs
-used the options above and the original alphabetized teacher answers.
-With GPU projections, moving the transposed products to CUDA reduced
-the Tensor Core run from 19.8 to 11.2 seconds with an identical checkpoint.
-Recollecting the same examples in declaration order gave 11.0 seconds.
-The base model already chose the correct function and values. Field
-order alone changed the held-out exact-token score from zero to one.
-Always check parsed tool arguments and actual task completion.
+### Measure Q/V training time
+
+Run the [benchmark](../tools/bench-q3-training.sh) from the repository root
+with `jq` and GNU `/usr/bin/time`. The optional last argument is a previous
+executable. The script checks its CUDA checkpoint and JSON report against
+the new CUDA run byte for byte.
+
+```sh
+tools/bench-q3-training.sh "$QWEN3"
+tools/bench-q3-training.sh "$QWEN3" ./cfllm ./build/cfllm-before
+```
+
+The benchmark uses two forecast calls for training and one for evaluation,
+with arguments in schema order. It times the whole command, including model
+verification, one rank-four update across two layers, held-out scoring and
+saving the adapter. There are 71 training targets and 37 evaluation targets.
+
+On NVIDIA Thor, two eight-thread CPU runs took 60.20 and 87.01 seconds.
+With `--cuda --tensor-cores` and no other GPU processes detected, the same
+training command took 5.69 seconds, 10.6× faster than the quicker CPU run.
+The executable from `2f14823` took 8.27 seconds on CUDA immediately after
+that run. The changes reduced CUDA wall time by 31% with an identical
+checkpoint and report.
+
+GPU contention matters. Nine runs of the updated executable that overlapped
+other GPU jobs ranged from 6.12 to 16.67 seconds, with a median of 8.72.
+These timings cover a short run with shared prompts. Longer training
+jobs spend a different fraction of time loading weights and evaluating.
+
+The base model already predicts these labels almost perfectly. Use this
+fixture to measure time and check reproducibility. For a test with a
+measurable loss change and deterministic resume, run
+`python3 tests/q3tune-cuda.py "$QWEN3"`.
+
+An earlier Thor run with alphabetized teacher answers took 90.4 seconds
+on CPU, 18.9 seconds with `--cuda` and 11.2 seconds with both CUDA flags.
+Argument order alone changed the held-out exact-token score from one to
+zero even though the function and values were correct. Check parsed
+arguments and task completion on your own held-out examples.
+
+### Q/V options and memory
 
 | Q/V option | Default | Meaning |
 | --- | ---: | --- |
@@ -592,7 +626,10 @@ Standalone evaluation runs the base and adapter on the same histories.
 The [decoder](../src/models/q3decode.c) checkpoints one 4,096-element
 residual per input position per adapted block, then recomputes intermediate
 activations during the backward pass. It traverses tiles in reverse so
-later queries contribute to gradients of earlier keys and values. The
+later queries contribute to gradients of earlier keys and values. In
+the last block, a tile with no supervised predictions needs only keys
+and values. The trainer skips its queries and feed-forward network
+while retaining the value adapter and both attention gradients. The
 attention score scratch grows linearly with context. Training memory
 includes the following allocations in addition to the base model.
 
@@ -607,8 +644,11 @@ includes the following allocations in addition to the base model.
 - With fewer than 36 adapted layers, the trainer caches up to
   512 MiB of residuals per dataset at the input to the first adapted block.
   While building this cache, consecutive turns reuse the frozen layers'
-  KV and residuals up to the first differing token ID. Turns that do
-  not fit are recomputed on each pass. Token IDs remain resident.
+  KV and residuals up to the first differing token ID. The first held-out
+  turn may reuse matching full tiles from the first cached training turn
+  that survived every rewind. This preserves standalone evaluation tile
+  boundaries. Token IDs remain resident. Turns that do not fit are
+  recomputed on each pass.
   No activation from an adapted block is reused after an update.
 
 The local `CFQ3QVA1` checkpoint stores Q then V in ascending layer order.
