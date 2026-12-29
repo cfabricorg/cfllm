@@ -25,7 +25,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
-    int assistant,draft_width,trace;
+    int assistant,draft_width,trace,lookup;
     int ready[G4_TILE],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
@@ -192,7 +192,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
     if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
     int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
     float *scores=s->logits;
-    if (outputs>1 && !s->gpu) return 1;
+    if (outputs>1 && !s->gpu && sample) return 1;
     if (s->gpu) {
         if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? &scores : NULL,outputs)) return 1;
     } else {
@@ -209,18 +209,21 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
             }
             kv+=2*span;
         }
-        normalize(s->x+(n-1)*G4_D,m->norm,s->h,1);
-        for (int i=0;i<G4_D;i++) if (!isfinite(s->h[i])) return 1;
-        if (best && s->linear && !sample) {
-            if (linear_greedy(w->type,w->data,w->rows,w->cols,s->h,best)) return 1;
-        } else if (best) {
-            // Tied head. Argmax is invariant under the monotone final soft cap.
-            if (project(s,&m->embed,s->h,s->logits,1)) return 1;
-            *best=0;
-            for (int i=0;i<G4_VOCAB;i++) {
-                if (!isfinite(s->logits[i])) return 1;
-                if (s->logits[i]>s->logits[*best]) *best=i;
+        // Share the layer work, but stop reading the tied head on a miss.
+        for (int r=0;r<outputs;r++) {
+            normalize(s->x+(n-outputs+r)*G4_D,m->norm,s->h,1);
+            for (int i=0;i<G4_D;i++) if (!isfinite(s->h[i])) return 1;
+            if (s->linear && !sample) {
+                if (linear_greedy(w->type,w->data,w->rows,w->cols,s->h,best+r)) return 1;
+            } else {
+                if (project(s,&m->embed,s->h,s->logits,1)) return 1;
+                best[r]=0;
+                for (int i=0;i<G4_VOCAB;i++) {
+                    if (!isfinite(s->logits[i])) return 1;
+                    if (s->logits[i]>s->logits[best[r]]) best[r]=i;
+                }
             }
+            if (r+1<outputs && best[r]!=ids[r+1]) break;
         }
     }
     if (sample) {
@@ -265,7 +268,8 @@ void g4_set_tensor_cores(int enabled) { tensor_cores=enabled; }
 
 static int prepare(const G4Model *m,State *s,int cap,int device) {
     const char *trace=getenv("CFLLM_G4_TRACE");
-    s->trace=trace && !strcmp(trace,"1");
+    s->trace=cf_draft_trace() || (trace && !strcmp(trace,"1"));
+    s->lookup=cf_draft_enabled();
     s->cap=cap;
     s->prompt=malloc((cap+1)*sizeof(int));
     if (!s->prompt) return 1;
@@ -290,7 +294,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (s->gpu && !quiet)
             fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 single-token decode%s\n",
                     cuda_g4_uses_mma(s->gpu) ? "FP16 Tensor Core / FP32 accumulation" : "FP32",
-                    cuda_g4_uses_mma(s->gpu) ? ", prompt lookup" : "");
+                    s->lookup ? ", prompt lookup" : "");
     }
     if (!s->gpu) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
@@ -428,7 +432,8 @@ static int next_token(const G4Model *m,State *s) {
         // The history ends at the committed token, even after a partial
         // match. Only enable sampled verification with an assistant.
         if (s->backoff) s->backoff--;
-        else if (room>1 && cuda_g4_uses_mma(s->gpu) && (!sample || s->assistant)) {
+        else if (room>1 && s->lookup && !s->sampling.guide && (!sample || s->assistant)) {
+            if (!cuda_g4_uses_mma(s->gpu) && room>4) room=4;
             if (s->learn_delay) s->learn_delay--;
             else if (s->learn) {
                 int n=g4_learn_draft(s->learn,s->prompt,start+1,room-1);
