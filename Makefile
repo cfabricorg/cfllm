@@ -189,6 +189,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/systemone.py
 	python3 tests/router.py
 	python3 tests/router_learning.py
+	python3 tests/router_dataset.py
 	python3 tests/distill.py
 	python3 -B tests/gemma-evolve.py
 	python3 tests/flash.py
