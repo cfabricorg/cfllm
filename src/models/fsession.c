@@ -235,6 +235,16 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
         e->linear=linear_open(device,0);
         if (!e->linear) goto fail;
     }
+    const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
+    if (m->shape->family==FLASH_HYBRID && e->cap>=4 && cf_draft_enabled() &&
+        !(disable && !strcmp(disable,"1"))) {
+        long bytes=3*flash_cache(m->shape,0);
+        if (budget-e->estimate>=workers*bytes &&
+            (!e->cuda || !fg_needs_staging(m->size,cache+sizeof(FlashWork)+bytes,workers))) {
+            e->snapshots=bytes;
+            e->estimate+=workers*bytes;
+        }
+    }
     if (workers>1 && e->linear && budget-e->estimate>=(long)sizeof(FlashBatch)) {
         FlashBatch *b=calloc(1,sizeof(*b));
         if (!b || pthread_mutex_init(&b->lock,NULL)) { free(b); goto fail; }
@@ -275,6 +285,7 @@ void fs_free(FlashSession *q) {
     if (q->state.gpu) fg_close(&q->state);
     else {
         free(q->state.partial);
+        free(q->state.snapshots);
         free(q->state.w);
     }
     free(q->prompt);
@@ -301,11 +312,16 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     q->history=malloc(cap*sizeof(int));
     if (q->prompt && q->history) {
         if (e->cuda) {
-            if (!fg_open(s,bytes,peer ? &peer->state : NULL)) return 0;
+            if (!fg_open(s,bytes,peer ? &peer->state : NULL)) {
+                if (cap>=4 && e->snapshots) fg_snapshots(s,e->snapshots);
+                return 0;
+            }
         } else if ((s->w=calloc(1,bytes))) {
             // Optional host tile. Allocation failure keeps ordinary decoding.
-            if (cap>=4 && s->model->shape->family!=FLASH_HYBRID)
+            if (cap>=4 && (s->model->shape->family!=FLASH_HYBRID || e->snapshots)) {
                 s->partial=malloc(262144*sizeof(float));
+                if (s->partial && e->snapshots) s->snapshots=malloc(e->snapshots);
+            }
             return 0;
         }
     }
@@ -425,7 +441,7 @@ static int next_greedy(FlashSession *q,int remaining) {
     if (flash_verify4(s,d->ids,d->ready)) return 1;
     int used=cf_lookup_commit(d,4,p->eos,-1);
     memcpy(q->history+start,d->ids,used*sizeof(int));
-    s->pos=start+used;
+    flash_commit4(s,used);
     q->token=cf_lookup_take(d);
     if (d->trace)
         fprintf(stderr,"%s lookup position=%d proposed=3 matched=%d verify_ms=%.3f\n",

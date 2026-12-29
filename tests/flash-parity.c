@@ -131,12 +131,29 @@ static int dense_parity(Flash *m) {
     int a,b,bad=1;
     unsigned char *x=malloc(cache+row),*y=malloc(cache+row);
     skip=1;
-    if (!x || !y || fg_open(&serial,bytes,NULL) || fg_open(&batch,bytes,&serial) ||
-        !flash_can_verify(&batch)) goto done;
-    for (int i=0;i<40;i+=4) {
+    if (!x || !y || fg_open(&serial,bytes,NULL) || fg_open(&batch,bytes,&serial)) goto done;
+    int hybrid=m->shape->family==FLASH_HYBRID;
+    if (hybrid) {
+        if (flash_can_verify(&batch)) goto done;
+        fg_snapshots(&batch,3*flash_cache(m->shape,0));
+    }
+    if (!flash_can_verify(&batch)) goto done;
+    // Visit every recurrent bank, interleave single steps and wrap back
+    // to bank zero before comparing the entire cache at the end.
+    int prefix[]={1,2,3,2};
+    int tile=0;
+    while (batch.pos<40) {
+        int i=batch.pos;
+        if (hybrid && i==1) {
+            for (int j=0;j<4;j++)
+                if (flash_step(&serial,115+j,&a) || flash_step(&batch,115+j,&b) || a!=b) goto done;
+            continue;
+        }
+        int used=hybrid && tile<4 ? prefix[tile] : 4;
+        tile++;
         int input[]={20+i,51+i,18+i,7+i},prediction[4];
         if (flash_verify4(&batch,input,prediction)) goto done;
-        for (int j=0;j<4;j++) {
+        for (int j=0;j<used;j++) {
             if (flash_step(&serial,input[j],&a) || a!=prediction[j] ||
                 serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
                 batch.gpu->read(y,(FAddr)(batch.partial+j*m->shape->vocab),row) ||
@@ -145,9 +162,12 @@ static int dense_parity(Flash *m) {
                 goto done;
             }
         }
+        flash_commit4(&batch,used);
+        if (serial.pos!=batch.pos) goto done;
     }
-    batch.pos=serial.pos=37;
-    for (int i=37;i<41;i++)
+    if (batch.bank) goto done;
+    if (!hybrid) batch.pos=serial.pos=37;
+    for (int i=batch.pos;i<41;i++)
         if (flash_step(&serial,103+i,&a) || flash_step(&batch,103+i,&b) || a!=b) goto done;
     if (serial.gpu->read(x,(FAddr)serial.w->cache,cache) ||
         batch.gpu->read(y,(FAddr)batch.w->cache,cache) || memcmp(x,y,cache)) goto done;

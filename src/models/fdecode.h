@@ -21,6 +21,10 @@ typedef struct {
     int image_start;
     float angle[4*256];
     float *angles,*partial;
+    // Bank zero lives in the normal cache. The three other banks hold
+    // recurrent layers only, with no copies of attention keys or values.
+    float *snapshots;
+    int bank;
     int parts;
     struct FlashGpu *gpu;
     Linear linear;
@@ -33,6 +37,7 @@ int flash_can_tile(const FlashState *s);
 int flash_prompt4(FlashState *s,const int *tokens);
 int flash_can_verify(const FlashState *s);
 int flash_verify4(FlashState *s,const int *tokens,int *best);
+void flash_commit4(FlashState *s,int used);
 int flash_step(FlashState *s,int token,int *best);
 void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count);
 #endif

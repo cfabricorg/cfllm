@@ -557,15 +557,57 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
 // and, finally, four vocabulary projections.
 typedef struct {
     float x[4*8192],h[4*8192],out[4*8192];
-    float q[4*8192],k[4*4096],v[4*4096],a[4*8192];
+    float q[4*16384],k[4*4096],v[4*4096],a[4*8192];
     float scores[4*128],prob[4*8];
     int ids[4*8];
 } DenseTile;
 typedef char DenseFits[sizeof(DenseTile)<=sizeof(((FlashWork *)0)->logits) ? 1 : -1];
 
+// Layer groups contain three recurrent layers followed by one KV layer.
+// The main bank follows the ordinary interleaved layout. For each recurrent
+// layer the other three banks are adjacent in optional verification storage.
+static float *recurrent_bank(FlashState *s,int l,unsigned short *cache,int bank) {
+    if (!bank) return (float *)cache;
+    const FlashLayer *b=s->model->layer+l;
+    int words=3*b->conv.rows+b->decay.cols*128*128;
+    return s->snapshots+((l-l/4)*3+bank-1)*words;
+}
+
+static void four_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache) {
+    const FlashLayer *b=s->model->layer+l;
+    int n=b->decay.cols,h=n*128;
+    float *gate=s->partial;
+    // The Q, K and V buffers are free on recurrent layers. Use them for
+    // QKV (possibly with a gate), beta and the optional separate alpha.
+    four_project(s,&b->q,w->h,w->q,0);
+    if (b->z.data) four_project(s,&b->z,w->h,gate,0);
+    four_project(s,&b->beta,w->h,w->k,0);
+    if (b->alpha.data) four_project(s,&b->alpha,w->h,w->v,0);
+    if (s->failed) return;
+    float *from=recurrent_bank(s,l,cache,s->bank);
+    for (int i=0;i<4;i++) {
+        float *x=w->q+i*b->q.rows,*beta=w->k+i*b->beta.rows;
+        const float *alpha=b->alpha.data ? w->v+i*n : beta+n;
+        float *to=recurrent_bank(s,l,cache,(s->bank+i+1)%4);
+        if (!b->z.data) {
+            float *src=x+b->conv.rows;
+            if (s->gpu) {
+                FAddr copy[]={(FAddr)(gate+i*h),(FAddr)src,h,3,0,0,0};
+                fg_launch(s,FVEC,(h+255)/256,256,copy,sizeof(copy));
+            } else memcpy(gate+i*h,src,h*sizeof(float));
+        }
+        delta_step(s,b,x,beta,alpha,from,to,w->a+i*h,s->pos+i);
+        from=to;
+    }
+    norm(s,w->a,&b->qn,w->a,4*n,128);
+    activate(s,gate,w->a,4*h);
+    four_project(s,&b->o,gate,w->out,0);
+}
+
 static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsigned short *cache) {
     const FlashShape *p=s->model->shape;
     int d=p->head,h=d*p->heads,k=d*p->kv;
+    int step=p->family==FLASH_HYBRID ? 2*d : d;
     four_project(s,&b->q,w->h,w->q,0);
     four_project(s,&b->k,w->h,w->k,0);
     four_project(s,&b->v,w->h,w->v,0);
@@ -575,17 +617,17 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         add(s,w->v+i*k,(const float *)b->vb.data,k);
     }
     if (b->qn.data) {
-        norm(s,w->q,&b->qn,w->q,4*p->heads,d);
+        norm(s,w->q,&b->qn,w->q,4*p->heads,step);
         norm(s,w->k,&b->kn,w->k,4*p->kv,d);
     }
     int adjacent=p->family==FLASH_REKA || p->family==FLASH_LLAMA3;
     int half=p->rot/2;
-    FAddr qr[]={(FAddr)w->q,(FAddr)s->angles,half,4*p->heads,d,adjacent,p->heads};
+    FAddr qr[]={(FAddr)w->q,(FAddr)s->angles,half,4*p->heads,step,adjacent,p->heads};
     FAddr kr[]={(FAddr)w->k,(FAddr)s->angles,half,4*p->kv,d,adjacent,p->kv};
     fg_launch(s,FROPE,(half*4*p->heads+127)/128,128,qr,sizeof(qr));
     fg_launch(s,FROPE,(half*4*p->kv+127)/128,128,kr,sizeof(kr));
     for (int i=0;i<4;i++)
-        dense_attend(s,cache,w->q+i*h,w->k+i*k,w->v+i*k,w->a+i*h,s->pos+i);
+        dense_attend(s,cache,w->q+i*b->q.rows,w->k+i*k,w->v+i*k,w->a+i*h,s->pos+i);
     four_project(s,&b->o,w->a,w->out,0);
 }
 
@@ -680,10 +722,12 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         memcpy(w->x,input,4*d*sizeof(float));
     }
     long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
+    unsigned short *cache=s->w->cache;
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
         norm(s,w->x,&b->norm,w->h,4,d);
-        if (s->gpu) dense_attention(s,w,b,s->w->cache+l*stride);
+        if (b->conv.data) four_recurrent(s,w,l,cache);
+        else if (s->gpu) dense_attention(s,w,b,cache);
         else {
             int start=s->pos;
             s->window=gemma && (l+1)%m->period ? m->window : 0;
@@ -691,12 +735,14 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
                 s->pos=start+i;
                 memcpy(s->angle,(s->window ? local : global)+i*p->rot,p->rot*sizeof(float));
                 memcpy(s->w->h,w->h+i*d,d*sizeof(float));
-                attention(s,b,s->w->cache+l*stride);
+                attention(s,b,cache);
                 if (s->failed) return 1;
                 memcpy(w->out+i*d,s->w->out,d*sizeof(float));
             }
             s->pos=start;
         }
+        if (s->failed) return 1;
+        cache+=b->conv.data ? 2*(3*b->conv.rows+b->decay.cols*128*128) : stride;
         if (b->post.data) norm(s,w->out,&b->post,w->out,4,d);
         add(s,w->x,w->out,4*d);
         int fused=0;
@@ -738,7 +784,14 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
 
 int flash_can_verify(const FlashState *s) {
     return s->partial && !s->sampling && s->cap>=4 &&
-           s->model->shape->family!=FLASH_HYBRID;
+           (s->model->shape->family!=FLASH_HYBRID || s->snapshots);
+}
+
+// Each verified tile writes four consecutive states, ending in the
+// original bank. The accepted prefix is always at least the anchor.
+void flash_commit4(FlashState *s,int used) {
+    s->pos-=4-used;
+    if (s->snapshots) s->bank=(s->bank+used)%4;
 }
 
 static int tile4(FlashState *s,const int *tokens,int *best) {
@@ -842,7 +895,7 @@ int flash_step(FlashState *s,int token,int *best) {
         }
         norm(s,w->x,&b->norm,w->h,1,0);
         if (b->conv.data) {
-            recurrent(s,b,(float *)cache);
+            recurrent(s,b,recurrent_bank(s,l,cache,s->bank));
             cache+=2*(3*b->conv.rows+b->decay.cols*128*128);
         } else {
             attention(s,b,cache);

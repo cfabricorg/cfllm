@@ -11,7 +11,7 @@ typedef struct {
     int cap,cuda,workers;
     Linear linear;
     const char *backend;
-    long estimate;
+    long estimate,snapshots;
     struct FlashPrefix *prefix;
     struct FlashBatch *batch;
 } FlashEngine;

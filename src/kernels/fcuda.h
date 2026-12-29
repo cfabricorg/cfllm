@@ -17,6 +17,7 @@ static inline int fg_schedule(const FlashShape *p,int visible) {
 int fg_vision(const FlashVision *v,const float *pixels,const float *angles,float *out);
 int fg_needs_staging(long weights,long work,int workers);
 int fg_open(FlashState *s,long bytes,FlashState *peer);
+void fg_snapshots(FlashState *s,long bytes);
 int fg_bind(void);
 float *fg_scores(FlashState *s);
 void fg_close(FlashState *s);

@@ -44,12 +44,21 @@ void fg_close(FlashState *s) {
     for (int i=0;i<FLASH_PLANS;i++) if (g->plan[i].exec)
         check(g->graph.release(g->plan[i].exec),"release Flash graph");
     if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
+    if (s->snapshots) check(free_device((FAddr)s->snapshots),"free recurrent snapshots");
     if (g->weights && !g->borrowed) check(free_device(g->weights),"free Flash weights");
     if (g->params) check(free_device(g->params),"free Flash parameters");
     if (g->host) check(free_host(g->host),"free Flash controls");
     free(g);
     s->gpu=NULL;
     s->w=NULL;
+    s->snapshots=NULL;
+}
+
+// Optional, after loading the target. An allocation miss leaves ordinary
+// decoding available even on a nearly full device.
+void fg_snapshots(FlashState *s,long bytes) {
+    FAddr a;
+    if (bytes>0 && !alloc_device(&a,bytes)) s->snapshots=(float *)a;
 }
 
 int fg_bind(void) { return check(current(ctx),"activate Flash worker"); }
