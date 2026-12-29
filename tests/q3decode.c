@@ -33,6 +33,32 @@ static int projection(int width) {
     return !project(&a,x,y+1,2) || !transpose(&a,NULL,dy,dx+1,2);
 }
 
+// A full tile has 32 strided destinations, split into unequal stripes
+// on twelve workers. Check additions to nonzero gradients and both ends.
+static int stripes(void) {
+    enum { rows=7, cols=Q3_D, n=Q3_TILE, size=n*cols+2 };
+    unsigned char w[rows*cols/2],scale[rows*cols/16];
+    Q3Linear a={w,scale,0.010344f,rows,cols};
+    float dy[n*rows],row[cols];
+    float *actual=malloc(2*size*sizeof(float));
+    if (!actual) return 1;
+    float *expected=actual+size;
+    for (int i=0;i<rows*cols/2;i++) w[i]=i*23+1;
+    for (int i=0;i<rows*cols/16;i++) scale[i]=i%127;
+    for (int i=0;i<n*rows;i++) dy[i]=(i%13-6)*0.03f;
+    for (int i=0;i<size;i++) actual[i]=expected[i]=(i%7-3)*0.02f;
+    Job job={.w=&a};
+    levels(&job);
+    int bad=transpose(&a,NULL,dy,actual+1,n);
+    for (int i=0;!bad && i<rows;i++) {
+        bad=unpack(&job,i,0,cols,row);
+        for (int j=0;j<n;j++) cf_q3_axpy(expected+1+j*cols,row,dy[j*rows+i],cols);
+    }
+    bad=bad || memcmp(actual,expected,size*sizeof(float));
+    free(actual);
+    return bad;
+}
+
 static int adapter_check(void) {
     float *weights=calloc(Q3_PAIR*2,sizeof(float));
     Q3Model model={0};
@@ -172,7 +198,8 @@ int main(int argc,char **argv) {
     int rc=derivatives();
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");
-    if (projection(16) || projection(Q3_D) || projection(Q3_FF) || attention_check() || adapter_check()) return 1;
+    if (projection(16) || projection(Q3_D) || projection(Q3_FF) || stripes() ||
+        attention_check() || adapter_check()) return 1;
     puts("Qwen3 packed rows, invalid scales and causal attention passed");
     if (argc>1) {
         if (snapshot(argv[1])) return 1;
