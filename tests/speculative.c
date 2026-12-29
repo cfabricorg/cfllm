@@ -313,6 +313,38 @@ static int encode_text(const void *tok,const char *text,int *ids,int cap) {
     return n;
 }
 
+static int check_edits(void) {
+    // Strings are JSON-escaped. The proposed output is ordinary text.
+    const char *cases[][2]={
+        {"Change 1e-6 to 0.02 in this code.\\n\\ns = 1e-6\\nreturn s","s = 0.02\nreturn s"},
+        {"Please rename `get` to `getRow`.\\n\\n```c\\nint get() {\\n}\\n```","int getRow() {\n}"},
+        {"Replace 'red fox' with 'green dog'.\\n\\nx = red fox\\nreturn x","x = green dog\nreturn x"},
+        {"Explain red to green.\\n\\nred\\nfox",NULL},
+        {"Change red to green.\\n\\nred\\nred",NULL},
+        {"Change red to green.\\n\\nredraw()\\nreturn",NULL},
+        {"Change red to green.\\n\\ninfrared\\nfox",NULL},
+        {"Replace red with green.\\n\\nred",NULL},
+        {"Replace red with green.\\n\\n```c\\nred\\nfox\\n```\\nexcept here",NULL},
+        {"Rename foo to bar.\\n\\n```\\nfoo\\nfox",NULL},
+        {"Change 'foo to abc.\\n\\nfoo\\nfox",NULL},
+        {"Change foo to foo.\\n\\nfoo\\nfox",NULL}
+    };
+    for (int i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+        char json[512];
+        snprintf(json,sizeof(json),"{\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}]}",cases[i][0]);
+        CfCopyDraft d={0};
+        cf_predict_text(&d,3,NULL,json,encode_text,NULL,0);
+        const char *want=cases[i][1];
+        if (d.count!=(want ? strlen(want) : 0)) return 1;
+        for (int k=0;k<d.count;k++) if (d.ids[k]!=want[k]) return 1;
+    }
+    CfCopyDraft d={0};
+    cf_predict_text(&d,3,NULL,"{\"messages\":[{\"role\":\"user\",\"content\":"
+                    "\"Rename foo to bar.\\n\\nfoo\\nend\"},{\"role\":\"assistant\",\"content\":\"ok\"}]}",
+                    encode_text,NULL,0);
+    return d.count!=0;
+}
+
 static int check_prediction(void) {
     const char *invalid[]={
         "{}", "bad prediction", "{\"prediction\":null}",
@@ -458,7 +490,7 @@ int main(void) {
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);
-    if (check_fallback() || check_prefix() || check_source() || check_prediction()) return 6;
+    if (check_fallback() || check_prefix() || check_source() || check_prediction() || check_edits()) return 6;
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||
         cf_g4_window(8,8,1)!=4 || cf_g4_window(4,4,1)!=0) return 7;
