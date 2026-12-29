@@ -113,8 +113,8 @@ See [vocabulary groups and ID ranges](vocabulary.md) for the full tokenizer.
 ./cfllm inspect --special qwen3 /path/to/qwen3-8b
 ```
 
-Each row gives the token ID, type and JSON-quoted spelling. GGUF rows
-also show named roles such as `bos` (beginning of sequence) and `eos`
+Each row gives the token ID, type and JSON-quoted spelling. GGUF and
+tokenizer directories also show named roles such as `bos` (beginning of sequence) and `eos`
 (end of sequence). The list includes user-defined tokens and unused
 slots. Qwen tokenizer directories also list added tokens such as
 `<think>` even when the tokenizer marks them as ordinary additions.

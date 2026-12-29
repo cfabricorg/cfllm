@@ -55,4 +55,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [t["group"] for t in rows] == ["han", "cyrillic", "bytes", "common", "special"]
     assert rows[0]["text"] == " 汉" and rows[3]["text"] == "\n"
     assert read("--vocab", "1-1", folder)["protected"] == 1
+    (folder/"tokenizer.json").write_text(json.dumps(dict(added_tokens=[
+        dict(id=5, content="<stop>", special=True)])))
+    (folder/"special_tokens_map.json").write_text(json.dumps(dict(
+        eos_token="<stop>", pad_token=dict(content="<stop>"), additional_special_tokens=[list(vocab)[0]])))
+    named = read("--vocab", "all,!0-5", folder)
+    assert [r["id"] for r in named["tokens"]] == [0,4,5]
+    assert named["tokens"][-1]["roles"] == ["eos","pad"]
+    # A standalone tokenizer can exceed the parser's token limit in the
+    # merge table. Brackets and quotes inside a BPE pair are ordinary data.
+    (folder/"vocab.json").unlink()
+    (folder/"tokenizer.json").write_text(json.dumps(dict(
+        model=dict(vocab={"merges": 0, "test": 1}, merges=[["]", '"[']] * 175000),
+        added_tokens=[dict(id=5, content="<stop>", special=True)])))
+    assert [r["id"] for r in read("--vocab", folder)["tokens"]] == [0,1,4,5]
 print("Vocabulary scripts, byte decoding, ranges and protected IDs passed")

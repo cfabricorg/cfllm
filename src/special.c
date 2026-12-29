@@ -120,22 +120,101 @@ static long added_id(Json *j,size_t index) {
     return id;
 }
 
+// Named tokens may already belong to the base vocabulary and need not
+// appear in either added-token table. Multiple roles can share one ID.
+static void named_word(Vocabulary *v,Json *j,size_t item,const char *role) {
+    if (json_is(j,item,'{')) item=json_get(j,item,"content");
+    char *text=json_string(j,item);
+    if (!text) return;
+    for (int id=0;id<v->size;id++) {
+        Word *w=v->words+id;
+        if (!w->spelling || strcmp(w->spelling,text)) continue;
+        if (!w->kind) {
+            if (w->text!=w->spelling) free(w->text);
+            w->kind="named";
+            word_decode(w,0,0);
+        }
+        if (!role) break;
+        int k=0;
+        while (k<v->named && (v->ids[k]!=id || strcmp(v->names[k],role))) k++;
+        if (k==v->named && k<64) {
+            v->ids[k]=id;
+            strcpy(v->names[v->named++],role);
+        }
+        break;
+    }
+    free(text);
+}
+
+static void named_tokens(Vocabulary *v,Json *j) {
+    const char *names[]={"bos","eos","pad","unk","sep","cls","mask",NULL};
+    for (int i=0;names[i];i++) {
+        char key[32];
+        snprintf(key,sizeof(key),"%s_token",names[i]);
+        named_word(v,j,json_get(j,1,key),names[i]);
+    }
+    size_t list=json_get(j,1,"additional_special_tokens");
+    for (size_t i=json_first(j,list);i;i=json_next(j,list,i)) named_word(v,j,i,NULL);
+    size_t extra=json_get(j,1,"extra_special_tokens");
+    if (json_is(j,extra,'{')) for (size_t i=extra+1;i<j->tokens[extra].next;i=j->tokens[i+1].next)
+        named_word(v,j,i+1,NULL);
+}
+
+// Large BPE merge arrays alone can exhaust the JSON parser's token
+// budget. Inspection needs the vocab and added tokens, never merge ranks.
+static void skip_merges(char *text) {
+    const char *spaces=" \t\r\n";
+    char *p=text;
+    while ((p=strstr(p,"\"merges\""))) {
+        p+=8;
+        p+=strspn(p,spaces);
+        if (*p!=':') continue;
+        p++;
+        p+=strspn(p,spaces);
+        if (*p!='[') continue;
+        char *start=++p;
+        int depth=1,quoted=0;
+        for (;*p;p++) {
+            if (quoted && *p=='\\' && p[1]) p++;
+            else if (*p=='"') quoted=!quoted;
+            else if (!quoted && *p=='[') depth++;
+            else if (!quoted && *p==']' && !--depth) {
+                memset(start,' ',p-start);
+                return;
+            }
+        }
+    }
+}
+
 static int json_vocab(Vocabulary *v,const char *path,int file,int ink) {
-    TensorFile f;
-    if (tensor_open(&f,path,1)) return 1;
-    Json *j=&f.json;
-    int bad=0;
+    FILE *in=fopen(path,"rb");
+    if (!in) { perror(path); return 1; }
+    long n=fseek(in,0,SEEK_END) ? 0 : ftell(in);
+    char *data=n>1 && n<=33554432 ? malloc(n+1) : NULL;
+    int bad=!data || fseek(in,0,SEEK_SET) || fread(data,1,n,in)!=n || memchr(data,0,n);
+    fclose(in);
+    if (bad) { free(data); fprintf(stderr,"Cannot read %s\n",path); return 1; }
+    data[n]=0;
+    if (file==1) skip_merges(data);
+    Json parsed;
+    Json *j=&parsed;
+    if (!json_parse(j,data) || !json_is(j,1,'{')) {
+        json_free(j);
+        free(data);
+        fprintf(stderr,"Invalid tokenizer metadata in %s\n",path);
+        return 1;
+    }
     size_t words=file==0 ? 1 : file==1 ? json_get(j,json_get(j,1,"model"),"vocab") : 0;
     if (file==1 && v->size) words=0;
     if (words && !json_is(j,words,'{')) bad=1;
-    int bytes=file==0 || strstr(f.header,"ByteLevel")!=NULL;
+    int bytes=file==0 || strstr(data,"ByteLevel")!=NULL;
     if (words) for (size_t i=words+1;!bad && i<j->tokens[words].next;i=j->tokens[i+1].next) {
         long id=json_integer(j,i+1);
         char *word=json_string(j,i);
         bad=add(v,id,ink && id>=199998 ? "control" : NULL,word,bytes,0);
         free(word);
     }
-    int config=file==2;
+    int config=file>=2;
     size_t added=file ? json_get(j,1,config ? "added_tokens_decoder" : "added_tokens") : 0;
     if (added && !json_is(j,added,config ? '{' : '[')) bad=1;
     if (added) for (size_t i=added+1;!bad && i<j->tokens[added].next;) {
@@ -148,22 +227,19 @@ static int json_vocab(Vocabulary *v,const char *path,int file,int ink) {
         free(word);
         i=j->tokens[item].next;
     }
-    tensor_close(&f);
+    if (config && !bad) named_tokens(v,j);
+    json_free(j);
+    free(data);
     if (bad) fprintf(stderr,"Invalid tokenizer entries in %s\n",path);
     return bad;
 }
 
 static int directory(Vocabulary *v,const char *dir) {
     char path[1200];
-    const char *names[]={"vocab.json","tokenizer.json","tokenizer_config.json"};
-    for (int i=0;i<3;i++) {
+    const char *names[]={"vocab.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json"};
+    for (int i=0;i<4;i++) {
         if (snprintf(path,sizeof(path),"%s/%s",dir,names[i])>=sizeof(path)) return 1;
         if (access(path,F_OK)) continue;
-        if (i==1 && v->size) {
-            char config[1200];
-            if (snprintf(config,sizeof(config),"%s/tokenizer_config.json",dir)>=sizeof(config)) return 1;
-            if (!access(config,F_OK)) continue;
-        }
         if (json_vocab(v,path,i,0)) return 1;
     }
     if (!v->size) fprintf(stderr,"No vocabulary in %s\n",dir);
