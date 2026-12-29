@@ -127,6 +127,16 @@ static int test_values(void) {
                     ref+=exp(scores[t]-1000.0)*values[t*512+head+j];
                 if (!close_enough(y[j+1],ref/mass/(1+exp(-affine[j])))) return 1;
             }
+            int rows[512];
+            for (int t=0; t<n; t++) rows[t]=511-t;
+            cf_sparse_values(scores,values+head,affine,y+1,rows,n,1000);
+            if (y[0]!=17 || y[257]!=17) return 1;
+            for (int j=0; j<256; j++) {
+                double ref=0;
+                for (int t=0; t<n; t++)
+                    ref+=exp(scores[t]-1000.0)*values[rows[t]*512+head+j];
+                if (!close_enough(y[j+1],ref/mass/(1+exp(-affine[j])))) return 1;
+            }
         }
     }
     return 0;
