@@ -4,6 +4,7 @@
 #include "../guide.h"
 #include <time.h>
 #include "../timing.h"
+#include "../speculative.h"
 #include "qwen4.h"
 #include "../train/qwen3.h"
 #include "../train/q3tune.h"
@@ -83,6 +84,8 @@ static struct {
     Q3Lora view;
     float *qv,*scores;
     int ids[Q3_CONTEXT],count,previous,cached;
+    CfLookup lookup;
+    int remaining;
     const float *hidden;
     Sampling sampling;
     unsigned rng;
@@ -110,7 +113,7 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
     return 0;
 }
 
-static int prefill(const QTokens *t,int capacity,const Sampling *sampling) {
+static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling) {
     if (!decoder.state) {
         decoder.state=q3_state(&decoder.model,capacity);
         if (!decoder.state || (decoder.qv && q3_attach(decoder.state,&decoder.view))) return -2;
@@ -131,6 +134,8 @@ static int prefill(const QTokens *t,int capacity,const Sampling *sampling) {
         decoder.count=pos;
     }
     decoder.previous=-1;
+    decoder.remaining=limit;
+    cf_lookup_init(&decoder.lookup,sampling,Q3_TILE);
     decoder.sampling=*sampling;
     decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
     return t->count;
@@ -142,7 +147,7 @@ int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling) {
     QTokens t={0};
     if (q_tokens(&t,Q3_CONTEXT)) return -2;
     int bad=q3_history(&t,chat,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
-    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,sampling);
+    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,limit,sampling);
     q_tokens_free(&t);
     return prompt;
 }
@@ -154,22 +159,53 @@ static const char *q3_piece(void *unused,int row,size_t *len) {
     return s;
 }
 
-int q3_next(const char **piece) {
-    if (decoder.previous>=0) {
-        decoder.hidden=q3_forward(decoder.state,&decoder.previous,1);
-        if (!decoder.hidden) return -1;
-        decoder.ids[decoder.count++]=decoder.previous;
-    }
+static int q3_predict(const float *hidden) {
     int best;
     if (decoder.model.linear && !decoder.adapter && !decoder.sampling.guide &&
         (!decoder.sampling.temperature || decoder.sampling.top_k==1)) {
-        if (linear_greedy(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,decoder.hidden,&best)) return -1;
+        if (linear_greedy(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,&best)) return -1;
     } else {
-        if (q3_head(&decoder.model,decoder.hidden,decoder.scores,1) ||
-            (decoder.adapter && q3_apply(decoder.adapter,decoder.hidden,decoder.scores))) return -1;
+        if (q3_head(&decoder.model,hidden,decoder.scores,1) ||
+            (decoder.adapter && q3_apply(decoder.adapter,hidden,decoder.scores))) return -1;
         best=sample_row(&decoder.sampling,&decoder.rng,decoder.scores,Q3_VOCAB,q3_piece,NULL);
     }
+    return best;
+}
+
+static int q3_advance(void) {
+    CfLookup *d=&decoder.lookup;
+    int start=decoder.count,room=decoder.remaining;
+    if (decoder.model.attend) room=linear_verify_room(start,room);
+    decoder.ids[start]=decoder.previous;
+    int rows=cf_lookup_plan(d,decoder.ids,start+1,room,Q3_VOCAB,151643,151645);
+    const int *ids=rows>1 ? d->ids : &decoder.previous;
+    const float *hidden=q3_forward(decoder.state,ids,rows);
+    if (!hidden) return -1;
+    if (rows==1) {
+        decoder.count++;
+        return q3_predict(hidden);
+    }
+    // The head is expensive. Stop scoring immediately on rejection.
+    for (int i=0;i<rows;i++) {
+        int id=q3_predict(hidden+i*Q3_D);
+        if (id<0) return -1;
+        d->ready[i]=id;
+        if (i+1<rows && id!=ids[i+1]) break;
+    }
+    int used=cf_lookup_commit(d,rows,151643,151645);
+    if (q3_rewind(decoder.state,start+used)) return -1;
+    memcpy(decoder.ids+start,ids,used*sizeof(int));
+    decoder.count=start+used;
+    if (d->trace) fprintf(stderr,"Qwen3 lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
+    return cf_lookup_take(d);
+}
+
+int q3_next(const char **piece) {
+    if (!decoder.remaining) return 0;
+    int best=cf_lookup_take(&decoder.lookup);
+    if (best<0) best=decoder.previous<0 ? q3_predict(decoder.hidden) : q3_advance();
     if (best<0) return -1;
+    decoder.remaining--;
     if (best==151643 || best==151645) return 0;
     decoder.previous=best;
     *piece=q_piece(best);
@@ -178,7 +214,7 @@ int q3_next(const char **piece) {
 
 static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
     Sampling greedy={0};
-    if (prefill(t,reuse ? Q3_CONTEXT : t->count+limit-1,&greedy)<0) return 1;
+    if (prefill(t,reuse ? Q3_CONTEXT : t->count+limit-1,limit,&greedy)<0) return 1;
     char *text=NULL;
     size_t size=0;
     FILE *f=chat ? open_memstream(&text,&size) : stdout;

@@ -46,6 +46,7 @@ int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
 typedef int (*LinearAttention)(int layer,int pos,int n,const float *q,const float *keys,
                                const float *values,float *out,const float *sinks,int window);
 LinearAttention linear_attention(int layers,int stride,int context);
+int linear_verify_room(int pos,int room);
 // Single-token tied or BF16 head without a logit adapter or schema mask.
 typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);

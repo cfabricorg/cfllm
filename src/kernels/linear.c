@@ -227,6 +227,14 @@ int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,
     return project_rows(type,weights,NULL,1,rows,cols,x,NULL,1,best);
 }
 
+// A verification tile must choose the same attention arithmetic as each
+// individual decode position on either side of the device mirror.
+int linear_verify_room(int pos,int room) {
+    if (pos<63 && room>63-pos) return 63-pos;
+    if (pos<state.cap && room>state.cap-pos) return state.cap-pos;
+    return room;
+}
+
 // One decoder owns these layers. Mirror a bounded prefix of the host KV
 // cache. A rewind invalidates only the suffix, even across a CPU-only tile.
 static int attend_tile(int layer,int pos,int n,const float *q,const float *keys,
