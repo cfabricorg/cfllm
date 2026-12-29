@@ -49,6 +49,9 @@ def storage(folder):
     data.record(pattern, model, 1)
     data.record(pattern, model, 2)
     assert len(active.read_text().splitlines()) == 2 and data.stats()["dropped"] == 1
+    original = active.read_bytes().splitlines()[0]
+    assert data.rate(data.active.rows[-1]["id"], .8)
+    assert active.read_bytes().splitlines()[0] == original
     data = Dataset(dict(path="routes.jsonl", mode="read_only"), folder)
     before = active.read_bytes()
     data.record(pattern, model, 3)
@@ -125,8 +128,12 @@ mode="review"
             assert request(port, "/v1/router/feedback", feedback)[0]["dataset_updated"]
             assert "PRIVATE_IDENTIFIER" not in pending.read_text() and "hello" not in pending.read_text()
             assert pick(python) == "test::first" and not active.exists()
-            assert json.loads(cli("router", "--dataset", "status", config).stdout)["pending"] == 1
+            info = json.loads(cli("router", "--dataset", "status", config).stdout)
+            assert info["pending"] == 1 and Path(info["pending_path"]) == pending
+            curated = b'{"task": "chat","tags":["lang:sql"],"model":"test::first", "score":1}\n\n'
+            active.write_bytes(curated)
             assert json.loads(cli("router", "--dataset", "approve", config).stdout)["approved"] == 1
+            assert active.read_bytes().startswith(curated)
             assert pick(python) == "test::second" and pick(rust) == "test::first"
             assert pick(dict(python, local_only=True)) == "test::first"
             assert request(port, CHAT, dict(python,stream=True))[1]["X-CFLLM-Backend"] == "test::second"

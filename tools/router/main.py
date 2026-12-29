@@ -388,11 +388,14 @@ def main():
     if opts.dataset:
         with opts.config.open("rb") as f:
             config = tomllib.load(f)
+        require("dataset" in config.get("router", {}), "configure [router.dataset] first")
         data = Dataset(config["router"]["dataset"], opts.config.resolve().parent)
+        info = dict(path=str(data.active.path))
+        if data.pending:
+            info["pending_path"] = str(data.pending.path)
         if opts.dataset == "approve":
-            print(json.dumps(dict(approved=data.approve(), **data.stats())))
-        else:
-            print(json.dumps(data.stats()))
+            info["approved"] = data.approve()
+        print(json.dumps(info | data.stats()))
         return
     opts.binary = binary
     router = Router(opts)

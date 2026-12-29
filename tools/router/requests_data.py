@@ -103,7 +103,20 @@ class Records:
         with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
             temp = Path(f.name)
             try:
-                for row in rows:
+                # Preserve formatting and blank lines on untouched reviewed
+                # records so approval creates a small, meaningful Git diff.
+                position = 0
+                if rows and self.version:
+                    with self.path.open("rb") as old:
+                        for line in old:
+                            if line.strip():
+                                require(position < len(self.rows) and position < len(rows),
+                                        "dataset changed while saving")
+                                if rows[position] is not self.rows[position]:
+                                    line = encode(rows[position])
+                                position += 1
+                            f.write(line if line.endswith(b"\n") else line + b"\n")
+                for row in rows[position:]:
                     f.write(encode(row))
                 f.flush()
                 os.fsync(f.fileno())
