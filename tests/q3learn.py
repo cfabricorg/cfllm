@@ -24,8 +24,9 @@ template = (root/"tests/data/gemma4-weather.json").read_text()
 cities = ["Paris", "Paris", "Osaka", "Cairo", "Cairo"]
 
 
-def run(profile, *flags, cities=cities):
-    queries = "".join(json.dumps(json.loads(template.replace("Paris", city)))+"\n" for city in cities)
+def run(profile, *flags, cities=cities, forecast=None):
+    source = forecast or template
+    queries = "".join(json.dumps(json.loads(source.replace("Paris", city)))+"\n" for city in cities)
     adapter = ["--adapter", args.adapter.resolve()] if args.adapter else []
     result = subprocess.run([root/"cfllm", *flags, *adapter, "-n", "72", "run", profile,
                              "--chat-stream", "-"], cwd=root, env=env, input=queries,
@@ -35,7 +36,11 @@ def run(profile, *flags, cities=cities):
     assert len(replies) == len(cities)
     for city, reply in zip(cities, replies):
         call, = reply["tool_calls"]
-        assert call["function"] == {"name": "weather", "arguments": {"city": city}}, reply
+        expected = {"name": "weather", "arguments": {"city": city}}
+        if forecast:
+            expected = {"name": "get_weather_forecast",
+                        "arguments": {"city": city, "days": 4, "unit": "fahrenheit"}}
+        assert call["function"] == expected, reply
     if len(cities)==5 and "--no-learn" not in flags:
         assert "value copied from the prompt" in result.stderr, result.stderr
     trace = re.findall(r"proposed=(\d+) matched=(\d+) source=learned", result.stderr)
@@ -91,3 +96,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(matches) == 2 and all(p == m and p >= 16 for p, m in matches), matches
     assert seed.read_text() == data
     print(f"Qwen3 {device} verified both tool calls with unseen arguments")
+
+    # Gemma labels use alphabetical key order. Qwen3 can follow the
+    # declaration instead. All three live arguments change together.
+    forecast = (root/"tests/data/gemma4-forecast.json").read_text()
+    example = json.loads(forecast)
+    example["stop_at_eos"] = True
+    example["messages"].append({
+        "role": "assistant", "content": "",
+        "tool_calls": [{"type": "function", "id": "call_1", "function": {
+            "name": "get_weather_forecast", "arguments": {"city": "Paris", "days": 3, "unit": "celsius"}}}],
+    })
+    data = "".join(json.dumps(example).replace("Paris", city) + "\n" for city in ("Paris", "Osaka"))
+    seed.write_text(data)
+    other = forecast.replace("3 days in Celsius", "4 days in Fahrenheit")
+    _, matches = run(profile, cities=["Cape Town"], forecast=other)
+    assert sum(m for _, m in matches) >= 34 and all(p == m for p, m in matches), matches
+    assert seed.read_text() == data
+    print(f"Qwen3 {device} verified three new arguments from reordered teacher labels")
