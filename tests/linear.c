@@ -75,16 +75,26 @@ static int test(Linear project) {
 
 // Append zero columns to force the general path on the same weights.
 // A draft must see the same FP32 logits as the individual decode rows.
-static int nv_tiles(Linear project) {
+static int packed_tiles(Linear project) {
     enum { stride=C+16 };
     static unsigned char w[R*stride/2], sc[R*stride/16];
+    static unsigned short padded_bf[R*stride];
     static float input[TILE*C], padded[TILE*stride], expected[R*TILE], got[R*TILE];
     for (int i=0;i<R;i++) {
+        memcpy(padded_bf+i*stride,bf+i*C,C*sizeof(unsigned short));
         memcpy(w+i*stride/2,packed[0]+i*C/2,C/2);
         memcpy(sc+i*stride/16,scales+i*C/16,C/16);
     }
     for (int i=0;i<TILE;i++) for (int j=0;j<C;j++)
         padded[i*stride+j]=input[i*C+j]=((i*311+j*77)%73-36)/87.0f;
+    if (project(LINEAR_BF16,padded_bf,NULL,1,R,stride,padded,expected,TILE)) return 1;
+    for (int n=1;n<=TILE;n++) {
+        if (project(LINEAR_BF16,bf,NULL,1,R,C,input,got,n) ||
+            memcmp(got,expected,n*R*sizeof(float))) {
+            fprintf(stderr,"BF16 decode and reference differ at tile width %d\n",n);
+            return 1;
+        }
+    }
     float factor=0.010344f;
     if (project(LINEAR_NVFP4,w,sc,factor,R,stride,padded,expected,TILE)) return 1;
     for (int n=1;n<=TILE;n++) {
@@ -218,7 +228,7 @@ static int greedy_rows(void) {
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
-    if (!project || test(project) || nv_tiles(project) || joined_qkv(project)) return 1;
+    if (!project || test(project) || packed_tiles(project) || joined_qkv(project)) return 1;
     if (!strcmp(argv[1],"--cuda")) {
         if (greedy_rows() || tensor_tiles(project) || greedy_rows() || joined_qkv(project)) return 1;
         state.page=0;
