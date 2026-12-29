@@ -127,18 +127,21 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
         CfPkgTomlValue *t=array->as.array.items[i];
         Provider *p=cfg->providers+i;
         if (t->kind!=CFPKG_TOML_TABLE ||
-            provider_field(t,"name",p->name,sizeof(p->name)) || !strcmp(p->name,"auto") ||
+            provider_field(t,"name",p->name,sizeof(p->name)) || !strcmp(p->name,"auto") || !strcmp(p->name,"cfllm-auto") ||
             p->name[strspn(p->name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:")] ||
             provider_field(t,"model",p->model,sizeof(p->model)) ||
             provider_field(t,"url",p->url,sizeof(p->url))) return 1;
         for (int j=0;j<i;j++) if (!strcmp(p->name,cfg->providers[j].name)) return 1;
+        CfPkgTomlValue *drop=cfpkg_toml_table_get(t,"drop_effort");
         CfPkgTomlValue *key=cfpkg_toml_table_get(t,"key_env"),*match=cfpkg_toml_table_get(t,"match");
         CfPkgTomlValue *tools=cfpkg_toml_table_get(t,"tools"),*fallback=cfpkg_toml_table_get(t,"fallback");
         CfPkgTomlValue *max=cfpkg_toml_table_get(t,"max_bytes"),*timeout=cfpkg_toml_table_get(t,"timeout");
         if ((key && provider_field(t,"key_env",p->key_env,sizeof(p->key_env))) ||
             (match && provider_field(t,"match",p->match,sizeof(p->match))) ||
             (tools && tools->kind!=CFPKG_TOML_BOOL) || (fallback && fallback->kind!=CFPKG_TOML_BOOL) ||
-            t->as.table.count!=3+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
+            (drop && drop->kind!=CFPKG_TOML_BOOL) ||
+            t->as.table.count!=3+(drop!=NULL)+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
+        p->drop_effort=drop && drop->as.boolean;
         p->tools=tools && tools->as.boolean;
         p->fallback=fallback && fallback->as.boolean;
         p->max_bytes=max ? number(max,67108864) : cfg->max_body;

@@ -88,6 +88,7 @@ url="http://127.0.0.1:{backend.server_port}/v1"
 model="small/model"
 key_env="CF_TEST_KEY"
 max_bytes=1024
+drop_effort=true
 {condition}
 [[router.backends]]
 name="target"
@@ -107,7 +108,7 @@ fallback={str(fallback).lower()}
                     time.sleep(.01)
             else:
                 raise TimeoutError
-            assert [b["id"] for b in models] == ["auto", "small", "target"]
+            assert [b["id"] for b in models] == ["auto", "cfllm-auto", "small", "target"]
             yield port
         finally:
             p.terminate()
@@ -118,6 +119,10 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as backend:
     threading.Thread(target=backend.serve_forever, daemon=True).start()
     try:
         with router() as port:
+            assert call(port, "hello", model="cfllm-auto", reasoning_effort="low") == "small"
+            assert "reasoning_effort" not in calls[-1][2]
+            assert call(port, "hello", model="target", reasoning_effort="low") == "target"
+            assert calls[-1][2]["reasoning_effort"] == "low"
             assert call(port, "hello", model=None, seed=123) == "small"
             assert calls[-1][1] == "Bearer provider-only" and calls[-1][2]["seed"] == 123
             assert call(port, "hello", tools=[{"type": "function"}]) == "target"

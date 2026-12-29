@@ -12,6 +12,7 @@ strategy = "adaptive"
 name = "code"
 url = "http://127.0.0.1:8182/v1"
 model = "gemma4:31b"
+drop_effort = true
 match = "function"
 max_bytes = 4096
 
@@ -19,5 +20,6 @@ max_bytes = 4096
 name = "full"
 url = "http://127.0.0.1:8181/v1"
 model = "gemma4:31b"
+drop_effort = true
 tools = true
 fallback = true

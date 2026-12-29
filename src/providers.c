@@ -56,8 +56,8 @@ void providers_list(int client,const Config *cfg,int metrics) {
     int n=snprintf(buf,sizeof(buf),"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n"
                    "{\"object\":\"list\",\"data\":[");
     pthread_mutex_lock(&lock);
-    for (int i=metrics ? 0 : -1;i<cfg->count;i++) {
-        const char *name=i<0 ? "auto" : cfg->providers[i].name;
+    for (int i=metrics ? 0 : -2;i<cfg->count;i++) {
+        const char *name=i==-2 ? "auto" : i==-1 ? "cfllm-auto" : cfg->providers[i].name;
         if (metrics) {
             History *h=history+i;
             n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"active\":%d,\"calls\":%ld,"
@@ -65,7 +65,7 @@ void providers_list(int client,const Config *cfg,int metrics) {
                         i ? "," : "",name,h->active,h->calls,h->errors,
                         h->delay[0],h->delay[1],h->delay[2],h->delay[3]);
         } else n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\"}",
-                          i<0 ? "" : ",",name);
+                          i==-2 ? "" : ",",name);
     }
     pthread_mutex_unlock(&lock);
     memcpy(buf+n,"]}\n",3);
@@ -202,21 +202,22 @@ static int usable(Response *r) {
     return ok;
 }
 
-static char *request(const Json *j,size_t model,const char *name) {
+static char *request(const Json *j,size_t model,const Provider *p) {
     char *data=NULL;
     size_t bytes;
     FILE *f=open_memstream(&data,&bytes);
     if (!f) return NULL;
-    if (model) {
-        fwrite(j->text,1,j->tokens[model].start,f);
-        json_quote(f,name);
-        fputs(j->text+j->tokens[model].end,f);
-    } else {
-        fputs("{\"model\":",f);
-        json_quote(f,name);
+    size_t effort=p->drop_effort ? json_get(j,1,"reasoning_effort") : 0;
+    fputs("{\"model\":",f);
+    json_quote(f,p->model);
+    for (size_t t=2;t<j->tokens[1].next;t=j->tokens[t+1].next) {
+        if (t+1==model || t+1==effort) continue;
         fputc(',',f);
-        fputs(j->text+j->tokens[1].start+1,f);
+        json_raw(f,j,t);
+        fputc(':',f);
+        json_raw(f,j,t+1);
     }
+    fputc('}',f);
     int bad=ferror(f);
     if (fclose(f) || bad) { free(data); return NULL; }
     return data;
@@ -229,7 +230,7 @@ void providers_chat(int client,const Config *cfg,const char *body,int length) {
     char *alias=json_string(&j,model),*user=NULL;
     int stream=json_is(&j,json_get(&j,1,"stream"),'t');
     int tools=json_first(&j,json_get(&j,1,"tools"))!=0;
-    int pinned=alias && strcmp(alias,"auto");
+    int pinned=alias && strcmp(alias,"auto") && strcmp(alias,"cfllm-auto");
     int duplicates=0,fields=0;
     if (json_is(&j,1,'{')) for (size_t t=2;t<j.tokens[1].next;t=j.tokens[t+1].next) {
         if (++fields>256) { duplicates=1; break; }
@@ -265,7 +266,7 @@ void providers_chat(int client,const Config *cfg,const char *body,int length) {
         const Provider *p=cfg->providers+i;
         mask&=~(1u<<i);
         double start=seconds();
-        char *payload=request(&j,model,p->model);
+        char *payload=request(&j,model,p);
         Response r={.fd=client,.name=p->name,.stream=stream};
         int failed=!payload || post(p,payload,&r);
         free(payload);

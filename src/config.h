@@ -7,7 +7,7 @@ enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
 enum { ROUTE_PRIORITY=1, ROUTE_ROUND_ROBIN, ROUTE_ADAPTIVE };
 typedef struct {
     char name[64],url[512],model[192],key_env[128],match[128];
-    int tools,fallback,max_bytes,timeout;
+    int tools,fallback,max_bytes,timeout,drop_effort;
 } Provider;
 typedef struct {
     Sampling sampling;

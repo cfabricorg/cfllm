@@ -162,3 +162,16 @@ provider on retry. Only configure providers allowed to receive that data.
   Other client errors are returned directly. Non-streamed bodies are
   limited to 16 MiB. SSE responses pass through as received. Once streaming
   starts, the router cannot retry or assess correctness.
+
+### PMAI compatibility
+
+Pocket Mai reserves `auto` for client-side selection. Use the equivalent
+`cfllm-auto` alias to delegate that decision to the gateway. PMAI may
+send `reasoning_effort` for an unfamiliar alias. The example sets
+`drop_effort = true` on both Gemma backends to omit that top-level field.
+Other providers receive it by default.
+
+```sh
+pmai --base-url http://127.0.0.1:8180/v1 --model cfllm-auto --api-key local \
+  --tool-approval ask 'Use files_read to read README.md and reply with its first line.'
+```
