@@ -3761,3 +3761,16 @@ hiding. With this, every measured formulation agrees: per-row
 register-blocked FP dot8 over packed weights is the best kernel
 found on this CPU, and the prefill gap to a GEMM-organized
 implementation is structural, not a tuning delta.
+
+## Widening is opt-in after the Gemma4 regression
+
+The 256-bit widening above measured +2% prefill on Sophon-4B but
+regressed Gemma4-31B CPU by ~18% wall time (55.6s → 67.9s for the
+same 20 generated tokens, byte-identical output, taskset-pinned to
+16 physical cores, verified on a rerun). Chapel-heavy kernels with
+high register pressure spill their 256-bit values more, and Zen 4
+double-pumps ymm ops, so wider is not automatically faster.
+Widening is now gated behind `CF_X64_VEC8=1` in addition to a native
+`CF_X64_CPU` build (CFabric `c1e311657`); FMA emission stays on for
+native builds, which is where most of the measured gain was.
+Treat per-model A/B medians, not instruction width, as evidence.

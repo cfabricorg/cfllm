@@ -513,12 +513,14 @@ The optimizations behind the "after" column, in order:
 - Weight rows are prefetched 48 rows ahead in the projection loop,
   and RMS norm, rotary embedding and gated SiLU run over the lane
   pool instead of one thread.
-- CFabric now emits 256-bit FP32 vectors (`VEC_F32x8`, AVX2/FMA) for
-  native x86-64 builds (CFabric `7389ba0d7`), so the remaining Chapel
-  kernels (norms, rotary, reductions) run at ymm width instead of
-  SSE width. On Sophon-4B this measured +2% prefill and flat decode
-  (the hot projections are the host-compiled kernels above), but it
-  lifts every Chapel-compiled CPU path without hand-written code.
+- CFabric can emit 256-bit FP32 vectors (`VEC_F32x8`, CFabric
+  `7389ba0d7`) for native x86-64 builds, but widening is opt-in
+  (`CF_X64_VEC8=1`): measured on the 7950X3D it gave +2% prefill on
+  Sophon-4B (whose hot paths are the host-compiled kernels above)
+  but regressed Gemma4-31B CPU by ~18% wall time (55.6s → 67.9s for
+  the same 20 tokens, identical output) from spill pressure in
+  Chapel-heavy kernels. Default builds keep 128-bit vectors with
+  FMA emission on; set `CF_X64_VEC8=1` at build time to experiment.
 
 Measured and rejected (see [XP](rules/XP.md)): a VNNI integer dot
 path (won hot-cache microbenchmarks, lost 2.2× in situ when streaming
