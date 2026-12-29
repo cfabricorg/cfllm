@@ -9,13 +9,19 @@ inline float fp16_at(device const uchar *p) {
 
 // Each adjacent pair of Q4_K groups shares 32 packed bytes. Decode both
 // scale/min pairs with aligned 16-bit reads from the superblock header.
-inline float4x4 q4_pair(device const uchar *p,uint lane,bool wide) {
-    device const ushort *s=(device const ushort *)(p+4)+((lane/8)&1);
-    ushort a=s[0], b=s[2], c=s[4];
-    ushort scale=lane<16 ? a&0x3f3f : (c&0x0f0f)|((a&0xc0c0)>>2);
-    ushort bias=lane<16 ? b&0x3f3f : ((c>>4)&0x0f0f)|((b&0xc0c0)>>2);
+inline float4 q4_scales(device const uchar *p,uint pair) {
+    device const ushort *s=(device const ushort *)(p+4)+(pair&1);
+    ushort a=s[0],b=s[2],c=s[4];
+    ushort sc=pair<2 ? a&0x3f3f : (c&0x0f0f)|((a&0xc0c0)>>2);
+    ushort mn=pair<2 ? b&0x3f3f : ((c>>4)&0x0f0f)|((b&0xc0c0)>>2);
     float2 d=float2(*(device const half2 *)p);
-    float2 lo=d*float2(scale&255,bias&255), hi=d*float2(scale>>8,bias>>8);
+    float2 scale=d.x*float2(sc&255,sc>>8),sub=d.y*float2(mn&255,mn>>8);
+    return float4(scale,sub);
+}
+
+inline float4x4 q4_pair(device const uchar *p,uint lane,bool wide) {
+    float4 params=q4_scales(p,lane/8);
+    float2 lo=params.xz,hi=params.yw;
     device const uchar4 *bytes=(device const uchar4 *)(p+16+4*lane);
     uchar4 pair=bytes[0], more=wide ? bytes[1] : uchar4(0);
     return float4x4(float4(pair&15)*lo.x-lo.y,float4(pair>>4)*hi.x-hi.y,
@@ -53,8 +59,22 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
         simdgroup_float8x8 acc[6];
         for (uint t=0;t<2*((batch+7)/8);t++)
             acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
-        for (uint col=0;col<shape.y;col+=32) {
-            for (uint k=0;k<32;k+=8) {
+        // A Q4_K byte supplies columns 32 apart. Load both halves and
+        // their scales once, then consume them in the original order.
+        const uint width=format==12 ? 64 : 32;
+        for (uint col=0;col<shape.y;col+=width) {
+            float4 params[2];
+            uchar2 packed[2][4];
+            if (format==12) {
+                uint pair=col/64%4;
+                for (uint u=0;u<2;u++) {
+                    device const uchar *p=w+u*8*shape.z+col/256*144;
+                    params[u]=q4_scales(p,pair);
+                    for (uint j=0;j<4;j++)
+                        packed[u][j]=*(device const uchar2 *)(p+16+pair*32+c+8*j);
+                }
+            }
+            for (uint k=0;k<width;k+=8) {
                 simdgroup_float8x8 a[3];
                 for (uint t=0;t<(batch+7)/8;t++)
                     simdgroup_load(a[t],x+min(t*8,batch-8)*shape.y+col+k,shape.y,ulong2(0),true);
@@ -66,12 +86,9 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
                         device const uchar *p=base+col/32*34;
                         v=float2(*(device const char2 *)(p+2+c+k))*fp16_at(p);
                     } else if (format==12) {
-                        device const uchar *p=base+col/256*144;
-                        device const uchar *s=p+4;
-                        uint sc=g<4 ? s[g]&63 : (s[g+4]&15)|((s[g-4]>>6)<<4);
-                        uint mn=g<4 ? s[g+4]&63 : (s[g+4]>>4)|((s[g]>>6)<<4);
-                        uchar2 bits=*(device const uchar2 *)(p+16+32*(g/2)+k+c);
-                        v=float2(g%2 ? bits>>4 : bits&15)*(fp16_at(p)*sc)-fp16_at(p+2)*mn;
+                        uint high=k/32;
+                        uchar2 bits=packed[u][k/8%4];
+                        v=float2(high ? bits>>4 : bits&15)*params[u][high]-params[u][high+2];
                     } else {
                         device const uchar *p=base+col/256*210;
                         uchar2 lo=*(device const uchar2 *)(p+64*(g/4)+32*(g%2)+k+c);
