@@ -746,3 +746,11 @@ $(BUILD)/g4learn-test: tests/g4learn.c src/train/g4learn.c src/train/g4learn.h s
 check: check-g4learn
 check-g4learn: $(BUILD)/g4learn-test
 	@tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; ./$< "$$tmp/replay"
+
+$(BUILD)/g4fit-test: tests/g4fit.c src/train/g4fit.c src/train/g4fit.h src/train/g4learn.h $(GEMMA4_HEADERS) | $(BUILD)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+.PHONY: check-g4fit
+check: check-g4fit
+check-g4fit: $(BUILD)/g4fit-test
+	./$<
