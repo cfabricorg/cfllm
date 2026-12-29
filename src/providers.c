@@ -1,6 +1,7 @@
-// Named OpenAI chat providers. Reserve one backend at a time and never
+// Named chat and decision providers. Reserve one backend at a time and never
 // replay a request after delivering any part of its response to the caller.
 #include "providers.h"
+#include "systemone.h"
 #include "local.h"
 #include "timing.h"
 #include "json.h"
@@ -64,8 +65,8 @@ void providers_list(int client,const Config *cfg,int metrics) {
                         "\"failures\":%ld,\"latency_ms\":[%.2f,%.2f,%.2f,%.2f]}",
                         i ? "," : "",name,h->active,h->calls,h->errors,
                         h->delay[0],h->delay[1],h->delay[2],h->delay[3]);
-        } else n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\"}",
-                          i==-2 ? "" : ",",name);
+        } else n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\"%s}",
+                          i==-2 ? "" : ",",name,i>=0 && cfg->providers[i].systemone ? ",\"capabilities\":[\"decision\"]" : "");
     }
     pthread_mutex_unlock(&lock);
     memcpy(buf+n,"]}\n",3);
@@ -165,7 +166,7 @@ static int header(void **list,const char *value) {
 
 static int post(const Provider *p,const char *body,Response *r) {
     char auth[4096],url[560];
-    snprintf(url,sizeof(url),"%s/chat/completions",p->url);
+    snprintf(url,sizeof(url),"%s/%s",p->url,p->systemone ? "systemone" : "chat/completions");
     r->easy=easy_init();
     if (!r->easy) return 1;
     void *list=NULL;
@@ -202,10 +203,15 @@ char *provider_completion(int port,const char *body) {
     return r.data;
 }
 
-static int usable(Response *r) {
+static int usable(Response *r,const Json *decision) {
     if (!r->used || memchr(r->data,0,r->used)) return 0;
     Json j;
     if (!json_parse(&j,r->data)) return 0;
+    if (decision) {
+        int ok=systemone_answers(decision,&j);
+        json_free(&j);
+        return ok;
+    }
     size_t choice=json_first(&j,json_get(&j,1,"choices"));
     size_t msg=json_get(&j,choice,"message");
     char *text=json_string(&j,json_get(&j,msg,"content"));
@@ -237,13 +243,13 @@ static char *request(const Json *j,size_t model,const Provider *p) {
     return data;
 }
 
-void providers_chat(int client,const Config *cfg,const char *body,int length) {
+void providers_request(int client,const Config *cfg,const char *body,int length,int decision) {
     Json j;
     if (memchr(body,0,length) || !json_parse(&j,body)) { fail(client,400,"Invalid JSON"); return; }
     size_t messages=json_get(&j,1,"messages"),model=json_get(&j,1,"model");
     char *alias=json_string(&j,model),*user=NULL;
     int stream=json_is(&j,json_get(&j,1,"stream"),'t');
-    int tools=json_first(&j,json_get(&j,1,"tools"))!=0;
+    int tools=!decision && json_first(&j,json_get(&j,1,"tools"))!=0;
     int pinned=alias && strcmp(alias,"auto") && strcmp(alias,"cfllm-auto");
     int duplicates=0,fields=0;
     if (json_is(&j,1,'{')) for (size_t t=2;t<j.tokens[1].next;t=j.tokens[t+1].next) {
@@ -252,10 +258,11 @@ void providers_chat(int client,const Config *cfg,const char *body,int length) {
         if (!key || json_get(&j,1,key)!=t+1) duplicates=1;
         free(key);
     }
-    if ((model && !alias) || !json_first(&j,messages) || duplicates) {
-        fail(client,400,"Expected a unique model and chat messages");
+    if ((model && !alias) || duplicates || (decision ? !systemone_valid(&j) : !json_first(&j,messages))) {
+        fail(client,400,decision ? "Expected state and valid System One questions" : "Expected a unique model and chat messages");
         goto done;
     }
+    if (decision) messages=0;
     for (size_t t=json_first(&j,messages);t;t=json_next(&j,messages,t)) {
         char *role=json_string(&j,json_get(&j,t,"role"));
         if (role && !strcmp(role,"user")) {
@@ -269,6 +276,7 @@ void providers_chat(int client,const Config *cfg,const char *body,int length) {
     unsigned mask=0;
     for (int i=0;i<cfg->count;i++) {
         const Provider *p=cfg->providers+i;
+        if (p->systemone!=decision) continue;
         if (pinned) {
             if (!strcmp(p->name,alias)) mask=1u<<i;
         } else if ((!tools || p->tools) && length<=p->max_bytes &&
@@ -285,7 +293,7 @@ void providers_chat(int client,const Config *cfg,const char *body,int length) {
         int failed=!payload || post(p,payload,&r);
         free(payload);
         int retry=failed || !r.status || r.status==408 || r.status==429 || r.status>=500 ||
-                  (r.status==200 && !r.started && (stream || !usable(&r)));
+                  (r.status==200 && !r.started && (stream || !usable(&r,decision ? &j : NULL)));
         double ms=1000*(seconds()-start);
         finish(i,group,ms,retry);
         if (!quiet) fprintf(stderr,"route %s status=%ld elapsed_ms=%.2f retry=%d\n",

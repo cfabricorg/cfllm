@@ -2,7 +2,6 @@
 #include "systemone.h"
 #include "local.h"
 #include "models/g4profile.h"
-#include "json.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,21 +136,61 @@ static void answer(FILE *f,const Json *j,const Question *q,const float *logits) 
     fprintf(f,"},\"confidence\":%.12g}",fmax(0,1-entropy/log(q->n)));
 }
 
-static void decide(int client,const Json *j) {
-    Question fields[QUESTIONS]={0};
+static int questions(const Json *j,Question *fields) {
     size_t state=json_get(j,1,"state"),qs=json_get(j,1,"questions"),stream=json_get(j,1,"stream");
-    if (!content(j,state) || !json_is(j,qs,'{') || qs+1==j->tokens[qs].next ||
-        (stream && !json_is(j,stream,'f')) || json_get(j,1,"images")) {
-        fail(client,400,"Expected text or structured state and nonempty questions without streaming or images");
-        return;
-    }
+    if (!content(j,state) || !json_is(j,qs,'{') || (stream && !json_is(j,stream,'f'))) return 0;
     int count=0;
     for (size_t t=qs+1;t<j->tokens[qs].next;t=j->tokens[t+1].next) {
-        if (count==QUESTIONS || !question(j,t,&fields[count++])) {
-            fail(client,400,"Expected 1-64 choice, noul or score questions with instructions and valid criteria");
-            return;
+        Question tmp={0};
+        if (count==QUESTIONS || !question(j,t,fields ? &fields[count] : &tmp)) return 0;
+        count++;
+    }
+    return count;
+}
+
+int systemone_valid(const Json *j) {
+    return unique(j) && questions(j,NULL)>0;
+}
+
+// A 200 from a fallback candidate must still answer every requested question.
+int systemone_answers(const Json *j,const Json *r) {
+    size_t qs=json_get(j,1,"questions"),answers=json_get(r,1,"answers");
+    if (!qs || json_get(r,1,"error") || !json_is(r,answers,'{') || !unique(r)) return 0;
+    for (size_t t=qs+1;t<j->tokens[qs].next;t=j->tokens[t+1].next) {
+        char *name=json_string(j,t);
+        size_t a=name ? json_get(r,answers,name) : 0;
+        free(name);
+        if (!a) return 0;
+        size_t type=json_get(j,t+1,"type"),criteria=json_get(j,t+1,"criteria");
+        if (equal(j,type,"choice")) {
+            char *label=json_string(r,json_get(r,a,"choice"));
+            int ok=label && json_get(j,criteria,label);
+            free(label);
+            if (!ok) return 0;
+        } else {
+            int score=equal(j,type,"score"),max=1;
+            if (score) {
+                max=-1;
+                for (size_t k=json_first(j,criteria);k;k=json_next(j,criteria,k)) max++;
+            }
+            size_t value=json_get(r,a,score ? "score" : "noul");
+            if (!value) return 0;
+            char *end;
+            double v=strtod(r->text+r->tokens[value].start,&end);
+            if (end!=r->text+r->tokens[value].end || !isfinite(v) || v<0 || v>max) return 0;
         }
     }
+    return 1;
+}
+
+static void decide(int client,const Json *j) {
+    Question fields[QUESTIONS]={0};
+    int count=questions(j,fields);
+    if (!count || json_get(j,1,"images")) {
+        fail(client,400,"Expected state and 1-64 valid choice, noul or score questions without streaming or images");
+        return;
+    }
+    size_t state=json_get(j,1,"state");
     char *data=NULL;
     size_t bytes;
     FILE *f=open_memstream(&data,&bytes);

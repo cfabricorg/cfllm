@@ -146,6 +146,7 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
             provider_field(t,"url",p->url,sizeof(p->url))) return 1;
         for (int j=0;j<i;j++) if (!strcmp(p->name,cfg->providers[j].name)) return 1;
         CfPkgTomlValue *drop=cfpkg_toml_table_get(t,"drop_effort");
+        CfPkgTomlValue *decision=cfpkg_toml_table_get(t,"systemone");
         CfPkgTomlValue *key=cfpkg_toml_table_get(t,"key_env"),*match=cfpkg_toml_table_get(t,"match");
         CfPkgTomlValue *tools=cfpkg_toml_table_get(t,"tools"),*fallback=cfpkg_toml_table_get(t,"fallback");
         CfPkgTomlValue *max=cfpkg_toml_table_get(t,"max_bytes"),*timeout=cfpkg_toml_table_get(t,"timeout");
@@ -153,7 +154,10 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
             (match && provider_field(t,"match",p->match,sizeof(p->match))) ||
             (tools && tools->kind!=CFPKG_TOML_BOOL) || (fallback && fallback->kind!=CFPKG_TOML_BOOL) ||
             (drop && drop->kind!=CFPKG_TOML_BOOL) ||
-            t->as.table.count!=3+(drop!=NULL)+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
+            (decision && decision->kind!=CFPKG_TOML_BOOL) ||
+            t->as.table.count!=3+(decision!=NULL)+(drop!=NULL)+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
+        p->systemone=decision && decision->as.boolean;
+        if (p->systemone && (match || drop || tools)) return 1;
         p->drop_effort=drop && drop->as.boolean;
         p->tools=tools && tools->as.boolean;
         p->fallback=fallback && fallback->as.boolean;

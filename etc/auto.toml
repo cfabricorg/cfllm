@@ -23,3 +23,11 @@ model = "gemma4:31b"
 drop_effort = true
 tools = true
 fallback = true
+
+# Optional local System One provider. Install with ollama pull tev1:0.8b.
+# Only /v1/systemone can select this backend.
+[[router.backends]]
+name = "tev1:0.8b"
+url = "http://127.0.0.1:11434/v1"
+model = "tev1:0.8b"
+systemone = true

@@ -245,7 +245,7 @@ static void serve(int client, Story *state) {
     int gemma=cfg.profile==PROFILE_GEMMA4;
     int tags=(cfg.ollama || gemma) && !strcmp(buf,"GET /api/tags HTTP/1.1");
     int show=(cfg.ollama || gemma) && !strcmp(buf,"POST /api/show HTTP/1.1");
-    int decision=(gemma || (cfg.count && !cfg.strategy)) && !strcmp(buf,"POST /v1/systemone HTTP/1.1");
+    int decision=(gemma || cfg.count) && !strcmp(buf,"POST /v1/systemone HTTP/1.1");
     int get = metrics || tags || !strcmp(buf, "GET /v1/models HTTP/1.1");
     if (!get && !decision && !show && strcmp(buf, "POST /v1/chat/completions HTTP/1.1") &&
         strcmp(buf, "POST /v1/completions HTTP/1.1") && strcmp(buf, "POST /v1/responses HTTP/1.1")) {
@@ -277,8 +277,8 @@ static void serve(int client, Story *state) {
     char *chat = NULL;
     int have = used-offset;
     int is_chat = !strcmp(buf, "POST /v1/chat/completions HTTP/1.1");
-    if (cfg.strategy && !is_chat) { fail(client,404,"Router supports chat completions"); return; }
-    if (local || (is_chat && !cfg.gptoss && !cfg.strata && !cfg.ollama)) {
+    if (cfg.strategy && !is_chat && !decision) { fail(client,404,"Router supports chat and System One"); return; }
+    if (local || cfg.strategy || (is_chat && !cfg.gptoss && !cfg.strata && !cfg.ollama)) {
         chat = malloc(length+65);
         if (!chat) { fail(client, 503, "Request memory unavailable"); return; }
         memcpy(chat, buf+offset, have);
@@ -294,7 +294,7 @@ static void serve(int client, Story *state) {
             return;
         }
         if (cfg.strategy) {
-            providers_chat(client,&cfg,chat,length);
+            providers_request(client,&cfg,chat,length,decision);
             free(chat);
             return;
         }

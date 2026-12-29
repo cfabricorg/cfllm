@@ -150,7 +150,61 @@ class Upstream(BaseHTTPRequestHandler):
         assert not self.headers.get("Authorization")
         self.send_response(400 if data == b"bad" else 200)
         self.end_headers()
+        if self.path.startswith("/router/"):
+            request = json.loads(data)
+            model = request["model"]
+            if self.path == "/router/chat/completions":
+                assert model == "chat-model" and "questions" not in request
+                result = {"choices": [{"message": {"content": "chat"}}]}
+            else:
+                assert self.path == "/router/systemone" and "messages" not in request
+                assert model in ("bad-model", "good-model")
+                answers = dict(department={"choice": "billing"}, refund={"noul": .9}, sentiment={"score": 1})
+                if model == "bad-model":
+                    answers[request["state"].get("bad", "department")] = dict(choice="unknown", noul=2, score=-1)
+                result = dict(model=model, answers=answers)
+            self.wfile.write(json.dumps(result).encode())
+            return
         self.wfile.write(json.dumps({"path": self.path, "data": data.decode()}).encode())
+
+
+def router_checks(upstream):
+    url = f"http://127.0.0.1:{upstream}/router"
+    with serve(f'''[router]
+strategy="priority"
+[[router.backends]]
+name="chat"
+model="chat-model"
+url="{url}"
+[[router.backends]]
+name="first"
+model="bad-model"
+url="{url}"
+systemone=true
+[[router.backends]]
+name="second"
+model="good-model"
+url="{url}"
+systemone=true
+fallback=true
+''') as port:
+        catalog = call(port, route="/v1/models")["data"]
+        assert [x["id"] for x in catalog if "decision" in x.get("capabilities", [])] == ["first", "second"]
+        assert call(port, ticket("auto"))["model"] == "good-model"
+        stats = call(port, route="/v1/router/stats")["data"]
+        assert [s["calls"] for s in stats] == [0, 1, 1] and stats[1]["failures"] == 1
+        assert call(port, ticket("second"))["model"] == "good-model"
+        for field in ("department", "refund", "sentiment"):
+            req = ticket("first")
+            req["state"]["bad"] = field
+            call(port, req, status=502)
+        call(port, ticket("chat"), status=404)
+        call(port, dict(ticket("auto"), stream=True), status=400)
+        call(port, dict(ticket("auto"), questions={}), status=400)
+        call(port, dict(ticket("auto"), questions={"q": dict(type="choice", instructions="bad")}), status=400)
+        chat = dict(model="auto", messages=[dict(role="user", content="Hello")])
+        assert call(port, chat, "/v1/chat/completions")["choices"]
+        call(port, dict(chat, model="second"), "/v1/chat/completions", 404)
 
 
 def main():
@@ -165,7 +219,8 @@ def main():
                     assert call(port, body, route) == {"path": route, "data": body}
                 assert call(port, "bad", status=400)["data"] == "bad"
                 call(port, route="/v1/systemone", status=404)
-                call(port, {}, "/api/pull", 404)
+                call(port, "", "/api/pull", 404)
+            router_checks(backend.server_port)
         finally:
             backend.shutdown()
     if len(sys.argv) > 1:
