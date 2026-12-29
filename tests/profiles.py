@@ -116,6 +116,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "absent.json" in invoke(flag, "run", gpu/"qwen3.toml", "--chat-stream", "absent.json")
         assert "absent.json" in invoke(flag, "run", "qwen3", "absent", "--chat-stream", "absent.json")
     assert "requires Gemma 4" in invoke("--learn=state", "run", gpu/"stories.toml", "hi")
+    for path in (gpu/"gptoss.toml", gpu/"qwen4.toml", root/"etc/glm-flash.toml"):
+        template = path.read_text().replace("../../build/models/", "missing/")
+        template = template.replace('"glm-4.7-flash"', '"missing.gguf"')
+        for value in ("true", "false", "1", '"state"', '":memory:"'):
+            profile.write_text(template.replace('device = "cuda"', 'device = "cuda"\nlearn = ' + value))
+            log = invoke("--learn=state", profile)
+            if value in ("true", "false"):
+                assert "File replay requires Gemma 4" in log, log
+            else:
+                assert "Invalid settings" in log, log
+    for option in ("--mtp", "--dflash", "--hip"):
+        log = invoke("--learn", option, gpu/"qwen4.toml")
+        assert "Qwen4 learning requires CUDA without MTP or DFlash2" in log, log
+    assert "learning requires local CUDA or HIP" in invoke("--learn", "--cpu", gpu/"gptoss.toml")
     assert not (work/"state").exists()
 
     assert "one worker" in invoke("-j", "2", gpu/"qwen3.toml")
