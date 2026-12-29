@@ -28,7 +28,10 @@ with tempfile.TemporaryDirectory() as tmp:
     sources = [p for p in (root/"src").rglob("*")
                if p.suffix in (".c", ".h", ".m", ".inc", ".chpl", ".hip", ".cu")]
     for source in [*sources, root/"tools/inkling.py"]:
-        variables.update(re.findall(r'(?:\bgetenv|os\.environ\.get)\s*\(\s*"([A-Z][A-Z0-9_]*)"', source.read_text()))
+        text = source.read_text()
+        # Shared helpers can take the name as a parameter.
+        variables.update(re.findall(r'"(CFLLM_[A-Z0-9_]+)"', text))
+        variables.update(re.findall(r'(?:\bgetenv|os\.environ\.get)\s*\(\s*"([A-Z][A-Z0-9_]*)"', text))
     assert not variables - documented, sorted(variables - documented)
     assert "key_env" in help_text
     assert "CFLLM_G4_LEARN=:memory:" in help_text and "CFLLM_G4_LEARN=FILE" in help_text

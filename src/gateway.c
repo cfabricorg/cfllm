@@ -564,6 +564,10 @@ static void show_usage(void) {
          "  cfllm --cuda --dflash -p 9999 etc/qwen4-exuo.toml\n"
          "  cfllm --cuda --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'");
     puts("\nEnvironment variables\n"
+         "  Shared speculative decoding (Qwen3, Qwen4 and GPT-OSS CPU/GPU paths)\n"
+         "    CFLLM_NO_DRAFT=1         Disable shared speculative decoding\n"
+         "    CFLLM_DRAFT_TRACE=1      Report draft positions and target matches to stderr\n"
+         "\n"
          "  Gemma 4 (off by default)\n"
          "    CFLLM_G4_LEARN=:memory:  Learn draft continuations until exit\n"
          "    CFLLM_G4_LEARN=FILE      Learn drafts across runs. Keep FILE private\n"
