@@ -97,8 +97,10 @@ static int project(int type,const void *weights,const unsigned char *sc,float fa
         }
     }
     if (state.driver.put(state.x,x,n*cols*sizeof(float))) goto done;
-    int block=SLAB/(stride+scale);
-    if (block>WIDTH) block=WIDTH;
+    // Resident matrices do not use the upload slab. A single-token
+    // vocabulary projection can use the entire output allocation.
+    int block=TILE*WIDTH/n;
+    if (!e->host && block>SLAB/(stride+scale)) block=SLAB/(stride+scale);
     for (int i=0;i<rows;) {
         int r=rows-i<block ? rows-i : block;
         Address w,s=0;

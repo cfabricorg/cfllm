@@ -1012,10 +1012,9 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     Address args[]={w,s,bits,rows,cols,x,y,n,type};
     Address gg[]={w,x,y,rows,cols,n};
     void *fn=linear_fn;
-    int warps=rows*n;
+    int warps=rows*((n+3)/4);
     if (type==LINEAR_Q4_K || type==LINEAR_Q6_K) {
         fn=type==LINEAR_Q4_K ? linear_q4 : linear_q6;
-        warps=rows*((n+3)/4);
         if (linear_upload(linear_params,gg,sizeof(gg))) return 1;
     } else if (linear_upload(linear_params,args,sizeof(args))) return 1;
     return enqueue(fn,(Address *)linear_params,(warps+3)/4,128,NULL);

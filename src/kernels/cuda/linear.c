@@ -1,5 +1,5 @@
 // The same row kernel runs as CFabric PTX and as native HIP wave32 code.
-// A warp owns a single output. NVFP4 pairs are adjacent. MXFP4 pairs
+// One warp reuses a weight row for up to four input rows. NVFP4 pairs are adjacent. MXFP4 pairs
 // straddle the two halves of a 32-element block.
 #ifndef CFLLM_HIP_KERNELS
 #include "cf_cuda.h"
@@ -20,33 +20,63 @@ LOCAL float fp4_value(unsigned code) {
 GRID void linear(const unsigned char *w,const unsigned char *scales,float factor,
                  unsigned rows,unsigned cols,const float *x,float *out,unsigned n,unsigned type) {
     unsigned lane=cf_cuda_lane(), warp=__cf_tid()/32;
-    if (warp>=rows*n) return;
-    unsigned row=warp%rows;
-    x+=(warp/rows)*cols;
-    float sum=0;
+    unsigned groups=(n+3)/4, row=warp/groups;
+    if (row>=rows) return;
+    unsigned first=(warp%groups)*4, count=n-first;
+    x+=first*cols;
+    out+=first*rows+row;
+    float a=0,b=0,c=0,d=0;
+#define ACCUMULATE(DOT) do { \
+    a+=DOT(x); \
+    if (count>1) b+=DOT(x+cols); \
+    if (count>2) c+=DOT(x+2*cols); \
+    if (count>3) d+=DOT(x+3*cols); \
+} while (0)
     if (type==LINEAR_BF16) {
-        const unsigned short *p=(const unsigned short *)w+row*cols;
-        for (unsigned j=lane;j<cols;j+=32)
-            sum+=cf_cuda_from_bf16(p[j])*x[j];
+        const unsigned short *p=(const unsigned short *)w+(unsigned long)row*cols;
+        for (unsigned j=lane;j<cols;j+=32) {
+            float weight=cf_cuda_from_bf16(p[j]);
+#define ONE(v) (weight*(v)[j])
+            ACCUMULATE(ONE);
+#undef ONE
+        }
     } else if (type==LINEAR_NVFP4) {
         w+=row*(cols/2);
         scales+=row*(cols/16);
         for (unsigned j=lane;j<cols/2;j+=32) {
-            unsigned b=w[j], s=scales[j/8], e=s>>3;
+            unsigned pair=w[j], s=scales[j/8], e=s>>3;
             float scale=e ? cf_cuda_uint_as_float(((e+120)<<23)|((s&7)<<20)) : s*(1.0f/512);
             if (s>=127) scale=cf_cuda_uint_as_float(0x7fc00000u);
-            sum+=scale*(fp4_value(b)*x[2*j]+fp4_value(b>>4)*x[2*j+1]);
+            float lo=fp4_value(pair),hi=fp4_value(pair>>4);
+#define NV(v) (scale*(lo*(v)[2*j]+hi*(v)[2*j+1]))
+            ACCUMULATE(NV);
+#undef NV
         }
-        sum*=factor;
+        a*=factor;
+        if (count>1) b*=factor;
+        if (count>2) c*=factor;
+        if (count>3) d*=factor;
     } else {
-        w+=row*(cols/32*17);
+        w+=(unsigned long)row*(cols/32*17);
         for (unsigned j=lane;j<cols/2;j+=32) {
             unsigned block=j/16, k=j%16, at=block*32+k;
-            unsigned e=w[block*17], b=w[block*17+1+k];
+            unsigned e=w[block*17], pair=w[block*17+1+k];
             float scale=cf_cuda_uint_as_float(e ? e<<23 : 0x00400000u);
-            sum+=scale*(fp4_value(b)*x[at]+fp4_value(b>>4)*x[at+16]);
+            float lo=fp4_value(pair),hi=fp4_value(pair>>4);
+#define MX(v) (scale*(lo*(v)[at]+hi*(v)[at+16]))
+            ACCUMULATE(MX);
+#undef MX
         }
     }
-    sum=cf_cuda_warp_sum(sum);
-    if (!lane) out[warp]=sum;
+#undef ACCUMULATE
+    a=cf_cuda_warp_sum(a);
+    if (count>1) b=cf_cuda_warp_sum(b);
+    if (count>2) c=cf_cuda_warp_sum(c);
+    if (count>3) d=cf_cuda_warp_sum(d);
+    if (!lane) {
+        out[0]=a;
+        if (count>1) out[rows]=b;
+        if (count>2) out[2*rows]=c;
+        if (count>3) out[3*rows]=d;
+    }
 }

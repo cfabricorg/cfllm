@@ -53,7 +53,7 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
     y+=first*rows+row;
     unsigned count=n-first;
 #endif
-    const unsigned char *block=weights+row*(cols/256*BLOCK_BYTES);
+    const unsigned char *block=weights+(unsigned long)row*(cols/256*BLOCK_BYTES);
     float a=0,b=0,c=0,d=0;
     for (unsigned j=0;j<cols;j+=256) {
 #ifdef GG_Q6

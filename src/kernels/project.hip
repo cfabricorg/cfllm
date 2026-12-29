@@ -118,7 +118,7 @@ static int multiply(int type,Address w,Address scales,float factor,int rows,int 
     else if (type==LINEAR_Q6_K)
         hip_q6<<<groups,128>>>(weights,(float *)x,(float *)out,rows,cols,n);
     else
-        linear<<<(rows*n+3)/4,128>>>(weights,(const unsigned char *)scales,factor,
+        linear<<<groups,128>>>(weights,(const unsigned char *)scales,factor,
                                     rows,cols,(float *)x,(float *)out,n,type);
     return failed(hipGetLastError());
 }
