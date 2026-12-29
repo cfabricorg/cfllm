@@ -470,8 +470,13 @@ typedef struct {
 } FlashTile;
 typedef char TileFits[sizeof(FlashTile)<=sizeof(FlashWork) ? 1 : -1];
 
-int flash_can_tile(const FlashState *s) {
+static int glm_tile(const FlashState *s) {
     return s->gpu && s->model->shape->family==FLASH_GLM;
+}
+
+int flash_can_tile(const FlashState *s) {
+    if (s->gpu) return glm_tile(s);
+    return !s->image && flash_can_verify(s);
 }
 
 static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
@@ -784,6 +789,12 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,4,d);
         add(s,w->x,w->out,4*d);
     }
+    // Prompt-only tiles need the new cache entries, with the final
+    // prediction left to the ordinary last prompt position.
+    if (!best) {
+        s->pos+=4;
+        return 0;
+    }
     norm(s,w->x,&m->final,w->h,4,d);
     if (!s->gpu) {
         // On the CPU each unpacked vocabulary row can serve all four
@@ -863,7 +874,8 @@ static int tile4(FlashState *s,const int *tokens,int *best) {
 }
 
 int flash_prompt4(FlashState *s,const int *tokens) {
-    return tile4(s,tokens,NULL);
+    if (s->pos>s->cap-4 || !flash_can_tile(s)) return 1;
+    return s->gpu ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL);
 }
 
 // The caller checks flash_can_verify once per request. Never capture
@@ -873,7 +885,7 @@ int flash_verify4(FlashState *s,const int *tokens,int *best) {
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         (s->image && s->pos<s->image_start+FV_TOKENS) ||
         fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4)) return 1;
-    return flash_can_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
+    return glm_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
 }
 
 static int choose(FlashState *s,const float *scores,int *best) {

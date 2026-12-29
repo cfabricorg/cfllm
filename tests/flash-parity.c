@@ -188,8 +188,8 @@ done:
 static int host_parity(Flash *m) {
     FlashState serial={0},batch={0};
     serial.model=batch.model=m;
-    serial.cap=batch.cap=13;
-    size_t cache=flash_cache(m->shape,13),bytes=sizeof(FlashWork)+cache;
+    serial.cap=batch.cap=17;
+    size_t cache=flash_cache(m->shape,17),bytes=sizeof(FlashWork)+cache;
     size_t n=m->shape->vocab;
     int bad=1;
     q_threads(8);
@@ -200,6 +200,9 @@ static int host_parity(Flash *m) {
     batch.tile_scores=batch.partial;
     if (m->shape->family==FLASH_HYBRID) batch.snapshots=malloc(3*flash_cache(m->shape,0));
     if (!serial.w || !batch.w || !flash_can_verify(&batch)) goto done;
+    int prompt[]={35,16,19,32};
+    if (!flash_can_tile(&batch) || flash_prompt4(&batch,prompt)) goto done;
+    for (int i=0;i<4;i++) if (flash_step(&serial,prompt[i],NULL)) goto done;
     int used[]={1,3,4,4};
     for (int i=0;i<4;i++) {
         int input[]={20+i,51+i,18+i,7+i},prediction[4];
@@ -219,7 +222,7 @@ static int host_parity(Flash *m) {
     }
     int a,b;
     batch.sampling=0;
-    if (batch.bank || flash_step(&serial,87,&a) || flash_step(&batch,87,&b) || a!=b ||
+    if (!flash_prompt4(&batch,prompt) || batch.bank || flash_step(&serial,87,&a) || flash_step(&batch,87,&b) || a!=b ||
         memcmp(serial.w->cache,batch.w->cache,cache)) goto done;
     printf("%s four-row CPU logits, greedy choices, rollback and KV match serial CPU\n",m->shape->name);
     bad=0;
