@@ -101,6 +101,21 @@ int main(void) {
         output_allowed=NULL;
     }
     CHECK(!tool_loop(0,0) && !tool_loop(1,0) && !tool_loop(0,GUIDE_QWEN4) && !tool_loop(0,GUIDE_QWEN3));
+    {
+        const char *cases[]={CHAT TOOLS "}",CHAT TOOLS ",\"tool_choice\":\"required\"}",
+            "{\"messages\":[{\"role\":\"tool\",\"content\":\"1\"}]}",
+            "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{}]}]}"};
+        Guide *g=NULL;
+        for (int i=0;i<4;i++) {
+            char *request=strdup(cases[i]);
+            const char *error=guide_prepare(&g,&request,0,GUIDE_QWEN4_NO_TOOLS);
+            CHECK(error && strstr(error,"disabled") && !g);
+            free(request);
+        }
+        char *request=strdup(CHAT "\"tools\":[]}");
+        CHECK(!guide_prepare(&g,&request,0,GUIDE_QWEN4_NO_TOOLS) && !g);
+        free(request);
+    }
     Guide *args=guide_parameters("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}");
     CHECK(args && !guide_accepts(args,"{}") && !guide_accepts(args,"{\"n\":true}"));
     CHECK(guide_accepts(args,"{\"n\":2}") && !guide_accepts(args,"{\"n\":1,\"n\":2}"));

@@ -21,6 +21,7 @@ typedef struct {
     int upstream[16], gptoss, strata, ollama;
     int max_reasoning_tokens;
     char reasoning_effort[8];
+    int drop_caps;
     int snapshot, token, threads, device, context, dflash, draft_vocab, mtp, cuda_blocking, expert_mass;
     int tensor_cores;
     int learn_set;

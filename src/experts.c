@@ -555,7 +555,9 @@ int inspect_experts(int argc,char **argv) {
     trace.k=model.k;
     trace.vocab=&v;
     expert_probe=observe;
+    int disabled=model.cfg.drop_caps & ~(1<<CAP_MTP);
     int bad=(file && !text) || (prompt && !*prompt) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
+        (disabled && trace.generate && vocabulary_filter_caps(source,NULL,1,disabled)) ||
         probe(&model,prompt,input,device) || expert_window(&trace);
     if (!bad && cap) marker_window(cap);
     if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==VOCABULARY ? 6 : trace.brief ? 8 : 10;

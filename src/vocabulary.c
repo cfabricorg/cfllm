@@ -1,6 +1,7 @@
 // Script groups are approximate. Separate undecodable byte fragments from
 // punctuation and do not assign a multilingual piece to just one script.
 #include "vocabulary.h"
+#include "capabilities.h"
 #include "output.h"
 #include "cli.h"
 #include "guide.h"
@@ -287,6 +288,10 @@ usage:
 // IDs. Leave unused padding rows masked even if the head is wider than
 // the last token named in tokenizer_config.json.
 int vocabulary_filter(const char *source,const char *spec,int snapshot) {
+    return vocabulary_filter_caps(source,spec,snapshot,0);
+}
+
+int vocabulary_filter_caps(const char *source,const char *spec,int snapshot,int disabled) {
     Vocabulary v={0};
     int bad=vocabulary_load(&v,source) || vocabulary_select(&v,spec);
     if (!bad) {
@@ -295,9 +300,15 @@ int vocabulary_filter(const char *source,const char *spec,int snapshot) {
         if (!mask) bad=1;
         else {
             for (int i=0;i<v.size;i++) {
+                // Only an explicit capability exclusion can suppress its
+                // output markers. Preserve named BOS, EOS and padding IDs.
                 mask[i]=v.words[i].selected;
+                if (disabled && (disabled & (1<<capability_marker(v.words+i)))) {
+                    mask[i]=0;
+                    for (int k=0;k<v.named;k++) if (v.ids[k]==i) mask[i]=1;
+                }
                 selected+=mask[i];
-                protected+=v.words[i].kind!=NULL;
+                protected+=mask[i] && v.words[i].kind!=NULL;
             }
             if (!selected) {
                 fprintf(stderr,"Empty vocabulary selection\n");

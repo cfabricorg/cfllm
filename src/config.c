@@ -1,4 +1,5 @@
 #include "config.h"
+#include "capabilities.h"
 #include "output.h"
 #include "models/qwen4.h"
 #include "models/gemma4.h"
@@ -330,7 +331,13 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         cfg->mtp=mtp && mtp->as.boolean;
         if (cfg->mtp && cfg->dflash) return 1;
         if (memory_option(snapshot,cfg,config)) return 1;
-        int keys=4+device+cfg->learn_set+(cfg->learn_from[0]!=0)+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
+        CfPkgTomlValue *drops=cfpkg_toml_table_get(snapshot,"drop_caps");
+        if (drops) {
+            size_t len;
+            const char *s=cfpkg_toml_table_get_string(snapshot,"drop_caps",&len);
+            if (!s || strlen(s)!=len || !(cfg->drop_caps=capability_drops(s,0))) return 1;
+        }
+        int keys=4+device+(drops!=NULL)+cfg->learn_set+(cfg->learn_from[0]!=0)+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
                  (wait!=NULL)+(budget!=NULL)+(mass!=NULL)+(tiles!=NULL);
         if (!cfg->context || snapshot->as.table.count!=keys) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");

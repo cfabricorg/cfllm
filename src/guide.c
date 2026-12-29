@@ -712,6 +712,16 @@ bad:
 }
 
 static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
+    if (qwen==GUIDE_QWEN4_NO_TOOLS) {
+        const char *disabled="Tools are disabled for this profile";
+        if (json_first(j,json_get(j,1,"tools"))) return disabled;
+        size_t msgs=json_get(j,1,"messages");
+        for (size_t i=json_first(j,msgs);i;i=json_next(j,msgs,i)) {
+            if (eq(j,json_get(j,i,"role"),"tool") || json_get(j,i,"tool_call_id") ||
+                json_first(j,json_get(j,i,"tool_calls"))) return disabled;
+        }
+        qwen=GUIDE_QWEN4;
+    }
     size_t parallel=json_get(j,1,"parallel_tool_calls");
     if (parallel && !json_is(j,parallel,'t') && !json_is(j,parallel,'f'))
         return "Expected a boolean parallel_tool_calls";
@@ -817,7 +827,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
 
 const char *guide_prepare(Guide **out,char **body,int stories,int qwen) {
     *out=NULL;
-    if (!strstr(*body,"\"tools\"") && !strstr(*body,"\"tool_choice\"") &&
+    if (qwen!=GUIDE_QWEN4_NO_TOOLS && !strstr(*body,"\"tools\"") && !strstr(*body,"\"tool_choice\"") &&
         !strstr(*body,"\"response_format\"") && !strstr(*body,"\"tool_calls\"") &&
         !strstr(*body,"\"tool_call_id\"") && !strstr(*body,"\"parallel_tool_calls\"")) return NULL;
     Json j;

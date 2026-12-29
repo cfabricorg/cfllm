@@ -12,46 +12,67 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { NONE, CHAT, TOOLS, THINK, FIM, IMAGE, VIDEO, VISION, AUDIO, VOICE, MTP, CAPS };
 static const char *names[]={"","chat","tools","thinking","fim","image","video","vision","audio","voice","mtp"};
 const char *capability_name(int id) { return names[id]; }
 
 int capability_id(const char *name) {
-    for (int i=1;i<CAPS;i++) if (!strcasecmp(name,names[i])) return i;
-    if (!strcasecmp(name,"tts") || !strcasecmp(name,"speech")) return VOICE;
-    if (!strcasecmp(name,"reasoning")) return THINK;
-    if (!strcasecmp(name,"tool")) return TOOLS;
+    for (int i=1;i<CAP_COUNT;i++) if (!strcasecmp(name,names[i])) return i;
+    if (!strcasecmp(name,"tts") || !strcasecmp(name,"speech")) return CAP_VOICE;
+    if (!strcasecmp(name,"reasoning")) return CAP_THINK;
+    if (!strcasecmp(name,"tool")) return CAP_TOOLS;
     fprintf(stderr,"Unknown capability '%s'. Choose",name);
-    for (int i=1;i<CAPS;i++) fprintf(stderr," %s",names[i]);
+    for (int i=1;i<CAP_COUNT;i++) fprintf(stderr," %s",names[i]);
     fputc('\n',stderr);
     return 0;
+}
+
+// Vision is a shared tower. Keep it when either input still needs it.
+int capability_drops(const char *spec,int current) {
+    int mask=0;
+    for (;;) {
+        char term[32];
+        size_t n=strcspn(spec,",");
+        if (!n || n>=sizeof(term)) return 0;
+        memcpy(term,spec,n);
+        term[n]=0;
+        int c=capability_id(term);
+        if ((c!=CAP_TOOLS && c<CAP_IMAGE) || (mask & (1<<c))) return 0;
+        mask|=1<<c;
+        if (!spec[n]) break;
+        spec+=n+1;
+    }
+    mask|=current;
+    int both=(1<<CAP_IMAGE)|(1<<CAP_VIDEO);
+    if ((mask & (1<<CAP_VISION)) || (mask & both)==both) mask|=both|(1<<CAP_VISION);
+    return mask;
 }
 
 // Match whole fields in control spellings such as <|begin_of_image|>,
 // <tool_call|> and <|content_invoke_tool_json|>. Ordinary BPE words
 // and partial matches such as "im_start" never imply image support.
 int capability_marker(const Word *w) {
-    if (!w->kind || !w->spelling) return NONE;
+    if (!w->kind || !w->spelling) return CAP_NONE;
     const char *p=w->spelling;
-    int match=NONE;
+    int match=CAP_NONE;
     static const struct { const char *key; int id; } keys[]={
-        {"tool",TOOLS},{"tools",TOOLS},{"call",TOOLS},{"function",TOOLS},
-        {"tts",VOICE},{"voice",VOICE},{"speech",VOICE},{"audio",AUDIO},
-        {"box",VISION},{"quad",VISION},{"vision",VISION},{"visual",VISION},{"image",IMAGE},{"img",IMAGE},{"video",VIDEO},
-        {"think",THINK},{"thinking",THINK},{"reasoning",THINK},{"fim",FIM},
-        {"turn",CHAT},{"message",CHAT},{"user",CHAT},{"assistant",CHAT},{"system",CHAT},
-        {"im",CHAT},{NULL}
+        {"tool",CAP_TOOLS},{"tools",CAP_TOOLS},{"call",CAP_TOOLS},{"function",CAP_TOOLS},
+        {"tts",CAP_VOICE},{"voice",CAP_VOICE},{"speech",CAP_VOICE},{"audio",CAP_AUDIO},
+        {"box",CAP_VISION},{"quad",CAP_VISION},{"vision",CAP_VISION},{"visual",CAP_VISION},
+        {"image",CAP_IMAGE},{"img",CAP_IMAGE},{"video",CAP_VIDEO},
+        {"think",CAP_THINK},{"thinking",CAP_THINK},{"reasoning",CAP_THINK},{"fim",CAP_FIM},
+        {"turn",CAP_CHAT},{"message",CAP_CHAT},{"user",CAP_CHAT},{"assistant",CAP_CHAT},{"system",CAP_CHAT},
+        {"im",CAP_CHAT},{NULL}
     };
     const char *sep="<>|/[]_:-";
-    if (!strcmp(p,"<|start|>") || !strcmp(p,"<|end|>")) return CHAT;
-    if (!strncmp(p,"<|object_ref_",13)) return VISION;
+    if (!strcmp(p,"<|start|>") || !strcmp(p,"<|end|>")) return CAP_CHAT;
+    if (!strncmp(p,"<|object_ref_",13)) return CAP_VISION;
     while (*p) {
         p+=strspn(p,sep);
         size_t n=strcspn(p,sep);
         if (!n) break;
         for (int i=0;keys[i].key;i++) if (strlen(keys[i].key)==n && !strncasecmp(p,keys[i].key,n)) {
-            if (keys[i].id!=CHAT) return keys[i].id;
-            match=CHAT;
+            if (keys[i].id!=CAP_CHAT) return keys[i].id;
+            match=CAP_CHAT;
         }
         p+=n;
     }
@@ -65,15 +86,15 @@ typedef struct { long bytes; int tensors,markers; } Evidence;
 static int component(const char *s) {
     if (!strncmp(s,"model.",6)) s+=6;
     static const struct { const char *prefix; int id; } known[]={
-        {"visual.",VISION},{"vision_tower.",VISION},{"vision_model.",VISION},
-        {"vision_encoder.",VISION},{"v.",VISION},{"mm.",VISION},
-        {"image_encoder.",IMAGE},{"video_encoder.",VIDEO},
-        {"audio.",AUDIO},{"audio_tower.",AUDIO},{"audio_encoder.",AUDIO},{"a.",AUDIO},
-        {"tts.",VOICE},{"talker.",VOICE},{"speech_decoder.",VOICE},{"mtp.",MTP},{NULL}
+        {"visual.",CAP_VISION},{"vision_tower.",CAP_VISION},{"vision_model.",CAP_VISION},
+        {"vision_encoder.",CAP_VISION},{"v.",CAP_VISION},{"mm.",CAP_VISION},
+        {"image_encoder.",CAP_IMAGE},{"video_encoder.",CAP_VIDEO},
+        {"audio.",CAP_AUDIO},{"audio_tower.",CAP_AUDIO},{"audio_encoder.",CAP_AUDIO},{"a.",CAP_AUDIO},
+        {"tts.",CAP_VOICE},{"talker.",CAP_VOICE},{"speech_decoder.",CAP_VOICE},{"mtp.",CAP_MTP},{NULL}
     };
     for (int i=0;known[i].prefix;i++)
         if (!strncmp(s,known[i].prefix,strlen(known[i].prefix))) return known[i].id;
-    return NONE;
+    return CAP_NONE;
 }
 
 static int account(Evidence *e,long bytes) {
@@ -161,7 +182,7 @@ static int components(const char *path,Evidence *rows) {
     return bad;
 }
 
-static void listing(const Vocabulary *v,Evidence *rows,int filter,int limit,int projector) {
+static void listing(const Vocabulary *v,Evidence *rows,int filter,int limit,int projector,int disabled) {
     for (int i=0;i<v->size;i++) rows[capability_marker(v->words+i)].markers++;
     if (cli_json) printf("{\"vocab_size\":%d,\"projector\":%s,\"capabilities\":[",v->size,projector ? "true" : "false");
     else {
@@ -169,15 +190,16 @@ static void listing(const Vocabulary *v,Evidence *rows,int filter,int limit,int 
         puts("CAPABILITY  MARKERS  TENSORS     PAYLOAD  TOKEN ID AND SPELLING");
     }
     int printed=0;
-    for (int c=1;c<CAPS;c++) {
+    for (int c=1;c<CAP_COUNT;c++) {
         if (filter && c!=filter) continue;
         Evidence *e=rows+c;
+        int off=disabled & (1<<c);
         if (cli_json) {
             printf("%s{\"name\":\"%s\",\"markers\":%d,\"tensors\":%d,\"bytes\":",printed++ ? "," : "",
                    names[c],e->markers,e->tensors);
             if (e->bytes<0) fputs("null",stdout);
             else printf("%ld",e->bytes);
-            fputs(",\"tokens\":[",stdout);
+            printf(",\"disabled\":%s,\"tokens\":[",off ? "true" : "false");
         } else {
             printf("%-10s %8d %8d ",names[c],e->markers,e->tensors);
             if (e->bytes<=0) printf("%11s",e->bytes ? "unknown" : "-");
@@ -196,6 +218,7 @@ static void listing(const Vocabulary *v,Evidence *rows,int filter,int limit,int 
         }
         if (cli_json) fputs("]}",stdout);
         else {
+            if (off) fputs("  [disabled]",stdout);
             if (shown<e->markers) printf("  +%d",e->markers-shown);
             putchar('\n');
         }
@@ -225,16 +248,17 @@ int inspect_capabilities(int argc,char **argv) {
         else return cli_usage("inspect");
     }
     if (!source) return cli_usage("inspect");
-    Evidence rows[CAPS]={0};
+    Evidence rows[CAP_COUNT]={0};
     Vocabulary v={0};
     char path[1024],cache[1024];
-    int bad=vocabulary_target(&v,source,path) || components(path,rows);
+    int disabled=0;
+    int bad=vocabulary_target(&v,source,path,&disabled) || components(path,rows);
     if (!bad && projector) {
         const char *file=model_path(projector,cache);
-        int before=rows[VISION].tensors;
-        bad=!file || gguf_components(file,rows) || rows[VISION].tensors==before;
+        int before=rows[CAP_VISION].tensors;
+        bad=!file || gguf_components(file,rows) || rows[CAP_VISION].tensors==before;
     }
-    if (!bad) listing(&v,rows,filter,limit<0 ? (cli_json || filter ? 0 : 1) : limit,projector!=NULL);
+    if (!bad) listing(&v,rows,filter,limit<0 ? (cli_json || filter ? 0 : 1) : limit,projector!=NULL,disabled);
     else fprintf(stderr,"Cannot inspect capability metadata for %s\n",source);
     vocabulary_free(&v);
     return bad || ferror(stdout);

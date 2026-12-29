@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 import struct
+import sys
 import tempfile
 
-from support import cli, gguf_string
+from support import chat, cli, gguf_string, request, server
 
 
 def read(*args):
@@ -29,6 +30,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "CAPABILITY" in cli("inspect", folder, "--capabilities").stdout
     for flags in (("--cap", "fake"), ("--cap", "chat", "--cap", "tools"), ("--caps", "--limit", "-1")):
         cli("inspect", folder, *flags, ok=False)
+    profile = folder/"caps.toml"
+    base = '[snapshot]\ntarget="."\ntokenizer="."\ndraft="draft"\ntoken=1\n'
+    for spec, expected in (("image", {"image"}), ("image,video", {"vision", "image", "video"}),
+                           ("vision,voice,tools", {"vision", "image", "video", "voice", "tools"})):
+        profile.write_text(base + f'drop_caps="{spec}"\n')
+        rows = read("--caps", profile)
+        assert {k for k, v in rows.items() if v["disabled"]} == expected
+        assert rows["tools"]["tokens"] == report["tools"]["tokens"]
+    for spec in ("", "chat", "none", "image,", "voice,voice", "mtp,,tools"):
+        profile.write_text(base + f'drop_caps="{spec}"\n')
+        cli("inspect", "--caps", profile, ok=False)
+        cli("--drop-caps", spec, "run", folder, "Hi", ok=False)
+    assert "MTP is disabled" in cli("--drop-caps", "mtp", "--mtp", "run",
+                                    "etc/qwen4.toml", "Hi", ok=False).stderr
     # GGUF projector weights are optional and have no tokenizer of their own.
     projector = folder/"vision.gguf"
     data = struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
@@ -51,4 +66,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert one == read("--caps", folder)
     index.write_text(json.dumps(dict(weight_map={keys[0]: "../outside.safetensors"})))
     cli("inspect", "--caps", folder, ok=False)
+if len(sys.argv)>1:
+    with server("--no-warmup", "-j", "1", "--drop-caps", "tools,vision,audio,voice", sys.argv[1]) as port:
+        models = json.loads(request(port, "/v1/models"))["data"]
+        assert "tools" not in models[0]["capabilities"]
+        body = dict(model="qwen4", messages=[dict(role="user", content="Say hello")], max_tokens=4)
+        assert "disabled" in chat(port, dict(body, tools=[dict(type="function")]), 400)
+        assert chat(port, body)["choices"]
 print("Capability markers, projector and dedicated tensor sizes passed")

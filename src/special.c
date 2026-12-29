@@ -267,11 +267,11 @@ static int story_vocab_file(Vocabulary *v,const char *path) {
 
 int vocabulary_load(Vocabulary *v,const char *source) {
     char target[1024];
-    return vocabulary_target(v,source,target);
+    return vocabulary_target(v,source,target,NULL);
 }
 
 // Keep the target path separate from a profile's tokenizer and draft.
-int vocabulary_target(Vocabulary *v,const char *source,char target[1024]) {
+int vocabulary_target(Vocabulary *v,const char *source,char target[1024],int *disabled) {
     char cache[1024];
     const char *path=model_path(source,cache);
     if (!path || strlen(path)>=1024) return 1;
@@ -295,6 +295,7 @@ int vocabulary_target(Vocabulary *v,const char *source,char target[1024]) {
     }
     Config cfg={0};
     if (read_config(path,&cfg)) return 1;
+    if (disabled) *disabled=cfg.drop_caps;
     strcpy(target,cfg.weights);
     if (cfg.snapshot) return directory(v,cfg.tokenizer);
     if (cfg.profile==PROFILE_QWEN3) return directory(v,cfg.weights);

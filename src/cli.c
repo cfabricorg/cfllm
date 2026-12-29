@@ -193,6 +193,7 @@ static void options(void) {
          "  -n N  -q                        Limit output tokens and silence timing reports\n"
          "  --system TEXT                   Override [chat] system for chat or plain run\n"
          "  --adapter FILE                  Apply an output adapter\n"
+         "  --drop-caps LIST                Qwen4 tools, image, video, vision, audio, voice, mtp\n"
          "  --drop-experts LIST|@FILE       Exclude [layer:]id[-id] entries (comma separated)\n"
          "  --expert-top N                  Cap routed experts per token (Qwen4 4, 6 or 8)\n"
          "  --vocab N|SPEC                  Row budget or ID/script list (see help inspect)");
@@ -314,7 +315,7 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--system") || !strcmp(s,"--adapter") || !strcmp(s,"--vocab") ||
                  !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||
                  !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
-                 !strcmp(s,"--expert-top") || !strcmp(s,"--drop-experts") ||
+                 !strcmp(s,"--expert-top") || !strcmp(s,"--drop-experts") || !strcmp(s,"--drop-caps") ||
                  !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
         else if (cmd && !strcmp(argv[cmd],"inspect")) continue;
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;

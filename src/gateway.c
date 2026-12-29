@@ -1,4 +1,5 @@
 #include "experts.h"
+#include "capabilities.h"
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
 #include "cli.h"
@@ -293,7 +294,8 @@ static void serve(int client, Story *state) {
         int length=snprintf(models,sizeof(models),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
-            "\"capabilities\":[\"completion\",\"tools\",\"decision\"],\"max_model_len\":%d}]}\n",backend.name,
+            "\"capabilities\":[\"completion\",%s\"decision\"],\"max_model_len\":%d}]}\n",backend.name,
+            cfg.drop_caps & (1<<CAP_TOOLS) ? "" : "\"tools\",",
             ink_context ? ink_context : qwen3 ? Q3_CONTEXT : gemma ? cfg.context : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
@@ -333,6 +335,7 @@ static void serve(int client, Story *state) {
             Sampling sampling=cfg.sampling;
             const char *error=memchr(chat,0,length) ? "Invalid JSON body" : NULL;
             int dialect=ink_context ? GUIDE_INKLING : qwen3 ? GUIDE_QWEN3 : cfg.snapshot ? GUIDE_QWEN4 : GUIDE_STANDARD;
+            if (cfg.drop_caps & (1<<CAP_TOOLS)) dialect=GUIDE_QWEN4_NO_TOOLS;
             if (!error && is_chat && !gemma) error=guide_prepare(&sampling.guide,&chat,state!=NULL,dialect);
             // Consume the bounded POST body before closing so a late body packet
             // cannot reset the connection while the client reads the 404.
@@ -607,6 +610,7 @@ int inference(int argc,char **argv) {
     }
     const char *adapter=NULL,*learn=NULL,*examples=NULL,*system=NULL;
     const char *drop=NULL,*top=NULL,*selection=NULL;
+    const char *caps=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -679,6 +683,12 @@ int inference(int argc,char **argv) {
             // Only an explicit filename opts in to storing prompt data on disk.
             learn=!strcmp(argv[i],"--no-learn") ? "" :
                   !strcmp(argv[i],"--learn") ? ":memory:" : argv[i]+8;
+        }
+        else if (!strcmp(argv[i],"--drop-caps")) {
+            if (caps || !(caps=argv[++i])) {
+                fprintf(stderr,"Use --drop-caps once with tools,image,video,vision,audio,voice,mtp\n");
+                return 1;
+            }
         }
         else if (!strcmp(argv[i],"--drop-experts") || !strcmp(argv[i],"--expert-top")) {
             const char **dest=!strcmp(argv[i],"--expert-top") ? &top : &drop;
@@ -823,13 +833,30 @@ int inference(int argc,char **argv) {
         gguf=1;
         path=cfg.weights;
     }
-    if (selection) {
+    if (caps && (!cfg.snapshot || inspect)) {
+        fprintf(stderr,"--drop-caps requires a Qwen4 snapshot for local generation\n");
+        return 1;
+    }
+    if (caps && !(cfg.drop_caps=capability_drops(caps,cfg.drop_caps))) {
+        fprintf(stderr,"Use --drop-caps with tools,image,video,vision,audio,voice,mtp\n");
+        return 1;
+    }
+    int controls=cfg.drop_caps & ~(1<<CAP_MTP);
+    if (!inspect && (cfg.drop_caps & (1<<CAP_MTP))) {
+        if (mtp==1) { fprintf(stderr,"MTP is disabled for this profile\n"); return 1; }
+        mtp=0;
+    }
+    if (!inspect && controls && vocab) {
+        fprintf(stderr,"Use an ID or group selection instead of a numeric row budget with --drop-caps\n");
+        return 1;
+    }
+    if (selection || (!inspect && controls)) {
         if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||
             (inkling && dflash>0)) {
             fprintf(stderr,"Vocabulary selection requires native generation\n");
             return 1;
         }
-        if (vocabulary_filter(path,selection,cfg.snapshot)) return 1;
+        if (vocabulary_filter_caps(path,selection,cfg.snapshot,controls)) return 1;
     }
     if (drop || top) {
         if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||

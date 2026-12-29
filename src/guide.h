@@ -7,7 +7,7 @@
 // Optional immutable output mask for models whose logit row is its token ID.
 extern const unsigned char *output_allowed;
 typedef struct Guide Guide;
-enum { GUIDE_STANDARD, GUIDE_QWEN4, GUIDE_QWEN3, GUIDE_INKLING };
+enum { GUIDE_STANDARD, GUIDE_QWEN4, GUIDE_QWEN3, GUIDE_INKLING, GUIDE_QWEN4_NO_TOOLS };
 // The request owns its decoder until the synchronous generation finishes.
 const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
 // Native tool syntaxes are validated after conversion to compact JSON.

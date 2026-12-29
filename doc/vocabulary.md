@@ -393,3 +393,24 @@ a full formatted call including arguments and the response without the
 marker filter. Protect the routes your application needs in the
 [pruning experiment](expert-pruning.md). Shared marker hits alone cannot
 establish an expert's sole function.
+
+## Disable Qwen4 capabilities during inference
+
+```sh
+./cfllm --drop-caps vision,audio,voice,tools chat etc/qwen4.toml
+./cfllm --drop-caps tools -p 8184 etc/qwen4.toml
+```
+
+For Qwen4 snapshots, `--drop-caps` suppresses generation of matching
+control IDs. The server removes `tools` from its model listing and rejects
+tool declarations, calls and results when tools are disabled. Ordinary
+text can still describe a tool or spell out XML. This setting leaves the
+tokenizer, prompt IDs, named stop tokens, experts and files intact.
+
+Set `drop_caps = "vision,audio,voice,tools"` under `[snapshot]` to persist
+the choice. CLI exclusions add to the profile. Check `inspect --caps`
+for disabled rows or the JSON `disabled` field. The accepted names are
+`tools`, `image`, `video`, `vision` (both image and video), `audio`, `voice`
+and `mtp`. Disabling MTP prevents the embedded draft from running.
+To combine marker suppression with `--vocab`, use an ID or group selection.
+A numeric row budget uses a different page selection policy.
