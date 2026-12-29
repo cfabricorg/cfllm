@@ -381,6 +381,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     int verify=!(disable && !strcmp(disable,"1")) && flash_can_verify(s) &&
                (!s->image || n>=s->image_start+FV_TOKENS);
     cf_lookup_init_scored(&q->lookup,sampling,verify ? 4 : 0);
+    memset(q->cost,0,sizeof(q->cost));
     const char *trace=getenv("CFLLM_FLASH_TRACE");
     if (trace && !strcmp(trace,"1")) q->lookup.trace=1;
     if (reusable && n==q->greedy_length && n<=s->pos &&
@@ -442,11 +443,15 @@ static int next_verified(FlashSession *q,int remaining) {
     // Image placeholders share an ID but carry different embeddings.
     // Only the text following the image can supply draft candidates.
     int offset=s->image ? s->image_start+FV_TOKENS : 0;
-    if (cf_lookup_plan(d,q->history+offset,start+1-offset,4,p->vocab,p->eos,-1)!=4)
-        return advance(q,q->token,1);
-    for (int i=1;i<4;i++)
-        if (ft_stop(q->engine->tokens,d->ids[i])) return advance(q,q->token,1);
-    double begin=d->trace ? seconds() : 0;
+    double begin=seconds();
+    int rows=cf_lookup_plan(d,q->history+offset,start+1-offset,4,p->vocab,p->eos,-1);
+    for (int i=1;rows==4 && i<4;i++)
+        if (ft_stop(q->engine->tokens,d->ids[i])) rows=1;
+    if (rows!=4) {
+        if (advance(q,q->token,1)) return 1;
+        cf_draft_delay(q->cost,1,1,(int)((seconds()-begin)*1e6));
+        return 0;
+    }
     if (flash_verify4(s,d->ids,d->ready)) return 1;
     // Sample exactly the same rows as single-token decoding. The first
     // correction is live, but all subsequent rows have the wrong prefix.
@@ -460,9 +465,15 @@ static int next_verified(FlashSession *q,int remaining) {
     memcpy(q->history+start,d->ids,used*sizeof(int));
     flash_commit4(s,used);
     q->token=cf_lookup_take(d);
+    // Include target sampling and rollback, but exclude streaming time.
+    // Give a fully matched tile a second chance after a cold graph launch.
+    double elapsed=seconds()-begin;
+    int prior=q->cost[4];
+    int wait=cf_draft_delay(q->cost,4,used,(int)(elapsed*1e6));
+    if ((used<4 || prior>0) && wait>d->delay) d->delay=wait;
     if (d->trace)
-        fprintf(stderr,"%s lookup position=%d proposed=3 matched=%d verify_ms=%.3f\n",
-                p->family==FLASH_GLM ? "GLM" : p->name,start,used-1,(seconds()-begin)*1000);
+        fprintf(stderr,"%s lookup position=%d proposed=3 matched=%d verify_ms=%.3f backoff=%d\n",
+                p->family==FLASH_GLM ? "GLM" : p->name,start,used-1,elapsed*1000,d->delay);
     return 0;
 }
 

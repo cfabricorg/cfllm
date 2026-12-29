@@ -23,6 +23,7 @@ typedef struct {
     int token,cached;
     int greedy_length,greedy_first;
     CfLookup lookup;
+    int cost[5];
     unsigned seed;
     Sampling sampling;
 } FlashSession;
