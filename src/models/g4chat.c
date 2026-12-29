@@ -454,7 +454,7 @@ static char *arguments(G4Chat *c,G4Function **selected) {
     if (fclose(f) || bad || quoted || !data) { free(data); return NULL; }
     Json j;
     char *args=NULL;
-    if (json_parse(&j,data)) {
+    if (guide_parse_args(&j,&data,0)) {
         args=canonical(&j,1);
         json_free(&j);
     }

@@ -257,10 +257,13 @@ static int read_args(FILE *f,Json *j,size_t fn,char *p) {
         size_t type=json_get(j,json_get(j,props,key),"type");
         if (equal(j,type,"integer") || equal(j,type,"number") || equal(j,type,"boolean") ||
             equal(j,type,"array") || equal(j,type,"object")) {
-            Json obj;
-            if (!json_parse(&obj,value)) return 1;
-            json_raw(f,&obj,1);
+            Json obj={0};
+            char *decoded=strdup(value);
+            if (!guide_parse_args(&obj,&decoded,1)) { free(decoded); return 1; }
+            int valid=json_sorted(f,&obj,1);
             json_free(&obj);
+            free(decoded);
+            if (!valid) return 1;
         } else json_quote(f,value);
     }
 }
@@ -285,19 +288,26 @@ static char *serialize_call(const char *name,const char *args,long id,int index,
 // Qwen3 places a JSON object between its two tool-call control tokens.
 // Reject unknown functions, incomplete argument objects and duplicate keys.
 static char *json_call(QChat *chat,const char *body,long id,int index,int stream) {
-    Json j;
-    if (!json_parse(&j,body)) return NULL;
+    Json j={0},inner={0};
+    char *source=strdup(body),*decoded=NULL;
+    if (!guide_parse_args(&j,&source,0)) { free(source); return NULL; }
     char *name=json_string(&j,json_get(&j,1,"name"));
     size_t fn=name ? lookup_function(chat,name) : 0;
     size_t args=json_get(&j,1,"arguments");
     char *call=NULL,*text=NULL;
     int fields=0;
     if (json_is(&j,1,'{')) for (size_t i=2;i<j.tokens[1].next;i=j.tokens[i+1].next) fields++;
-    if (fields==2 && fn && json_is(&j,args,'{')) {
+    Json *values=&j;
+    if (json_is(&j,args,'"')) {
+        decoded=json_string(&j,args);
+        values=&inner;
+        args=guide_parse_args(&inner,&decoded,0) ? 1 : 0;
+    }
+    if (fields==2 && fn && args && json_is(values,args,'{')) {
         size_t n;
         FILE *f=open_memstream(&text,&n);
         if (f) {
-            int ok=json_sorted(f,&j,args);
+            int ok=json_sorted(f,values,args);
             if (!fclose(f) && ok && guide_accepts_tool(&chat->json,fn,text))
                 call=serialize_call(name,text,id,index,stream);
         }
@@ -305,6 +315,9 @@ static char *json_call(QChat *chat,const char *body,long id,int index,int stream
     free(text);
     free(name);
     json_free(&j);
+    if (values==&inner && args) json_free(&inner);
+    free(decoded);
+    free(source);
     return call;
 }
 

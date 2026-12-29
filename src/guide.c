@@ -342,6 +342,39 @@ int guide_accepts(const Guide *g,const char *object) {
     return consume(&c,object,strlen(object)) && c.mode==DONE;
 }
 
+// Some native templates emit one extra JSON string around a structured
+// value, or a trailing comma. Repair only complete delimited values.
+// The caller owns *text and must still check the decoded schema.
+int guide_parse_args(Json *j,char **text,int unwrap) {
+    for (int pass=0;pass<=unwrap;pass++) {
+        char *s=*text;
+        if (!s) return 0;
+        int quote=0,escape=0;
+        char prev=0;
+        for (size_t i=0;s[i];i++) {
+            char ch=s[i];
+            if (quote) {
+                if (escape) escape=0;
+                else if (ch=='\\') escape=1;
+                else if (ch=='"') { quote=0; prev=ch; }
+            } else if (ch=='"') quote=1;
+            else if (!strchr(" \n\t\r",ch)) {
+                if (ch==',' && prev && !strchr("[{,:",prev)) {
+                    char next=s[i+1+strspn(s+i+1," \n\t\r")];
+                    if (next=='}' || next==']') s[i]=' ';
+                }
+                prev=ch;
+            }
+        }
+        if (!json_parse(j,s)) { json_free(j); return 0; }
+        if (pass==unwrap || !json_is(j,1,'"')) return 1;
+        *text=json_string(j,1);
+        json_free(j);
+        free(s);
+    }
+    return 0;
+}
+
 int guide_accepts_tool(Json *j,size_t function,const char *object) {
     Guide *g=calloc(1,sizeof(Guide));
     if (!g) return 0;
@@ -699,6 +732,7 @@ static const char *prepare(Guide *g,Json *j,char **body,int stories,int qwen) {
                 fputs("\nUse the available tools to obtain missing facts before answering. "
                       "For requests about files or the workspace, inspect the relevant files first. "
                       "Never invent file contents or tool results. Reuse results already in the conversation. "
+                      "If a tool reports invalid arguments, correct them before retrying. "
                       "Use $answer only when you can answer from the evidence "
                       "or when no tool is needed.",f);
             }

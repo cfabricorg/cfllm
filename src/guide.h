@@ -13,6 +13,7 @@ const char *guide_prepare(Guide **out,char **body,int stories,int qwen);
 Guide *guide_parameters(const char *schema);
 int guide_accepts(const Guide *g,const char *object);
 // Native Qwen calls follow the advertised strictness of the function.
+int guide_parse_args(Json *j,char **text,int unwrap);
 int guide_accepts_tool(Json *j,size_t function,const char *object);
 void guide_free(Guide *g);
 int guide_auto_tools(const Guide *g);
