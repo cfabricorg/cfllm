@@ -24,8 +24,10 @@ parser.add_argument("--private-weights", action="store_true",
                     help="Charge a private in-memory copy of a local GGUF to this Linux cgroup")
 parser.add_argument("--fill", action="store_true", help="Fill the requested context with GLM-4.7 chat input")
 args = parser.parse_args()
-if args.repeat < 1 or args.tokens < 2:
-    parser.error("Use positive repetitions and at least two generated tokens")
+if args.repeat < 1 or args.tokens < 1:
+    parser.error("Use positive repetitions and token counts")
+if args.tokens == 1 and args.server_port is None:
+    parser.error("Use --server-port for one-token latency or at least two tokens for CLI decode")
 if args.server_port is not None:
     if not 1 <= args.server_port <= 65535:
         parser.error("Invalid port")
@@ -83,6 +85,7 @@ def measure_server(context, prompt):
         raise SystemExit("Unexpected GLM prompt length for --fill")
     record = dict(port=args.server_port, context=context, prompt=total, cached=total - timing["prompt_n"],
                   prompt_ms=timing["prompt_ms"], tokens=tokens, decode=timing["predicted_per_second"],
+                  decode_tokens=timing["predicted_n"], elapsed_ms=round(elapsed * 1000, 3),
                   elapsed_s=round(elapsed, 4))
     print(json.dumps(record), flush=True)
     return result["choices"][0]["message"]["content"], tokens
