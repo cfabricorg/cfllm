@@ -2,6 +2,7 @@
 #include "../kernels/fcuda.h"
 #include "../guide.h"
 #include "../speculative.h"
+#include "../timing.h"
 #include "../config.h"
 #include "qwen4.h"
 #include <math.h>
@@ -408,7 +409,11 @@ static int next_greedy(FlashSession *q,int remaining) {
             for (int i=1;i<4;i++)
                 if (ids[i]<0 || ids[i]>=s->model->shape->vocab || ft_stop(q->engine->tokens,ids[i]))
                     return advance(q,q->token,1);
+            const char *trace=getenv("CFLLM_FLASH_TRACE");
+            int timed=trace && !strcmp(trace,"1");
+            double begin=timed ? seconds() : 0;
             if (flash_verify4(s,ids,q->ready)) return 1;
+            double elapsed=timed ? seconds()-begin : 0;
             // Keep the anchor and matched inputs. The first correction
             // or bonus becomes the next input after draining ready[].
             q->available=cf_verified_rows(ids+1,q->ready,4,-1,-1);
@@ -416,9 +421,9 @@ static int next_greedy(FlashSession *q,int remaining) {
             q->token=q->ready[0];
             q->cursor=1;
             if (q->available<=2) q->backoff=8;
-            const char *trace=getenv("CFLLM_FLASH_TRACE");
-            if (trace && !strcmp(trace,"1"))
-                fprintf(stderr,"GLM lookup position=%d proposed=3 matched=%d\n",start,q->available-1);
+            if (timed)
+                fprintf(stderr,"GLM lookup position=%d proposed=3 matched=%d verify_ms=%.3f\n",
+                        start,q->available-1,elapsed*1000);
             return 0;
         }
     }

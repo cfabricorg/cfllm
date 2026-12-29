@@ -569,7 +569,7 @@ static void show_usage(void) {
          "\n"
          "  GLM-4.7-Flash on CUDA\n"
          "    CFLLM_FLASH_NO_DRAFT=1   Disable greedy prompt lookup verification\n"
-         "    CFLLM_FLASH_TRACE=1      Log lookup positions and matches to stderr\n"
+         "    CFLLM_FLASH_TRACE=1      Log lookup positions, matches and verification time to stderr\n"
          "\n"
          "  CUDA and HIP\n"
          "    CFLLM_CUDA_STAGED=1      Force staged CUDA for Gemma 4, Qwen4 and Flash\n"
