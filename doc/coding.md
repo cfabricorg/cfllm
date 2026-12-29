@@ -36,6 +36,50 @@ examples](../tests/data/coding-tools.jsonl) remain read-only.
   weights unchanged. To test the same server without either feature,
   restart it with `./cfllm --no-learn etc/gpu/qwen3-code.toml`.
 
+## Suggest the edited source
+
+On a greedy chat request with `--learn` or `--learn-from`, Qwen3,
+Gemma 4 and Qwen4 can verify an expected reply supplied by the editor.
+This works on the lookup path. Disable an auxiliary drafter such as
+MTP when testing it. A matching tool draft takes precedence. The worker
+encodes the hint separately, so it leaves the prompt and context offsets
+unchanged. Only model-verified tokens are returned. The first mismatch
+discards the rest of the proposal. Use `--no-learn` to ignore hints.
+
+For example, an editor can send the previous file as `prediction.content`
+or apply a tentative edit in memory first and send that text. The user
+message must still contain the actual task and any source the model needs.
+
+```json
+{
+  "model": "qwen3-8b",
+  "temperature": 0,
+  "messages": [
+    {"role": "user", "content": "Change count to size. Return only the revised function.\n\ndef total(items):\n    count = len(items)\n    return count"}
+  ],
+  "prediction": {
+    "type": "content",
+    "content": "def total(items):\n    size = len(items)\n    return size"
+  }
+}
+```
+
+Without a `prediction` field, the worker can draft one literal change
+from the last user message. Start with `Change X to Y`, `Rename X to Y`
+or `Replace X with Y`, then put a blank line and the multiline source.
+A single fenced block also works. Use simple names, numbers or quoted
+literals up to 128 bytes each. The old text must occur exactly once,
+outside any larger identifier. A request involving multiple occurrences,
+like the example above, needs an explicit hint for this shortcut.
+
+The worker skips malformed or oversized hints. The encoded draft must be
+3–1,024 tokens and the input JSON string at most 8,192 bytes, including
+quotes and escapes. For automatic edits that byte limit applies to the
+entire last user message. Neither path runs a tool or applies an edit.
+Run `python3 tests/prediction.py qwen3` with local weights to check stale,
+incorrect and oversized hints, output limits and the opt-out. The check
+also accepts `gemma4` and `qwen4`.
+
 ## Check correctness and elapsed time
 
 Run one client against a fresh server. The first command offers all
@@ -47,7 +91,7 @@ The checks never execute tool calls or generated code.
 
 ```sh
 python3 tests/coding.py -p 8183
-python3 tests/coding.py -p 8183 --code
+python3 tests/coding.py -p 8183 --code --instructions
 ```
 
 The rewrite check ignores outer whitespace. The Python check accepts a
@@ -65,9 +109,21 @@ startup and took 5.69 s with drafts and 21.32 s with learning disabled.
 | Learning disabled | 18/18 | 709 | 52.92 s | 13.40 | 2.67 s |
 | Reviewed examples and live learning | 18/18 | 709 | 6.70 s | 105.90 | 0.37 s |
 
-These requests use repeated forms. In two separate runs of `--code`
-with learning, exact rewrites reached 62–65 tokens/s and fresh functions
-reached 14–15 tokens/s. GPU contention can change these times considerably.
+The tool requests use repeated forms. For source output, `--code
+--instructions` sends a separate [source policy](../tests/data/code-output.txt)
+requesting complete definitions without Markdown. The following Thor runs
+used live learning and the automatic edit shortcut, with no editor hints.
+
+| CUDA worker | Exact rewrites | Tokens/s | Fresh Python functions | Tokens/s |
+|---|---:|---:|---:|---:|
+| Qwen3 8B | 3/3 | 65.39 | 2/2 | 14.88 |
+| Gemma 4 31B | 3/3 | 52.37 | 1/2 | 6.38 |
+
+Gemma used floor division on negative numerators in a ceiling-division
+function. For example, its answer for `-3` divided by `2` was `-2`
+instead of `-1`. The rate includes that failed response. These small
+checks distinguish copying from writing new code. GPU contention can
+change the times considerably.
 
 To compare Gemma, stop the first server and run the following commands
 in separate terminals. The optional `--instructions` flag sends the
@@ -87,6 +143,7 @@ even with identical answers, especially when another worker is active.
 ```sh
 ./cfllm --cuda --no-mtp -c 2048 --learn --learn-from tests/data/coding-tools.jsonl etc/gemma4.toml
 python3 tests/coding.py -p 8181 --instructions
+python3 tests/coding.py -p 8181 --code --instructions
 ```
 
 ## Train the student to choose a project test
