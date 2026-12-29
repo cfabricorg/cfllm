@@ -12,6 +12,8 @@
 #endif
 enum { VOCAB=GPT_VOCAB, TILE=GPT_TILE, LOCAL_SLOTS=256 };
 enum { PREFILL=16 };
+extern int gpt_winner(const float *,const int *,int);
+extern int draft_width(int,int,const int *,const int *);
 extern int gpt_draft(const int *,int,int *,int);
 static BenchStats *benchmarkStats;
 void gpt_metal_benchmark(BenchStats *s) { benchmarkStats=s; }
@@ -126,6 +128,8 @@ static Bindings finalRms, head, winnersArgs;
 // Only retain GGUF views. Scratch and growable KV stay outside the set.
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
 static id<MTLResidencySet> modelWeights API_AVAILABLE(macos(15.0));
+static dispatch_group_t loadingWeights;
+static BOOL residencyStarted;
 #endif
 static double lastCompute;
 
@@ -387,32 +391,19 @@ static int forward(const int *tokens,int pos,int batch,int predict,int *out) {
         lastCompute=NSProcessInfo.processInfo.systemUptime;
         for (int t=0;t<predict;t++) {
             float *s=(float *)logits.contents+t*vocabRows;
-            uint32_t *bestIds=(uint32_t *)candidates.contents+t*(vocabRows/128);
+            int *bestIds=(int *)candidates.contents+t*(vocabRows/128);
             int best=0;
             if (output_allowed) {
                 best=-1;
                 for (int i=0;i<vocabRows;i++)
                     if (output_allowed[i] && (best<0 || s[i]>s[best])) best=i;
-                if (best<0) return 1;
-            } else for (int i=0;i<vocabRows/128;i++) {
-                if (bestIds[i]>=vocabRows) return 1;
-                if (s[bestIds[i]]>s[best]) best=bestIds[i];
-            }
-            if (!isfinite(s[best])) return 1;
+            } else best=gpt_winner(s,bestIds,vocabRows);
+            if (best<0 || !isfinite(s[best])) return 1;
             out[t]=vocabRows==VOCAB ? best : vocab_token(vocabPages.contents,best);
         }
         if (traceMetal) trace_batch(cmd,pos,batch,predict,start,submit,committed);
         return 0;
     }
-}
-
-// A costly wide verification can still have a predictable first guess.
-// Prefer a width with measured savings while the full width cools down.
-static int draft_width(int guesses,int generated,const int *cost,const int *retryAt) {
-    if (!guesses || generated>=retryAt[1+guesses]) return guesses;
-    for (int rows=guesses;rows>=2;rows--)
-        if (generated>=retryAt[rows] && cost[rows]<0) return rows-1;
-    return 0;
 }
 
 // A rejected row is ahead of the accepted position. The local ring has
@@ -563,14 +554,25 @@ static int prefill(NSArray<NSNumber *> *tokens,int split,int *cached) {
 }
 
 
+static void trace_load(const char *stage) {
+    if (!traceMetal) return;
+    static double previous;
+    double now=NSProcessInfo.processInfo.systemUptime;
+    if (previous) fprintf(stderr,"Metal load %s %.3fs\n",stage,now-previous);
+    previous=now;
+}
+
 static int setup(const char *path) {
+    trace_load("start");
     if (metal_session() || gpt_open(path,&g)) return 1;
     gpu=MTLCreateSystemDefaultDevice();
     if (!gpu) { fprintf(stderr,"Metal unavailable\n"); return 1; }
     queue=[gpu newCommandQueue];
+    trace_load("device and mapping");
     NSError *error=nil;
     id<MTLLibrary> lib=gpt_library(&error);
     if (!lib) { NSLog(@"%@",error); return 1; }
+    trace_load("shader library");
     gate=pipeline(lib,@"gate_up");
     gateBatch=pipeline(lib,@"gate_batch");
     down=pipeline(lib,@"down_mix");
@@ -603,6 +605,7 @@ static int setup(const char *path) {
     prepare_attention(lib);
     windowAttention=pipeline(lib,@"window_attention");
     merge=pipeline(lib,@"merge_attention");
+    trace_load("pipelines");
     partials=alloc_buffer(((context+127)/128)*64*66*4);
     state=alloc_buffer(PREFILL*2880*4); residual=alloc_buffer(PREFILL*2880*4); norm=alloc_buffer(PREFILL*2880*4);
     q=alloc_buffer(PREFILL*4096*4); k=alloc_buffer(PREFILL*512*4); v=alloc_buffer(PREFILL*512*4); mix=alloc_buffer(PREFILL*4096*4);
@@ -615,6 +618,7 @@ static int setup(const char *path) {
     }
 #endif
     prepare_bindings();
+    trace_load("bindings");
     select_cache(chatCache);
     return 0;
 }
@@ -626,6 +630,17 @@ static NSRegularExpression *split;
 // ordered representation for the draft predictor, never for the model.
 static int symbols[VOCAB], decimalToken[1000];
 
+// Short BPE pieces have many equal lengths and shared prefixes. Hash
+// every byte and let CFData equality resolve collisions.
+static CFHashCode piece_hash(const void *key) {
+    CFDataRef piece=key;
+    const UInt8 *bytes=CFDataGetBytePtr(piece);
+    CFIndex length=CFDataGetLength(piece);
+    uint32_t hash=2166136261u;
+    for (CFIndex i=0;i<length;i++) hash=(hash^bytes[i])*16777619u;
+    return hash;
+}
+
 static int vocabulary(void) {
     for (int i=0;i<1000;i++) decimalToken[i]=-1;
     int decode[324];
@@ -635,8 +650,10 @@ static int vocabulary(void) {
         int direct=(i>=33 && i<=126) || (i>=161 && i<=172) || i>=174;
         decode[direct ? i : extra++]=i;
     }
-    ranks=[NSMutableDictionary dictionary];
-    pieces=[NSMutableArray array];
+    CFDictionaryKeyCallBacks keys=kCFTypeDictionaryKeyCallBacks;
+    keys.hash=piece_hash;
+    ranks=CFBridgingRelease(CFDictionaryCreateMutable(NULL,0,&keys,&kCFTypeDictionaryValueCallBacks));
+    pieces=[NSMutableArray arrayWithCapacity:VOCAB];
     long off=g.tokens_offset;
     for (int i=0;i<VOCAB;i++) @autoreleasepool {
         symbols[i]=i;
@@ -728,7 +745,10 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity,int budg
         traceDraft=trace && !strcmp(trace,"1");
         send_bytes=send_fn;
         silent=quiet;
-        return setup(path) || vocabulary() || shortlist(nil);
+        if (setup(path)) return 1;
+        int bad=vocabulary() || shortlist(nil);
+        trace_load("tokenizer");
+        return bad;
     }
 }
 
@@ -737,7 +757,22 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity,int budg
 int gpt_metal_keep_warm(int idleSeconds) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
     if (@available(macOS 15.0,*)) {
-        if (modelWeights && lastCompute) {
+        if (!modelWeights) return 0;
+        // A terminal can sit at its first prompt for several seconds.
+        // Overlap page-in with typing. The first GPU command can also
+        // fault in weights normally if input is already available.
+        if (!residencyStarted) {
+            residencyStarted=YES;
+            if (!lastCompute) lastCompute=NSProcessInfo.processInfo.systemUptime;
+            loadingWeights=dispatch_group_create();
+            dispatch_group_async(loadingWeights,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                [modelWeights commit];
+                [modelWeights requestResidency];
+            });
+        }
+        if (loadingWeights && dispatch_group_wait(loadingWeights,DISPATCH_TIME_NOW)) return 1;
+        loadingWeights=nil;
+        if (lastCompute) {
             // Health checks and completion replay must not renew the timeout.
             if (NSProcessInfo.processInfo.systemUptime-lastCompute>=idleSeconds) {
                 [modelWeights endResidency];
@@ -756,7 +791,10 @@ int gpt_metal_keep_warm(int idleSeconds) {
 // cache is published. The first request writes KV from position zero.
 int gpt_metal_warmup(void) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    if (@available(macOS 15.0,*)) [modelWeights commit];
+    if (@available(macOS 15.0,*)) {
+        [modelWeights commit];
+        residencyStarted=YES;
+    }
 #endif
     int input[TILE]={42,17,81,39}, output[TILE];
     int width=MIN(tileWidth,context);
@@ -872,6 +910,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (tokens.count>=context) return 400;
         limit=MIN(effort && !direct ? 1536 : 512,context-(int)tokens.count);
     }
+    if (reply && tokens.count<context) limit=MIN(limit,context-(int)tokens.count);
     if (limit<1 || tokens.count+limit>context) return 400;
     Sampling planning={0};
     if (plan) {
@@ -939,7 +978,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     NSMutableData *completion=history ? [NSMutableData dataWithLength:limit*sizeof(int)] : nil;
     int *output=completion.mutableBytes;
     if (replay) pos+=replay-1;
-    int ready[TILE], cursor=0, count=0, proposed=0, accepted=0;
+    int ready[PREFILL], cursor=0, count=0, proposed=0, accepted=0;
     int cost[TILE+1]={0}, retryAt[TILE+1]={0}, skipped=0;
     while (generated<limit) {
         if (generated<replay) next=((const int *)prior.bytes)[generated];
@@ -986,18 +1025,24 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         if (generated==limit) break;
         if (generated<replay) continue;
         if (cursor==count) {
-            int input[TILE]={next};
+            int input[PREFILL]={next};
             int room=MIN(tileWidth,limit-generated);
             // A length-limited replay can end partway through this header.
             // Advance KV in batches without scoring known control tokens.
             int offset=generated-transitionAt;
             if (transitionAt>=0 && offset<TRANSITION_COUNT) {
-                count=MIN(room,TRANSITION_COUNT-offset);
-                memcpy(ready,finalTransition+offset,count*sizeof(int));
+                // Known header tokens can use the wide Chapel prefill tile.
+                // Score only the first answer row, leaving sampling to its
+                // normal path when a grammar or temperature is active.
+                int width=tileWidth==1 ? 1 : promptWidth;
+                int headers=MIN(MIN(width,limit-generated),TRANSITION_COUNT-offset);
+                int predict=!custom && headers<width && generated+headers<limit;
+                count=headers+predict;
+                memcpy(ready,finalTransition+offset,headers*sizeof(int));
                 memcpy(input+1,ready,(count-1)*sizeof(int));
-                if (forward(input,pos,count,0,NULL)) return stream ? 0 : 500;
+                if (forward(input,pos,count,predict,ready+headers)) return stream ? 0 : 500;
                 pos+=count;
-                forced+=count;
+                forced+=headers;
                 cursor=1;
                 next=ready[0];
                 continue;
@@ -1069,7 +1114,13 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
         timing.predicted_per_second,visible,visible/(end-start),first);
     NSString *answer=[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] ?: @"";
     if (fd<0) {
-        if (!answer.length) { fprintf(stderr,"No final answer within token budget\n"); return 400; }
+        if (!answer.length) {
+            active->output=nil;
+            active->replyStart=active->prepared=0;
+            fprintf(stderr,"No visible answer (%d/%d output tokens, %d reasoning). "
+                    "Try a larger -n or --effort none.\n",generated,limit,reasoning);
+            return 422;
+        }
         if (reply) return (*reply=strdup(answer.UTF8String)) ? 0 : 500;
         puts(answer.UTF8String);
         return 0;

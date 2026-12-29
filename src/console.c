@@ -5,6 +5,7 @@
 #include "models/fsession.h"
 #include "json.h"
 #include <stdio.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -65,7 +66,7 @@ static char *respond(const Console *c,char *body) {
     char *answer=NULL;
     if (c->metal) {
         int rc=c->metal(body,c->limit,&answer);
-        if (rc) fprintf(stderr,rc==400 ? "Invalid GPT-OSS chat or context exceeded\n" : "Metal decode failed\n");
+        if (rc && rc!=422) fprintf(stderr,rc==400 ? "Invalid GPT-OSS chat or context exceeded\n" : "Metal decode failed\n");
     } else if (c->flash) flash_reply(-1,c->flash,body,1,c->thinking,&c->sampling,&answer);
     else if (c->model==LOCAL_INK) ink_reply(-1,body,1,c->context,&c->sampling,&answer);
     else local_reply(-1,c->story,body,!c->story,&c->sampling,c->model,&answer);
@@ -112,6 +113,11 @@ int console_chat(const Console *c) {
         if (!user) {
             if (!c->interactive) break;
             if (tty) { fputs(">>> ",stderr); fflush(stderr); }
+            if (tty && c->prepare_next) {
+                struct pollfd input={0,POLLIN,0};
+                while (count && poll(&input,1,0)==0 && c->prepare_next()) {}
+                while (c->keep_warm && c->keep_warm(c->idle) && poll(&input,1,500)==0) {}
+            }
             long n=getline(&line,&size,stdin);
             if (n<0) {
                 if (tty) fputc('\n',stderr);
@@ -151,7 +157,7 @@ int console_chat(const Console *c) {
         double elapsed=bench_stats ? seconds()-start : 0;
         free(body);
         if (!answer) {
-            fprintf(stderr,tty ? "Turn failed. Try a shorter prompt or /clear to reset the conversation.\n" :
+            if (!c->metal) fprintf(stderr,tty ? "Turn failed. Try a shorter prompt or /clear to reset the conversation.\n" :
                                 "Generation failed.\n");
             if (!tty || ferror(stdout)) { rc=1; break; }
             continue;

@@ -97,3 +97,30 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
     }
     return guesses;
 }
+
+// During cooldown, verify a shorter prefix only if that width has saved
+// time. Index by total rows, including the already committed anchor.
+export proc draft_width(guesses: int(32), generated: int(32),
+                        cost: c_ptrConst(int(32)), retryAt: c_ptrConst(int(32))): int(32) {
+    if guesses <= 0 then return 0:int(32);
+    if generated >= retryAt[guesses+1] then return guesses;
+    var rows = guesses:int;
+    while rows >= 2 {
+        if generated >= retryAt[rows] && cost[rows] < 0 then return (rows-1):int(32);
+        rows -= 1;
+    }
+    return 0:int(32);
+}
+
+// Metal emits one winning row per 128 logits, in vocabulary order.
+// Preserve the first winner on ties, including row zero.
+export proc gpt_winner(scores: c_ptrConst(real(32)), ids: c_ptrConst(int(32)),
+                       rows: int(32)): int(32) {
+    var best = 0;
+    for i in 0..<rows/128 {
+        const candidate = ids[i]:int;
+        if candidate < 0 || candidate >= rows then return -1:int(32);
+        if scores[candidate] > scores[best] then best = candidate;
+    }
+    return best:int(32);
+}

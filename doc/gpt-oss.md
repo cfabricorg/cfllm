@@ -16,7 +16,7 @@ Run these commands from the CFLLM repository root.
 
 ```sh
 make -C ../cfabric cfabric
-make metal
+make
 make fetch-gpt-oss
 ./cfllm inspect etc/gptoss.toml
 ```
@@ -68,6 +68,16 @@ See the [API guide](api.md#tool-calls) for tool calls and structured output.
 
 ## Reasoning and output limits
 
+For `./cfllm -c 128k --auto chat etc/gptoss.toml`, 128k is the conversation
+capacity. Each turn defaults to 512 output tokens. Metal chat defaults to
+low effort and caps analysis at 64 tokens (256 for medium, 512 for high),
+at most half the turn budget. Below 16 output tokens it starts directly
+in the final channel. An explicit reasoning cap overrides these limits.
+While the terminal waits for input, Metal prepares the visible reply and
+next user header for reuse. A failed CLI turn with no visible answer is
+discarded. The cache keeps the prompt for a retry. Near the end of the
+context the console shortens the output budget to the remaining space.
+
 The output budget includes reasoning. The CLI displays the final answer.
 For HTTP requests without a token limit, explicit `low`, `medium` and
 `high` reasoning levels allow up to 1,536 tokens. Other requests default
@@ -80,7 +90,7 @@ The model decides when to answer. For a hard ceiling, add
 `--max-reasoning-tokens 128` to `run` or to the server command.
 The HTTP fields `reasoning_effort` and `max_reasoning_tokens` override
 the corresponding CLI defaults, which override the same keys in
-`[gptoss]`. There is no separate reasoning cap by default.
+`[gptoss]`. For `run` and HTTP there is no separate reasoning cap by default.
 
 At the ceiling CFLLM closes analysis and starts the final answer. Allow
 space in the total limit for six Harmony control tokens and the answer.
@@ -132,11 +142,12 @@ tiles and reuses only the exact matching prefix of the returned token
 IDs. This costs extra GPU work when the client never follows up.
 
 On macOS 15 or newer, if the GGUF fits the GPU's recommended working
-set, `--warmup` also asks Metal to keep the mapped weights resident
-between turns. This can hold about 12 GiB of unified memory for GPT-OSS
-20B. The server stops renewing the request after `idle_seconds` without
-inference (120 seconds in `etc/gptoss.toml`). Health checks do not reset
-this timer. Run one copy of the weights at a time on a 32 GiB Mac.
+set, terminal chat and servers with `--warmup` ask Metal to keep the
+mapped weights resident between turns. Terminal chat begins loading
+weights in the background at the first prompt. This can hold about
+12 GiB of unified memory for GPT-OSS 20B. Both stop renewing the request
+after `idle_seconds` without inference (120 seconds in `etc/gptoss.toml`).
+Health checks do not reset this timer. Run one copy of the weights at a time on a 32 GiB Mac.
 
 ## Prompt caching and replay
 

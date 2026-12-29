@@ -20,6 +20,9 @@ typedef struct Console {
     Story *story;
     struct FlashSession *flash;
     int (*metal)(const char *,int,char **);
+    int (*prepare_next)(void);
+    int (*keep_warm)(int);
+    int idle;
 } Console;
 int console_chat(const Console *c);
 int local_learn(int model,struct FlashSession *flash,int online,const char *examples);

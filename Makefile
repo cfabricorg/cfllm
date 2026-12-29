@@ -33,8 +33,11 @@ ROUTE := $(BUILD)/route.o
 CUDA := $(BUILD)/cuda.o
 SCALAR := $(BUILD)/qwen4-scalar.o
 
+MIXED_LINK := --link
 # CFabric's arm64 Mach-O --link accepts source files only.
 ifeq ($(shell $(CF) --print-target),target=aarch64-macos)
+# Use the hosted linker for targets that include the host NEON object.
+MIXED_LINK :=
 QWEN4 := src/kernels/qwen4.chpl
 DENSE := src/kernels/dense.chpl
 VERIFY := src/kernels/verify.chpl
@@ -153,7 +156,7 @@ OBJECTS += $(GGAVX) $(GGARM)
 cfllm: src/train/q3tune.h src/train/head.h src/models/q3ops.h src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/models/inkling.h src/models/ink-layout.h src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: $(HIP_HEADERS) src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
-	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) $(GATEWAY_FLAGS) $(LINK_FLAGS) $(MIXED_LINK) -o $@.new $(SERVER) $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
 
 $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE) $(JSON)
@@ -329,6 +332,7 @@ $(BUILD)/gptoss.dylib: src/models/gptoss-metal.m src/timing.h $(BUILD)/gpt-draft
 
 ifeq ($(shell uname -s),Darwin)
 .PHONY: metal
+all: metal
 metal: cfllm $(BUILD)/gptoss.dylib
 endif
 
@@ -353,7 +357,7 @@ clean:
 	rm -f $(BUILD)/linear-test $(BUILD)/project-*.so $(BUILD)/project.so
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test
 	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
-	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
+	rm -f $(BUILD)/gptoss.dylib $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/bench-chapel $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
@@ -533,7 +537,7 @@ $(BUILD)/cuda-tuned.o: src/kernels/cuda.c $(G4_CUDA_HEADERS) src/kernels/draft.h
 	$(CF) --grow-buffers -DCFLLM_TUNED -I$(BUILD) -c -o $@ $<
 
 $(BUILD)/cfllm-tuned: $(SERVER) $(HIP_HEADERS) $(filter-out $(CUDA),$(OBJECTS)) $(BUILD)/cuda-tuned.o
-	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h $(CUDA),$(OBJECTS)) $(BUILD)/cuda-tuned.o
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@.new $(SERVER) $(filter-out %.h $(CUDA),$(OBJECTS)) $(BUILD)/cuda-tuned.o
 	mv $@.new $@
 
 $(BUILD)/qwen4-tuned-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda-tuned.o $(QWEN4)
@@ -776,7 +780,7 @@ check-inkling: cfllm $(BUILD)/ink-token $(BUILD)/ink-pack
 
 # Slow end-to-end execution of the embedded GPU instructions without HIP.
 $(BUILD)/ink-wave: $(SERVER) tests/hip-wave.c $(HIP_HEADERS) $(OBJECTS) src/models/inkling.h src/models/ink-layout.h
-	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -Du_int32_t=uint32_t -DINK_WAVE $(LINK_FLAGS) --link -o $@.new $(filter-out src/kernels/hip.c,$(SERVER)) tests/hip-wave.c $(filter-out %.h,$(OBJECTS))
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -Du_int32_t=uint32_t -DINK_WAVE $(LINK_FLAGS) $(MIXED_LINK) -o $@.new $(filter-out src/kernels/hip.c,$(SERVER)) tests/hip-wave.c $(filter-out %.h,$(OBJECTS))
 	mv $@.new $@
 
 .PHONY: check-ink-wave
@@ -797,7 +801,7 @@ check-ink-cuda: $(BUILD)/ink-cuda-test
 
 # Execute the CUDA kernel source on CPU through the production model path.
 $(BUILD)/ink-cuda-host: $(SERVER) $(INK_SIM) $(HIP_HEADERS) $(OBJECTS) src/models/inkling.h src/models/ink-layout.h
-	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -I$(dir $(CF))include -Du_int32_t=uint32_t $(LINK_FLAGS) --link -o $@.new $(SERVER) tests/ink-cuda.c $(filter-out $(CUDA) %.h,$(OBJECTS))
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) -I$(dir $(CF))include -Du_int32_t=uint32_t $(LINK_FLAGS) $(MIXED_LINK) -o $@.new $(SERVER) tests/ink-cuda.c $(filter-out $(CUDA) %.h,$(OBJECTS))
 	mv $@.new $@
 
 .PHONY: check-ink-cuda-host
@@ -830,7 +834,7 @@ $(BUILD)/flash-token-test: tests/flash-token.c src/models/flash.c src/models/fto
 	$(CF) --grow-buffers --link -o $@ $(filter %.c,$^)
 
 $(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggdot.h $(GGAVX) $(GGARM) src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
-	$(CF) -I$(LSP) -I$(BUILD) -DFLASH_OBSERVE --grow-buffers --link -o $@ $(filter-out %.h %.inc src/kernels/cuda.c,$^)
+	$(CF) -I$(LSP) -I$(BUILD) -DFLASH_OBSERVE --grow-buffers $(MIXED_LINK) -o $@ $(filter-out %.h %.inc src/kernels/cuda.c,$^)
 
 .PHONY: check-flash-cpu
 check: check-flash-cpu

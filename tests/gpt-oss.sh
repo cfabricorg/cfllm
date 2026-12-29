@@ -3,6 +3,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 ./cfllm inspect etc/gptoss.toml | grep -q "MXFP4 tensors=72"
+# Repeated greetings used to exhaust the output budget on turn two.
+printf 'hi\nhi\nhi\n/bye\n' | ./cfllm -c 128k --auto chat --json --timings etc/gptoss.toml |
+    jq -se 'length == 3 and all(.[]; (.content | length) > 0) and
+        .[1].timings.cached_n > 0 and .[2].timings.cached_n > 0' >/dev/null
 port=$((20000 + $$ % 20000))
 base=http://127.0.0.1:$port/v1
 profile=$(mktemp build/gptoss.XXXXXX)

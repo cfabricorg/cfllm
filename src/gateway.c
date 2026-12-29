@@ -1506,10 +1506,25 @@ int inference(int argc,char **argv) {
                 fprintf(stderr,"Native GPT-OSS requires CUDA, HIP or Metal and one worker\n");
                 return 1;
             }
-            if (metal_open(warmup,vocab)) return 1;
+            if (chat && console) {
+                // Reserve most of the turn for visible text, even with a small -n.
+                if (!*cfg.reasoning_effort && cfg.context>=256) set_gpt_effort(&cfg,"low");
+                if (cfg.max_reasoning_tokens<0) {
+                    int budget=limit ? limit : cfg.context<1024 ? cfg.context/2 : 512;
+                    int cap=!strcmp(cfg.reasoning_effort,"high") ? 512 :
+                            !strcmp(cfg.reasoning_effort,"medium") ? 256 : 64;
+                    if (budget<16) cap=0;
+                    else if (cap>budget/2) cap=budget/2;
+                    cfg.max_reasoning_tokens=cap;
+                }
+            }
+            if (metal_open(warmup || chat,vocab)) return 1;
             if (console) {
                 if (!metal_console) { fprintf(stderr,"Rebuild GPT-OSS chat with make metal\n"); return 1; }
                 console->metal=metal_console;
+                console->prepare_next=prepare_next;
+                console->keep_warm=keep_warm;
+                console->idle=cfg.idle;
                 return converse(console,LOCAL_GPT,512);
             }
             if (run) return metal_chat(-1,argv[3],limit ? limit : 512,NULL)!=0;

@@ -248,6 +248,15 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         context=2048;
         vocabRows=32768;
+        float scoresTest[256]={[9]=1,[174]=1};
+        int winnersTest[]={9,174};
+        if (gpt_winner(scoresTest,winnersTest,256)!=9) return 1;
+        scoresTest[174]=2;
+        if (gpt_winner(scoresTest,winnersTest,256)!=174) return 1;
+        winnersTest[1]=-1;
+        if (gpt_winner(scoresTest,winnersTest,256)!=-1) return 1;
+        winnersTest[1]=256;
+        if (gpt_winner(scoresTest,winnersTest,256)!=-1) return 1;
         if (argc!=2 || setup(argv[1]) || vocabulary() || check_gate_batch() || check_shortlist()) return 1;
         int pattern[]={20,50,21,50,22,50,23,50}, predicted[3];
         if (gpt_draft(pattern,8,predicted,3)!=3 || predicted[0]!=24 ||
