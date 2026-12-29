@@ -20,36 +20,45 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int compact(int argc,char **argv) {
-    if (argc>2 && (!strcmp(argv[2],"--drop-experts") || !strcmp(argv[2],"--drop-caps"))) {
-        char *drop=NULL,*caps=NULL;
-        if (argc!=6 && argc!=8) return cli_usage("compact");
-        for (int i=2;i<argc-2;i+=2) {
-            if (!strcmp(argv[i],"--drop-experts") && !drop) drop=argv[i+1];
-            else if (!strcmp(argv[i],"--drop-caps") && !caps) caps=argv[i+1];
-            else return cli_usage("compact");
-        }
-        char *source=argv[argc-2],disabled[128]={0};
-        if (caps) {
-            Config cfg={0};
-            if (read_config(source,&cfg) || !cfg.snapshot) return cli_usage("compact");
-            int bits=capability_drops(caps,cfg.drop_caps);
-            if (!bits) return cli_usage("compact");
-            for (int i=1;i<CAP_COUNT;i++) if (bits & (1<<i)) {
-                size_t used=strlen(disabled);
-                if (snprintf(disabled+used,sizeof(disabled)-used,"%s%s",used ? "," : "",
-                             capability_name(i))>=sizeof(disabled)-used) return 1;
-            }
-        }
-        if (drop && expert_configure(source,drop,NULL)) return 1;
-        // Pass the same validated exclusions used by the live router.
-        char mask[40*256+1];
-        for (int l=0;l<40;l++) for (int e=0;e<256;e++)
-            mask[l*256+e]=expert_policy.drop[l][e] ? '1' : '0';
-        mask[40*256]=0;
-        char *args[]={argv[0],source,argv[argc-1],mask,disabled};
-        return python_tool("tools/compact-qwen4.py",5,args);
+// Inspection and export pass identical selections to the shard planner.
+// The inspection mode has no destination and cannot publish a checkpoint.
+static int qwen_prune(int argc,char **argv,int preview) {
+    char *drop=NULL,*caps=NULL,*source=NULL,disabled[128]={0};
+    int end=preview ? argc : argc-1,plan=0;
+    for (int i=2;i<end;i++) {
+        char *a=argv[i];
+        if (preview && !strcmp(a,"--prune-plan") && !plan) plan=1;
+        else if (!strcmp(a,"--drop-experts") && !drop && i+1<end) drop=argv[++i];
+        else if (!strcmp(a,"--drop-caps") && !caps && i+1<end) caps=argv[++i];
+        else if (*a!='-' && !source) source=a;
+        else return cli_usage(argv[1]);
     }
+    if (!source || (!drop && !caps) || preview!=plan) return cli_usage(argv[1]);
+    if (caps) {
+        Config cfg={0};
+        if (read_config(source,&cfg) || !cfg.snapshot) return cli_usage(argv[1]);
+        int bits=capability_drops(caps,cfg.drop_caps);
+        if (!bits) return cli_usage(argv[1]);
+        for (int i=1;i<CAP_COUNT;i++) if (bits & (1<<i)) {
+            size_t used=strlen(disabled);
+            if (snprintf(disabled+used,sizeof(disabled)-used,"%s%s",used ? "," : "",
+                         capability_name(i))>=sizeof(disabled)-used) return 1;
+        }
+    }
+    if (drop && expert_configure(source,drop,NULL)) return 1;
+    // Pass the same validated exclusions used by the live router.
+    char mask[40*256+1];
+    for (int l=0;l<40;l++) for (int e=0;e<256;e++)
+        mask[l*256+e]=expert_policy.drop[l][e] ? '1' : '0';
+    mask[40*256]=0;
+    char *mode=preview ? (cli_json ? "json" : "plan") : "write";
+    char *args[]={argv[0],source,preview ? "" : argv[argc-1],mask,disabled,mode};
+    return python_tool("tools/compact-qwen4.py",6,args);
+}
+
+static int compact(int argc,char **argv) {
+    if (argc>2 && (!strcmp(argv[2],"--drop-experts") || !strcmp(argv[2],"--drop-caps")))
+        return qwen_prune(argc,argv,0);
     const char *replay=NULL;
     if (argc>=8 && !strcmp(argv[argc-2],"--distill")) {
         replay=argv[argc-1];
@@ -139,6 +148,7 @@ static const Command commands[]={
         "  --tokenizer and --draft require a pack. --check validates files offline.\n"
         "  Add --verify for the complete pack digest.",pull_model},
     {"inspect","Show model, tokenizer or activity statistics","inspect MODEL\n"
+        "  cfllm inspect --prune-plan QWEN4.toml [--drop-caps LIST] [--drop-experts LIST|@FILE]\n"
         "  cfllm inspect --caps MODEL [--mmproj FILE]   Capability markers and dedicated tensors\n"
         "  cfllm inspect --cap NAME MODEL   List matching controls, e.g. tools, voice, image\n"
         "  cfllm inspect --special MODEL   List special token IDs, types and spellings\n"
@@ -345,6 +355,8 @@ int main(int argc,char **argv) {
         for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert") ||
                                    !strncmp(argv[i],"--expert-",9))
             return inspect_experts(argc,argv);
+        for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--prune-plan"))
+            return qwen_prune(argc,argv,1);
         for (int i=2;i<argc;i++)
             if (!strcmp(argv[i],"--caps") || !strcmp(argv[i],"--capabilities") || !strcmp(argv[i],"--cap"))
                 return inspect_capabilities(argc,argv);

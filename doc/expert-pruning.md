@@ -193,6 +193,14 @@ of the source revision, mask, scores and timings for each passing batch.
 
 ## 5. Export and verify
 
+Preview the exact tensor payload for the reviewed mask. The planner
+uses the same shard headers and router rows as the exporter. It writes
+no model files.
+
+```bash
+./cfllm inspect --prune-plan "$model" --drop-experts "@$work/drop.txt"
+```
+
 Allow space for a second copy of the surviving weights. A one-expert
 trial still needs nearly the full 47 GB. Choose a new directory. The
 export leaves the original intact and references its external draft.
@@ -257,6 +265,7 @@ rejects tool calls. The list applies to Qwen4 NVFP4 snapshot profiles.
 
 ```bash
 caps=vision,audio,voice,mtp
+./cfllm inspect --prune-plan "$model" --drop-caps "$caps"
 ./cfllm --drop-caps "$caps" chat "$model"
 mkdir -p "$HOME/models"
 small="$HOME/models/qwen4-text-01"
@@ -275,9 +284,17 @@ To combine this with the reviewed mask from step 4, pass both options
 in a single export. Use the same options on the source for comparison.
 
 ```bash
+./cfllm -j inspect --prune-plan "$model" --drop-caps "$caps" \
+  --drop-experts "@$work/drop.txt" > "$work/plan.json"
+jq '{saved_bytes, capability_bytes, expert_bytes, payload_after}' "$work/plan.json"
 ./cfllm compact --drop-caps "$caps" --drop-experts "@$work/drop.txt" \
   "$model" "$HOME/models/qwen4-text-pruned-01"
 ```
+
+The plan counts the shared vision weights once. For example, on full
+Qwen4, removing vision, MTP and one routed expert saved 2,612,165,624
+payload bytes. Headers and tokenizer files contribute separately to disk
+usage. A zero-byte plan sets `profile_only` to true.
 
 Marker routing describes how the decoder handles a placeholder. Removing
 all experts that handled it can also damage code or ordinary conversation.

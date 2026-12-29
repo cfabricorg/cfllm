@@ -58,6 +58,20 @@ with tempfile.TemporaryDirectory() as tmp:
     first, second = src/"first", src/"second"
     original = fixture(src)
     (src/SHARD).write_bytes(original)
+    files = set(src.iterdir())
+    args = ["inspect", "--prune-plan", src/"profile.toml"]
+    plan = json.loads(cli(*args, "--drop-caps", "video,tools", "-j").stdout)
+    assert plan["profile_only"] and not plan["saved_bytes"]
+    assert plan["capability_bytes"] == {"video": 0, "tools": 0}
+    flags = ["--drop-caps", "vision,voice,mtp,audio", "--drop-experts", "0:1"]
+    plan = json.loads(cli("-j", *args, *flags).stdout)
+    assert not plan["profile_only"] and plan["removed_experts"] == 1
+    assert plan["expert_bytes"] == 4096+12 and plan["saved_bytes"] == 4096+12+16
+    assert plan["experts_per_layer"] == [9]+[10]*39
+    assert "BYTES SAVED" in cli(*args, *flags).stdout
+    for bad in ([], ["--drop-caps", "unknown"], ["--drop-experts", "0:1-3"], [*flags, "dest"]):
+        cli(*args, *bad, ok=False)
+    assert set(src.iterdir()) == files
     args = ["compact", "--drop-experts", "1,0:4", src/"profile.toml", first]
     result = json.loads(cli("-j", *args).stdout)
     assert result["status"] == 0 and "Removed 41 experts" in result["output"]
@@ -88,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     small = src/"small"
     cli("compact", "--drop-experts", "0:1", "--drop-caps", "image,mtp", image/"profile.toml", small)
     pruned = read(small)
+    assert json.loads((small/INDEX).read_text())["metadata"]["total_size"] == plan["payload_after"]
     assert all(name.startswith("model.language_model.") for name in pruned)
     assert pruned[LAYER+"experts.1.up_proj.weight"] == bytes([2])
     cfg = json.loads((small/"config.json").read_text())

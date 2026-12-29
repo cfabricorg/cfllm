@@ -31,7 +31,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def plan_shard(path, weights, widths, remap, output, modules):
+def plan_shard(path, weights, widths, remap, output, savings):
     with path.open("rb") as f:
         size, = struct.unpack("<Q", f.read(8))
         require(0 < size <= 100_000_000, f"invalid header in {path}")
@@ -40,6 +40,7 @@ def plan_shard(path, weights, widths, remap, output, modules):
     if "__metadata__" in header:
         new["__metadata__"] = header.pop("__metadata__")
     pieces = []
+    modules = tuple(prefix for cap in savings for prefix in MODULES.get(cap, ()))
     pos = end = 0
     for name, row in sorted(header.items(), key=lambda item: item[1]["data_offsets"][0]):
         start, stop = row["data_offsets"]
@@ -48,7 +49,10 @@ def plan_shard(path, weights, widths, remap, output, modules):
                 all(type(n) is int and n > 0 for n in shape) and
                 stop-start == math.prod(shape)*SIZE[row["dtype"]], f"invalid tensor {name}")
         end = stop
-        if name.removeprefix("model.").startswith(modules):
+        module = name.removeprefix("model.")
+        if module.startswith(modules):
+            cap = next(c for c in savings if module.startswith(MODULES.get(c, ())))
+            savings[cap] += stop-start
             continue
         runs = [(start, stop)]
         match = EXPERT.fullmatch(name)
@@ -101,8 +105,27 @@ def write_profile(out, settings):
                 print(f"{key} = {json.dumps(value, ensure_ascii=False)}", file=f)
 
 
-def compact(profile, dest, mask, disabled):
-    require(not dest.exists(), f"{dest} already exists")
+def show_plan(before, total, widths, after, savings, as_json):
+    saved = before-total
+    expert_bytes = saved-sum(savings.values())
+    if as_json:
+        print(json.dumps(dict(payload_before=before, payload_after=total, saved_bytes=saved,
+                              profile_only=not saved, capability_bytes=savings, expert_bytes=expert_bytes,
+                              removed_experts=sum(widths)-sum(after), experts_per_layer=after)))
+        return
+    print(f"{'COMPONENT':<16} {'BYTES SAVED':>16} {'MiB':>10}")
+    for key, size in [*savings.items(), ("experts", expert_bytes), ("total", saved)]:
+        print(f"{key:<16} {size:>16,} {size/1048576:>10.2f}")
+    print(f"Routed experts   {sum(widths):,} -> {sum(after):,}")
+    print(f"Tensor payload   {before:,} -> {total:,} bytes")
+    if not saved:
+        print("Profile only, references original weights.")
+
+
+def compact(profile, dest, mask, disabled, mode):
+    require(mode in ("write", "plan", "json"), "unknown export mode")
+    if mode == "write":
+        require(not dest.exists(), f"{dest} already exists")
     settings = tomllib.loads(profile.read_text())
     snap = settings["snapshot"]
 
@@ -128,7 +151,7 @@ def compact(profile, dest, mask, disabled):
     removed = sum(widths)-sum(text["exuo_experts_per_layer"])
     require(removed > 0 or disabled, "no experts or capabilities selected")
     caps = disabled.split(",") if disabled else []
-    modules = tuple(prefix for cap in caps for prefix in MODULES.get(cap, ()))
+    savings = dict.fromkeys(caps, 0)
     if caps:
         snap["drop_caps"] = disabled
     if "vision" in caps:
@@ -161,11 +184,14 @@ def compact(profile, dest, mask, disabled):
                     require(key+field in weights, f"missing {key}{field}")
     for name in sorted(set(weights.values())):
         require(Path(name).name == name and name.endswith(".safetensors"), "invalid shard name")
-        plans[name] = plan_shard(src/name, weights, widths, remap, output, modules)
+        plans[name] = plan_shard(src/name, weights, widths, remap, output, savings)
     require(not weights, "missing tensors in shards")
     before = sum((src/name).stat().st_size-plan[0] for name, plan in plans.items())
     require(before == index["metadata"]["total_size"], "payload size disagrees with index")
     total = sum(plan[3] for plan in plans.values())
+    if mode != "write":
+        show_plan(before, total, widths, text["exuo_experts_per_layer"], savings, mode == "json")
+        return
     if before == total:
         # A marker-only exclusion (e.g. tools) needs no second copy of
         # the checkpoint. Resolve paths before moving the new profile.
@@ -210,6 +236,6 @@ def compact(profile, dest, mask, disabled):
 
 if __name__ == "__main__":
     try:
-        compact(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5])
+        compact(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6])
     except (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError, struct.error) as error:
         sys.exit(f"Cannot compact Qwen4 profile: {error}")
