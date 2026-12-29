@@ -92,6 +92,16 @@ static void rows(void *arg,int lane,int lanes) {
 
 static int project(State *s,const G4Matrix *w,const float *x,float *y,int n) {
     if (s->linear) return s->linear(w->type,w->data,NULL,1,w->rows,w->cols,x,y,n);
+    // A tile of activations can share one expansion of each packed row.
+    // The GEMM splits the work by output row over the same lane pool.
+    if (n>=8 && gg_gemm_supported(w->type,w->cols)) {
+        GgGemm g;
+        if (gg_gemm_begin(&g,w->type,w->data,w->stride,w->rows,w->cols,x,n,y)) {
+            q_parallel(gg_gemm_rows,&g);
+            gg_gemm_end(&g);
+            return 0;
+        }
+    }
     Projection p={w,x,y,n};
     q_parallel(rows,&p);
     return 0;

@@ -3931,3 +3931,85 @@ output. The lesson generalizes: any remaining `gg_unpack`+`cf_dot`
 projection loop is leaving roughly 4x on the table. Check other
 CPU decoders (GPT-OSS CPU path, Qwen3 native) for the same pattern
 before judging their prefill numbers.
+
+## Register tile remainders must be vectorised, not sent to a scalar tail
+
+The batched packed-weight projection (`gg_gemm` in `ggavx.c`) expands
+each packed weight once for a whole tile of prompt positions and then
+runs a register-blocked FMA loop. In a microbenchmark on a real
+projection shape (2560x2560, 256 tokens) that measured 70.9 GMAC/s
+against the shipped `gg_dot8`'s 28.4, and dequantisation became free:
+the same kernel on already-expanded FP32 weights reached 55.2 GMAC/s,
+so the expansion was no longer the cost.
+
+Integrated, it was a **regression** on every model: Sophon-4B 0.82x,
+Qwen3-Coder 0.90x. The cause was the ragged edge. Real projection row
+counts are almost never multiples of the 12-row register tile (Sophon
+q is 4096, k/v 1024, gate/up 9728 - remainders of 4 and 8), and the
+remainder rows were sent to a scalar triple loop over rows, tokens and
+reduction columns. Measured on the same shapes, that scalar tail cost
+roughly 85x more per element than the vector path, so a third of the
+rows dominated the projection.
+
+Two things fixed it. The block is now decomposed into register tiles of
+12, 8, 4, 2 and 1 rows, each a compile-time-constant microkernel, so any
+row count is covered by vector code. The token tile is padded up to a
+multiple of 32 in `gg_gemm_begin`, so there is no partial token block at
+all. After that the same build measured Sophon-4B 1.27x, Qwen3-Coder
+1.96x and Gemma4-31B 1.32x against the pre-change baseline, with greedy
+output unchanged on every oracle.
+
+The general lesson: a microbenchmark that only tests convenient sizes
+will hide this. Gate kernels on the row counts and token counts the
+decoders actually request, and treat a remainder path as part of the
+kernel rather than as an edge case.
+
+## A large accumulator that is read and written per microkernel call loses
+
+Before the register-tile version, two "properly cache-blocked" GEMM
+formulations were measured and both lost to the per-row kernels they
+were meant to replace. They packed the activation panel and blocked the
+reduction loop, which is textbook, but they accumulated into a full
+[rows][tokens] buffer. For 9728 rows by 256 tokens that is 10 MB, far
+outside L2, and it was read and written on every microkernel call. Both
+measured 20-23 GMAC/s against the shipped kernel's 23.
+
+Keeping the accumulator in registers across the whole reduction block,
+and keeping the internal result in [rows][tokens] layout so every store
+is contiguous (one transpose at the end produces the caller's layout),
+is what made the same structure reach 70 GMAC/s. Register tiles must
+also be compile-time constants: with a runtime `mr` or `nv` bound the
+accumulator array is spilled to the stack and the kernel runs several
+times slower. Measure the accumulator's cache footprint, not just the
+weight traffic.
+
+## Spreading experts over the lane pool is not free
+
+Routed (MoE) prefill was grouped by expert so each expert is read once
+per chunk instead of once per position. A second variant also spread
+the experts themselves over the lane pool, so one dispatch covered a
+whole layer instead of three dispatches per expert. It measured slower
+than leaving the expert loop serial and letting each projection
+parallelise over its own output rows: 38.6 against 40.2 tok/s on a
+764-token Qwen3-Coder prompt on an idle machine, and considerably worse
+under load. Per-lane gather and intermediate rows crowd the cache and
+expert token counts are too uneven to balance. Parallelise the
+projection, not the expert loop.
+
+## A wrong test can look like a broken kernel
+
+The first version of `tests/ggemm.c` compared the GEMM against a
+reference that called `gg_pack_k` once per weight row. That function
+encodes exactly one 256-value block, so most of every row was left
+uninitialised malloc memory. The comparison then produced differences in
+the thousands, and because the magnitude of the reference was garbage
+too, a relative tolerance happily reported "ok". The symptom was that
+results changed between builds (gcc -O2 against CFabric, and under
+AddressSanitizer) even though the kernel was correct throughout. ASan
+does not catch reads of uninitialised memory, and it cannot see a write
+that stays inside the same allocation.
+
+Write the reference first, make it obviously correct, and check the
+magnitude of both sides before trusting a tolerance. `gg_pack_k`'s
+contract is one block per call; the test now packs a row block by block
+and its differences are 1e-5 to 3e-3 on every shape.

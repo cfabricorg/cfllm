@@ -577,6 +577,67 @@ prompt plus 20 generated tokens (identical output), i.e. prefill
 measures decode 2.3 tok/s and prefill 36.9 tok/s there (14.7s warm
 wall); CFLLM's wall time now includes its ~1s lazy-mmap load.
 
+### Batched projection and grouped experts in CPU prefill
+
+CPU prompt ingestion used to stream every weight matrix once per token.
+Two changes make it stream once per chunk of up to 256 positions, on the
+CPU path only.
+
+**Grouped expert prefill.** A routed layer (Qwen3 MoE) reads each expert
+once per chunk with all the prompt positions that selected it, instead
+of once per position, so expert weight traffic is bounded by the layer's
+expert count rather than by `positions x top_k`. The router runs once
+for the whole chunk, the (position, expert) pairs are counting-sorted by
+expert, and each expert's gate/up/down run as one projection over its
+gathered positions. Routing weights and arithmetic match the
+single-position path. Layers that also carry a shared dense branch keep
+the existing single-position route. Qwen3-Coder-30B-A3B Q4_K_M on a
+764-token prompt went from 22.4 to 39.8 tok/s prefill on its own.
+
+**Batched packed-weight projection.** For a tile of eight or more
+activations, a packed Q4_K matrix is expanded once for the whole tile
+and the reduction runs as a register-blocked FMA loop
+(`gg_gemm` in `src/kernels/ggavx.c`, dispatched by
+`gg_gemm_supported()`). The activation tile is transposed once, each
+column block is packed into an L2-resident panel, and the accumulator
+lives in registers across the whole reduction. The internal result is
+kept as `[rows][tokens]` so every store is contiguous, and one transpose
+produces the caller's `[tokens][rows]` layout. Rows are split over the
+same lane pool the per-row kernels use.
+
+Register tiles are compile-time constants of 12 rows by 32 tokens, with
+8, 4, 2 and 1 row forms for the remainder, and the token tile is padded
+to a multiple of 32. Both details are load-bearing: with a runtime tile
+bound the accumulators spill to the stack, and sending remainder rows to
+a scalar loop measured ~85x more expensive per element than the vector
+path, which turned a 2.5x kernel win into an end-to-end regression.
+See [XP](rules/XP.md).
+
+Measured on this machine, 764-token prompt, alternating medians against
+the previous build, greedy output byte-identical on the counting, code
+and long-prompt oracles:
+
+| Model | Before | After | Speedup |
+|---|---:|---:|---:|
+| Sophon-4B Q4_K_M | 46.7 | 59.1 | 1.27x |
+| Qwen3-Coder-30B-A3B Q4_K_M | 22.4 | 43.8 | 1.96x |
+| Gemma4-31B Q4_K_M | 8.5 | 11.2 | 1.32x |
+
+`make build/ggemm-test && ./build/ggemm-test` compares the batched
+projection against the per-row kernels on the shapes the decoders
+request, including row counts that are not multiples of the register tile
+and token counts that are not multiples of 32. It is part of
+`make check`. `tools/bench-cpu-prefill.py` and `tools/check-greedy.py`
+are the measurement and correctness gates used above; both compare two
+binaries in one session so drift in page cache and clock affects both
+sides equally.
+
+Measured and rejected (see [XP](rules/XP.md)): spreading the experts
+themselves over the lane pool (slower than parallelising each projection
+over its own output rows), and two cache-blocked GEMM formulations that
+accumulated into a full-size buffer read and written per microkernel
+call.
+
 Reproduce:
 
 ```sh

@@ -162,3 +162,32 @@ void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float
     }
     for (int t=0;t<4;t++) out[t]=gg_dot(src,type,x+(long)t*cols,cols);
 }
+
+// Batched packed-weight projection. The public entry points live here and
+// dispatch to the host-compiled AVX-512 GEMM in ggavx.c; without it the
+// caller keeps using the per-row dot kernels, which stay the portable
+// path and the correctness reference.
+extern int gg_avx512_gemm_supported(int type,int cols);
+extern int gg_avx512_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
+                                int rows,int cols,const float *X,int nt,float *Y);
+extern void gg_avx512_gemm_rows(void *arg,int lane,int lanes);
+extern void gg_avx512_gemm_end(GgGemm *g);
+
+int gg_gemm_supported(int type,int cols) {
+    return gg_avx512_available() ? gg_avx512_gemm_supported(type,cols) : 0;
+}
+
+int gg_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
+                   int rows,int cols,const float *X,int nt,float *Y) {
+    g->owned=0; g->Xt=NULL; g->Yt=NULL;
+    if (!gg_avx512_available()) return 0;
+    return gg_avx512_gemm_begin(g,type,W,wstride,rows,cols,X,nt,Y);
+}
+
+void gg_gemm_rows(void *arg,int lane,int lanes) {
+    if (gg_avx512_available()) gg_avx512_gemm_rows(arg,lane,lanes);
+}
+
+void gg_gemm_end(GgGemm *g) {
+    if (g->owned) gg_avx512_gemm_end(g);
+}

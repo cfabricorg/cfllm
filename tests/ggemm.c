@@ -1,0 +1,153 @@
+// Numerical check for the batched packed-weight projection.
+//
+// build/ggemm-test
+//
+// gg_gemm() must agree with the per-row gg_dot()/gg_dot8() kernels on
+// every shape the decoders actually ask for, including the awkward ones:
+// row counts that are not multiples of the register tile height, token
+// counts that are not multiples of 32, and single-row / single-token
+// tiles. A greedy argmax can survive a wrong kernel, so this compares
+// the numbers themselves.
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../src/kernels/ggml.h"
+#include "../src/kernels/ggdot.h"
+
+static int failures;
+
+// CFabric's frontend does not define RAND_MAX, so use a small
+// deterministic generator instead of rand().
+static unsigned long rng_state=12345;
+static float frand(void) {
+    rng_state=rng_state*6364136223846793005UL+1442695040888963407UL;
+    return (float)((rng_state>>33)&0x7fffff)/4194304.0f-0.5f;
+}
+
+// Reference: exactly what project_n() did before the GEMM existed. Row is
+// the outer loop and the token tile the inner one, matching rows().
+static void reference(const unsigned char *W,long stride,int rows,int cols,
+                      const float *x,int n,float *out) {
+    for (int r=0;r<rows;r++) {
+        const unsigned char *src=W+(long)r*stride;
+        for (int t=0;t<n;) {
+            if (n-t>=8) {
+                float dots[8];
+                gg_dot8(src,GG_Q4_K,x+(long)t*cols,cols,dots);
+                for (int q=0;q<8;q++) out[(long)(t+q)*rows+r]=dots[q];
+                t+=8;
+            } else {
+                out[(long)t*rows+r]=gg_dot(src,GG_Q4_K,x+(long)t*cols,cols);
+                t++;
+            }
+        }
+    }
+}
+
+// The two paths accumulate in different orders, so compare with a
+// tolerance relative to the magnitude of the results rather than an
+// absolute one.
+static int close_enough(float worst,float scale) {
+    return worst<=1e-4f*(scale>1.0f?scale:1.0f);
+}
+
+static void check(int rows,int cols,int n) {
+    long stride=gg_row_bytes(GG_Q4_K,cols);
+    unsigned char *W=malloc((size_t)stride*rows);
+    float *w=malloc((size_t)cols*sizeof(float));
+    float *X=malloc((size_t)n*cols*sizeof(float));
+    float *Y=malloc((size_t)n*rows*sizeof(float));
+    float *R=malloc((size_t)n*rows*sizeof(float));
+    if (!W||!w||!X||!Y||!R) { printf("rows=%d cols=%d n=%d: alloc failed\n",rows,cols,n); failures++; goto done; }
+    // gg_pack_k encodes exactly one 256-value block, so a whole row is
+    // packed block by block. Calling it once per row leaves the rest of
+    // the row uninitialized and the comparison meaningless.
+    for (int r=0;r<rows;r++) {
+        for (int j=0;j<cols;j++) w[j]=frand();
+        for (int b=0;b<cols/256;b++)
+            if (gg_pack_k(w+(long)b*256,GG_Q4_K,W+(long)r*stride+(long)b*144)) {
+                printf("gg_pack_k failed at row %d block %d
+",r,b);
+                failures++;
+                goto done;
+            }
+    }
+    for (int i=0;i<n*cols;i++) X[i]=frand();
+    memset(Y,0,(size_t)n*rows*sizeof(float));
+    GgGemm g;
+    if (!gg_gemm_begin(&g,GG_Q4_K,W,stride,rows,cols,X,n,Y)) {
+        // Not supported on this host: nothing to compare, and the caller
+        // would use the reference path anyway.
+        printf("rows=%5d cols=%5d n=%4d: gemm unsupported here, skipped\n",rows,cols,n);
+        goto done;
+    }
+    // Serial: gg_gemm_rows(arg,0,1) covers every row.
+    gg_gemm_rows(&g,0,1);
+    gg_gemm_end(&g);
+    reference(W,stride,rows,cols,X,n,R);
+    float worst=0,scale=0;
+    long worst_at=0;
+    for (long i=0;i<(long)n*rows;i++) {
+        float d=fabsf(Y[i]-R[i]);
+        if (d>worst) { worst=d; worst_at=i; }
+        if (fabsf(R[i])>scale) scale=fabsf(R[i]);
+    }
+    int bad=!close_enough(worst,scale);
+    if (bad) failures++;
+    printf("rows=%5d cols=%5d n=%4d: max|diff| %.3e %s%s\n",rows,cols,n,worst,
+           bad?"FAIL":"ok",bad?"  (at ":"");
+    if (bad) printf("      index %ld: gemm %.7f ref %.7f)\n",worst_at,Y[worst_at],R[worst_at]);
+done:
+    free(W); free(w); free(X); free(Y); free(R);
+}
+
+int main(void) {
+    rng_state=12345;
+    printf("gg_gemm vs per-row kernels\n");
+    // Shapes taken from the models this engine runs, plus deliberate
+    // ragged sizes around the register tile (12 rows x 32 tokens).
+    static const int shapes[][3]={
+        {2560,2560,256},{4096,2560,256},{1024,2560,256},{9728,2560,256},
+        {768,2048,256},{2048,768,256},{16384,5376,32},{5376,21504,32},
+        {1,256,1},{1,256,33},{12,256,32},{11,256,32},{13,256,32},
+        {25,512,64},{100,256,17},{7,256,31},{24,256,33},{5,256,7},
+    };
+    for (unsigned i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
+        check(shapes[i][0],shapes[i][1],shapes[i][2]);
+    // Lane split must cover every row exactly once.
+    {
+        int rows=1000,cols=512,n=64;
+        long stride=gg_row_bytes(GG_Q4_K,cols);
+        unsigned char *W=malloc((size_t)stride*rows);
+        float *w=malloc((size_t)cols*sizeof(float));
+        float *X=malloc((size_t)n*cols*sizeof(float));
+        float *Y=malloc((size_t)n*rows*sizeof(float));
+        float *R=malloc((size_t)n*rows*sizeof(float));
+        for (int r=0;r<rows;r++){
+            for (int j=0;j<cols;j++)w[j]=frand();
+            for (int b=0;b<cols/256;b++)
+                if (gg_pack_k(w+(long)b*256,GG_Q4_K,W+(long)r*stride+(long)b*144)) failures++;
+        }
+        for (int i=0;i<n*cols;i++) X[i]=frand();
+        memset(Y,0,(size_t)n*rows*sizeof(float));
+        GgGemm g;
+        if (gg_gemm_begin(&g,GG_Q4_K,W,stride,rows,cols,X,n,Y)) {
+            for (int lane=0;lane<7;lane++) gg_gemm_rows(&g,lane,7);
+            gg_gemm_end(&g);
+            reference(W,stride,rows,cols,X,n,R);
+            float worst=0,scale=0;
+            for (long i=0;i<(long)n*rows;i++){
+                float d=fabsf(Y[i]-R[i]);
+                if(d>worst)worst=d;
+                if(fabsf(R[i])>scale)scale=fabsf(R[i]);
+            }
+            int bad=!close_enough(worst,scale);
+            if (bad) failures++;
+            printf("lane split (7 lanes, 1000 rows): max|diff| %.3e %s\n",worst,bad?"FAIL":"ok");
+        } else printf("lane split: gemm unsupported here, skipped\n");
+        free(W);free(w);free(X);free(Y);free(R);
+    }
+    printf("%s\n",failures?"FAILURES":"ALL OK");
+    return failures?1:0;
+}

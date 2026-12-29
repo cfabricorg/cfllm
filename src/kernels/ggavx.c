@@ -18,6 +18,8 @@
 #if defined(__x86_64__) && !defined(__CFABRIC__) && (defined(__GNUC__) || defined(__clang__))
 
 #include <immintrin.h>
+#include <stdlib.h>
+#include <string.h>
 
 int gg_avx2_available(void) {
     // Direct cpuid probe instead of __builtin_cpu_supports: the latter
@@ -343,6 +345,217 @@ void gg_prefetch(const void *p) {
     _mm_prefetch((const char *)p,_MM_HINT_T0);
 }
 
+// ---------------------------------------------------------------------------
+// Batched packed-weight GEMM for prompt prefill.
+//
+// Y[t*rows+r] = sum_j dequantised(W[r][j]) * X[t*cols+j]
+//
+// The per-row dot kernels above dequantise each packed block once per
+// group of eight activations and are fine for decode, but a prompt chunk
+// streams every weight matrix once for up to 256 positions, so the
+// dequantisation is repeated far more often than the arithmetic it feeds.
+// Here each packed weight is expanded exactly once, into a small
+// L1-resident panel, and the reduction is a register-blocked FMA loop.
+//
+// Layout note: the accumulators live in registers across the whole
+// reduction block and the internal result is kept as [rows][tokens] so
+// every store is contiguous. One transpose at the end produces the
+// caller's [tokens][rows] layout. Getting this wrong (a large
+// accumulator that is read and written per microkernel call) measured
+// slower than the per-row kernels, so the structure is deliberate.
+// ---------------------------------------------------------------------------
+
+enum { GG_MR=12, GG_NV=2, GG_KC=512 };  // 12 rows x 32 tokens per register tile
+
+__attribute__((target("avx512f,avx512bw,avx512dq")))
+static void gg_dequant_q4k_block(const unsigned char *W,long wstride,int r0,int mr,
+                                 int jc,int kc,float *out) {
+    const __m512i nmask=_mm512_set1_epi16(0x0F0F);
+    for (int m=0;m<mr;m++) {
+        const unsigned char *pb=W+(long)(r0+m)*wstride+(long)(jc/256)*144;
+        float *ob=out+(long)m*kc;
+        for (int i=0;i<kc;i+=256,pb+=144,ob+=256) {
+            float scale=half(pb),min=half(pb+2);
+            const unsigned char *s=pb+4;
+            for (int g=0;g<8;g++) {
+                int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
+                int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
+                __m512 dv=_mm512_set1_ps(scale*a), ov=_mm512_set1_ps(min*b);
+                const unsigned char *q=pb+16+32*(g/2);
+                int sh=(g%2)*4;
+                __m512i w=_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)q));
+                if (sh) w=_mm512_and_si512(_mm512_srli_epi16(w,4),nmask);
+                else    w=_mm512_and_si512(w,nmask);
+                __m512 lo=_mm512_sub_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(_mm512_castsi512_si256(w))),dv),ov);
+                __m512 hi=_mm512_sub_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(_mm512_extracti64x4_epi64(w,1))),dv),ov);
+                _mm512_storeu_ps(ob+g*32,lo);
+                _mm512_storeu_ps(ob+g*32+16,hi);
+            }
+        }
+    }
+}
+
+// Register tiles of MR rows by GG_NV*16 tokens, accumulated over kc.
+// Both dimensions are compile-time constants on purpose: with a runtime
+// bound the accumulator array is spilled to the stack and the kernel runs
+// several times slower. Real row counts are rarely multiples of 12, so
+// every smaller height is generated too and a block is decomposed into
+// these. An earlier version sent the remainder to a scalar loop, which
+// cost roughly 85x more per element than the vector path and turned a
+// 2.5x kernel win into an end-to-end regression.
+#define GG_MKERNEL(MR) \
+__attribute__((target("avx512f,avx512bw,avx512dq"))) \
+static void gg_micro_##MR##x32(const float *Apack,const float *Bp,float *Yt, \
+                                int kc,int nt,int r0,int t0) { \
+    __m512 a[MR][GG_NV]; \
+    for (int m=0;m<MR;m++) for (int v=0;v<GG_NV;v++) a[m][v]=_mm512_setzero_ps(); \
+    for (int j=0;j<kc;j++) { \
+        const float *bp=Bp+(long)j*nt+t0; \
+        __m512 x[GG_NV]; \
+        for (int v=0;v<GG_NV;v++) x[v]=_mm512_loadu_ps(bp+v*16); \
+        for (int m=0;m<MR;m++) { \
+            __m512 w=_mm512_set1_ps(Apack[(long)m*kc+j]); \
+            for (int v=0;v<GG_NV;v++) a[m][v]=_mm512_fmadd_ps(w,x[v],a[m][v]); \
+        } \
+    } \
+    for (int m=0;m<MR;m++) { \
+        float *dst=Yt+(long)(r0+m)*nt+t0; \
+        for (int v=0;v<GG_NV;v++) \
+            _mm512_storeu_ps(dst+v*16,_mm512_add_ps(_mm512_loadu_ps(dst+v*16),a[m][v])); \
+    } \
+}
+
+GG_MKERNEL(12)
+GG_MKERNEL(8)
+GG_MKERNEL(4)
+GG_MKERNEL(2)
+GG_MKERNEL(1)
+
+typedef void (*GgMk)(const float*,const float*,float*,int,int,int,int);
+// Largest tile height that fits the remaining rows.
+static GgMk gg_pick(int mr,int *take) {
+    if (mr>=12) { *take=12; return gg_micro_12x32; }
+    if (mr>=8)  { *take=8;  return gg_micro_8x32;  }
+    if (mr>=4)  { *take=4;  return gg_micro_4x32;  }
+    if (mr>=2)  { *take=2;  return gg_micro_2x32;  }
+    *take=1; return gg_micro_1x32;
+}
+
+// Panel scratch, one slice per lane. Plain statics rather than
+// _Thread_local on purpose: this file is linked by CFabric, whose linker
+// does not accept thread-local relocations. It is safe because the lane
+// pool is synchronous - every lane is inside gg_gemm_rows until the
+// dispatch returns, so no other projection can be using these buffers.
+enum { GG_MAX_LANES=16 };
+static float *gg_apack;
+static long gg_apack_cap;
+static float *gg_bpanel;
+static long gg_bpanel_cap;
+
+static int gg_reserve(float **p,long *cap,long need) {
+    if (*cap>=need) return 1;
+    free(*p);
+    *p=malloc((size_t)need*sizeof(float));
+    *cap=*p ? need : 0;
+    return *p!=NULL;
+}
+
+int gg_avx512_gemm_supported(int type,int cols);
+void gg_avx512_gemm_end(GgGemm *g);
+
+// Correct path for a partial token block. Only reachable when the caller
+// asks for fewer than 32 activations; gg_gemm_begin pads the tile up to a
+// multiple of 32, so this is a safety net rather than a hot path.
+__attribute__((target("avx512f,avx512bw,avx512dq")))
+static void gg_tail_block(const float *Apack,const float *Bp,float *Yt,
+                          int mr,int kc,int nt,int r0,int t0,int tb) {
+    for (int m=0;m<mr;m++) {
+        float *dst=Yt+(long)(r0+m)*nt+t0;
+        for (int q=0;q<tb;q++) {
+            float sum=dst[q];
+            for (int j=0;j<kc;j++) sum+=Apack[(long)m*kc+j]*Bp[(long)j*nt+t0+q];
+            dst[q]=sum;
+        }
+    }
+}
+
+int gg_avx512_gemm_supported(int type,int cols) {
+    return type==GG_Q4_K && cols>0 && cols%256==0;
+}
+
+int gg_avx512_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
+                        int rows,int cols,const float *X,int nt,float *Y) {
+    g->type=type; g->rows=rows; g->cols=cols;
+    g->W=W; g->wstride=wstride; g->X=X; g->Y=Y;
+    g->Xt=NULL; g->Yt=NULL; g->owned=0; g->nt_real=nt;
+    if (!gg_avx512_gemm_supported(type,cols) || rows<1 || nt<1) return 0;
+    // Reserve every lane's panels here, on the calling thread, so no lane
+    // allocates while the others are running.
+    if (!gg_reserve(&gg_apack,&gg_apack_cap,(long)GG_MAX_LANES*GG_MR*GG_KC)) return 0;
+    int ntp=(nt+GG_NV*16-1)&~(GG_NV*16-1);
+    if (!gg_reserve(&gg_bpanel,&gg_bpanel_cap,(long)GG_MAX_LANES*GG_KC*ntp)) return 0;
+    // Pad the token tile up to a multiple of the register tile width so
+    // the hot loop never needs a partial block. The padded columns are
+    // zeroed and simply not read back in gg_avx512_gemm_end.
+    g->Xt=malloc((size_t)cols*ntp*sizeof(float));
+    g->Yt=malloc((size_t)rows*ntp*sizeof(float));
+    if (!g->Xt || !g->Yt) { gg_avx512_gemm_end(g); return 0; }
+    g->owned=1;
+    g->nt=ntp;  // internal stride; the caller's nt is restored in end()
+    for (int t=0;t<nt;t++)
+        for (int j=0;j<cols;j++) g->Xt[(long)j*ntp+t]=X[(long)t*cols+j];
+    for (int j=0;j<cols;j++)
+        for (int t=nt;t<ntp;t++) g->Xt[(long)j*ntp+t]=0.0f;
+    memset(g->Yt,0,(size_t)rows*ntp*sizeof(float));
+    return 1;
+}
+
+void gg_avx512_gemm_rows(void *arg,int lane,int lanes) {
+    GgGemm *g=arg;
+    int rows=g->rows,cols=g->cols,nt=g->nt;
+    int first=(int)((long)rows*lane/lanes),last=(int)((long)rows*(lane+1)/lanes);
+    if (first>=last) return;
+    if (lane<0 || lane>=GG_MAX_LANES) return;
+    if (!gg_apack || !gg_bpanel) return;
+    float *apack=gg_apack+(long)lane*GG_MR*GG_KC;
+    float *bpanel=gg_bpanel+(long)lane*GG_KC*nt;
+    const float *Xt=g->Xt;
+    float *Yt=g->Yt;
+    const int TB=GG_NV*16;
+    for (int jc=0;jc<cols;jc+=GG_KC) {
+        int kc=cols-jc<GG_KC ? cols-jc : GG_KC;
+        // Pack this column block's activations once for the whole lane.
+        for (int j=0;j<kc;j++)
+            memcpy(bpanel+(long)j*nt,Xt+(long)(jc+j)*nt,(size_t)nt*sizeof(float));
+        for (int r0=first;r0<last;) {
+            int mr=last-r0<GG_MR ? last-r0 : GG_MR;
+            gg_dequant_q4k_block(g->W,g->wstride,r0,mr,jc,kc,apack);
+            // Decompose the block into register tiles of 12/8/4/2/1 rows.
+            int done=0;
+            while (done<mr) {
+                int take;
+                GgMk mk=gg_pick(mr-done,&take);
+                int t0=0;
+                for (;t0+TB<=nt;t0+=TB)
+                    mk(apack+(long)done*kc,bpanel,Yt,kc,nt,r0+done,t0);
+                if (t0<nt)
+                    gg_tail_block(apack+(long)done*kc,bpanel,Yt,take,kc,nt,r0+done,t0,nt-t0);
+                done+=take;
+            }
+            r0+=mr;
+        }
+    }
+}
+
+void gg_avx512_gemm_end(GgGemm *g) {
+    if (!g->owned) return;
+    for (int t=0;t<g->nt_real;t++)
+        for (int r=0;r<g->rows;r++) g->Y[(long)t*g->rows+r]=g->Yt[(long)r*g->nt+t];
+    free(g->Xt);
+    free(g->Yt);
+    g->Xt=NULL; g->Yt=NULL; g->owned=0;
+}
+
 int gg_avx512_available(void) {
     static int cached=-1;
     if (cached>=0) return cached;
@@ -449,6 +662,14 @@ void gg_avx512_dot8_q6k(const unsigned char *src, const float *x, int cols, floa
     (void)src; (void)x; (void)cols; for (int t=0;t<8;t++) out[t]=0.0f;
 }
 void gg_prefetch(const void *p) { (void)p; }
+int gg_avx512_gemm_supported(int type,int cols) { (void)type; (void)cols; return 0; }
+int gg_avx512_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
+                        int rows,int cols,const float *X,int nt,float *Y) {
+    (void)g; (void)type; (void)W; (void)wstride; (void)rows; (void)cols; (void)X; (void)nt; (void)Y;
+    return 0;
+}
+void gg_avx512_gemm_rows(void *arg,int lane,int lanes) { (void)arg; (void)lane; (void)lanes; }
+void gg_avx512_gemm_end(GgGemm *g) { (void)g; }
 int gg_f16_pack(const float *src, unsigned short *dst, int n) {
     (void)src; (void)dst; (void)n; return 0;
 }
