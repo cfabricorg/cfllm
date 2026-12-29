@@ -26,24 +26,28 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
     w+=row*(cols/256*210);
     for (unsigned j=0;j<cols;j+=256) {
         float d=cf_cuda_from_f16(U16(w+208));
-        for (unsigned half=0;half<2;half++) {
-            const unsigned char *p=w+64*half+i;
-            const unsigned char *h=w+128+32*half+i;
-            const signed char *s=(const signed char *)(w+192)+8*half;
-            for (unsigned part=0;part<2;part++) {
-                unsigned a=U16(p),b=U16(p+8),c=U16(p+32),e=U16(p+40);
-                unsigned l=U16(h),r=U16(h+8);
-#define DECODE(q,hi,bits,shift) (CODE((((q)>>(shift))&15)|((((hi)>>(bits))&3)<<4))-32)
-#define SCALE(q,hi,k,bits,shift) cf_cuda_pack_f16(m*DECODE(q,hi,bits,shift),m*DECODE(q,hi,(bits)+8,(shift)+8))
-#define PLANE(k,u,v,bits,shift) { float m=d*s[k]; MMA(k,SCALE(u,l,k,bits,shift),SCALE(v,r,k,bits,shift)); }
-                PLANE(0,a,b,0,0)
-                PLANE(2,c,e,2,0)
-                PLANE(4,a,b,4,4)
-                PLANE(6,c,e,6,4)
-                p+=16; h+=16; s++; x+=128;
-            }
-            x+=6*128;
-        }
+        // A 128-column half stores even and odd 16-column groups
+        // separately. Keep the 0,2,4,6 then 1,3,5,7 accumulation order.
+        // A six-bit code is the integer mantissa offset from 2^23.
+        // Shift its origin to 32 in the same exact subtraction.
+#define DECODE(q,hi,bits,shift) \
+    (cf_cuda_uint_as_float(0x4b000000u|(((q)>>(shift))&15)|((((hi)>>(bits))&3)<<4))-8388640.0f)
+#define SCALE(q,hi,bits,shift) cf_cuda_pack_f16(m*DECODE(q,hi,bits,shift),m*DECODE(q,hi,(bits)+8,(shift)+8))
+#define PLANE(k,u,v,bits,shift) { float m=d*s[k]; MMA(k,SCALE(u,l,bits,shift),SCALE(v,r,bits,shift)); }
+#define STRIPE(lo,hi,sc) do { \
+    const unsigned char *p=w+(lo)+i,*h=w+(hi)+i; \
+    const signed char *s=(const signed char *)(w+192)+(sc); \
+    unsigned a=U16(p),b=U16(p+8),c=U16(p+32),e=U16(p+40); \
+    unsigned l=U16(h),r=U16(h+8); \
+    PLANE(0,a,b,0,0) \
+    PLANE(2,c,e,2,0) \
+    PLANE(4,a,b,4,4) \
+    PLANE(6,c,e,6,4) \
+} while (0)
+        STRIPE(0,128,0); x+=128;
+        STRIPE(16,144,1); x+=7*128;
+        STRIPE(64,160,8); x+=128;
+        STRIPE(80,176,9); x+=7*128;
         w+=210;
     }
 #else
