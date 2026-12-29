@@ -59,6 +59,40 @@ static int projections(void *fn,int type,int cols) {
     return 0;
 }
 
+// Compare all four outputs against the original single-position kernels,
+// including the gap between adjacent GLM K inputs and the 64-column tail.
+static int four_rows(void) {
+    void *single,*batch;
+    for (int i=0;i<4*512;i++) cpu->x[i]=(i%37-18)/64.0f;
+    for (int k=0;k<4;k++) {
+        int type=k==0 ? GG_Q4_K : k==1 ? GG_Q5_K : k==2 ? GG_Q6_K : GG_Q8_0;
+        int d=k==3 ? 192 : 512, heads=k==3 ? 2 : 1,step=512/heads;
+        int stride=gg_row_bytes(type,d),block=gg_row_bytes(type,k==3 ? 32 : 256);
+        for (int i=0;i<8*stride;i++) cpu->weights[i]=i*79+i/11;
+        for (int i=0;i<8*stride;i+=block) {
+            if (k==2) cpu->weights[i+209]=0x84;
+            else { cpu->weights[i+1]=0x18; cpu->weights[i+3]=0x10; }
+        }
+        if (k==3) {
+            if (LOAD_KERNEL(single,fq8) || LOAD_KERNEL(batch,fbq8)) return 1;
+            GRID(batch,2,128,ADDR(weights),ADDR(x),ADDR(y),4,d,heads,step);
+        } else {
+            if (k==0 && (LOAD_KERNEL(single,fsq4) || LOAD_KERNEL(batch,ggq4))) return 1;
+            if (k==1 && (LOAD_KERNEL(single,fsq5) || LOAD_KERNEL(batch,ggq5))) return 1;
+            if (k==2 && (LOAD_KERNEL(single,fsq6) || LOAD_KERNEL(batch,ggq6))) return 1;
+            GRID(batch,2,128,ADDR(weights),ADDR(x),ADDR(y),8,d,4);
+        }
+        for (int t=0;t<4;t++) {
+            GRID(single,2,128,ADDR(weights),ADDR(x+512*t),ADDR(y+32+8*t),8/heads,d,heads,0,step);
+        }
+        if (memcmp(cpu->y,cpu->y+32,32*sizeof(float))) {
+            fprintf(stderr,"Four-row projection mismatch for type %d\n",type);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int router_rows(void *fn) {
     float *weights=(float *)cpu->weights;
     for (int i=0;i<2048;i++) cpu->x[i]=(i%13-6)/16.0f;
@@ -176,7 +210,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (router_rows(proj) || latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
+    if (four_rows() || router_rows(proj) || latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }

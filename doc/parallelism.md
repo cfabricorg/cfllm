@@ -494,7 +494,10 @@ Each worker queues up to eight prompt positions using a pinned host
 ring. The stream orders the copies to a single device argument table,
 the kernels and cache writes. Drain before ring reuse, cancellation or
 reading the next token. `fproject` assigns a warp to each packed row
-and expert or head slice. Dense K matrices reuse `ggq4` and `ggq6`.
+and expert or head slice. A single input uses the sliced projection
+kernels for dense and routed K matrices. For four prompt rows, `ggq4`,
+`ggq5`, `ggq6` and `fbq8` share a decoded block across four accumulators.
+The Q8 kernel also handles one independent input and matrix per head.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
 `fstore` one lane per cache channel and `fattend` one warp per head
 for the first 32 positions. Longer contexts split each head over 32–128
