@@ -16,9 +16,9 @@ typedef struct {
 // Prefill uses four packs and at most fourteen other grids per layer.
 // Global layers skip the V projection, leaving room for a merge.
 // Decode may merge local attention too, but skips all four packs.
-// Profiling adds one grid per layer.
+// Profiling and distillation each add one grid per layer.
 // Normalize, optionally pack, project, then reduce groups of HEAD_ROWS.
-enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=19*G4_LAYERS+3+G4_GROUPS };
+enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=20*G4_LAYERS+3+G4_GROUPS };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
     float winners[G4_GROUPS*2*HEAD_ROWS*HEAD_PARTS],logits[G4_SAMPLE_ROWS*G4_VOCAB];
@@ -29,6 +29,7 @@ struct G4Cuda {
     unsigned long weights,energy;
     void *collect;
     G4Control *host,*device;
+    float *features,*mapped_features;
     G4Work *work;
     G4Assistant *assistant;
     void *bf,*join;
@@ -41,6 +42,7 @@ struct G4Cuda {
 
 void cuda_g4_close(G4Cuda *g) {
     if (!g) return;
+    if (g->features) check(free_host(g->features),"free Gemma training features");
     if (g->energy) check(free_device(g->energy),"free Gemma activity");
     if (g->assistant) check(free_device((unsigned long)g->assistant),"free Gemma assistant");
     if (g->work) check(free_device((unsigned long)g->work),"free Gemma workspace");
@@ -228,6 +230,8 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
            g4_grid(g,g->act,n*b->gate.rows/256,256,act,sizeof(act)) ||
            (g->energy && g4_energy(g,b,n)) ||
            g4_project(g,&b->down,g4_input(g,s->gate,b->down.cols,n),s->h,n) ||
+           (g->mapped_features && g4_norm(g,n,s->h,b->out,
+               g->mapped_features+(b-g->m->layers)*n*G4_D,0,NULL)) ||
            g4_norm(g,n,s->h,b->out,s->x,1,b->scale);
 }
 
@@ -312,4 +316,23 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     g->touched=1;
     g->pos+=n;
     return 0;
+}
+
+const float *cuda_g4_features(G4Cuda *g,int pos,int n,const float *x,const float *local,
+                              const float *global) {
+    if (!g) return NULL;
+    if (!g->mapped_features) {
+        size_t bytes=G4_TILE*G4_LAYERS*G4_D*sizeof(float);
+        unsigned long addr;
+        void *host;
+        if (check(alloc_host(&host,bytes,CU_MEMHOSTALLOC_DEVICEMAP),"allocate Gemma training features")) return NULL;
+        if (check(map_host(&addr,host,0),"map Gemma training features")) {
+            check(free_host(host),"free unmapped Gemma training features");
+            return NULL;
+        }
+        g->features=host;
+        g->mapped_features=(float *)addr;
+    }
+    if (cuda_g4_forward(g,pos,n,x,local,global,NULL,NULL,0)) return NULL;
+    return g->features;
 }

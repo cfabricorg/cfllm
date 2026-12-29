@@ -103,6 +103,8 @@ SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g
 cfllm: src/models/g4profile.h src/models/g4snapshot.h
 SERVER += src/models/g4snapshot.c
 SERVER += src/train/g4learn.c
+SERVER += src/train/g4distill.c src/train/g4fit.c
+cfllm: src/train/g4fit.h
 cfllm: src/train/g4learn.h
 cfllm: src/providers.h
 SERVER += src/providers.c

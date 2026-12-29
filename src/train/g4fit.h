@@ -11,4 +11,5 @@ int g4_fit_observe(G4Moment *m,const float *teacher,const float *student,int row
 // Return 1 for an accepted layer, 0 to keep the original and -1 on error.
 int g4_fit_layer(const G4Moment *train,const G4Moment *validation,const float *original,
                  float *tuned,double *loss);
+int g4_distill(FILE *out,const G4Model *parent,const G4Model *child,const G4Replay *replay);
 #endif

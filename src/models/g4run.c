@@ -170,14 +170,19 @@ static int embedding(const G4Matrix *w,int id,float *x) {
     return 0;
 }
 
+int g4_inputs(const G4Model *m,const int *ids,int pos,int n,float *x,float *local,float *global) {
+    for (int r=0;r<n;r++) {
+        if (embedding(&m->embed,ids[r],x+r*G4_D)) return 1;
+        angles(local+256*r,256,pos+r,10000,NULL);
+        angles(global+512*r,512,pos+r,1000000,m->freq);
+    }
+    return 0;
+}
+
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
     if (n<1 || n>G4_TILE || n>s->cap-s->pos) return 1;
     const G4Matrix *w=&m->embed;
-    for (int r=0;r<n;r++) {
-        if (embedding(w,ids[r],s->x+r*G4_D)) return 1;
-        angles(s->local+256*r,256,s->pos+r,10000,NULL);
-        angles(s->global+512*r,512,s->pos+r,1000000,m->freq);
-    }
+    if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
     int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
     float *scores=s->logits;
     if (outputs>1 && !s->gpu) return 1;

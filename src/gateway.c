@@ -494,7 +494,7 @@ static void show_usage(void) {
          "cfllm pull --list          Show model shortcuts, sizes and cache paths\n"
          "cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
          "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
-         "cfllm compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks]\n"
+         "cfllm compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n"
          "cfllm quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]\n"
          "cfllm inspect MODEL\n"
          "cfllm run gemma4:31b [--chat FILE | --chat-stream FILE | USER]\n"
@@ -558,8 +558,13 @@ static void show_usage(void) {
 int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
     if (argc>1 && !strcmp(argv[1],"compact")) {
+        const char *replay=NULL;
+        if (argc>=8 && !strcmp(argv[argc-2],"--distill")) {
+            replay=argv[argc-1];
+            argc-=2;
+        }
         if ((argc!=6 && argc!=7) || (argc==7 && strcmp(argv[6],"channels") && strcmp(argv[6],"blocks"))) {
-            fprintf(stderr,"Usage: cfllm compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks]\n");
+            fprintf(stderr,"Usage: cfllm compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n");
             return 1;
         }
         char *end,cache[1024];
@@ -569,7 +574,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         const char *path=model_path(argv[2],cache);
-        return !path || g4_compact(path,argv[3],argv[4],width,argc==7 && !strcmp(argv[6],"blocks"));
+        return !path || g4_compact(path,argv[3],argv[4],width,argc==7 && !strcmp(argv[6],"blocks"),replay);
     }
     if (argc>1 && !strcmp(argv[1],"quantize")) {
         if (argc!=4 && argc!=5) {

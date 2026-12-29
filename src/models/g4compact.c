@@ -1,6 +1,7 @@
 // Structured pruning of a checked Gemma GGUF. The hidden dimension,
 // attention, embeddings, tokenizer and all vocabulary IDs stay intact.
 #include "g4profile.h"
+#include "../train/g4fit.h"
 #include "qwen4.h"
 #include "../kernels/ggml.h"
 #include <stdlib.h>
@@ -133,29 +134,35 @@ static int export_model(FILE *out,const G4Model *m,const G4Profile *p,int width,
     return bad || changed!=3*G4_LAYERS;
 }
 
-int g4_compact(const char *path,const char *profile,const char *dest,int width,int block) {
+int g4_compact(const char *path,const char *profile,const char *dest,int width,int block,const char *replay) {
     G4Model m;
     if (g4_open(&m,path)) return 1;
     G4Profile *p=g4_profile_read(&m,profile,0);
-    int bad=1;
+    int bad=1,validation[G4_EXAMPLES];
+    G4Replay *data=replay ? malloc(sizeof(*data)) : NULL;
     if (!p || width<=0 || width%256 || width>=p->width || m.staged) {
         fprintf(stderr,"Expected a matching activity profile, a smaller width and Q4_K/Q6_K matrices\n");
+    } else if (replay && (!data || g4_replay_read(data,&m,replay) || g4_fit_split(data,validation))) {
+        fprintf(stderr,"Distillation needs a matching Gemma replay with at least two distinct prompts\n");
     } else {
         FILE *out=fopen(dest,"wbx");
         if (!out) perror(dest);
         else {
             q_threads(8);
             bad=export_model(out,&m,p,width,block);
-            if (fclose(out)) bad=1;
+            if (fflush(out)) bad=1;
             G4Model result;
             if (!bad && !(bad=g4_open(&result,dest))) {
                 fprintf(stderr,"Gemma FFN %u -> %d (%s), %ld -> %ld bytes\n",
                         p->width,width,block ? "blocks" : "channels",m.size,result.size);
+                if (data) bad=g4_distill(out,&m,&result,data);
                 g4_close(&result);
             }
+            if (fclose(out)) bad=1;
             if (bad) { fprintf(stderr,"Failed to build Gemma subset\n"); unlink(dest); }
         }
     }
+    free(data);
     g4_profile_free(p);
     g4_close(&m);
     return bad;
