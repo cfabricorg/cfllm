@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert replay.read_bytes() == previous
     # Exercise a full match, a different argument and a rewind after it.
     weather = (root/"tests/data/gemma4-weather.json").read_text()
-    cities = ("Paris", "Paris", "Osaka", "Osaka", "Paris")
+    cities = ("Paris", "Paris", "Osaka", "Cairo", "Osaka", "Paris")
     prompts = "".join(json.dumps(json.loads(weather.replace("Paris", city)))+"\n" for city in cities)
     env = dict(os.environ, CFLLM_G4_TRACE="1")
     for name in ("CFLLM_G4_PROFILE", "CFLLM_G4_ADAPT", "CFLLM_CUDA_STAGED", "CFLLM_NO_DRAFT"):
@@ -81,5 +81,6 @@ with tempfile.TemporaryDirectory() as tmp:
         call, = json.loads(row)["tool_calls"]
         assert call["function"] == {"name": "weather", "arguments": {"city": city}}, call
     checks = re.findall(r"Gemma prefill source=learned proposed=(\d+) matched=(\d+)", trace)
+    assert "value copied from the prompt" in trace, trace
     assert any(p == m for p, m in checks) and any(int(m) < int(p) for p, m in checks), trace
 print("Gemma replay precedence, restart, failed save and verified tool corrections passed")
