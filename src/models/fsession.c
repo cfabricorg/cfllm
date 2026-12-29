@@ -1,5 +1,6 @@
 #include "../experts.h"
 #include "fsession.h"
+#include "../train/fhead.h"
 #include "../kernels/fcuda.h"
 #include "../guide.h"
 #include "../speculative.h"
@@ -182,7 +183,15 @@ static void prefix_publish(FlashSession *q,int n) {
     pthread_mutex_unlock(&p->lock);
 }
 
+int fs_adapter(FlashEngine *e,const char *path) {
+    if (!path) return 0;
+    e->adapter=fhead_read(path,&e->model);
+    return !e->adapter;
+}
+
 void fs_unload(FlashEngine *e) {
+    free(e->adapter);
+    e->adapter=NULL;
     if (e->batch) {
         pthread_mutex_destroy(&e->batch->lock);
         pthread_cond_destroy(&e->batch->changed);
@@ -306,6 +315,7 @@ void fs_free(FlashSession *q) {
         free(q->state.w);
     }
     free(q->prompt);
+    free(q->hidden);
     free(q->history);
     memset(q,0,sizeof(*q));
 }
@@ -337,7 +347,8 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
     q->prompt=malloc(cap*sizeof(int));
     q->history=malloc(cap*sizeof(int));
-    if (q->prompt && q->history) {
+    if (e->adapter) q->hidden=malloc(4*e->model.shape->width*sizeof(float));
+    if (q->prompt && q->history && (!e->adapter || q->hidden)) {
         if (e->cuda) {
             if (!fg_open(s,bytes+e->checkpoint,peer ? &peer->state : NULL)) {
                 checkpoints(s,bytes,e->checkpoint);
@@ -410,7 +421,7 @@ static const char *piece(void *t,int id,size_t *len) {
 static int sample_target(FlashSession *q,const float *scores) {
     FlashState *s=&q->state;
     int vocab=s->model->shape->vocab;
-    if (s->gpu) for (int i=0;i<vocab;i++)
+    if (s->gpu || q->engine->adapter) for (int i=0;i<vocab;i++)
         if (!isfinite(scores[i])) return -1;
     return sample_row(&q->sampling,&q->seed,scores,vocab,piece,q->engine->tokens);
 }
@@ -422,6 +433,10 @@ static int advance(FlashSession *q,int token,int predict) {
     if (flash_step(s,token,predict ? &q->token : NULL)) return 1;
     if (!predict || !s->sampling) return 0;
     float *scores=s->gpu ? fg_scores(s) : s->w->logits;
+    if (q->engine->adapter) {
+        if (flash_hidden(s,q->hidden,1)) return 1;
+        fhead_add(q->engine->adapter,q->hidden,scores);
+    }
     q->token=sample_target(q,scores);
     return q->token<0;
 }
@@ -433,7 +448,8 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     FlashState *s=&q->state;
     if (n<1 || n>s->cap) return 1;
     q->sampling=*sampling;
-    s->sampling=output_allowed || sampling->guide || (sampling->temperature && sampling->top_k!=1);
+    s->sampling=q->engine->adapter || output_allowed || sampling->guide ||
+                (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int hybrid=s->model->shape->family==FLASH_HYBRID;
     int history=s->history_state && !s->image ? q->history_end : 0;
@@ -558,10 +574,13 @@ static int next_verified(FlashSession *q,int remaining) {
         return 0;
     }
     if (flash_verify4(s,d->ids,d->ready)) return 1;
+    if (q->engine->adapter && flash_hidden(s,q->hidden,4)) return 1;
     // Sample exactly the same rows as single-token decoding. The first
     // correction is live, but all subsequent rows have the wrong prefix.
     if (s->sampling) for (int i=0;i<4;i++) {
-        int token=sample_target(q,s->tile_scores+i*p->vocab);
+        float *scores=s->tile_scores+i*p->vocab;
+        if (q->engine->adapter) fhead_add(q->engine->adapter,q->hidden+i*p->width,scores);
+        int token=sample_target(q,scores);
         if (token<0) return 1;
         d->ready[i]=token;
         if (i==3 || token!=d->ids[i+1]) break;

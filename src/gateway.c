@@ -653,11 +653,12 @@ static int converse(Console *c,int model,int default_limit) {
     return console_chat(c);
 }
 
-static int start_flash(const char *path,int warmup,Console *console) {
+static int start_flash(const char *path,int warmup,Console *console,const char *adapter) {
     if (console) cfg.workers=1;
     if (fs_load(&flash_engine,path,cfg.context,cfg.device,cfg.memory_bytes,cfg.workers)) return 1;
     cfg.context=flash_engine.cap;
     int n=0,rc=1;
+    if (fs_adapter(&flash_engine,adapter)) goto done;
     if (console && console->limit>=cfg.context) {
         fprintf(stderr,"Flash output limit must be smaller than the context\n");
         goto done;
@@ -1128,7 +1129,7 @@ int inference(int argc,char **argv) {
         }
         if (flash_candidate(&info)) {
             if (learn && memory_override(learn)) return 1;
-            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || vocab || draft_vocab || effort || reasoning_cap>=0 ||
                 mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
@@ -1139,9 +1140,9 @@ int inference(int argc,char **argv) {
                 cfg.context=context;
                 cfg.memory_bytes=flash_budget;
                 cfg.thinking=thinking>0;
-                return start_flash(path,warmup>0,console);
+                return start_flash(path,warmup>0,console,adapter);
             }
-            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device,image,projector,NULL);
+            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device,image,projector,NULL,adapter);
         }
         if (!strcmp(info.arch,"gemma4")) {
             if (context>G4_CONTEXT) {
@@ -1225,7 +1226,7 @@ int inference(int argc,char **argv) {
         if (context) cfg.context=context;
         if (thinking>=0) cfg.thinking=thinking;
         if (flash_budget) cfg.memory_bytes=flash_budget;
-        if ((cfg.device>DEVICE_CUDA && cfg.device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+        if ((cfg.device>DEVICE_CUDA && cfg.device!=DEVICE_HIP) || vocab || draft_vocab || effort || reasoning_cap>=0 ||
             mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
             fprintf(stderr,"Unsupported option for Flash profile\n");
             return 1;
@@ -1233,8 +1234,8 @@ int inference(int argc,char **argv) {
         if (!(path=model_path(cfg.weights,cache))) return 1;
         if (inspect) return flash_inspect(path,cfg.context);
         if (run && !console) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
-                                  cfg.memory_bytes,cfg.device,NULL,NULL,&cfg.sampling);
-        return start_flash(path,!console && (warmup>=0 ? warmup : cfg.warmup),console);
+                                  cfg.memory_bytes,cfg.device,NULL,NULL,&cfg.sampling,adapter);
+        return start_flash(path,!console && (warmup>=0 ? warmup : cfg.warmup),console,adapter);
     }
     if (thinking>=0 || flash_budget) {
         fprintf(stderr,"Thinking and memory overrides require a Flash profile\n");

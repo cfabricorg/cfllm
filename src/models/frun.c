@@ -4,7 +4,7 @@
 #include <string.h>
 
 int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int device,
-              const char *image,const char *projector,const Sampling *defaults) {
+              const char *image,const char *projector,const Sampling *defaults,const char *adapter) {
     double start=seconds();
     FlashEngine e;
     if (limit<1 || limit>=(context ? context : 8192)) {
@@ -22,7 +22,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     int bad=1;
     float *embeddings=NULL;
     int *ids=malloc(context*sizeof(int));
-    if (!ids) goto done;
+    if (!ids || fs_adapter(&e,adapter)) goto done;
     int n=ft_prompt(e.tokens,user,think,ids,context-limit);
     if (n<1) {
         fprintf(stderr,"Invalid prompt or prompt plus -n exceeds context %d\n",context);
