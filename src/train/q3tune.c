@@ -238,14 +238,29 @@ static void head_gradient(void *arg,int lane,int lanes) {
                    w->grad+col,w->grad+(Q3_D+row)*Rank,Q3_VOCAB,Q3_D,job->batch->n,height,width);
 }
 
+typedef struct {
+    Q3Adapter *a;
+    float *grad;
+    float scale,corr1,corr2;
+} Adam;
+
+static void adam_slice(void *arg,int lane,int lanes) {
+    Adam *job=arg;
+    Q3Adapter *a=job->a;
+    int start=Params*lane/lanes,n=Params*(lane+1)/lanes-start;
+    cf_adamw(a->w+start,a->m+start,a->v+start,job->grad+start,n,job->scale,0.001f,
+             job->corr1,job->corr2,0.01f);
+    memset(job->grad+start,0,sizeof(float)*n);
+}
+
 static void update(Q3Adapter *a,float *grad,int n) {
     double sum=0;
     for (int i=0;i<Params;i++) sum+=(double)grad[i]*grad[i];
     double norm=sqrt(sum);
     a->steps++;
-    cf_adamw(a->w,a->m,a->v,grad,Params,1.0/(norm>n ? norm : n),0.001f,
-             1.0/(1-pow(0.9,a->steps)),1.0/(1-pow(0.999,a->steps)),0.01f);
-    memset(grad,0,sizeof(float)*Params);
+    Adam job={a,grad,1.0/(norm>n ? norm : n),
+              1.0/(1-pow(0.9,a->steps)),1.0/(1-pow(0.999,a->steps))};
+    q_parallel(adam_slice,&job);
 }
 
 // Cap the optional frozen-logit cache. Larger datasets recompute the
