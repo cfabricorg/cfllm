@@ -32,6 +32,9 @@ with tempfile.TemporaryDirectory() as tmp:
     one, two, full = work/"one", work/"two", work/"full"
     run(*tune, one, "--cuda", "--cuda", ok=False)
     run(*tune, one, "--lora", "qv", "--cuda", ok=False)
+    for flags in (("--tensor-cores",), ("--cuda", "--tensor-cores", "--tensor-cores")):
+        run(*tune, one, *flags, ok=False)
+        run(*evaluate, *flags, ok=False)
     assert not one.exists()
     initial = run(*tune, one, "--cuda")
     assert initial["train_loss"] < initial["initial_loss"]
@@ -45,5 +48,14 @@ with tempfile.TemporaryDirectory() as tmp:
     for variant in ("base", "adapter"):
         assert abs(cpu[variant]["loss"] - gpu[variant]["loss"]) < 0.002, (cpu, gpu)
     run(*tune, work/"bad", "--resume", full, ok=False)
+    tc = ("--cuda", "--tensor-cores")
+    run(*tune, work/"bad", *tc, "--resume", full, ok=False)
     assert not (work/"bad").exists()
+    run(*tune, work/"packed", *tc)
+    run(*tune, work/"resumed", *tc, "--resume", work/"packed")
+    tiled = run(*tune, work/"direct", *tc, "--epochs", "2", "--eval", dev)
+    assert (work/"resumed").read_bytes() == (work/"direct").read_bytes()
+    scores = run(*evaluate, *tc, "--adapter", work/"direct")
+    assert scores["adapter"]["loss"] == tiled["eval_loss"]
+    assert abs(scores["base"]["loss"] - gpu["base"]["loss"]) < 0.002, (gpu, scores)
 print("Qwen3 CUDA frozen features, CPU parity and deterministic resume passed")
