@@ -37,6 +37,13 @@ also survive. CFLLM `7f25b04` removes 96 bytes of retained packed QKV
 and Z arguments and 56 bytes of convolution arguments per attention
 workspace. The packed output rows still require the same stream ordering.
 
+Use separate clean build directories when comparing revisions across
+this ABI change. Reverting the host and Makefile in a copy of the newer
+build left eight by-value PTX files in place. The pointer-only server
+then failed warmup with CUDA error 700. A fresh build of the same
+control passed. Check for `cf_args[` in the generated PTX before timing
+a pointer-only control. There should be no matches.
+
 The [Thor comparison](../thor-inline-args.csv) pairs PTX from CFabric
 `2742a41ad` with and without inline arguments in one Exuo server.
 For `def fibonacci(n):`, retain the middle 16 of 24 greedy completions
