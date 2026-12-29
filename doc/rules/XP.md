@@ -1,5 +1,32 @@
 # XP — lessons from inference experiments
 
+## Separate the PLE convolution from the ring update
+
+On Thor the host PLE work between the eight-row key/value projection
+and the next mixer accounted for about 4.86 ms summed over five median
+gaps per 48-token Exuo decode. The normalized key has already contributed
+to the gate at that point. CFLLM `368eb2e` reuses each dead 2,048-float
+key slice for the four-tap convolution. Read the history before replacing
+the oldest row. Keep the FP32 accumulation order and the double-precision
+exponential. CFabric `06e2459c9` on ARM64 unrolls the isolated inner
+loop four times with one multiply and three fused multiply-adds per
+channel. The exponential call is outside that loop.
+
+Time the CPU work after projection, including normalization and the ring
+update. Use synthetic FP32 keys, values, streams and filters with fixed
+BF16 norm weights. Copy identical inputs before each timed pair, alternate
+order, vary the start slot modulo nine and compare the entire ring and
+streams byte for byte. Across 61 pairs after five warmups, median time
+fell from 456.84 to 422.16 µs for four rows and 919.29 to 849.01 µs for
+eight. Both sizes won 61/61 pairs. These timings exclude the projection
+and the rest of the model.
+
+The four heads and three history residue classes also yield 12 independent
+jobs. Dispatching them to the eight CPU lanes gave inconsistent results
+under load. Across two server runs the median host PLE time per request
+changed from 6.19 to 7.12 ms and from 6.12 to 4.83 ms. Keep the local
+loop to avoid a worker barrier on each tile.
+
 ## Choose CUDA launch arguments per kernel
 
 The driver copies CFabric `--gpu-inline-args` slots at launch. A local
