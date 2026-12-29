@@ -153,7 +153,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
     }
     int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
     if (s->gpu) {
-        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? s->logits : NULL)) return 1;
+        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? s->logits : NULL,best ? 1 : 0)) return 1;
     } else {
         float *kv=s->cache;
         for (int i=0;i<G4_LAYERS;i++) {

@@ -5,7 +5,7 @@
 typedef struct {
     float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
     float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
-    float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF],logits[G4_VOCAB];
+    float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF],logits[G4_TILE*G4_VOCAB];
     float local[G4_TILE*256],global[G4_TILE*512];
     unsigned packed[G4_TILE*G4_FF/2];
     float cache[];
@@ -15,10 +15,11 @@ typedef struct {
 // Prefill uses four packs and at most fourteen other grids per layer.
 // Global layers skip the V projection, leaving room for a merge.
 // Decode may merge local attention too, but skips all four packs.
-enum { G4_GRIDS=18*G4_LAYERS+3 };
+// Normalize, optionally pack, project, then reduce groups of HEAD_ROWS.
+enum { G4_GROUPS=(G4_TILE+HEAD_ROWS-1)/HEAD_ROWS, G4_GRIDS=18*G4_LAYERS+3+G4_GROUPS };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
-    float winners[2*HEAD_ROWS*HEAD_PARTS],logits[G4_VOCAB];
+    float winners[G4_GROUPS*2*HEAD_ROWS*HEAD_PARTS],logits[G4_VOCAB];
 } G4Control;
 
 struct G4Cuda {
@@ -206,8 +207,35 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
            g4_norm(g,n,s->h,b->out,s->x,1,b->scale);
 }
 
+// peaks has a fixed offset between the score and ID planes. Give each
+// group its own two planes so all reductions can finish in one stream.
+static int g4_peaks(G4Cuda *g,const float *logits,int rows) {
+    for (int i=0;i<rows;i+=HEAD_ROWS) {
+        int count=rows-i<HEAD_ROWS ? rows-i : HEAD_ROWS;
+        unsigned long args[]={(unsigned long)(logits+i*G4_VOCAB),
+            (unsigned long)(g->device->winners+2*i*HEAD_PARTS),G4_VOCAB};
+        if (g4_grid(g,g->top,count*HEAD_PARTS/4,128,args,sizeof(args))) return 1;
+    }
+    return 0;
+}
+
+static int g4_winners(const G4Control *host,int *best,int rows) {
+    for (int r=0;r<rows;r++) {
+        const float *scores=host->winners+(r+r/HEAD_ROWS*HEAD_ROWS)*HEAD_PARTS;
+        int chosen=0;
+        for (int i=0;i<HEAD_PARTS;i++) {
+            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
+            if (scores[i]>scores[chosen]) chosen=i;
+        }
+        best[r]=(int)scores[HEAD_ROWS*HEAD_PARTS+chosen];
+    }
+    return 0;
+}
+
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
-                    const float *global,int *best,float *scores) {
+                    const float *global,int *best,float *scores,int outputs) {
+    if (best ? (outputs!=1 && outputs!=n) : outputs!=0) return 1;
+    if (scores && outputs!=1) return 1;
     if (!g || (pos<0 || pos>g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
     if (pos%G4_RING+n>G4_RING) return 1;
     // The host checks both prefix identity and the retained local window before rewinding.
@@ -242,22 +270,14 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     }
     if (!bad && page) g4_touch(&m->embed,page);
     if (!bad && best) {
-        unsigned long args[]={(unsigned long)s->logits,(unsigned long)g->device->winners,G4_VOCAB};
-        bad=g4_norm(g,1,s->x+(n-1)*G4_D,m->norm,s->h,0,NULL) ||
-            g4_project(g,&m->embed,s->h,scores ? g->device->logits : s->logits,1) ||
-            (!scores && g4_grid(g,g->top,HEAD_PARTS/4,128,args,sizeof(args)));
+        bad=g4_norm(g,outputs,s->x+(n-outputs)*G4_D,m->norm,s->h,0,NULL) ||
+            g4_project(g,&m->embed,g4_input(g,s->h,G4_D,outputs),
+                       scores ? g->device->logits : s->logits,outputs) ||
+            (!scores && g4_peaks(g,s->logits,outputs));
     }
     if (check(sync_stream(WORKER_STREAM),"synchronize Gemma") || bad) return 1;
     if (scores) memcpy(scores,g->host->logits,sizeof(g->host->logits));
-    else if (best) {
-        const float *scores=g->host->winners;
-        int chosen=0;
-        for (int i=0;i<HEAD_PARTS;i++) {
-            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
-            if (scores[i]>scores[chosen]) chosen=i;
-        }
-        *best=(int)scores[HEAD_ROWS*HEAD_PARTS+chosen];
-    }
+    else if (best && g4_winners(g->host,best,outputs)) return 1;
     g->touched=1;
     g->pos+=n;
     return 0;

@@ -7,6 +7,8 @@
 
 typedef struct {
     unsigned long args[8];
+    G4Control control;
+    float logits[G4_TILE*G4_VOCAB];
     unsigned packed[G4_TILE*G4_FF/2];
     unsigned char weights[8*G4_FF/256*210];
     float x[G4_TILE*G4_FF], y[G4_TILE*G4_FF+1], w[G4_D], scale;
@@ -114,6 +116,31 @@ static int projection(void *fn,void *mv,void *pack,void *mma,int type,int cols) 
     return 0;
 }
 
+static int vocabulary(void *top) {
+    G4Cuda g={0};
+    g.host=&cpu->control;
+    g.device=&gpu->control;
+    g.top=top;
+    int winners[G4_TILE+1],sizes[]={1,7,8,9,16,31,32};
+    memset(cpu->logits,0,sizeof(cpu->logits));
+    for (int i=0;i<G4_TILE;i++) {
+        cpu->logits[i*G4_VOCAB+1000*i]=5;
+        cpu->logits[i*G4_VOCAB+G4_VOCAB-1]=5;
+    }
+    for (int j=0;j<7;j++) {
+        int n=sizes[j];
+        winners[n]=-1;
+        g.used=0;
+        if (g4_peaks(&g,gpu->logits,n) || check(sync_stream(WORKER_STREAM),"Gemma peaks") ||
+            g4_winners(g.host,winners,n) || winners[n]!=-1) return 1;
+        for (int i=0;i<n;i++) if (winners[i]!=1000*i) return 1;
+    }
+    cpu->logits[sizeof(cpu->logits)/sizeof(float)-1]=1e30f;
+    g.used=0;
+    return g4_peaks(&g,gpu->logits,G4_TILE) || check(sync_stream(WORKER_STREAM),"Gemma invalid score") ||
+           !g4_winners(g.host,winners,G4_TILE);
+}
+
 static int dense_rows(void *norm,void *act) {
     float row[G4_D];
     for (int i=0;i<G4_D;i++) cpu->w[i]=(i%17-8)/9.0f;
@@ -192,10 +219,10 @@ static int heads(void *rope,void *attend,void *merge,int width,int pos,int n) {
 }
 
 int main(void) {
-    void *q4,*q6,*mv4,*mv6,*norm,*act,*rope,*attend,*merge,*host;
+    void *top,*q4,*q6,*mv4,*mv6,*norm,*act,*rope,*attend,*merge,*host;
     unsigned long address;
     if (open_device(0) || LOAD_KERNEL(q4,ggq4) || LOAD_KERNEL(q6,ggq6) ||
-        LOAD_KERNEL(mv4,fsq4) || LOAD_KERNEL(mv6,fsq6) ||
+        LOAD_KERNEL(top,peaks) || LOAD_KERNEL(mv4,fsq4) || LOAD_KERNEL(mv6,fsq6) ||
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
         LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) || LOAD_KERNEL(merge,fmerge) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
@@ -207,7 +234,7 @@ int main(void) {
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
         gpu=(Data *)address;
-        bad=separate_memory(q6) || separate_memory(mv6);
+        bad=vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
         int widths[]={256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<5 && !bad;i++)
             bad=projection(q4,mv4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,mv6,pack,mma6,GG_Q6_K,widths[i]);
