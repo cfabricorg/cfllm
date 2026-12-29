@@ -150,10 +150,40 @@ static int check(const G4Tokenizer *t) {
     return 0;
 }
 
+static int examples(const G4Tokenizer *t) {
+    const char *turns=WEATHER ASK CALL RESULT ",{\"role\":\"assistant\","
+        "\"content\":\"Paris is warm <|tool_call> today.\"}]}";
+    for (int label=1;label<=3;label+=2) {
+        G4Chat c={0},live={0};
+        int start;
+        CHECK(!g4_chat_prompt(&live,t,label==1 ? WEATHER ASK "]}" : WEATHER ASK CALL RESULT "]}"));
+        CHECK(!g4_chat_example(&c,t,turns,label,&start));
+        CHECK(start==live.n && !memcmp(c.ids,live.ids,start*sizeof(int)));
+        if (label==1) {
+            CHECK(c.ids[start]==G4_CALL && c.ids[c.n-1]==G4_END_CALL);
+            char *call=NULL;
+            for (int j=start;j<c.n;j++) {
+                CHECK(!call && g4_chat_token(&live,c.ids[j],0,0,&call)==1);
+            }
+            CHECK(call && strstr(call,"\"city\":\"Paris\""));
+            free(call);
+        } else {
+            for (int j=start;j<c.n;j++) CHECK(c.ids[j]>=107);
+        }
+        g4_chat_free(&c);
+        g4_chat_free(&live);
+    }
+    G4Chat bad={0};
+    int start;
+    CHECK(g4_chat_example(&bad,t,turns,2,&start));
+    g4_chat_free(&bad);
+    return 0;
+}
+
 int main(int argc,char **argv) {
     G4Model m;
     if (argc!=2 || g4_open(&m,argv[1])) return 1;
-    int bad=check(m.tokenizer) || output(m.tokenizer) || nested(m.tokenizer);
+    int bad=check(m.tokenizer) || output(m.tokenizer) || nested(m.tokenizer) || examples(m.tokenizer);
     g4_close(&m);
     if (!bad) puts("Gemma 4 tool declarations, history and validated calls passed");
     return bad;

@@ -317,7 +317,7 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
     return n;
 }
 
-int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
+static int render(G4Chat *c,const G4Tokenizer *t,const char *body,int label,int *start) {
     Json raw;
     if (!json_parse(&raw,body)) return 1;
     c->body=canonical(&raw,1);
@@ -332,6 +332,12 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
     c->tokenizer=t;
     Prompt p={.c=c};
     size_t msgs=json_get(j,1,"messages"),i=json_first(j,msgs);
+    size_t answer=0;
+    if (start) {
+        answer=i;
+        for (int k=0;k<label && answer;k++) answer=json_next(j,msgs,answer);
+        if (!answer || !equal(j,json_get(j,answer,"role"),"assistant") || c->required) return 1;
+    }
     size_t role=json_get(j,i,"role");
     int system=equal(j,role,"system") || equal(j,role,"developer");
     mark(&p,2);
@@ -349,7 +355,7 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
     }
     enum { USER, MODEL, AFTER_TOOL };
     int next=USER;
-    for (;i && !p.bad;i=json_next(j,msgs,i)) {
+    for (;i && i!=answer && !p.bad;i=json_next(j,msgs,i)) {
         role=json_get(j,i,"role");
         if (next==USER) {
             if (!equal(j,role,"user") || json_first(j,json_get(j,i,"tool_calls"))) return 1;
@@ -368,7 +374,7 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
         mark(&p,106);
         mark(&p,107);
     }
-    if (next==USER || p.bad) return 1;
+    if (next==USER || p.bad || i!=answer) return 1;
     if (next==MODEL) {
         mark(&p,105);
         put(&p,"model\n");
@@ -377,6 +383,19 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
         mark(&p,101);
     }
     mark(&p,-1);
+    if (start) {
+        // The prefix must match a fresh request exactly. Only the typed
+        // tool_calls field can introduce function control tokens.
+        *start=c->n;
+        size_t calls=json_get(j,answer,"tool_calls"),call=json_first(j,calls);
+        content(&p,j,json_get(j,answer,"content"),call!=0);
+        if (call) {
+            size_t name;
+            if (c->none || json_next(j,calls,call) || previous_call(&p,call,&name)) return 1;
+        }
+        mark(&p,-1);
+        return p.bad || c->n<=*start;
+    }
     if (c->required) {
         int start=c->n;
         mark(&p,G4_CALL);
@@ -390,6 +409,14 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
         memcpy(c->call,c->ids+start,c->length*sizeof(int));
     }
     return p.bad || c->n>=c->cap;
+}
+
+int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
+    return render(c,t,body,0,NULL);
+}
+
+int g4_chat_example(G4Chat *c,const G4Tokenizer *t,const char *body,int label,int *start) {
+    return !start || label<1 || render(c,t,body,label,start);
 }
 
 // Decode a span between control tokens. Preserve literal spaces and UTF-8,

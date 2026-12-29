@@ -24,6 +24,9 @@ typedef struct {
 
 // Initialize to zero and free after each request, including rejected prompts.
 int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body);
+// Render the prefix and assistant label of one validated training turn.
+// label indexes messages, including any leading system message.
+int g4_chat_example(G4Chat *c,const G4Tokenizer *t,const char *body,int label,int *start);
 void g4_chat_free(G4Chat *c);
 // Feed model token IDs. Returns 0 for text, 1 for a control or tool token (and an
 // owned JSON call on completion), or -1 on invalid output. Never execute it.
