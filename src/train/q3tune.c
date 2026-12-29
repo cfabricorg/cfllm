@@ -196,9 +196,37 @@ static int features(Samples *d,const Q3Model *m,const char *path) {
 }
 
 typedef struct {
-    float grad[Params],scores[Q3_TILE*Q3_VOCAB],y[Q3_VOCAB];
+    float grad[Params],scores[Q3_TILE*Q3_VOCAB],z[Q3_TILE*Rank];
+    double loss[Q3_TILE];
+    int match[Q3_TILE];
 } Work;
 typedef struct { long exact,calls; } Metrics;
+
+typedef struct {
+    const Q3Adapter *adapter;
+    const Batch *batch;
+    Work *work;
+    int measure;
+} HeadPass;
+
+// Each lane owns complete vocabulary rows. Reuse the temporary logit
+// tile for gradients and leave any cached frozen scores untouched.
+static void score_rows(void *arg,int lane,int lanes) {
+    HeadPass *job=arg;
+    const Batch *b=job->batch;
+    Work *w=job->work;
+    for (int i=lane;i<b->n;i+=lanes) {
+        float *y=w->scores+i*Q3_VOCAB;
+        if (b->scores) memcpy(y,b->scores+i*Q3_VOCAB,sizeof(float)*Q3_VOCAB);
+        cf_lora_add(b->hidden+i*Q3_D,job->adapter->w,w->z+i*Rank,y,Q3_VOCAB,Q3_D,Rank);
+        if (job->measure) {
+            int best=0;
+            for (int k=1;k<Q3_VOCAB;k++) if (y[k]>y[best]) best=k;
+            w->match[i]=best==b->labels[i];
+        }
+        w->loss[i]=cross_entropy(y,Q3_VOCAB,b->labels[i]);
+    }
+}
 
 static void update(Q3Adapter *a,float *grad,int n) {
     double sum=0;
@@ -221,23 +249,20 @@ static double pass(Q3Adapter *a,const Q3Model *m,Samples *d,Work *w,int train,Me
             if (index<CachedBatches) b->scores=malloc(sizeof(float)*b->n*Q3_VOCAB);
             if (q3_head(m,b->hidden,b->scores ? b->scores : w->scores,b->n)) return -1;
         }
+        HeadPass job={a,b,w,metrics!=NULL};
+        if (b->n==1) score_rows(&job,0,1);
+        else q_parallel(score_rows,&job);
+        // Accumulate in dataset order for deterministic losses and updates.
         for (int i=0;i<b->n;i++) {
-            const float *x=b->hidden+i*Q3_D;
-            float z[Rank];
-            memcpy(w->y,(b->scores ? b->scores : w->scores)+i*Q3_VOCAB,sizeof(w->y));
-            cf_lora_add(x,a->w,z,w->y,Q3_VOCAB,Q3_D,Rank);
-            if (metrics && match) {
-                int best=0;
-                for (int k=1;k<Q3_VOCAB;k++) if (w->y[k]>w->y[best]) best=k;
-                match=best==b->labels[i];
-            }
+            if (metrics && match) match=w->match[i];
             if (metrics && b->end[i]) {
                 metrics->exact+=match;
                 if (b->end[i]==2) metrics->calls+=match;
                 match=1;
             }
-            loss+=cross_entropy(w->y,Q3_VOCAB,b->labels[i]);
-            if (train) cf_lora_backward(x,a->w,z,w->y,w->grad,Q3_VOCAB,Q3_D,Rank);
+            loss+=w->loss[i];
+            if (train) cf_lora_backward(b->hidden+i*Q3_D,a->w,w->z+i*Rank,
+                                       w->scores+i*Q3_VOCAB,w->grad,Q3_VOCAB,Q3_D,Rank);
         }
         if (!isfinite(loss)) return -1;
         if (train) update(a,w->grad,b->n);
