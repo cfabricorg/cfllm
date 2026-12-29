@@ -602,7 +602,10 @@ The [Qwen3 kernels](../src/models/qwen3.chpl) use contiguous FP32 rows.
 `cf_q3_rms_grad` finishes both reductions before reusing its incoming
 gradient. `cf_q3_rope_grad` owns one pair of channels per iteration.
 `cf_q3_swiglu_grad` replaces both pre-activation rows with gradients.
-`cf_q3_axpy` adds a scaled row to one private column range. During
+`cf_q3_axpy` adds a scaled row to one private column range. For groups
+of four weight rows, `cf_q3_axpy4` keeps each destination element in a
+register across the four additions. Preserve their order and start with
+the incoming residual. Check partial groups against single rows. During
 `cf_q3_attend_grad`, one worker owns all queries sharing a KV head.
 It recomputes probabilities on the visible prefix, writes a fresh query
 gradient and accumulates key and value gradients across those queries.
