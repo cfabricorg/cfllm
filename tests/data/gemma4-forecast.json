@@ -1,0 +1,42 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Get the weather forecast for Paris for the next 3 days in Celsius. Use the provided tool."
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather_forecast",
+        "description": "Get the weather forecast for the next few days in a city.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "celsius",
+                "fahrenheit"
+              ]
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city",
+            "unit",
+            "days"
+          ]
+        }
+      }
+    }
+  ],
+  "temperature": 0,
+  "tool_choice": "auto"
+}

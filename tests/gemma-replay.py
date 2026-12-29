@@ -83,6 +83,23 @@ with tempfile.TemporaryDirectory() as tmp:
     checks = re.findall(r"Gemma prefill source=learned proposed=(\d+) matched=(\d+)", trace)
     assert "value copied from the prompt" in trace, trace
     assert any(p == m for p, m in checks) and any(int(m) < int(p) for p, m in checks), trace
+    # A new city changes the last 24 prompt tokens. With the 27-token
+    # draft the teacher must score more than one 32-row tile at once.
+    template = (root/"tests/data/gemma4-forecast.json").read_text()
+    cities = ("Paris", "Osaka", "Cairo", "New York", "Cape Town")
+    requests = [template.replace("Paris", city) for city in cities]
+    requests[-1] = requests[-1].replace("3 days in Celsius", "4 days in Fahrenheit")
+    prompts = "".join(json.dumps(json.loads(q))+"\n" for q in requests)
+    baseline, _ = chat("--no-learn")
+    replies, trace = chat("--learn")
+    assert replies == baseline
+    assert "Gemma prefill source=learned proposed=27 matched=27" in trace, trace
+    assert len(replies.splitlines()) == len(cities)
+    for row, city in zip(replies.splitlines(), cities):
+        call, = json.loads(row)["tool_calls"]
+        changed = city == "Cape Town"
+        args = dict(city=city, unit="fahrenheit" if changed else "celsius", days=4 if changed else 3)
+        assert call["function"] == dict(name="get_weather_forecast", arguments=args), call
     # This prompt ends in a single FP32 row after one complete tile.
     # An intervening request invalidates the first prediction, even when
     # a previous occurrence is still available in the replay history.
