@@ -1,4 +1,5 @@
 # See doc/router.md for provider, privacy and scheduling options.
+# For editable per-request learning, use etc/router-requests.toml.
 # ./cfllm router --supervise etc/router.toml
 # Omit --supervise to attach to the servers on the profiles' own ports.
 [server]

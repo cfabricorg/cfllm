@@ -178,6 +178,133 @@ The `startup_ms` field reports the last supervised startup. Successful
 model latency measurements start after admission, so the scheduler
 charges startup time only when a cold load is required.
 
+## Learn which model fits each request
+
+Use [router-requests.toml](../etc/router-requests.toml) to learn from
+`auto` chat traffic. It uses Gemma 4 as a reference and compares Qwen4
+on a sample of local requests. Both profiles need their checkpoints and
+enough memory for a second worker. To learn from feedback and timings
+alone, set `compare_percent = 0`.
+
+```sh
+cfg=etc/router-requests.toml
+./cfllm router --dataset status "$cfg"
+./cfllm router --supervise "$cfg"
+```
+
+The example writes **`build/router/requests.jsonl`**. Each line contains
+a request ID, task, qualified model ID, tags, a compact word signature,
+elapsed milliseconds and outcome. A rating adds `score`. An automatic
+comparison adds `agreement` and `against`. No raw prompt, response,
+tool name or tool argument is saved in this dataset. Tags and signatures
+can still reveal topics or repeated requests. Review the file before
+sharing it. Generated files have mode 0600. The sample location is
+ignored by Git.
+
+### Inspect a decision
+
+Use the same body for preview and generation. Preview runs locally without
+loading models, sending prompts to providers or recording an observation.
+
+```sh
+base=http://127.0.0.1:8180
+request='{"model":"auto","messages":[{"role":"user","content":"Debug this Python exception."}]}'
+curl -sS "$base/v1/router/preview" -H 'Content-Type: application/json' -d "$request"
+curl -i "$base/v1/chat/completions" -H 'Content-Type: application/json' -d "$request"
+```
+
+Preview shows the tags and eligible candidates in order, with similar
+example counts, quality and latency estimates. It skips System One and
+student trials. Add `"task":"coding"` in a preview to inspect a configured
+task directly. The actual reply carries `X-CFLLM-Backend`,
+`X-CFLLM-Matches` and `X-CFLLM-Request-ID`. Use the ID to
+[rate the reply](#learn-from-traffic). Check `dataset_updated` in the
+feedback result. Feedback applies once to a recent ID. It can only update
+a row still in the writable file. Rate a staged request before approval.
+
+### Review and version the dataset
+
+Configure `[router.dataset]` in the router TOML. Select one mode.
+
+| Mode | Rows used for decisions | Destination of new observations |
+|---|---|---|
+| `live` | Active file, including new observations | Active file |
+| `review` | Approved file only | Pending file |
+| `read_only` | Active file only | None. Disable automatic comparisons. |
+
+For a Git workflow, replace the example's dataset section with this one.
+
+```toml
+[router.dataset]
+path = "routes.jsonl"
+mode = "review"
+pending = "../build/router/pending.jsonl"
+reference = "local::gemma4:31b"
+compare_percent = 20
+max_rows = 8192
+```
+
+Restart when changing the TOML. Paths are relative to that file.
+Inspect `build/router/pending.jsonl`, edit scores and remove any rows
+you want to discard. Preserve the generated IDs. Approval merges all
+remaining pending rows into `etc/routes.jsonl` and empties the pending file.
+
+```sh
+./cfllm router --dataset status etc/router-requests.toml
+./cfllm router --dataset approve etc/router-requests.toml
+git add etc/routes.jsonl
+git diff --cached -- etc/routes.jsonl
+```
+
+You can edit, restore or delete the active file while serving. Changes
+apply on the next lookup. Removing all rows clears learned preferences.
+Live mode starts recording again on the next eligible request. Delete
+the pending file to discard unapproved observations. The router keeps
+the last valid snapshot during a malformed edit and reports the error in
+`GET /v1/router/stats`. Run `--check` to validate offline. At the file
+limit new observations are counted under `dataset.dropped`. Prune the
+file or raise `max_rows` to resume collection. Use one router writer per
+dataset and version model names when you change the underlying weights.
+
+You can also write a reviewed row directly. For example, to give Qwen4
+a positive rating for Python debugging within the `chat` task, add
+
+```json
+{"task":"chat","model":"local::qwen4","tags":["lang:python","intent:debug"],"score":1}
+```
+
+A row without a signature matches requests containing all its tags.
+The most specific matching manual ratings take precedence for that model.
+Use the tags returned by preview. Only eligible models compete, so a
+rating cannot enable an excluded or unavailable provider.
+
+### How automatic selection learns
+
+The router compares requests within a task using fixed intent, language,
+tool set, context size and output format tags plus a 64-bit SimHash
+of the latest user text. It uses up to 24 close timing observations and
+24 close quality observations per candidate. Recent examples win ties.
+Low scores and failed requests reduce preference. A high user rating can
+outweigh a speed advantage. Queue pressure, startup cost, model eligibility
+and transient cooldowns still apply. The SQLite history remains useful
+for monitoring. Its task averages do not override the editable dataset.
+
+At `compare_percent = 20`, one in five eligible completed answers schedules
+a local comparison. When the reference answered, another eligible local
+model tries the same request. Otherwise the reference checks the selected
+model's answer. The router uses the [same graders](#compare-a-student-in-the-background)
+and spare-capacity rules as student comparisons. Exact agreement is an
+imitation signal. A wrong reference or a different valid answer can
+mislead it. Use feedback or edit the score to correct it.
+`GET /v1/router/stats` reports completed, skipped and failed comparisons.
+
+Explicit model selections and local-only requests skip this dataset.
+Distillation tasks use their existing shadow comparisons instead of
+making a second comparison. Poor request-specific evidence can withhold
+a student trial. The normal promotion checks and traffic cap still apply.
+The separate distillation JSONL files contain training text and have
+their own retention controls.
+
 ## Learn from traffic
 
 To persist aggregate latency, failure and quality statistics, set
