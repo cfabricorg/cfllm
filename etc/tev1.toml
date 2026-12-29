@@ -1,0 +1,14 @@
+# Link the local Ollama weights with make link-tev1.
+[flash]
+weights = "../build/models/tev1.gguf"
+device = "auto"
+context = 8192
+thinking = false
+
+# Prepare the server before accepting short requests.
+[server]
+port = 8183
+workers = 1
+warmup = true
+idle_seconds = 300
+max_body_bytes = 16777216

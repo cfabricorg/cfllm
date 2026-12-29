@@ -1,0 +1,6 @@
+# Link the local Ollama weights with make link-ornith.
+[flash]
+weights = "../build/models/ornith.gguf"
+device = "auto"
+context = 8192
+thinking = false

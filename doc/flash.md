@@ -46,12 +46,51 @@ or ranked UTF-8 merges. `inspect` shows the tokenizer and selected chat
 format. CFLLM recognizes built-in control markers without executing
 Jinja from the GGUF. Unknown templates use the model family default.
 
-Direct Flash files select CUDA, then the [Radeon HIP plugin](gpu.md),
+On Linux, direct Flash files select CUDA, then the [Radeon HIP plugin](gpu.md),
 then CPU. Override this with `--cuda`, `--hip` or `--cpu`. CUDA estimates
 the weight copy and worker cache sizes before loading. It switches to
 staged projections if they exceed free VRAM. Gemma 3 uses staged GPU
 projections and computes its alternating local and global attention on
 the host.
+
+## Qwen3.5 on Apple silicon
+
+Plain `make` builds the Flash Metal plugin and its Chapel shaders.
+For installed Ollama models, link the local GGUF once. Each link target
+reads the manifest with `jq` and uses `OLLAMA_MODELS` or `~/.ollama/models`.
+The Ollama service can stay stopped.
+
+```sh
+make
+make link-tev1       # tev1:latest
+make link-ornith     # ornith:9b
+./cfllm chat etc/tev1.toml
+./cfllm chat etc/ornith.toml
+```
+
+For short replies keep a chat open or start `./cfllm etc/tev1.toml`.
+The Tev1 server warms up before listening on port 8183. This moves the
+first weight reads out of the first request. Use `--no-warmup` to skip it.
+Use `chat --json --timings` to measure prompt and wall time per turn.
+Run `python3 tools/bench-tev1.py` to measure server startup separately
+from the first visible digit and full response time for seven questions.
+
+Automatic selection supports the 32-layer Qwen3.5 4B and 9B layouts
+with Q8_0, Q4_K and Q6_K matrices. Tev1 reuses the embedding as its
+output projection. Other layouts fall back to CPU. Pass `--metal` to
+require Metal or `--cpu` to use the reference decoder. The plugin
+reads the packed GGUF directly. Chapel generates the convolution, state
+reductions, recurrent update and SwiGLU. Attention and cache management stay on the
+host. Up to eight prompt positions share a pass over each matrix.
+Each SIMD group shares inputs across four Q8_0 output rows or two
+Q4_K or Q6_K rows. A batch can cross the end of chat history and keep
+that intermediate state for the next turn. Verification keeps four
+intermediate states for rollback.
+
+Run `make check-flash-metal MODEL=build/models/tev1.gguf` or substitute
+`build/models/ornith.gguf` to compare logits with the CPU and exercise
+speculative rollback. Run `python3 tests/prompt-reuse.py --metal -c 128
+build/models/tev1.gguf` to check streaming and cached continuations.
 
 ## Server and images
 
