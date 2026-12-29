@@ -9,6 +9,7 @@ from catalog import flag, number, require, table
 from grading import INVALID, answer, training_row
 from policy import qualified, task_name
 from shadow import Shadow
+from training import Trainer, prompts
 
 
 def plain(messages):
@@ -24,7 +25,7 @@ class Lesson:
     def __init__(self, config, base, policy):
         table(config, "task teacher student path seed batch max_rows min_examples "
                       "trial_percent max_percent min_ratings min_quality traces grader "
-                      "shadow_percent min_checks max_slowdown")
+                      "shadow_percent min_checks max_slowdown train")
         self.task = task_name(config.get("task", "chat"))
         self.teacher = qualified(config["teacher"], policy.catalog)
         self.student = qualified(config["student"], policy.catalog)
@@ -68,6 +69,7 @@ class Lesson:
         self.lock = threading.Lock()
         self.rows = self.credit = 0
         self.error = False
+        self.trainer = Trainer(self, student, config["train"], base) if "train" in config else None
         if self.path.exists():
             require(self.path.is_file() and not self.path.stat().st_mode & 0o077,
                     "teacher data must be a private regular file (0600)")
@@ -75,6 +77,9 @@ class Lesson:
                 for line in f:
                     require(line.endswith(b"\n") and len(line) <= 65536 and "messages" in json.loads(line),
                             "invalid teacher data")
+                    if self.trainer:
+                        require(not self.trainer.held.intersection(prompts(json.loads(line))),
+                                "training/validation overlap")
                     self.rows += 1
 
     def share(self):
@@ -126,6 +131,8 @@ class Lesson:
             return
         try:
             row = training_row(body, result)
+            if self.trainer and self.trainer.held.intersection(prompts(row)):
+                return
             line = (json.dumps(row, ensure_ascii=True) + "\n").encode()
         except INVALID:
             return
@@ -152,4 +159,5 @@ class Lesson:
         with self.lock:
             return dict(student=self.student, teacher=self.teacher, task=self.task,
                         examples=self.rows, percent=self.share(), write_error=self.error,
-                        shadow=self.shadow.metrics())
+                        shadow=self.shadow.metrics(),
+                        training=self.trainer.snapshot() if self.trainer else None)

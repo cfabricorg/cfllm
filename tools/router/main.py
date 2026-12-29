@@ -71,6 +71,10 @@ class Router:
             self.lessons[lesson.task] = lesson
             self.policy.students.add(lesson.student)
 
+        self.trainers = [t.trainer for t in self.lessons.values() if t.trainer]
+        require(len(self.trainers) == len({t.directory for t in self.trainers}),
+                "each training rule needs its own directory")
+
     def classify(self, judge, payload):
         start = time.monotonic()
         try:
@@ -100,6 +104,8 @@ class Router:
             server.timeout = .2
             try:
                 self.catalog.refresh()
+                for trainer in self.trainers:
+                    trainer.thread.start()
                 if any(t.shadow.percent for t in self.lessons.values()):
                     threading.Thread(target=compare_loop, args=(self.pool, self.comparisons), daemon=True).start()
                 threading.Thread(target=self.refresh, daemon=True).start()
@@ -109,6 +115,9 @@ class Router:
                     server.handle_request()
             finally:
                 self.pool.close()
+                for trainer in self.trainers:
+                    if trainer.thread.is_alive():
+                        trainer.thread.join(timeout=5)
 
 
 class Server(ThreadingHTTPServer):
