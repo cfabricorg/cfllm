@@ -222,7 +222,7 @@ int main(void) {
     void *top,*q4,*q6,*mv4,*mv6,*norm,*act,*rope,*attend,*merge,*host;
     unsigned long address;
     if (open_device(0) || LOAD_KERNEL(q4,ggq4) || LOAD_KERNEL(q6,ggq6) ||
-        LOAD_KERNEL(top,peaks) || LOAD_KERNEL(mv4,fsq4) || LOAD_KERNEL(mv6,fsq6) ||
+        LOAD_KERNEL(top,peaks) || LOAD_KERNEL(mv4,g4mv4) || LOAD_KERNEL(mv6,g4mv6) ||
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
         LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) || LOAD_KERNEL(merge,fmerge) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
@@ -235,8 +235,8 @@ int main(void) {
     if (!bad) {
         gpu=(Data *)address;
         bad=vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
-        int widths[]={256,G4_D,8192,16384,G4_FF};
-        for (int i=0;i<5 && !bad;i++)
+        int widths[]={256,7*256,13*256,G4_D,8192,16384,G4_FF};
+        for (int i=0;i<sizeof(widths)/sizeof(widths[0]) && !bad;i++)
             bad=projection(q4,mv4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,mv6,pack,mma6,GG_Q6_K,widths[i]);
         if (bad) puts("Packed CUDA projection failed");
         else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
