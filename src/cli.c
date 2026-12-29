@@ -154,7 +154,7 @@ typedef struct {
 } Command;
 
 static int diffusion_cli(int argc,char **argv) {
-    if (argc>2 && !strcmp(argv[2],"gemma"))
+    if (argc>2 && (!strcmp(argv[2],"gemma") || !strcmp(argv[2],"nemotron")))
         return python_tool("tools/diffusion_backends.py",argc,argv);
     if (argc>2 && !strcmp(argv[2],"train")) {
         for (int i=3;i<argc && strcmp(argv[i],"--");i++)
@@ -173,6 +173,7 @@ static const Command commands[]={
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
         "  cfllm diffusion gemma DIR PROMPT [-n N] [--steps N] [--entropy F] [--cpu|--cuda]\n"
+        "  cfllm diffusion nemotron DIR PROMPT [--strategy spec|block|ar] [--block-size N]\n"
         "  MODEL can be mdlm:11m, a character SafeTensors file, qwen3-diffusion:0.6b (Q4),\n"
         "  qwen3-mdlm:0.6b or qwen3-bd3lm:0.6b (BF16), or an A2D directory\n"
         "  (use --mode mdlm|block for directories). Qwen3 accepts --cuda or --cuda-pack.\n"

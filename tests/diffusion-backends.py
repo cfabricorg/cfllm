@@ -5,8 +5,11 @@ import subprocess
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--gemma")
+parser.add_argument("--nemotron")
 parser.add_argument("--cpu", action="store_true")
 args = parser.parse_args()
+if not args.gemma and not args.nemotron:
+    parser.error("supply a local --gemma or --nemotron snapshot")
 device = "--cpu" if args.cpu else "--cuda"
 
 
@@ -23,3 +26,12 @@ def check(backend, model, prompt, *extra):
 
 if args.gemma:
     print(check("gemma", args.gemma, "Once upon a time", "--steps", "16"))
+
+if args.nemotron:
+    prompt = "What is 2 + 2?"
+    spec = check("nemotron", args.nemotron, prompt, "--strategy", "spec")
+    ar = check("nemotron", args.nemotron, prompt, "--strategy", "ar")
+    assert ar == spec and "4" in spec, (ar, spec)
+    print("Speculative and autoregressive outputs agree")
+    print(check("nemotron", args.nemotron, prompt, "--strategy", "block",
+                "--steps", "4", "--block-size", "16"))

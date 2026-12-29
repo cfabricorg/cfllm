@@ -52,7 +52,11 @@ def run(o):
     elif not torch.cuda.is_available():
         raise ValueError("CUDA unavailable, use --cpu")
     ids = torch.tensor(tokens, device=o.device)
-    engine = Gemma(o, config, tokenizer)
+    if o.backend == "nemotron":
+        from diffusion_nemotron import Nemotron
+        engine = Nemotron(o, config, tokenizer, len(ids))
+    else:
+        engine = Gemma(o, config, tokenizer)
     for sample in range(o.repeat):
         torch.manual_seed(o.seed)
         if not o.cpu:
@@ -71,7 +75,7 @@ def run(o):
 
 def main(args):
     p = argparse.ArgumentParser(prog="cfllm diffusion", allow_abbrev=False)
-    p.add_argument("backend", choices=["gemma"])
+    p.add_argument("backend", choices=["gemma", "nemotron"])
     p.add_argument("model", type=Path)
     p.add_argument("prompt")
     p.add_argument("-n", type=int, default=64)
@@ -79,12 +83,26 @@ def main(args):
     p.add_argument("--raw", action="store_true")
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--entropy", type=float, default=1.)
+    p.add_argument("--entropy", type=float)
+    p.add_argument("--strategy", choices=["ar", "spec", "block"])
+    p.add_argument("--block-size", type=int)
+    p.add_argument("--no-graph", action="store_true")
     device = p.add_mutually_exclusive_group()
     device.add_argument("--cpu", action="store_true")
     device.add_argument("--cuda", action="store_true")
     o = p.parse_args(args)
-    if (not 1 <= o.n <= 4096 or not 1 <= o.repeat <= 1000 or
+    if o.backend == "gemma" and (o.strategy or o.block_size is not None or o.no_graph):
+        p.error("strategy, block size and graph settings apply to Nemotron")
+    if o.backend == "nemotron" and o.entropy is not None:
+        p.error("entropy applies to Gemma")
+    if o.strategy == "ar" and (o.steps or o.block_size is not None):
+        p.error("AR decoding uses one token per step")
+    o.strategy = o.strategy or "spec"
+    if o.entropy is None:
+        o.entropy = 1.
+    if o.block_size is None:
+        o.block_size = 8 if o.strategy == "spec" else 32
+    if (not 2 <= o.block_size <= 64 or not 1 <= o.n <= 4096 or not 1 <= o.repeat <= 1000 or
             not 0 <= o.seed < 2**31 or (o.steps is not None and not 1 <= o.steps <= 256) or
             not 0 < o.entropy <= 32):
         p.error("invalid denoising settings")
