@@ -3,10 +3,12 @@ from collections import OrderedDict, defaultdict
 from dataclasses import asdict, dataclass
 import re
 import sqlite3
+import statistics
 import threading
 import time
 
 from catalog import flag, identifier, require, table
+from similarity import Estimate, describe, estimate
 
 
 class Refused(Exception):
@@ -113,11 +115,13 @@ def last_user(body):
 
 
 class Policy:
-    def __init__(self, config, catalog, pool, history):
+    def __init__(self, config, catalog, pool, history, dataset=None):
         table(config, "strategy default decision tasks local_only auto_remote refresh_seconds "
-                      "timeout_seconds history decision_timeout_seconds")
+                      "timeout_seconds history decision_timeout_seconds dataset")
         self.strategy = config.get("strategy", "adaptive")
         require(self.strategy in ("adaptive", "priority", "round_robin"), "invalid strategy")
+        self.dataset = dataset
+        require(not dataset or self.strategy == "adaptive", "request datasets require adaptive routing")
         self.default = qualified(config["default"], catalog) if "default" in config else None
         self.decision = qualified(config["decision"], catalog) if "decision" in config else None
         self.local_only = flag(config, "local_only")
@@ -162,7 +166,7 @@ class Policy:
                 return selected
         return "tools" if needs_tools(body) else "chat"
 
-    def routes(self, route, body, private, classify):
+    def routes(self, route, body, private, classify, *, preview=False):
         models = self.catalog.models
         decision = route == "systemone"
         alias = body.get("model", "auto")
@@ -178,9 +182,13 @@ class Policy:
             task = "decision" if decision else route
             if route == "chat/completions":
                 task = "tools" if needs_tools(body) else "chat"
-            return task, [model], True
+            return task, [model], True, None, {}
         if decision:
             task = "decision"
+        elif preview and "task" in body:
+            task = body["task"]
+            if task not in ("chat", "tools") and task not in self.tasks:
+                raise Refused(400, "unknown preview task")
         elif route == "chat/completions":
             task = self.classify(body, models, private, classify)
         else:
@@ -201,11 +209,20 @@ class Policy:
             pool.append(m)
         if not pool:
             raise Refused(503, "no eligible model available")
+        pattern, estimates = None, {}
+        learned = self.dataset is not None and route == "chat/completions"
+        if learned and not (private or self.local_only):
+            pattern = describe(task, body)
+            candidates = {m.name for m in pool} | self.students
+            estimates = estimate(pattern, candidates, self.dataset.records())
+        delays = [estimates[m.name].latency_ms for m in pool if m.name in estimates and estimates[m.name].latency_ms]
+        fallback = statistics.median(delays) if delays else 1
         pressure = {m.name: self.pool.pressure(m) for m in pool}
         startup = {m.name: self.pool.startup_ms(m) for m in pool if pressure[m.name][2]}
         with self.history.lock:
             turn = self.turn[task]
-            self.turn[task] += 1
+            if not preview:
+                self.turn[task] += 1
             if self.strategy == "round_robin":
                 offset = turn % len(pool)
                 pool = pool[offset:] + pool[:offset]
@@ -217,10 +234,16 @@ class Policy:
                 priority = (0 if m.name == preferred else 1 if m.decision_only else 2) if decision else 0
                 if self.strategy != "adaptive":
                     return failed, priority, load >= 1
+                if learned:
+                    # File edits and deletions must also remove their influence.
+                    # Keep task-wide history for monitoring and transient cooldowns.
+                    e = estimates.get(m.name, Estimate())
+                    tier, cost = e.rank(load, startup.get(m.name, 0), fallback)
+                    return failed, priority, unavailable, load >= 1, tier, cold and not e.matches, cost
                 r = self.history.records.get((m.name, task), Record())
                 delay = (r.latency_ms or 1) * (1 + load) + startup.get(m.name, 0)
                 penalty = 1 + (1 - r.quality) * 4 if r.ratings else 1
                 return (failed, priority, unavailable, load >= 1, r.ratings > 0 and r.quality < .5,
                         cold and not r.calls, delay * penalty)
             pool.sort(key=rank)
-        return task, pool, False
+        return task, pool, False, pattern, estimates

@@ -81,8 +81,71 @@ def neighbors():
     assert Estimate(2,1,5).rank(0,0,1) < Estimate(1,None,10).rank(0,0,1)
 
 
+def routing(folder):
+    from router import CHAT, STATS, Provider, mock_server, serve, request
+    from support import cli
+    preview = "/v1/router/preview"
+    active = folder/"active.jsonl"
+    pending = folder/"pending.jsonl"
+    config = folder/"rule.toml"
+    python = dict(model="auto", messages=[dict(role="user",content="Fix a Python crash in PRIVATE_IDENTIFIER")])
+    rust = dict(model="auto", messages=[dict(role="user",content="Fix a Rust crash in PRIVATE_IDENTIFIER")])
+    with mock_server(Provider) as mock:
+        mock.calls = []
+        config.write_text(f'''[provider.test]
+url="http://127.0.0.1:{mock.server_port}/v1"
+models=["first","second"]
+[router]
+history="aggregates.sqlite"
+[router.dataset]
+path="active.jsonl"
+pending="pending.jsonl"
+mode="review"
+''')
+        with serve("router", config) as port:
+            def pick(body):
+                return request(port, preview, body)[0]["model"]
+
+            assert pick(python) == pick(rust) == "test::first"
+            assert not mock.calls and not active.exists() and not pending.exists()
+            request(port, CHAT, dict(python, model="test::second"))
+            request(port, CHAT, dict(python, local_only=True))
+            assert not pending.exists()
+            _, headers = request(port, CHAT, python)
+            assert headers["X-CFLLM-Matches"] == "0"
+            feedback = dict(request_id=headers["X-CFLLM-Request-ID"], score=0)
+            assert request(port, "/v1/router/feedback", feedback)[0]["dataset_updated"]
+            assert "PRIVATE_IDENTIFIER" not in pending.read_text() and "hello" not in pending.read_text()
+            assert pick(python) == "test::first" and not active.exists()
+            assert json.loads(cli("router", "--dataset", "status", config).stdout)["pending"] == 1
+            assert json.loads(cli("router", "--dataset", "approve", config).stdout)["approved"] == 1
+            assert pick(python) == "test::second" and pick(rust) == "test::first"
+            assert pick(dict(python, local_only=True)) == "test::first"
+            assert request(port, CHAT, dict(python,stream=True))[1]["X-CFLLM-Backend"] == "test::second"
+            assert json.loads(pending.read_text())["model"] == "test::second"
+            active.write_text("malformed")
+            assert pick(python) == "test::second"
+            assert request(port, STATS)[0]["dataset"]["error"]
+            active.write_text(json.dumps(dict(model="test::second",task="chat",tags=["lang:rust"],score=1)))
+            assert pick(python) == "test::first" and pick(rust) == "test::second"
+            active.unlink()
+            assert pick(python) == pick(rust) == "test::first"
+        config.write_text(config.read_text().replace('pending="pending.jsonl"\nmode="review"', 'mode="live"'))
+        with serve("router", config) as port:
+            assert pick(python) == "test::first"
+            _, headers = request(port, CHAT, python)
+            feedback = dict(request_id=headers["X-CFLLM-Request-ID"], score=.1)
+            request(port, "/v1/router/feedback", feedback)
+            assert pick(python) == "test::second"
+        with serve("router", config) as port:
+            assert pick(python) == "test::second" and pick(rust) == "test::first"
+            active.unlink()
+            assert pick(python) == "test::first"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         storage(Path(d))
+        routing(Path(d))
     neighbors()
     print("router dataset control and request similarity passed")

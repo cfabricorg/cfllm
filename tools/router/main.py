@@ -1,5 +1,6 @@
 """Loopback HTTP catalog and routing service. Inference stays in cfllm workers."""
 import argparse
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -19,6 +20,8 @@ from grading import StreamReply, answer, unique
 from shadow import compare_loop
 from learning import Lesson
 from policy import History, Policy, Refused
+from requests_data import Dataset
+from similarity import Estimate
 from workers import Busy, Workers
 
 
@@ -59,7 +62,8 @@ class Router:
         self.pool = Workers(self.catalog.models, self.binary, args.supervise, config.get("workers", {}))
         path = base / settings["history"] if "history" in settings and not args.check else None
         self.history = History(path)
-        self.policy = Policy(settings, self.catalog, self.pool, self.history)
+        self.dataset = Dataset(settings["dataset"], base) if "dataset" in settings else None
+        self.policy = Policy(settings, self.catalog, self.pool, self.history, self.dataset)
 
         self.comparisons = queue.Queue(maxsize=4)
         self.lessons = {}
@@ -71,6 +75,10 @@ class Router:
             self.lessons[lesson.task] = lesson
             self.policy.students.add(lesson.student)
 
+        if self.dataset:
+            paths = [self.dataset.active.path, self.dataset.target.path]
+            require(all(t.path.resolve() not in paths for t in self.lessons.values()),
+                    "keep request routing data separate from training examples")
         self.trainers = [t.trainer for t in self.lessons.values() if t.trainer]
         require(len(self.trainers) == len({t.directory for t in self.trainers}),
                 "each training rule needs its own directory")
@@ -183,6 +191,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/router/stats":
             self.send(dict(data=r.history.snapshot(), workers=r.pool.snapshot(), memory=r.pool.memory(),
                            distill=[t.stats() for t in r.lessons.values()],
+                           dataset=r.dataset.stats() if r.dataset else None,
                            discovery_errors=r.catalog.errors(), history_error=r.history.error))
         elif self.path in ("/v1/models", "/api/tags"):
             data = [dict(id=name, object="model", owned_by="cfllm",
@@ -220,17 +229,20 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/v1/router/refresh":
                 return self.send(dict(discovery_errors=r.catalog.refresh()))
             if self.path == "/v1/router/feedback":
-                return self.send(r.history.rate(body))
+                report = r.history.rate(body)
+                if r.dataset:
+                    report["dataset_updated"] = r.dataset.rate(body["request_id"], body["score"])
+                return self.send(report)
             if self.path == "/api/show":
                 name = body.get("model", body.get("name"))
                 if name in ("auto", "cfllm-auto"):
                     return self.send(dict(capabilities=["completion", "tools", "decision"]))
                 model = r.catalog.models.get(name)
                 return self.send(model.info()) if model else self.error(404, "unknown model")
-            if self.path not in ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/systemone"):
+            if self.path not in ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/systemone", "/v1/router/preview"):
                 raise Refused(404, "unknown route")
             route = self.path[4:]
-            if route == "chat/completions":
+            if route in ("chat/completions", "router/preview"):
                 require(isinstance(body.get("messages"), list) and body["messages"], "missing messages")
             if route == "systemone":
                 require(isinstance(body.get("questions"), dict) and body["questions"] and
@@ -239,7 +251,15 @@ class Handler(BaseHTTPRequestHandler):
             header = self.headers.get_all("X-CFLLM-Local-Only", ["false"])
             require(type(private) is bool and len(header) == 1 and
                     header[0].lower() in ("1", "true", "0", "false"), "invalid privacy option")
-            self.forward(r, route, body, private or header[0].lower() in ("1", "true"))
+            private = private or header[0].lower() in ("1", "true")
+            if route == "router/preview":
+                task, models, pinned, pattern, estimates = r.policy.routes(
+                    "chat/completions", body, private, lambda *_: None, preview=True)
+                return self.send(dict(task=task, model=models[0].name, pinned=pinned,
+                                      tags=sorted(pattern.tags) if pattern else [],
+                                      candidates=[dict(model=m.name, **asdict(estimates.get(m.name, Estimate())))
+                                                  for m in models]))
+            self.forward(r, route, body, private)
         except Refused as e:
             self.error(e.status, str(e))
         except (ValueError, RecursionError, TypeError):
@@ -266,15 +286,17 @@ class Handler(BaseHTTPRequestHandler):
         return copy.result() if copy else None
 
     def forward(self, r, route, body, private):
-        task, models, pinned = r.policy.routes(route, body, private, r.classify)
+        task, models, pinned, pattern, estimates = r.policy.routes(route, body, private, r.classify)
         lesson = r.lessons.get(task) if (route == "chat/completions" and not pinned and
                                           not private and not r.policy.local_only) else None
         if lesson:
-            lesson.delegate(models, body, r.catalog)
+            lesson.delegate(models, body, r.catalog, estimates.get(lesson.student))
         request_id = uuid.uuid4().hex
         failure = (503, {"error": {"message": "worker unavailable or busy"}})
         for i, model in enumerate(models):
             headers = {"X-CFLLM-Backend": model.name, "X-CFLLM-Request-ID": request_id, "X-CFLLM-Task": task}
+            if pattern:
+                headers["X-CFLLM-Matches"] = str(estimates.get(model.name, Estimate()).matches)
             start = time.monotonic()
             try:
                 with r.pool.acquire(model, wait=i == len(models) - 1) as endpoint:
@@ -291,6 +313,8 @@ class Handler(BaseHTTPRequestHandler):
                                     lesson.capture(body, result, time.monotonic() - inference, r.comparisons)
                                 if not private and not r.policy.local_only:
                                     r.pool.completed(model.name)
+                                if pattern:
+                                    r.dataset.record(pattern, model.name, time.monotonic() - inference, request_id=request_id)
                                 r.history.observe(model.name, task, inference, request_id=request_id)
                                 return
                             result = read_json(response)
@@ -301,6 +325,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("unusable student reply")
                     if status == 200 and valid(route, body, result):
                         elapsed = time.monotonic() - inference
+                        if pattern:
+                            r.dataset.record(pattern, model.name, elapsed, request_id=request_id)
                         # Register feedback before writing the last byte to the client.
                         r.history.observe(model.name, task, inference, request_id=request_id)
                         try:
@@ -324,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             except NETWORK_ERRORS:
                 failure = 502, {"error": {"message": "no usable response from " + model.name}}
+            if pattern:
+                r.dataset.record(pattern, model.name, time.monotonic() - start, outcome="failed")
             r.history.observe(model.name, task, start, failed=True)
             if self.started:
                 return
@@ -342,8 +370,19 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("-p", "--port", type=int)
     parser.add_argument("--supervise", action="store_true", help="manage local profile processes")
-    parser.add_argument("--check", action="store_true", help="validate offline and exit")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true", help="validate offline and exit")
+    action.add_argument("--dataset", choices=("status", "approve"), help="manage request routing examples")
     opts = parser.parse_args(args)
+    if opts.dataset:
+        with opts.config.open("rb") as f:
+            config = tomllib.load(f)
+        data = Dataset(config["router"]["dataset"], opts.config.resolve().parent)
+        if opts.dataset == "approve":
+            print(json.dumps(dict(approved=data.approve(), **data.stats())))
+        else:
+            print(json.dumps(data.stats()))
+        return
     opts.binary = binary
     router = Router(opts)
     if opts.check:

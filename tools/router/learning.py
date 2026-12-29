@@ -104,7 +104,9 @@ class Lesson:
                        for m in body["messages"])
         return not body.get("tools") and plain(body.get("messages"))
 
-    def delegate(self, models, body, catalog):
+    def delegate(self, models, body, catalog, evidence=None):
+        if evidence and evidence.quality is not None and evidence.quality < self.quality:
+            return
         student = catalog.models[self.student]
         unavailable, load, cold = self.pool.pressure(student)
         if (not self.eligible(body) or
