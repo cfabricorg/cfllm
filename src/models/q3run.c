@@ -118,7 +118,8 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
     Q3Model *m=&decoder.model;
     if (q3_tokenizer(dir) || q3_open(m,dir)) return 1;
     q_threads(threads);
-    decoder.scores=malloc(sizeof(float)*Q3_VOCAB);
+    int rows=decoder.memory ? CF_LOOKUP_ROWS : 1;
+    decoder.scores=malloc(sizeof(float)*Q3_VOCAB*rows);
     if (!decoder.scores) return 1;
     if (path) {
         if (q3_is_qv(path)) decoder.qv=q3_load_qv(path,m,dir,&decoder.view);
@@ -175,15 +176,19 @@ static const char *q3_piece(void *unused,int row,size_t *len) {
     return s;
 }
 
+static int select_row(const float *hidden,float *scores) {
+    if (decoder.adapter && q3_apply(decoder.adapter,hidden,scores)) return -1;
+    return sample_row(&decoder.sampling,&decoder.rng,scores,Q3_VOCAB,q3_piece,NULL);
+}
+
 static int q3_predict(const float *hidden) {
     int best;
     if (decoder.model.linear && !decoder.adapter && !decoder.sampling.guide &&
         (!decoder.sampling.temperature || decoder.sampling.top_k==1)) {
         if (linear_greedy(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,&best)) return -1;
     } else {
-        if (q3_head(&decoder.model,hidden,decoder.scores,1) ||
-            (decoder.adapter && q3_apply(decoder.adapter,hidden,decoder.scores))) return -1;
-        best=sample_row(&decoder.sampling,&decoder.rng,decoder.scores,Q3_VOCAB,q3_piece,NULL);
+        if (q3_head(&decoder.model,hidden,decoder.scores,1)) return -1;
+        best=select_row(hidden,decoder.scores);
     }
     return best;
 }
@@ -201,9 +206,14 @@ static int q3_advance(void) {
         decoder.count++;
         return q3_predict(hidden);
     }
-    // The head is expensive. Stop scoring immediately on rejection.
+    // Amortize the 1.24 GB BF16 projection over a strong learned run.
+    // Keep early exit for short or prompt-only guesses. In either case
+    // use only the scores through the first target correction.
+    int batch=d->learned && rows>=4;
+    if (batch && q3_head(&decoder.model,hidden,decoder.scores,rows)) return -1;
     for (int i=0;i<rows;i++) {
-        int id=q3_predict(hidden+i*Q3_D);
+        const float *row=hidden+i*Q3_D;
+        int id=batch ? select_row(row,decoder.scores+i*Q3_VOCAB) : q3_predict(row);
         if (id<0) return -1;
         d->ready[i]=id;
         if (i+1<rows && id!=ids[i+1]) break;
