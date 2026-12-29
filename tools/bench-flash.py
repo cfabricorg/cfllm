@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -16,6 +17,8 @@ parser.add_argument("--cpu", action="store_true")
 parser.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 8192])
 parser.add_argument("--repeat", type=int, default=1)
 parser.add_argument("--tokens", type=int, default=40)
+parser.add_argument("--private-weights", action="store_true",
+                    help="Charge a private in-memory copy of a local GGUF to this Linux cgroup")
 parser.add_argument("--fill", action="store_true", help="Fill the requested context with GLM-4.7 chat input")
 args = parser.parse_args()
 if args.repeat < 1 or args.tokens < 2:
@@ -33,12 +36,31 @@ def cgroup():
     return None
 
 
+def private_copy():
+    if not hasattr(os, "memfd_create") or not Path(args.model).is_file():
+        parser.error("--private-weights requires Linux and a local model path")
+    # Keep the copy alive across trials and release it on process exit.
+    # This additional copy is only for measuring cold cgroup accounting.
+    with open(args.model, "rb") as src:
+        dst = os.fdopen(os.memfd_create("flash-weights"), "w+b")
+        shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+        dst.seek(0)
+        return dst
+
+
+private = private_copy() if args.private_weights else None
+
+
 def measure(binary, context, prompt):
     cmd = [binary, "--cpu" if args.cpu else "--cuda", "--no-think", "-c", str(context),
            "-n", str(args.tokens), "run", args.model, prompt]
+    fds = ()
+    if private:
+        fds = (private.fileno(),)
+        cmd[-2] = f"/proc/self/fd/{private.fileno()}"
     # wait4 reports the peak for this child only, including mapped weights.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        with subprocess.Popen(cmd, stdout=out, stderr=err) as proc:
+        with subprocess.Popen(cmd, stdout=out, stderr=err, pass_fds=fds) as proc:
             _, status, usage = os.wait4(proc.pid, 0)
             proc.returncode = os.waitstatus_to_exitcode(status)
         out.seek(0)
@@ -53,6 +75,8 @@ def measure(binary, context, prompt):
                   load_s=float(timing[1]), first_s=float(timing[2]), prefill=float(timing[3]),
                   decode=float(timing[4]), tokens=int(timing[5]), maxrss_kib=usage.ru_maxrss,
                   major_faults=usage.ru_majflt)
+    if private:
+        record["private_weights"] = os.fstat(private.fileno()).st_size
     group = cgroup()
     if group:
         for name in ("memory.max", "memory.peak", "memory.swap.peak", "memory.swap.max"):

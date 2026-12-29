@@ -233,9 +233,25 @@ done
 ```
 
 RSS includes mapped weights. The cgroup peak can omit pages already
-charged to another process and device allocations. Neither establishes
-whole-machine peak memory. A pass in a constrained process group on
-Thor still needs confirmation on a physical 32 GB machine.
+charged to another process and device allocations. On Linux, use
+`--private-weights` with a local path to create a temporary in-memory
+copy charged to the test scope. The host needs enough free RAM for the
+copy. CFLLM itself still maps one file. Reported load time starts after
+the copy is ready.
+
+```sh
+model=$(./cfllm pull glm-4.7-flash)
+systemd-run --user --scope -q -p MemoryMax=32000000000 -p MemorySwapMax=0 \
+  python3 tools/bench-flash.py "$model" --private-weights --contexts 8192 --tokens 8169
+```
+
+With a 23-token prompt and room for 8,169 output tokens, the private
+copy test generated 148 tokens and stopped. The cgroup peak was
+18,487,885,824 bytes, including 18,312,339,808 bytes of weights, with
+zero swap. This test reserves an 8K cache. Use `--fill` above to actually
+process a long prompt. Neither counter establishes whole-machine peak
+memory. A constrained process group on Thor still needs confirmation
+on a physical 32 GB machine.
 
 ## Directory comparison
 
