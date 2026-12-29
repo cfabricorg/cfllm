@@ -1,8 +1,10 @@
 #ifndef CFLLM_GPTRUN_H
 #define CFLLM_GPTRUN_H
 #include "../sampling.h"
+#include "../train/chat.h"
 // One local worker owns the KV prefix and optional learned continuations.
 struct CfMemory;
+int gpt_seed_example(struct CfMemory *memory,TrainChat *row,int index);
 void gpt_learn_begin(struct CfMemory *memory);
 void gpt_learn_finish(void);
 int gpt_start(const char *path,int device,int context,int rows);

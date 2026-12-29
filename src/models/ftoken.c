@@ -460,20 +460,23 @@ int ft_prompt(FlashTokens *t,const char *user,int think,int *ids,int cap) {
     return ft_messages(t,&msg,1,think,ids,cap);
 }
 
-int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
-    if (t->s->family==FLASH_GEMMA3) {
-        if (cap<1) return -1;
-        ids[0]=2;
-        int n=gemma_text(t,prompt,ids+1,cap-1);
-        return n<0 ? -1 : n+1;
-    }
+// An assistant continuation starts inside an existing conversation.
+int ft_continuation(FlashTokens *t,const char *prompt,int *ids,int cap) {
+    if (t->s->family==FLASH_GEMMA3) return gemma_text(t,prompt,ids,cap);
     void *match=t->create(t->pattern,NULL);
     if (!match) return -1;
     int n=0;
-    if (t->s->family==FLASH_LLAMA3 && cap>0) ids[n++]=128000;
     int bad=text(t,match,prompt,ids,&n,cap);
     if (match) t->release(match);
     return bad ? -1 : n;
+}
+
+int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
+    int bos=t->s->family==FLASH_GEMMA3 ? 2 : t->s->family==FLASH_LLAMA3 ? 128000 : 0;
+    if (bos && cap<1) return -1;
+    if (bos) *ids++=bos;
+    int n=ft_continuation(t,prompt,ids,cap-(bos!=0));
+    return n<0 ? -1 : n+(bos!=0);
 }
 
 int ft_think(const FlashTokens *t,int id) {

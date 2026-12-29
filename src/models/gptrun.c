@@ -226,13 +226,33 @@ static int turn(QTokens *t,const char *role,const char *content) {
         marker(t,200008) || q_text(t,content) || marker(t,200007);
 }
 
+static int final_prefix(QTokens *t) {
+    return marker(t,200006) || q_text(t,"assistant") ||
+        marker(t,200005) || q_text(t,"final") || marker(t,200008);
+}
+
+int gpt_seed_example(CfMemory *memory,TrainChat *row,int index) {
+    QTokens t={0};
+    const char *roles[]={"system","user","assistant"};
+    int bad=q_tokens(&t,capacity);
+    for (int i=0;!bad && i<index;i++) {
+        const TrainMessage *m=row->items+i;
+        bad=m->role==TrainTool || turn(&t,roles[m->role],m->content);
+    }
+    bad=bad || final_prefix(&t);
+    int start=t.count;
+    bad=bad || q_text(&t,row->items[index].content) || t.count<=start;
+    if (!bad) cf_memory_seed(memory,t.ids,start,t.count-start);
+    q_tokens_free(&t);
+    return bad;
+}
+
 int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
     QTokens t={0};
     int result=-1;
     if (q_tokens(&t,capacity)) { result=-2; goto done; }
     if ((chat ? q_history(&t,input,turn) : turn(&t,"user",input)) ||
-        marker(&t,200006) || q_text(&t,"assistant") ||
-        marker(&t,200005) || q_text(&t,"final") || marker(&t,200008) ||
+        final_prefix(&t) ||
         limit<1 || limit>capacity-t.count+1) goto done;
     seq.sampling=*sampling;
     seq.remaining=limit;
