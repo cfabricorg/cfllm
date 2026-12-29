@@ -459,7 +459,7 @@ static int auto_device(int gpt) {
     }
     if (hip_plugin_present() && (lib=hip_library())) {
         int (*devices)(int *)=dlsym(lib,"hipGetDeviceCount");
-        if (devices && !devices(&count) && count>0) return DEVICE_HIP;
+        if (dlsym(lib,"cfllm_hip_linear_v4") && devices && !devices(&count) && count>0) return DEVICE_HIP;
     }
     return gpt ? DEVICE_METAL : DEVICE_CPU;
 }
@@ -512,7 +512,7 @@ static void show_usage(void) {
          "\n"
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or model shortcut.\n"
          "Use --cuda or --hip with inkling:sq15 or a local SQ15 .strata pack (Strata).\n"
-         "GPU profiles in etc/gpu/ default to CUDA. Use --hip for Radeon.\n"
+         "Direct Flash GGUFs select CUDA, HIP or CPU automatically. Use --hip for Radeon.\n"
          "Options override the TOML profile.\n"
          "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
          "  --adapter FILE           Apply a trained output adapter\n"
@@ -771,8 +771,8 @@ int main(int argc, char **argv) {
     }
     if ((thinking>=0 || flash_budget) && (!strrchr(path,'.') || strcmp(strrchr(path,'.'),".toml"))) {
         GgufInfo probe;
-        if (!run || !gguf_magic(path) || gguf_probe(path,&probe,0) || !flash_candidate(&probe)) {
-            fprintf(stderr,"Thinking and memory overrides require a Flash GGUF run\n");
+        if (inspect || !gguf_magic(path) || gguf_probe(path,&probe,0) || !flash_candidate(&probe)) {
+            fprintf(stderr,"Thinking and memory overrides require a Flash GGUF run or server\n");
             return 1;
         }
     }
