@@ -65,6 +65,47 @@ with a [supported GPU profile](doc/gpu.md).
 ./cfllm --cuda -n 64 run gemma4:31b 'Explain why integer division can round down.'
 ```
 
+## Serve an OpenAI-compatible API
+
+In one terminal, pull Gemma 4 and start the [CUDA profile](etc/gemma4.toml).
+It listens on `http://127.0.0.1:8181/v1` with one worker. This example
+uses verified drafts learned in memory. `--no-mtp` keeps the example
+independent of the optional assistant checkpoint.
+
+```sh
+./cfllm pull gemma4:31b
+./cfllm --no-mtp --learn etc/gemma4.toml
+```
+
+In another terminal, list the model IDs and send a chat request.
+
+```sh
+curl -sS http://127.0.0.1:8181/v1/models
+curl -sS http://127.0.0.1:8181/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gemma4:31b","temperature":0,"max_tokens":48,"messages":[{"role":"user","content":"Name the Git command for showing the working tree status. Only the command."}]}'
+```
+
+To try the same [server API](doc/getting-started.md#serve-the-same-model)
+on CPU, run `./cfllm --cpu -p 8181 etc/sophon-flash.toml` instead and
+use model ID `flash`. Stop the previous server before reusing its port.
+
+## Connect PMAI
+
+With [PMAI](https://github.com/trufae/pmai#install) installed, point it
+at the Gemma worker. The API key below is a local placeholder.
+The first command prints one reply. The second opens an interactive chat.
+
+```sh
+pmai -i -q --base-url http://127.0.0.1:8181/v1 --model gemma4:31b --api-key local \
+  --effort off 'Which Git command shows the working tree status? Reply with only the command.'
+pmai -i --base-url http://127.0.0.1:8181/v1 --model gemma4:31b --api-key local --effort off
+```
+
+Both examples use incognito mode. To use project context and tools,
+run the second command without `-i` in a trusted working directory.
+Review proposed file changes and shell commands before approving them.
+
 ## Training and distillation
 
 To [distill a local chat teacher into a smaller model](doc/tune.md#distill-a-chat-teacher-into-a-smaller-model),
