@@ -276,7 +276,16 @@ static int advance_gpt(void) {
     int rows=cf_lookup_plan(d,seq.tokens,start+1,room,vocab<199998 ? vocab : 199998,-1,-1);
     if (rows==1) return forward(&seq.next,1) || predict(0);
     if (forward(d->ids,rows)) return 1;
-    for (int i=0;i<rows;i++) {
+    // One read of the BF16 head can score four greedy target rows.
+    // Sampled proposals still consume draws only up to the correction.
+    int reduced=-1;
+    if (!d->sampled) {
+        for (int i=0;i<rows;i++)
+            cf_rms_row(seq.x+i*D,weights.norm,seq.norm+i*D,D,1e-5f);
+        reduced=linear_greedy_rows(LINEAR_BF16,weights.output,vocab,D,seq.norm,d->ready,rows);
+        if (reduced>0) return 1;
+    }
+    for (int i=0;reduced<0 && i<rows;i++) {
         if (predict(i)) return 1;
         d->ready[i]=seq.next;
         if (i+1<rows && seq.next!=d->ids[i+1]) break;
