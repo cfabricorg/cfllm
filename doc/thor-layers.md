@@ -46,8 +46,9 @@ scratch writes per target forward.
 
 CFabric `dcbb7043` adds optional `--gpu-inline-args`. With all kernels
 passing slots by value, port 19962 beat the pointer ABI on 19961 in only
-1/10 DFlash2 and 4/10 MTP pairs across inlinerun and inlinerev. CFLLM
-retains the pointer ABI.
+1/10 DFlash2 and 4/10 MTP pairs across inlinerun and inlinerev. The
+[later per-kernel measurements](rules/XP.md#choose-cuda-launch-arguments-per-kernel)
+support passing selected Qwen4 arguments by value.
 
 ## Where the time goes
 

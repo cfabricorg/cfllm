@@ -1,5 +1,36 @@
 # XP — lessons from inference experiments
 
+## Choose CUDA launch arguments per kernel
+
+The driver copies CFabric `--gpu-inline-args` slots at launch. A local
+array can die as soon as the call returns. Keep every referenced buffer
+alive through its last stream consumer, including route lists and grouped
+projection descriptors. With the pointer ABI the slot array itself must
+also survive. CFLLM `7f25b04` removes 96 bytes of retained packed QKV
+and Z arguments and 56 bytes of convolution arguments per attention
+workspace. The packed output rows still require the same stream ordering.
+
+The [Thor comparison](../thor-inline-args.csv) pairs PTX from CFabric
+`2742a41ad` with and without inline arguments in one Exuo server.
+For `def fibonacci(n):`, retain the middle 16 of 24 greedy completions
+of 48 tokens on one worker. Identify each variant by the kernel name.
+After the prompt peak, match the 5,855 grids through final replay, take
+the median at each position across eight requests per variant, then sum
+by kernel. The last columns count registers, spill stores in bytes,
+non-NOP instructions and global loads in offline sm_110 SASS.
+These static counts can fall even when runtime rises. Attention dropped
+from 48 to 40 registers but rose from 1.30 to 2.32 ms. Grouped expert
+gate/up saved 0.85 ms while grouped down cost an extra 2.36 ms.
+
+Pass values for packed and split projections, grouped gate/up, mixer
+residual and reduction, wide mixer down and DeltaNet convolution.
+In a separate four-worker server, alternate eight-request sequences
+ABBA BAAB, discard the first sequence and pair neighbors. Median
+decode rose from 135.87 to 137.96 tokens/s with 14/20 wins. HTTP
+rose from 125.20 to 126.89 with 15/20 wins. All 48 responses matched.
+Other jobs shared the GPU. Use paired runs to distinguish smaller wins
+from clock and load changes.
+
 ## Save the final DeltaNet state for wide verification only
 
 CFLLM `753f5a9` writes the final state straight from the registers
