@@ -11,6 +11,7 @@ typedef struct {
     Linear linear;
     const char *backend;
     long estimate;
+    struct FlashPrefix *prefix;
 } FlashEngine;
 
 typedef struct {

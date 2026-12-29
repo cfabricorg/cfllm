@@ -205,6 +205,17 @@ int fg_drain(FlashState *s) {
     return check(sync_stream(WORKER_STREAM),"finish Flash batch");
 }
 
+int fg_prefix(FlashState *s,unsigned short *kv,int cap,int n,long stride,int restore) {
+    if (fg_drain(s)) return 1;
+    for (int l=0;l<s->model->shape->layers;l++) {
+        FAddr device=(FAddr)(s->w->cache+l*stride*s->cap);
+        unsigned short *host=kv+l*stride*cap;
+        size_t bytes=n*stride*sizeof(*kv);
+        if (restore ? upload(device,host,bytes) : s->gpu->read(host,device,bytes)) return 1;
+    }
+    return restore && check(sync_stream(NULL),"restore Flash prefix");
+}
+
 // Captured kernels read the same device addresses on every replay.
 // The preceding copy supplies the current position, cache offsets and
 // inputs. Reuse requires the exact same kernel sequence and dimensions.

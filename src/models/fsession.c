@@ -5,11 +5,71 @@
 #include "qwen4.h"
 #include <math.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+// One immutable snapshot between publications. Only prompt positions are
+// shared. Recurrent state cannot be restored by copying a KV prefix.
+typedef struct FlashPrefix {
+    pthread_mutex_t lock;
+    int cap,count,ids[256];
+    unsigned short kv[];
+} FlashPrefix;
+
+static int prefix_copy(FlashSession *q,int n,int restore) {
+    FlashPrefix *p=q->engine->prefix;
+    FlashState *s=&q->state;
+    const FlashShape *shape=s->model->shape;
+    long stride=shape->family==FLASH_GLM ? 576 : 2*shape->kv*shape->head;
+    if (s->gpu) return fg_prefix(s,p->kv,p->cap,n,stride,restore);
+    for (int l=0;l<shape->layers;l++) {
+        unsigned short *shared=p->kv+l*stride*p->cap;
+        unsigned short *local=s->w->cache+l*stride*s->cap;
+        memcpy(restore ? local : shared,restore ? shared : local,n*stride*sizeof(*local));
+    }
+    return 0;
+}
+
+static int prefix_restore(FlashSession *q,int local,int limit) {
+    FlashPrefix *p=q->engine->prefix;
+    if (!p || q->state.image || local>=limit || local>=p->cap) return local;
+    pthread_mutex_lock(&p->lock);
+    int matched=0;
+    while (matched<limit && matched<p->count && p->ids[matched]==q->prompt[matched]) matched++;
+    if (matched>local) {
+        if (prefix_copy(q,matched,1)) local=-1;
+        else {
+            memcpy(q->history,p->ids,matched*sizeof(int));
+            local=matched;
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+    return local;
+}
+
+static void prefix_publish(FlashSession *q,int n) {
+    FlashPrefix *p=q->engine->prefix;
+    if (!p || q->state.image) return;
+    if (n>p->cap) n=p->cap;
+    pthread_mutex_lock(&p->lock);
+    if (p->count<n || memcmp(p->ids,q->prompt,n*sizeof(int))) {
+        p->count=0;
+        if (!prefix_copy(q,n,0)) {
+            memcpy(p->ids,q->prompt,n*sizeof(int));
+            p->count=n;
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
 void fs_unload(FlashEngine *e) {
+    if (e->prefix) {
+        pthread_mutex_destroy(&e->prefix->lock);
+        free(e->prefix);
+        e->prefix=NULL;
+    }
     if (e->linear) linear_close();
     e->linear=NULL;
     ft_close(e->tokens);
@@ -45,6 +105,23 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     if (!e->cuda && (device==DEVICE_HIP || device==DEVICE_CUDA)) {
         e->linear=linear_open(device,0);
         if (!e->linear) goto fail;
+    }
+    if (workers>1 && m->shape->family!=FLASH_HYBRID) {
+        long spare=budget-e->estimate-sizeof(FlashPrefix);
+        if (spare>64L*1024*1024) spare=64L*1024*1024;
+        long row=flash_cache(m->shape,1);
+        int slots=spare>0 ? spare/row : 0;
+        if (slots>256) slots=256;
+        if (slots>e->cap) slots=e->cap;
+        if (slots>0) {
+            long bytes=sizeof(FlashPrefix)+row*slots;
+            FlashPrefix *p=calloc(1,bytes);
+            if (p && !pthread_mutex_init(&p->lock,NULL)) {
+                p->cap=slots;
+                e->prefix=p;
+                e->estimate+=bytes;
+            } else free(p);
+        }
     }
     e->tokens=ft_open(m);
     if (e->tokens) return 0;
@@ -122,6 +199,8 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     int i=0;
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
     if (s->model->shape->family==FLASH_HYBRID && i<s->pos) i=0;
+    i=prefix_restore(q,i,n-1);
+    if (i<0) { s->pos=0; return 1; }
     s->pos=q->cached=i;
     int tile=n-i>4 && flash_can_tile(s);
     while (i<n) {
@@ -138,6 +217,7 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
             i++;
         }
     }
+    prefix_publish(q,n);
     return 0;
 }
 
