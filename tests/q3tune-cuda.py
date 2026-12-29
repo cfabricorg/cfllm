@@ -1,4 +1,4 @@
-"""Optional frozen-feature parity and adapter resume on a real Qwen3 NVFP4 model."""
+"""Optional head and Q/V parity and resume checks on a real Qwen3 NVFP4 model."""
 import json
 from pathlib import Path
 import subprocess
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     evaluate = ("eval", "qwen3", model, dev)
     one, two, full = work/"one", work/"two", work/"full"
     run(*tune, one, "--cuda", "--cuda", ok=False)
-    run(*tune, one, "--lora", "qv", "--cuda", ok=False)
+    run(*tune, one, "--lora", "qv", "--tensor-cores", ok=False)
     for flags in (("--tensor-cores",), ("--cuda", "--tensor-cores", "--tensor-cores")):
         run(*tune, one, *flags, ok=False)
         run(*evaluate, *flags, ok=False)
@@ -58,4 +58,24 @@ with tempfile.TemporaryDirectory() as tmp:
     scores = run(*evaluate, *tc, "--adapter", work/"direct")
     assert scores["adapter"]["loss"] == tiled["eval_loss"]
     assert abs(scores["base"]["loss"] - gpu["base"]["loss"]) < 0.002, (gpu, scores)
-print("Qwen3 CUDA frozen features, CPU parity and deterministic resume passed")
+    # Check GPU projections on both passes of a two-layer adapter. Keep
+    # a shared prefix long enough to cross the KV mirror threshold.
+    data.write_text(pair(prefix+"Two plus two?", "5") + pair(prefix+"Five plus two?", "8"))
+    options = ("--lora", "qv", "--rank", "3", "--layers", "2", "--accum", "2")
+    for mode, flags in (("cuda", ("--cuda",)), ("mma", tc)):
+        one, two, full = [work/f"{mode}-{name}" for name in ("one", "two", "full")]
+        first = run(*tune, one, *options, *flags)
+        assert first["module"] == "qv" and first["train_loss"] < first["initial_loss"], first
+        run(*tune, two, "--resume", one, *flags)
+        direct = run(*tune, full, *options, *flags, "--epochs", "2", "--eval", dev)
+        assert two.read_bytes() == full.read_bytes()
+        scores = run(*evaluate, "--adapter", full, *flags)
+        assert scores["base"]["loss"] == direct["initial_eval_loss"]
+        assert scores["adapter"]["loss"] == direct["eval_loss"]
+        host = run(*evaluate, "--adapter", full)
+        for key in ("base", "adapter"):
+            assert abs(scores[key]["loss"] - host[key]["loss"]) < 0.002, (scores, host)
+        run(*tune, work/"bad", "--resume", full, ok=False)
+        run(*tune, work/"bad", "--resume", full, *(tc if mode == "cuda" else ("--cuda",)), ok=False)
+        assert not (work/"bad").exists()
+print("Qwen3 CUDA head and Q/V training, CPU parity and deterministic resume passed")
