@@ -7,6 +7,14 @@
 #define PAIR(a,b) ((unsigned long)(a)|((unsigned long)(b)<<32))
 #define U16(p) (*(const unsigned short *)(p))
 #define LOAD(p,i) cf_cuda_load_f32x2((const float *)((p)+(i)))
+#if CF_CUDA_MMA_SLOTS >= 12
+#define UPDATE(j,...) cf_cuda_mma_accum_f16_at(j,__VA_ARGS__)
+#define VALUE(j,i) cf_cuda_mma_read_at(j,i)
+#else
+#define UPDATE(j,...) cf_cuda_mma_f16(acc##j,__VA_ARGS__)
+#define VALUE(j,i) acc##j[i]
+#endif
+
 #define FRAG(p,i) LOAD(p,(i)*128), LOAD(p,(i)*128+64)
 
 #ifdef GG_LONG
@@ -16,12 +24,12 @@
 #define FRAGMENTS 11
 #define MORE(i) do { \
     unsigned long lo4=LOAD(x+32*cols,(i)*128),hi4=LOAD(x+32*cols,(i)*128+64); \
-    cf_cuda_mma_f16(acc8,lo4,hi4,first); \
-    cf_cuda_mma_f16(acc9,lo4,hi4,second); \
+    UPDATE(8,lo4,hi4,first); \
+    UPDATE(9,lo4,hi4,second); \
     if (n>80) { \
         unsigned long lo5=LOAD(x+40*cols,(i)*128),hi5=LOAD(x+40*cols,(i)*128+64); \
-        cf_cuda_mma_f16(acc10,lo5,hi5,first); \
-        cf_cuda_mma_f16(acc11,lo5,hi5,second); \
+        UPDATE(10,lo5,hi5,first); \
+        UPDATE(11,lo5,hi5,second); \
     } \
 } while (0)
 #else
@@ -40,13 +48,13 @@
     unsigned long lo2=LOAD(x+16*cols,(i)*128),hi2=LOAD(x+16*cols,(i)*128+64); \
     unsigned long lo3=LOAD(LAST_TILE,(i)*128),hi3=LOAD(LAST_TILE,(i)*128+64); \
     cf_cuda_mma_accum_f16(lo0,hi0,first); \
-    cf_cuda_mma_f16(acc,lo1,hi1,first); \
-    cf_cuda_mma_f16(acc2,lo2,hi2,first); \
-    if (n>48) cf_cuda_mma_f16(acc3,lo3,hi3,first); \
-    cf_cuda_mma_f16(acc4,lo0,hi0,second); \
-    cf_cuda_mma_f16(acc5,lo1,hi1,second); \
-    cf_cuda_mma_f16(acc6,lo2,hi2,second); \
-    if (n>48) cf_cuda_mma_f16(acc7,lo3,hi3,second); \
+    UPDATE(1,lo1,hi1,first); \
+    UPDATE(2,lo2,hi2,first); \
+    if (n>48) UPDATE(3,lo3,hi3,first); \
+    UPDATE(4,lo0,hi0,second); \
+    UPDATE(5,lo1,hi1,second); \
+    UPDATE(6,lo2,hi2,second); \
+    if (n>48) UPDATE(7,lo3,hi3,second); \
     MORE(i); \
 } while (0)
 #define LAST_TILE (x+(n>48 ? 24*cols : 0))
@@ -56,7 +64,7 @@
 #define MMA(i,b0,b1) do { \
     unsigned long first=(b0); \
     cf_cuda_mma_accum_f16(FRAG(x,i),first); \
-    if (n>16) cf_cuda_mma_f16(acc,FRAG(x+8*cols,i),first); \
+    if (n>16) UPDATE(1,FRAG(x+8*cols,i),first); \
 } while (0)
 #endif
 
@@ -64,20 +72,28 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
     unsigned warp=__cf_tid()/32,lane=cf_cuda_lane();
     unsigned base=warp*CHANNELS, row=base+lane/4, i=lane%4*2;
     x+=2*lane;
+#if CF_CUDA_MMA_SLOTS >= 12
+    // Each fragment is private to one lane until the final store.
+#define ACC(j) cf_cuda_mma_zero_at(j)
+#else
 #ifdef GG_LONG
-    // Keep the first accumulator in registers. Disjoint per-lane
-    // fragments occupy 14 KiB for four tiles or 11 KiB for six.
-    float *acc=(float *)SHARED_FLOATS(FRAGMENTS*THREADS*4)+cf_cuda_thread()*4;
-#define ACC(j) float *acc##j=acc+((j)-1)*THREADS*4; \
+    float *acc1=(float *)SHARED_FLOATS(FRAGMENTS*THREADS*4)+cf_cuda_thread()*4;
+#else
+    float acc1[4];
+#endif
+    acc1[0]=0; acc1[1]=0; acc1[2]=0; acc1[3]=0;
+#define ACC(j) float *acc##j=acc1+((j)-1)*THREADS*4; \
     acc##j[0]=0; acc##j[1]=0; acc##j[2]=0; acc##j[3]=0
+#endif
+#if CF_CUDA_MMA_SLOTS >= 12
+    ACC(1);
+#endif
+#ifdef GG_LONG
     ACC(2); ACC(3); ACC(4); ACC(5); ACC(6); ACC(7);
 #ifdef GG_CALL
     ACC(8); ACC(9); ACC(10); ACC(11);
 #endif
-#else
-    float acc[4];
 #endif
-    acc[0]=0; acc[1]=0; acc[2]=0; acc[3]=0;
     cf_cuda_mma_zero();
 #ifdef GG_Q6
     unsigned stride=cols/256*210;
@@ -162,24 +178,24 @@ void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,uns
     if (token<n) { out[0]=cf_cuda_mma_read(0); out[1]=cf_cuda_mma_read(1); }
     if (token+8<n) { out[8*rows]=cf_cuda_mma_read(2); out[8*rows+1]=cf_cuda_mma_read(3); }
 #define STORE(k,a) \
-    if (token+(k)<n) { out[(k)*rows]=a[0]; out[(k)*rows+1]=a[1]; } \
-    if (token+(k)+8<n) { out[((k)+8)*rows]=a[2]; out[((k)+8)*rows+1]=a[3]; }
-    STORE(16,acc)
+    if (token+(k)<n) { out[(k)*rows]=VALUE(a,0); out[(k)*rows+1]=VALUE(a,1); } \
+    if (token+(k)+8<n) { out[((k)+8)*rows]=VALUE(a,2); out[((k)+8)*rows+1]=VALUE(a,3); }
+    STORE(16,1)
 #ifdef GG_LONG
-    STORE(32,acc2)
-    STORE(48,acc3)
+    STORE(32,2)
+    STORE(48,3)
 #ifdef GG_CALL
-    STORE(64,acc8)
-    STORE(80,acc10)
+    STORE(64,8)
+    STORE(80,10)
 #endif
     out+=8;
-    STORE(0,acc4)
-    STORE(16,acc5)
-    STORE(32,acc6)
-    STORE(48,acc7)
+    STORE(0,4)
+    STORE(16,5)
+    STORE(32,6)
+    STORE(48,7)
 #ifdef GG_CALL
-    STORE(64,acc9)
-    STORE(80,acc11)
+    STORE(64,9)
+    STORE(80,11)
 #endif
 #endif
 }
