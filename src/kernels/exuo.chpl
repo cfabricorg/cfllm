@@ -47,6 +47,24 @@ export proc cf_budget_experts(w: c_ptr(real(32)), ids: c_ptr(int(32)),
     }
 }
 
+// A wide greedy tile only needs the first four top-16 score rows.
+// Once the joint probability falls below the threshold it cannot recover.
+export proc cf_dflash_wide(scores: c_ptrConst(real(32)), packed: int(32)): int(32) {
+    var threshold = 0.6:real(32);
+    if packed != 0 then threshold = 0.3:real(32);
+    var survival = 1.0:real(32);
+    for step in 0..<4 {
+        const base = step*16;
+        var peak = scores[base];
+        for j in 1..<16 do peak = max(peak,scores[base+j]);
+        var mass: real(32);
+        for j in 0..<16 do mass += exp(scores[base+j]-peak);
+        survival = survival * (1.0:real(32)/mass);
+        if !(survival >= threshold) then return 0:int(32);
+    }
+    return 1:int(32);
+}
+
 // Seven draft positions, sixteen candidates each. Scores and proposed tokens
 // follow batch order. Cached IDs, temperatures and output follow request slots.
 export proc cf_dflash_width(scores: c_ptrConst(real(32)), ids: c_ptrConst(int(32)),

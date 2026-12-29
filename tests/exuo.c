@@ -54,6 +54,22 @@ static int widths(void) {
     if (cf_dflash_wide(logits,0) || !cf_dflash_wide(logits,1)) return 1;
     for (int i=0; i<4; i++) logits[16*i+7]=3;
     if (cf_dflash_wide(logits,0) || cf_dflash_wide(logits,1)) return 1;
+    // A wide decision must not read the last three predictions.
+    float prefix[4*16]={0};
+    for (int i=0; i<3; i++) prefix[16*i]=20;
+    if (cf_dflash_wide(prefix,1)) return 1;
+    prefix[48]=20;
+    if (!cf_dflash_wide(prefix,0)) return 1;
+    // Compare the greedy shortcut with the full seven-position estimator.
+    for (int r=0; r<512; r++) {
+        for (int i=0; i<112; i++) logits[i]=(rand()%201-100)*0.25f;
+        for (int packed=0; packed<2; packed++) {
+            int slot=0,width=0;
+            float temp=0;
+            cf_dflash_width(logits,NULL,NULL,&slot,&temp,&width,1,0,packed ? 0.3f : 0.6f,0,0);
+            if (cf_dflash_wide(logits,packed)!=(width>4)) return 1;
+        }
+    }
     float scores[3584], temps[32];
     int ids[3584], tokens[224], slots[32], out[32];
     for (int i=0; i<3584; i++) {
@@ -95,6 +111,6 @@ static int widths(void) {
 int main(void) {
     if (experts()) { puts("expert budget mismatch"); return 1; }
     if (widths()) { puts("DFlash width mismatch"); return 1; }
-    puts("Exuo: 224 expert rows and 448 DFlash widths passed");
+    puts("Exuo: 224 expert rows, 448 DFlash widths and 1024 greedy decisions passed");
     return 0;
 }

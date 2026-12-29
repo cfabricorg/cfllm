@@ -451,8 +451,7 @@ int dflash_propose(DFlash *d,const QVocab *selection,int anchor,int count,int *i
     int gpu=q_on_cuda();
     int rows=q_output_rows(selection);
     if (q_project_head(selection,count,&model.head,hidden,scores,NULL,gpu ? peaks : NULL)) return 1;
-    // The width estimator reads all seven rows even on a short final draft.
-    float corrected[DFLASH_STEPS*16]={0};
+    float corrected[DFLASH_STEPS*16];
     for (int j=0; j<count; j++) {
         anchor=select_id(selection,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL,corrected+j*16);
         if (anchor<0) return 1;
