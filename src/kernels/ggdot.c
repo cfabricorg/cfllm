@@ -23,6 +23,30 @@ static float half(const unsigned char *src) {
     return v.f;
 }
 
+// Match the pairwise sums in the CUDA kernel. Each table covers four
+// input values and every possible sign nibble in the Q1_0 byte stream.
+void gg_q1_table(const float *x,int cols,float *table) {
+    for (int j=0;j<cols;j+=4,x+=4,table+=16) {
+        float a=x[0]+x[1],b=x[0]-x[1],c=x[2]+x[3],d=x[2]-x[3];
+#define FOUR(i,y) table[i]=-a+(y); table[i+1]=b+(y); table[i+2]=-b+(y); table[i+3]=a+(y);
+        FOUR(0,-c) FOUR(4,d) FOUR(8,-d) FOUR(12,c)
+#undef FOUR
+    }
+}
+
+float gg_q1_dot(const unsigned char *p,int cols,const float *table) {
+    float sum=0;
+    for (int j=0;j<cols;j+=128,p+=18,table+=512) {
+#define PAIR(i) (table[32*(i)+(p[2+i]&15)]+table[32*(i)+16+(p[2+i]>>4)])
+#define EIGHT(i) ((PAIR(i)+PAIR(i+1))+(PAIR(i+2)+PAIR(i+3)))
+        float a=EIGHT(0)+EIGHT(4),b=EIGHT(8)+EIGHT(12);
+        sum+=half(p)*(a+b);
+#undef EIGHT
+#undef PAIR
+    }
+    return sum;
+}
+
 static float dot_q45k(const unsigned char *p, const float *x, int cols, int high) {
     float acc=0.0f;
     for (int i=0;i<cols;i+=256,p+=high ? 176 : 144,x+=256) {

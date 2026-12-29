@@ -7,6 +7,9 @@
 // implementations (ggavx.c, host-compiled on x86_64) are used when the
 // build host supports them; the scalar path in ggdot.c is the portable
 // fallback and correctness reference.
+// Sixteen signed sums per four activations, shared by every binary row.
+void gg_q1_table(const float *x,int cols,float *table);
+float gg_q1_dot(const unsigned char *src,int cols,const float *table);
 int gg_dot_supported(int type, int cols);
 float gg_dot(const unsigned char *src, int type, const float *x, int cols);
 // Dot one packed row against four contiguous activations (the Flash

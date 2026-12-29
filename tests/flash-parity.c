@@ -2,6 +2,8 @@
 // alone fences at layer boundaries to compare intermediate state.
 #include "../src/kernels/cuda.c"
 #include "../src/models/qwen4.h"
+#include "../src/kernels/ggdot.h"
+#include "../src/kernels/ggml.h"
 
 typedef struct {
     float x[2048],prob[4];
@@ -285,7 +287,24 @@ static int fused_parity(int host) {
     return bad;
 }
 
+static int binary_dot(void) {
+    unsigned char w[36];
+    float x[256],row[256],table[1024];
+    for (int i=0;i<256;i++) x[i]=(i%31-15)/16.f;
+    gg_q1_table(x,256,table);
+    for (int code=0;code<256;code++) {
+        memset(w,code,sizeof(w));
+        w[0]=w[18]=0; w[1]=60; w[19]=56;
+        if (gg_unpack(w,GG_Q1_0,row,256)) return 1;
+        float want=0;
+        for (int i=0;i<256;i++) want+=row[i]*x[i];
+        if (gg_q1_dot(w,256,table)!=want) return 1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
+    if (binary_dot()) return 1;
     Flash m;
     int host=argc==3 && !strcmp(argv[1],"--cpu");
     if (host) { argc--; argv++; }

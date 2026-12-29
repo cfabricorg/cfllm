@@ -19,6 +19,7 @@ typedef struct {
     const int *ids;
     int n,step,shared;
     int nact;   // activations when shared (0 means the classic 4)
+    const float *table;
 } Rows;
 
 static void rows(void *arg,int lane,int lanes) {
@@ -34,6 +35,11 @@ static void rows(void *arg,int lane,int lanes) {
         if (i%m->rows+48<m->rows) {
             gg_prefetch(src+48L*m->stride);
             gg_prefetch(src+48L*m->stride+64);
+        }
+        if (r->table) {
+            for (int t=0;t<r->nact;t++)
+                r->out[t*m->rows+i]=gg_q1_dot(src,m->cols,r->table+t*4*m->cols);
+            continue;
         }
         if (gg_dot_supported(m->type,m->cols)) {
             // Fused packed dot: no FP32 row materialization. The shared
@@ -73,6 +79,30 @@ static void rows(void *arg,int lane,int lanes) {
                 r->out[t*m->rows+i]=gg_f32_dot(w,r->x+(long)t*m->cols,m->cols);
         } else r->out[i]=gg_f32_dot(w,r->x+j*r->step,m->cols);
     }
+}
+
+// Bound the lookup workspace even for a long prefill chunk. A failed
+// allocation falls back to the ordinary unpacked reference path.
+static void host_rows(Rows *r) {
+    const FlashMatrix *m=r->m;
+    if (m->type==GG_Q1_0 && r->n==1 && !r->ids) {
+        int n=r->shared ? (r->nact ? r->nact : 4) : 1;
+        float *table=malloc(4L*m->cols*(n<4 ? n : 4)*sizeof(float));
+        if (table) {
+            Rows tile=*r;
+            tile.table=table;
+            for (int i=0;i<n;i+=4) {
+                tile.nact=n-i<4 ? n-i : 4;
+                tile.out=r->out+i*m->rows;
+                for (int t=0;t<tile.nact;t++)
+                    gg_q1_table(r->x+(i+t)*m->cols,m->cols,table+t*4*m->cols);
+                q_parallel(rows,&tile);
+            }
+            free(table);
+            return;
+        }
+    }
+    q_parallel(rows,r);
 }
 
 // Ternary projections use the same per-token signed activation on every
@@ -181,7 +211,7 @@ static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out
         return;
     }
     Rows r={m,x,out,ids,n,step};
-    q_parallel(rows,&r);
+    host_rows(&r);
 }
 
 typedef struct {
@@ -324,7 +354,7 @@ static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,in
     if (gate->type==FLASH_I2_S) {
         ternary(s,w->h,1,gate,w->gate,up,w->up,NULL,NULL);
         activate(s,w->gate,w->up,gate->rows);
-    } else if (s->gpu || s->linear || gemma) {
+    } else if (s->gpu || s->linear || gemma || gate->type==GG_Q1_0 || up->type==GG_Q1_0) {
         project(s,gate,w->h,w->gate,n,0,gate->slices>1);
         project(s,up,w->h,w->up,n,0,gate->slices>1);
         if (gemma) cf_geglu(w->gate,w->up,gate->rows*n);
@@ -687,7 +717,7 @@ static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float
             if (s->linear(m->type,m->data,NULL,1,m->rows,m->cols,x,out,4)) s->failed=1;
         } else {
             Rows r={m,x,out,NULL,1,0,1};
-            q_parallel(rows,&r);
+            host_rows(&r);
         }
         return;
     }
@@ -718,7 +748,7 @@ static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float
 static void project_n(FlashState *s,const FlashMatrix *m,const float *x,float *out,int nact) {
     if (!s->gpu && !s->linear) {
         Rows r={m,x,out,NULL,1,0,1,nact};
-        q_parallel(rows,&r);
+        host_rows(&r);
         return;
     }
     for (int t=0;t<nact;t++)
