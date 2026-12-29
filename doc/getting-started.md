@@ -309,6 +309,35 @@ messages matched across builds, including the tool arguments.
 Only the copy workload exceeded 50 tok/s. Longer contexts, fewer accepted
 drafts and other GPU activity can lower throughput.
 
+#### Compare Gemma with a local MLX server
+
+Use `--openai-model` on **both** machines to measure end-to-end speed.
+This mode divides the server's reported completion tokens by the full
+HTTP request time, including prompt processing. It compares the answer
+text or parsed weather call, ignoring generated tool call IDs. Use one
+active workload per GPU and keep learning disabled for fresh-prompt
+comparisons. The benchmark repeats the same requests.
+
+On Apple silicon with [MLX-LM](https://github.com/ml-explore/mlx-lm)
+installed, start a separate local server with the
+[4-bit MLX checkpoint](https://huggingface.co/mlx-community/gemma-4-31b-it-4bit).
+The CUDA profile uses a different weight format.
+
+```sh
+mlx_lm.server --model mlx-community/gemma-4-31b-it-4bit --port 8080 \
+  --chat-template-args '{"enable_thinking":false}'
+```
+
+Run the first command in another terminal on the Mac and the second on
+the machine running `./cfllm etc/gemma4.toml`. For another local server,
+use its model ID and port. The endpoint must support tool calls and
+report `usage.completion_tokens`.
+
+```sh
+python3 tools/bench-gemma4.py --port 8080 --openai-model mlx-community/gemma-4-31b-it-4bit
+python3 tools/bench-gemma4.py --port 8181 --openai-model gemma4:31b
+```
+
 #### Use PMAI with tools
 
 Start the server, then run this command in a second terminal from the
