@@ -75,7 +75,7 @@ static int a2d(Diffusion *d,const char *path) {
     int ok=eps && strtod(j->text+j->tokens[eps].start,&end)==1e-6 && end==j->text+j->tokens[eps].end &&
         act && !strcmp(act,"silu") && DIM("rope_theta")==1000000 && json_is(j,json_get(j,1,"rope_scaling"),'n') &&
         json_is(j,json_get(j,1,"attention_bias"),'f') && json_is(j,json_get(j,1,"use_sliding_window"),'f') &&
-        type && !strcmp(type,"a2d-qwen3") && DIM("hidden_size")==1024 &&
+        type && !strcmp(type,d->causal ? "qwen3" : "a2d-qwen3") && DIM("hidden_size")==1024 &&
         DIM("num_attention_heads")==16 && DIM("num_key_value_heads")==8 &&
         DIM("num_hidden_layers")==28 && DIM("head_dim")==128 && DIM("vocab_size")==DIFF_QVOCAB &&
         DIM("intermediate_size")==3072 && DIM("eos_token_id")==151645;
@@ -112,7 +112,7 @@ static int a2d(Diffusion *d,const char *path) {
     return qtoken_load(path,DIFF_QVOCAB,151643) ||
         strcmp(q_piece(151644),"<|im_start|>") || strcmp(q_piece(151645),"<|im_end|>") ||
         strcmp(q_piece(151667),"<think>") || strcmp(q_piece(151668),"</think>") ||
-        strcmp(q_piece(DIFF_QMASK),"<|mask|>");
+        (!d->causal && strcmp(q_piece(DIFF_QMASK),"<|mask|>"));
 }
 
 int diff_qwen_open(Diffusion *d,const char *path,int cuda) {
@@ -156,20 +156,21 @@ static void rope(float *x,const float *angles,int n,int heads) {
         }
 }
 
-typedef struct { float *q,*k,*v,*y; int n,end; } Context;
+typedef struct { float *q,*k,*v,*y; int n,end,causal; } Context;
 static void context(void *arg,int lane,int lanes) {
     Context *c=arg;
     float scores[DIFF_CONTEXT];
     for (int i=lane;i<c->n*16;i+=lanes) {
         float *q=c->q+i*128,*y=c->y+i*128;
         int offset=i%16/2*128;
+        int end=c->causal ? c->end-c->n+i/16+1 : c->end;
         float peak=-3.4e38f,sum=0;
-        for (int j=0;j<c->end;j++) {
+        for (int j=0;j<end;j++) {
             scores[j]=gg_f32_dot(q,c->k+j*1024+offset,128)*.08838834765f;
             if (scores[j]>peak) peak=scores[j];
         }
         memset(y,0,128*sizeof(float));
-        for (int j=0;j<c->end;j++) {
+        for (int j=0;j<end;j++) {
             float a=expf(scores[j]-peak);
             sum+=a;
             gg_fmadd_into(y,c->v+j*1024+offset,1,a,128);
@@ -197,7 +198,7 @@ int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy) {
         norm(&w->kn,k,k,n*8);
         rope(q,d->work+128*pos,n,16);
         rope(k,d->work+128*pos,n,8);
-        Context c={q,keys,values,mix,n,pos+n};
+        Context c={q,keys,values,mix,n,pos+n,d->causal};
         q_parallel(context,&c);
         diff_project(&w->o,mix,a,n);
         for (int i=0;i<n*1024;i++) x[i]+=a[i];
@@ -351,7 +352,7 @@ int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
         FlashLayer *w=m->layer+l;
         Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
         Address k=keys+4096L*pos;
-        Address attention[]={q,keys,values,g->mix,pos+n};
+        Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0};
         if (cuda_diff_norm(x,g->layer[l].norm,a,n,bf) ||
             product(d,&w->q,a,q,n,l*7+0) || product(d,&w->k,a,k,n,l*7+1) ||
             product(d,&w->v,a,values+4096L*pos,n,l*7+2) ||

@@ -2,8 +2,10 @@
 
 // One warp per query head. All rows see the same prefix and active block.
 // Online softmax keeps the entire accumulator in four registers per lane.
-void diffattend(const float *q,const float *k,const float *v,float *out,unsigned end) {
+void diffattend(const float *q,const float *k,const float *v,float *out,unsigned end,unsigned causal_rows) {
     unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
+    // A causal baseline restricts each prefill row to its own prefix.
+    if (causal_rows) end=end-causal_rows+warp/16+1;
     q+=warp*128+lane;
     out+=warp*128+lane;
     k+=warp%16/2*128+lane;

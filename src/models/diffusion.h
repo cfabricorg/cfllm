@@ -23,7 +23,7 @@ typedef struct {
     DiffCuda *gpu;
     FlashHead *adapter;
     DiffOptions options;
-    int mask,vocab,dim,context,blocked;
+    int mask,vocab,dim,context,blocked,causal;
     float *work,*kv,*hidden,*logits;
     int ids[DIFF_CONTEXT],positions[DIFF_TILE];
     DiffChoice choices[DIFF_TILE];

@@ -125,12 +125,38 @@ static int publish(Diffusion *d,int id,DiffEmit emit,void *arg) {
     return 0;
 }
 
+// Matched Qwen3 baseline. Use the same tokenizer, template, storage,
+// projection precision and greedy reduction as the two A2D snapshots.
+static int causal_run(Diffusion *d,DiffOptions opt,int prefix,DiffEmit emit,void *arg) {
+    if (!prefix) return 1;
+    unsigned rng=opt.seed;
+    int pos=0,greedy=d->gpu && !opt.temperature;
+    while (d->generated<opt.length) {
+        int n=prefix+d->generated-pos;
+        if (n>opt.block) {
+            if (diff_score(d,pos,opt.block,0,0,0)) return 1;
+            pos+=opt.block;
+            continue;
+        }
+        d->positions[0]=n-1;
+        if (diff_score(d,pos,n,1,0,greedy) || (!greedy && choose(d,0,opt.temperature,1,&rng))) return 1;
+        d->passes++;
+        int id=d->choices[0].id;
+        if (id==151645 || id==151643) break;
+        pos+=n;
+        d->ids[pos]=id;
+        if (publish(d,id,emit,arg)) return 1;
+    }
+    return 0;
+}
+
 int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit emit,void *arg) {
     if (prefix<0 || suffix<0 || opt.length<1 || opt.length>d->context-prefix-suffix ||
         (d->blocked && suffix) || opt.steps<1 || opt.block<1 || opt.block>DIFF_TILE ||
         (d->blocked && opt.block!=d->options.block)) return 1;
     d->generated=d->passes=0;
     d->first=0;
+    if (d->causal) return causal_run(d,opt,prefix,emit,arg);
     unsigned rng=opt.seed;
     int end=prefix+opt.length,block=opt.block,visible=prefix;
     for (int i=prefix;i<end;i++) d->ids[i]=d->mask;
@@ -192,7 +218,9 @@ static int load(Diffusion *d,const char *name,int cuda,int mode,const char *adap
     struct stat st;
     if (!path || stat(path,&st)) return 1;
     int directory=S_ISDIR(st.st_mode);
-    d->blocked=mode==2 || (!mode && !directory && gguf_magic(path));
+    d->causal=mode==3;
+    if (d->causal && !directory) return 1;
+    d->blocked=d->causal || mode==2 || (!mode && !directory && gguf_magic(path));
     if (directory && !mode) {
         fprintf(stderr,"Specify --mode mdlm or --mode block for an A2D directory\n");
         return 1;
@@ -272,7 +300,7 @@ int diffusion_command(int argc,char **argv) {
     const char *verb=argv[2],*args[3],*adapter=NULL,*eval=NULL;
     int train=!strcmp(verb,"train"),tune=!strcmp(verb,"tune"),test=!strcmp(verb,"eval");
     int serve=!strcmp(verb,"serve"),infill=!strcmp(verb,"infill"),generate=infill || !strcmp(verb,"run");
-    int cuda=0,mode=0,threads=0,port=8181,repeat=1,count=0,epochs=1;
+    int cuda=0,mode=0,has_steps=0,threads=0,port=8181,repeat=1,count=0,epochs=1;
     int width=64,layers=2,batch=4;
     float lr=.001f;
     DiffOptions opt={.length=32,.steps=train ? 100 : 16,.seed=42};
@@ -288,7 +316,7 @@ int diffusion_command(int argc,char **argv) {
         else if (!strcmp(s,"-q")) quiet=1;
         else if (++i>=argc) return cli_usage("diffusion");
         else if (!strcmp(s,"--mode") && !train) {
-            mode=!strcmp(argv[i],"block") ? 2 : !strcmp(argv[i],"mdlm") ? 1 : 0;
+            mode=!strcmp(argv[i],"block") ? 2 : !strcmp(argv[i],"mdlm") ? 1 : !strcmp(argv[i],"ar") ? 3 : 0;
             if (!mode) return cli_usage("diffusion");
         } else if (!strcmp(s,"--adapter") && !train && !tune) adapter=argv[i];
         else if (!strcmp(s,"--eval") && train) eval=argv[i];
@@ -298,7 +326,7 @@ int diffusion_command(int argc,char **argv) {
             if (*end || end==argv[i] || !isfinite(v)) return cli_usage("diffusion");
 #define NUMBER(flag,allow,field,min,max) if (!strcmp(s,flag) && (allow) && v>=min && v<=(max) && v==(int)v) field=(int)v
             NUMBER("-n",generate || serve || train,opt.length,1,train ? DIFF_TILE : DIFF_CONTEXT);
-            else NUMBER("--steps",generate || serve || train,opt.steps,1,10000000);
+            else NUMBER("--steps",generate || serve || train,opt.steps,1,10000000),has_steps=1;
             else NUMBER("--seed",generate || serve || train,opt.seed,0,2147483647);
             else NUMBER("--block-size",!train,opt.block,1,DIFF_TILE);
             else NUMBER("--threads",1,threads,1,16);
@@ -317,6 +345,7 @@ int diffusion_command(int argc,char **argv) {
     }
     if ((!train && !generate && !tune && !test && !serve) || count!=(serve ? 1 : tune ? 3 : 2))
         return cli_usage("diffusion");
+    if (mode==3 && (strcmp(verb,"run") || adapter || opt.threshold || has_steps)) return cli_usage("diffusion");
     q_threads(threads ? threads : train && width<=64 ? 1 : 8);
     if (train) {
         if (width!=32 && width%64) return cli_usage("diffusion");
@@ -330,7 +359,7 @@ int diffusion_command(int argc,char **argv) {
     if (bad) fprintf(stderr,"Cannot load diffusion model %s or adapter\n",args[0]);
     else {
         if (!quiet) fprintf(stderr,"%s %s block=%d device_bytes=%ld load_ms=%.3f\n",
-            d->blocked ? "BD3LM" : "MDLM",cuda==2 ? "CUDA-packed" : cuda ? "CUDA-compact" : "CPU",
+            d->causal ? "AR" : d->blocked ? "BD3LM" : "MDLM",cuda==2 ? "CUDA-packed" : cuda ? "CUDA-compact" : "CPU",
             d->options.block,d->device_bytes,1000*(seconds()-start));
         if (serve) bad=diff_listen(d,port);
         else if (tune || test) bad=diff_tune(d,args[1],tune ? args[2] : NULL,epochs);

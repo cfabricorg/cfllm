@@ -1,4 +1,5 @@
 """Opt-in real checkpoint checks. Uses the pinned Q4 and BF16 snapshots."""
+import argparse
 import json
 from pathlib import Path
 import re
@@ -29,6 +30,18 @@ def check(model, chat):
     assert answers[0] == answers[1], answers
     print(model, "CPU, compact, packed loss", losses, answers[0].strip())
 
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--causal", help="optional unmodified Qwen3-0.6B directory")
+options = parser.parse_args()
+if options.causal:
+    answers = []
+    for block in ("7", "32"):
+        result = run("run", options.causal, "--cuda", "--mode", "ar", "-n", "16",
+                     "--block-size", block, "What is 2 + 2?")
+        answers.append(result.stdout)
+    assert b"4" in answers[0] and answers[0] == answers[1]
+    run("run", options.causal, "--cuda", "--mode", "block", "test", fail=True)
 
 with tempfile.TemporaryDirectory() as root:
     chat = Path(root) / "chat.jsonl"

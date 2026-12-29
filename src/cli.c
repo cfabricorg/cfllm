@@ -197,6 +197,7 @@ static const Command commands[]={
         "  MODEL can be mdlm:11m, a character SafeTensors file, qwen3-diffusion:0.6b (Q4),\n"
         "  qwen3-mdlm:0.6b or qwen3-bd3lm:0.6b (BF16), or an A2D directory\n"
         "  (use --mode mdlm|block for directories). Qwen3 accepts --cuda or --cuda-compact.\n"
+        "  For a matched causal baseline use run DIR --mode ar with Qwen3-0.6B.\n"
         "  Generation supports --threshold F, --temperature F, --seed N, --adapter FILE.\n"
         "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_cli},
     {"chat","Chat with a local model","[options] chat MODEL [MESSAGE]\n"
