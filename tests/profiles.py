@@ -104,10 +104,11 @@ with tempfile.TemporaryDirectory() as tmp:
         profile.write_text(qwen.replace("raw = false", "raw = false\nlearn = " + value))
         log = invoke("inspect", profile)
         assert ("Invalid settings" in log) == (value not in ('true', 'false', '":memory:"')), log
-    for value in ('true', '""', '1', '"training.jsonl"'):
-        profile.write_text(qwen.replace("raw = false", "raw = false\nlearn_from = " + value))
-        log = invoke("inspect", profile)
-        assert ("Invalid settings" in log) == (value != '"training.jsonl"'), log
+    for source, table in ((gemma, "[gemma4]"), (qwen, "[qwen3]")):
+        for value in ('true', '""', '1', '"training.jsonl"'):
+            profile.write_text(source.replace(table, table + "\nlearn_from = " + value))
+            log = invoke("inspect", profile)
+            assert ("Invalid settings" in log) == (value != '"training.jsonl"'), log
     assert "requires Qwen3" in invoke("--learn-from", "x", "--no-learn", profile)
     assert "requires Qwen3" in invoke("--learn-from", "x", gpu/"stories.toml")
     assert "Specify --learn-from" in invoke("--learn-from", "x", "--learn-from", "y", profile)
