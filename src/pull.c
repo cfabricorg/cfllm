@@ -39,6 +39,18 @@ static const struct { const char *name,*url,*sha; long bytes; } pins[]={
     {"gemma4:31b",GEMMA_URL,GEMMA_SHA,18323733440L},
     {"gemma4:31b-assistant",ASSISTANT_URL,
      "9f80df6099fa1fd7db71220ec9ee864d5ecff769878697dd5763e4285b15a1da",939042560L},
+    {"bonsai:8b","https://huggingface.co/prism-ml/Bonsai-8B-gguf/resolve/48516770dd04643643e9f9019a2a349cf26c5dbd/Bonsai-8B-Q1_0.gguf",
+     "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54",1158654496L},
+    {"bitnet:2b","https://huggingface.co/microsoft/bitnet-b1.58-2B-4T-gguf/resolve/a1f2f1c765812aa8af3f6eda4a313707064bba15/ggml-model-i2_s.gguf",
+     "4221b252fdd5fd25e15847adfeb5ee88886506ba50b8a34548374492884c2162",1187801280L},
+    {"falcon-e:1b","https://huggingface.co/tiiuae/Falcon-E-1B-Instruct-GGUF/resolve/f82aa38e19659d1eb397cc31ed92ff29994f2a30/ggml-model-i2_s.gguf",
+     "feb7478007e916d26bb807cb1a01cc45ac16f197e355d8c30aed25e550ecd73b",666324256L},
+    {"falcon-e:3b","https://huggingface.co/tiiuae/Falcon-E-3B-Instruct-GGUF/resolve/471ffd5912c4f752ed153eede5ad83100f627c88/ggml-model-i2_s.gguf",
+     "acef6896311c5d0713d80e4c7f7bc2ffa1fa183d905e2ca9236545372f434255",999908608L},
+    {"deepseek-v4-distill:9b","https://huggingface.co/Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF/resolve/e842f7426b567ec1e335d5cc348f4c86cdcf1453/Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
+     "9be227448d319e6a7acca8056b71bf7d9a2c6b2811986e6658a9dedc208d0ada",5629105408L},
+    {"qwen3-coder:30b","https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/b17cb02dd882d5b6ab62fc777ad2995f19668350/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+     "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",18556689568L},
     {"glm-4.7-flash","https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/0d32489ecb9db6d2a4fc93bd27ef01519f95474d/GLM-4.7-Flash-Q4_K_M.gguf",
      "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174",18312339808L},
     {"glm-4.6v-flash","https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/resolve/c78a0727cb5ee489db2f218a212f613943023ee8/GLM-4.6V-Flash-Q4_K_M.gguf",
@@ -67,6 +79,10 @@ static int pin(const char *s) {
     for (int i=0;i<sizeof(pins)/sizeof(*pins);i++)
         if (!strcmp(s,pins[i].name) || !strcmp(s,pins[i].url)) return i;
     return -1;
+}
+
+int model_remote(const char *s) {
+    return !strncmp(s,"https://",8) || !strncmp(s,"http://",7) || pin(s)>=0;
 }
 
 static int verify_file(const char *path,const char *expected,size_t bytes) {
@@ -248,8 +264,7 @@ static int inkling(int argc,char **argv) {
 }
 
 const char *model_path(const char *source,char cache[1024]) {
-    if (pin(source)<0 && strncmp(source,"https://",8) &&
-        strncmp(source,"http://",7)) return source;
+    if (!model_remote(source)) return source;
     return download(source,NULL,cache) ? NULL : cache;
 }
 

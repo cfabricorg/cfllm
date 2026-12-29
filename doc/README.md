@@ -15,7 +15,7 @@ a gateway that expects a separate server on port 8000.
 | First run | [Build CFLLM](getting-started.md#build-cfllm) → [generate a story](getting-started.md#generate-a-story) → [chat](getting-started.md#chat-in-the-terminal) or [serve it](getting-started.md#serve-the-same-model) |
 | Use your weights | [Supported layouts](getting-started.md#model-files) · [Download and cache a GGUF](getting-started.md#pull-a-gguf-or-use-a-local-file) · [Convert weights](getting-started.md#convert-a-gguf-for-the-packed-cuda-path) |
 | Choose hardware | [CUDA and HIP profiles](gpu.md#choose-a-profile) · [Radeon and Inkling](radeon.md) · [GPT-OSS on Metal](gpt-oss.md) · [Qwen4 Metal index scoring](qwen4.md#index-scoring-on-apple-silicon) |
-| Choose a model | [Flash GGUFs](flash.md) · [Gemma 4](getting-started.md#gemma-4-31b) · [Qwen3 NVFP4](tune.md#local-qwen3-8b-inference) · [Qwen4 profiles](qwen4.md) |
+| Choose a model | [Recommended models and memory](models.md) · [Flash GGUFs](flash.md) · [Gemma 4](getting-started.md#gemma-4-31b) · [Qwen3 NVFP4](tune.md#local-qwen3-8b-inference) · [Qwen4 profiles](qwen4.md) |
 | Connect an app | [Profiles, ports and workers](serving.md) · [Endpoints and model IDs](api.md) · [Streaming](api.md#stream-a-reply) · [Tools](api.md#tool-calls) · [JSON](api.md#structured-json) |
 | Choose a backend | [Forwarding](serving.md#forward-requests) · [Discovery and supervision](serving.md#discover-or-supervise-providers) · [System One decisions](api.md#system-one-decisions) |
 | Code with a local model | [Coding tools, edits and project-specific training](coding.md) |

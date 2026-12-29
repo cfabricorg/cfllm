@@ -49,6 +49,10 @@ with tempfile.TemporaryDirectory() as tmp, mock(Download) as http:
     cli("pull", "inkling:sq15", "--check", ok=False, offline=True)
     cli("pull", "inkling:sq15", "--unknown", ok=False, offline=True)
     assert rows["glm-4.7-flash"][0] == "18.31"
+    for shortcut, size in (("bonsai:8b", "1.16"), ("bitnet:2b", "1.19"),
+                           ("falcon-e:1b", "0.67"), ("falcon-e:3b", "1.00"),
+                           ("deepseek-v4-distill:9b", "5.63"), ("qwen3-coder:30b", "18.56")):
+        assert rows[shortcut][0] == size and rows[shortcut][1].endswith(".gguf")
     assert rows["sophon:4b"][0] == "2.50"
     assert rows["reka-flash:3.1"][0] == "13.61"
     assert rows["reka-flash:3.1"][1].endswith("/RekaAI_reka-flash-3.1-Q4_K_M.gguf")

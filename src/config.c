@@ -1,4 +1,5 @@
 #include "config.h"
+#include "pull.h"
 #include "capabilities.h"
 #include "output.h"
 #include "models/qwen4.h"
@@ -290,8 +291,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
             return 1;
         const char *w=cfpkg_toml_table_get_string(flash,"weights",&len);
         if (!w || !len || strlen(w)!=len || len>=sizeof(cfg->weights)) return 1;
-        if (!strncmp(w,"https://",8) || !strncmp(w,"http://",7) || !strcmp(w,"glm-4.7-flash") ||
-            !strcmp(w,"sophon:4b")) { strcpy(cfg->weights,w); return 0; }
+        if (model_remote(w)) { strcpy(cfg->weights,w); return 0; }
         return file_path(flash,"weights",cfg->weights,config);
     }
     CfPkgTomlValue *source=snapshot ? snapshot : local ? local : gptoss;
