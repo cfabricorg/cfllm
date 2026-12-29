@@ -303,6 +303,10 @@ typedef struct {
     int visible;
 } Attend;
 
+static void unpack_f16(const unsigned char *src,float *out,int n) {
+    if (!gg_f16_expand(src,out,n,0)) gg_unpack(src,GG_F16,out,n);
+}
+
 // GLM scores the normalized latent after absorbing K_B into Q. The
 // non-rotary dot and rotary dot share one softmax. V_B follows the sum.
 static void heads(void *arg,int lane,int lanes) {
@@ -321,10 +325,10 @@ static void heads(void *arg,int lane,int lanes) {
         for (int t=0;t<a->visible;t++) {
             const unsigned short *k=a->cache+(long)t*stride+offset;
             float key[576],v[256];
-            gg_unpack((const unsigned char *)k,GG_F16,key,mla ? 576 : d);
+            unpack_f16((const unsigned char *)k,key,mla ? 576 : d);
             float z=cf_dot(q,key,d);
             if (mla) z+=cf_dot(w->q+h*256+192,key+512,64);
-            else gg_unpack((const unsigned char *)(k+p->kv*d),GG_F16,v,d);
+            else unpack_f16((const unsigned char *)(k+p->kv*d),v,d);
             z*=scale;
             float high=z>peak ? z : peak;
             float old=expf(peak-high),weight=expf(z-high);

@@ -248,9 +248,43 @@ void gg_avx2_dot4_q6k(const unsigned char *src, const float *x, int cols, float 
     for (int t=0;t<4;t++) out[t]=hsum256(_mm256_add_ps(acc[t][0],acc[t][1]));
 }
 
+__attribute__((target("avx2,f16c")))
+static int f16c_available(void) {
+    unsigned eax,ebx,ecx,edx;
+    __asm__ volatile("cpuid" : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx) : "a"(1u),"c"(0u));
+    return ((ecx>>29)&1u) && gg_avx2_available();
+}
+
+__attribute__((target("avx2,f16c")))
+int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16) {
+    static int cached=-1;
+    if (cached<0) cached=f16c_available() ? 1 : 0;
+    if (!cached) return 0;
+    int i=0;
+    for (;i+8<=width;i+=8,src+=16) {
+        if (bf16) {
+            __m256i w=_mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)src));
+            _mm256_storeu_ps(out+i,_mm256_castsi256_ps(_mm256_slli_epi32(w,16)));
+        } else {
+            _mm256_storeu_ps(out+i,_mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)src)));
+        }
+    }
+    for (;i<width;i++,src+=2) {
+        if (bf16) {
+            union { unsigned u; float f; } v;
+            v.u=((unsigned)src[0]<<16)|((unsigned)src[1]<<24);
+            out[i]=v.f;
+        } else out[i]=half(src);
+    }
+    return 1;
+}
+
 #else
 
 int gg_avx2_available(void) { return 0; }
+int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16) {
+    (void)src; (void)out; (void)width; (void)bf16; return 0;
+}
 float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols) {
     (void)src; (void)x; (void)cols; return 0.0f;
 }
