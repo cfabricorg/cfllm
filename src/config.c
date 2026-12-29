@@ -316,7 +316,8 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (mtp && mtp->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->mtp=mtp && mtp->as.boolean;
         if (cfg->mtp && cfg->dflash) return 1;
-        int keys=4+device+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
+        if (memory_option(snapshot,cfg)) return 1;
+        int keys=4+device+cfg->learn_set+(threads!=NULL)+(context!=NULL)+(dflash!=NULL)+(mtp!=NULL)+
                  (wait!=NULL)+(budget!=NULL)+(mass!=NULL)+(tiles!=NULL);
         if (!cfg->context || snapshot->as.table.count!=keys) return 1;
         CfPkgTomlValue *token=cfpkg_toml_table_get(snapshot,"token");

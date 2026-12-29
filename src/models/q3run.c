@@ -209,29 +209,6 @@ static int verify_rows(int start,const float *hidden,int rows) {
     return used;
 }
 
-// Re-tokenize a literal without the preceding space from the user
-// sentence. The same word can occupy several different BPE tokens in
-// quoted JSON. Never manufacture control IDs from user text.
-static int literal(const void *unused,const int *ids,int n,int *out,int capacity) {
-    char text[256];
-    int used=0;
-    for (int i=0;i<n;i++) {
-        const char *p=q_piece(ids[i]);
-        if (!i && *p==' ') p++;
-        for (;*p;p++) {
-            if (used>=sizeof(text)-1 || (unsigned char)*p<32 || *p=='"' || *p=='\\') return 0;
-            text[used++]=*p;
-        }
-    }
-    text[used]=0;
-    QTokens t={0};
-    int bad=!used || q_tokens(&t,capacity) || q_text(&t,text);
-    if (!bad) memcpy(out,t.ids,t.count*sizeof(int));
-    int count=bad ? 0 : t.count;
-    q_tokens_free(&t);
-    return count;
-}
-
 static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling) {
     if (!decoder.state) {
         decoder.state=q3_state(&decoder.model,capacity);
@@ -247,7 +224,7 @@ static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampl
     cf_lookup_init_scored(&decoder.lookup,sampling,Q3_TILE);
     cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
     if (decoder.lookup.memory) {
-        CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),literal,NULL};
+        CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL};
         cf_lookup_copy(&decoder.lookup,t->ids,t->count,&tool);
     }
     decoder.sampling=*sampling;

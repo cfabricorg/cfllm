@@ -320,6 +320,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (complete_reply && !invalid_call) {
         if (qwen3) q3_learn_finish();
         if (gpt) gpt_learn_finish();
+        if (qwen) cf_lookup_finish(&g->lookup);
     }
 }
 
@@ -356,6 +357,11 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         else if (chat) error=q_chat(&c,&t,req.prompt);
         else if (q_text(&t,req.prompt)) error="Invalid prompt or context exceeded";
         prompt=error ? -1 : q_begin(&g,t.ids,t.count,c.prefix,req.limit,&req.sampling,client);
+        if (prompt>0 && worker_memory && g.history) {
+            cf_lookup_begin(&g.lookup,worker_memory,t.ids,t.count);
+            CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL};
+            cf_lookup_copy(&g.lookup,t.ids,t.count,&tool);
+        }
         q_tokens_free(&t);
         if (error) {
             if (t.overflow) {

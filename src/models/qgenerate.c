@@ -231,7 +231,8 @@ static int lookup_next(QGeneration *g,int anchor) {
     int used=q_verify_scored(g->state,d->ids,rows,g->scores,d->ready,choose,g);
     if (used<1) return -1;
     if (cf_lookup_commit(d,rows,q_eos(),q_eos()+2)!=used) return -1;
-    if (d->trace) fprintf(stderr,"Qwen4 lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
+    if (d->trace) fprintf(stderr,"Qwen4 lookup position=%d proposed=%d matched=%d source=%s\n",
+                          start,rows-1,used-1,d->learned ? "learned" : "prompt");
     return cf_lookup_take(d);
 }
 
@@ -255,6 +256,7 @@ int q_next(QGeneration *g,const char **piece) {
     if (!g->generated) g->first=g->last;
     g->generated++;
     g->token=id;
+    cf_lookup_emit(&g->lookup,id);
     *piece=q_piece(id);
     g->next=-id-1;
     if (g->history && g->pos<q_context) g->history[g->pos]=id;

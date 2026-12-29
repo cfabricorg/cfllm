@@ -412,7 +412,7 @@ static void *worker(void *gpu) {
         flash_session=gpu;
         if (fs_bind(flash_session)) exit(1);
     }
-    if (cfg.gptoss && cfg.learn[0] && local_learn()) exit(1);
+    if ((cfg.gptoss || cfg.snapshot) && cfg.learn[0] && local_learn()) exit(1);
     int story=!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && !cfg.profile;
     Story *state = story ? calloc(1,sizeof(Story)) : NULL;
     if (story && !state) exit(1);
@@ -825,7 +825,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (warmup>=0 && (inspect || run)) { fprintf(stderr,"Warmup options require a server\n"); return 1; }
-    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4, local GPT-OSS or Qwen3 NVFP4 generation\n"); return 1; }
+    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4 or local GPT-OSS generation\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -861,8 +861,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,"--learn-from requires Qwen3 NVFP4 generation without --no-learn\n");
         return 1;
     }
-    if (learn && !gguf && !cfg.gptoss && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
-        fprintf(stderr,"--learn requires Gemma 4, local GPT-OSS or Qwen3 NVFP4 generation\n");
+    if (learn && !gguf && !cfg.gptoss && !cfg.snapshot && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
+        fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4 or local GPT-OSS generation\n");
         return 1;
     }
     if (profile) {
@@ -1046,7 +1046,7 @@ int main(int argc, char **argv) {
         strcpy(cfg.tokenizer+dir,"tok512.bin");
     }
     if (workers) cfg.workers=workers;
-    if (cfg.gptoss && learn) {
+    if ((cfg.gptoss || cfg.snapshot) && learn) {
         if (*learn && strcmp(learn,":memory:")) {
             fprintf(stderr,"File replay requires Gemma 4. Use --learn for in-memory drafts.\n");
             return 1;
@@ -1149,7 +1149,12 @@ int main(int argc, char **argv) {
     }
     int use_mtp=mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp);
     int use_dflash=!use_mtp && (dflash<0 ? cfg.dflash : dflash);
-    if (dflash==0 || mtp==0) q_disable_lookup();
+    if (cfg.snapshot && cfg.learn[0] && !inspect &&
+        (cfg.device!=DEVICE_CUDA || use_mtp || use_dflash)) {
+        fprintf(stderr,"Qwen4 learning requires CUDA without MTP or DFlash2\n");
+        return 1;
+    }
+    if (!cfg.learn[0] && (dflash==0 || mtp==0)) q_disable_lookup();
     if (draft_vocab && (draft_vocab<4096 || !cfg.snapshot || inspect || !use_dflash)) {
         fprintf(stderr,"--draft-vocab requires DFlash2 generation and at least 4096 rows\n");
         return 1;

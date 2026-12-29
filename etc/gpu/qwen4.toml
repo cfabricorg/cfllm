@@ -9,6 +9,8 @@ threads = 8
 context = 131072
 dflash = false
 tensor_cores = false
+# Learn verified drafts in each CUDA worker without MTP or DFlash2.
+# learn = true
 
 [server]
 port = 9999
