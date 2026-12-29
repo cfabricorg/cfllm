@@ -65,7 +65,7 @@ def measure(port, case):
 
 
 @contextlib.contextmanager
-def server(model, args, fixed_port=None):
+def server(model, args, fixed_port=None, *, collect=False):
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", fixed_port or 0))
@@ -90,6 +90,13 @@ weights={json.dumps(weights)}
         env = dict(os.environ)
         env.pop("CFLLM_G4_PROFILE", None)
         env.pop("CFLLM_G4_LEARN", None)
+        if collect:
+            env["CFLLM_G4_PROFILE"] = str(args.profile.resolve())
+            if args.distill:
+                env["CFLLM_G4_LEARN"] = str(args.distill.resolve())
+        elif fixed_port and args.distill:
+            # Give each serving revision a private, initially empty history.
+            env["CFLLM_G4_LEARN"] = ":memory:"
         proc = subprocess.Popen([BINARY, str(path)], cwd=ROOT, env=env)
         try:
             for i in range(3000):
@@ -132,6 +139,32 @@ def write(path, data):
     tmp.replace(path)
 
 
+def training_sample(path, sample):
+    # Match the bounded G4Replay format. The native reader validates every
+    # ID before building. Avoid rebuilding until a prompt split is possible.
+    header = struct.Struct("<8s32sii")
+    record = struct.Struct("<ii512i")
+    size = header.size + 64 * record.size
+    with path.open("rb") as f:
+        data = f.read(size + 1)
+    if len(data) != size:
+        raise ValueError("unexpected Gemma replay size")
+    magic, parent, count, cursor = header.unpack_from(data)
+    if (magic != b"CF4DATA1" or parent != sample or not 1 <= count <= 64
+            or not 0 <= cursor < 64 or (count < 64 and cursor != count)):
+        raise ValueError("invalid replay or mismatched parent")
+    prompts = set()
+    for i in range(count):
+        prefix, n, *ids = record.unpack_from(data, header.size + record.size * i)
+        if not 1 <= prefix <= 128 or not prefix < n <= 512 or any(not 0 <= t < 262144 for t in ids[:n]):
+            raise ValueError("invalid Gemma replay entry")
+        prompts.add(tuple(ids[:prefix]))
+    if len(prompts) < 2:
+        return None
+    return data, dict(replay_sha256=hashlib.sha256(data).hexdigest(),
+                      examples=count, unique_prompts=len(prompts))
+
+
 def iteration(args, cases, key):
     state = args.directory / f"{key}.json"
     previous = json.loads(state.read_text()) if state.exists() else {}
@@ -150,6 +183,11 @@ def iteration(args, cases, key):
             raise ValueError("profile changed parent, choose a new output directory")
         if rows - previous.get("rows", 0) < args.every:
             return None
+        training = None
+        if args.distill:
+            training = training_sample(args.distill, sample)
+            if training is None or training[1]["replay_sha256"] == previous.get("replay_sha256"):
+                return None
         if shutil.disk_usage(args.directory).free < size + 2**30:
             raise OSError("reserve at least the parent size plus 1 GiB for another checkpoint")
         stem = f"{key}-{rows}-{time.time_ns()}"
@@ -161,8 +199,13 @@ def iteration(args, cases, key):
             profile = Path(tmp) / "activity"
             profile.write_bytes(snapshot)
             output = Path(tmp) / "model.gguf"
-            subprocess.run([BINARY, "compact", args.parent, profile, output, str(args.width), args.selection],
-                           cwd=ROOT, check=True)
+            command = [BINARY, "compact", args.parent, profile, output, str(args.width), args.selection]
+            if training:
+                replay = Path(tmp) / "replay"
+                replay.write_bytes(training[0])
+                metadata.update(training[1])
+                command.extend(["--distill", replay])
+            subprocess.run(command, cwd=ROOT, check=True)
             output.rename(candidate)
     report = compare(args, candidate, cases)
     report.update(metadata, parent=args.parent, candidate=str(candidate), bytes=candidate.stat().st_size,
@@ -194,12 +237,12 @@ def watch(args, cases, key):
                     stack.enter_context(server(path, args, args.serve_port))
                     live = selected
                     print(f"Serving {live} on port {args.serve_port}", flush=True)
-            if args.profile.exists():
+            if args.profile.exists() and (not args.distill or args.distill.exists()):
                 try:
                     if iteration(args, cases, key):
                         continue
-                except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
-                    # Disk pressure should not evict an already validated server.
+                except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as exc:
+                    # Keep serving through disk pressure or an invalid new snapshot.
                     print(f"Build deferred: {exc}", flush=True)
             time.sleep(30)
 
@@ -214,6 +257,10 @@ def main():
     source.add_argument("--profile", type=Path)
     source.add_argument("--candidate", type=Path, help="evaluate an existing GGUF without rebuilding")
     parser.add_argument("--parent", default="gemma4:31b")
+    parser.add_argument("--distill", type=Path, metavar="REPLAY",
+                        help="fine-tune new GGUFs from the parent learner's private token replay")
+    parser.add_argument("--parent-port", type=int,
+                        help="also run a collecting parent server while watching (records tokens with --distill)")
     parser.add_argument("--directory", type=Path, default=ROOT / "build/specialists")
     parser.add_argument("--checks", type=Path, required=True, help="held-out JSONL checks")
     parser.add_argument("--width", type=int, default=16128)
@@ -226,6 +273,13 @@ def main():
     parser.add_argument("--watch", action="store_true", help="poll every 30 seconds for another calibration window")
     parser.add_argument("--serve-port", type=int, help="serve the last passing candidate while watching")
     args = parser.parse_args()
+    if args.distill:
+        os.umask(0o077)
+    if args.distill and (args.candidate or args.distill.resolve() == args.profile.resolve()):
+        parser.error("--distill requires --profile and a separate replay file")
+    if args.parent_port is not None and (not args.watch or not 1 <= args.parent_port <= 65535
+                                         or args.parent_port == args.serve_port):
+        parser.error("--parent-port requires --watch and a separate valid port")
     if args.serve_port is not None and (not args.watch or not 1 <= args.serve_port <= 65535):
         parser.error("--serve-port requires --watch and a valid port")
     if (args.repeat < 1 or args.every < 1 or not 1 <= args.context <= 262144 or
@@ -243,16 +297,21 @@ def main():
     for case in cases:
         if sum(k in case for k in ("text", "json", "tool")) != 1 or not (case.get("request") or case.get("prompt")):
             parser.error("each check needs prompt or request and one expected text, json or tool value")
+    if args.distill:
+        raw += b"\0distill-v1\0" + os.fsencode(args.distill.resolve())
     key = hashlib.sha256(raw + repr((args.parent, args.width, args.selection, args.assistant, args.context,
                                     args.repeat, args.min_speedup)).encode()).hexdigest()[:16]
     with (args.directory / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         signal.signal(signal.SIGTERM, terminate)
+        if args.parent_port:
+            with server(args.parent, args, args.parent_port, collect=True):
+                return watch(args, cases, key)
         if args.watch:
             return watch(args, cases, key)
         result = iteration(args, cases, key)
         if result is None:
-            print("Waiting for more calibration rows")
+            print("Waiting for fresh calibration data and, for distillation, at least two distinct prompts")
         return 1 if result is False else 0
 
 
