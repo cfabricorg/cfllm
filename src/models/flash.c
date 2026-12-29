@@ -12,7 +12,6 @@ static const FlashShape shapes[]={
     {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f,523},
     {"llama","Reka-Flash-3","dbrx",FLASH_REKA,44,6144,19648,64,8,96,96,100352,100257,8e6f,1e-5f,399},
     {"qwen3vl","Sophon-32B","qwen2",FLASH_VL,64,5120,25600,64,8,128,128,151936,151645,5e6f,1e-6f,707},
-    {"qwen3moe","Qwen3 MoE 30B-A3B","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,1e6f,1e-6f,579},
     {"qwen3vlmoe","Salience-Flash","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,5e6f,1e-6f,579},
     {"qwen35","CoPaw-Flash","qwen35",FLASH_HYBRID,32,4096,12288,16,4,256,64,248320,248046,1e7f,1e-6f,427},
     {"qwen35","Micius-Flash","qwen35",FLASH_HYBRID,64,5120,17408,24,4,256,64,248320,248046,1e7f,1e-6f,755}
@@ -28,7 +27,7 @@ static int dense_qwen(const GgufInfo *g) {
 }
 
 int flash_candidate(const GgufInfo *info) {
-    if (!strcmp(info->arch,"gemma3")) return 1;
+    if (!strcmp(info->arch,"gemma3") || !strcmp(info->arch,"qwen3moe")) return 1;
     if (!strcmp(info->arch,"llama") && info->vocab==128256) return 1;
     if (dense_qwen(info)) return 1;
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
@@ -72,7 +71,7 @@ static int meta(FILE *f,const char *key,unsigned type,void *arg) {
         if (type!=8 || gguf_string(f,scaling,sizeof(scaling))) return -1;
         return strcmp(scaling,"none") && strcmp(scaling,"linear") ? -1 : 1;
     }
-    if (!strcmp(key,"qwen3.rope.scaling.type") || !strcmp(key,"qwen2.rope.scaling.type")) {
+    if (!strcmp(key,"qwen3moe.rope.scaling.type") || !strcmp(key,"qwen3.rope.scaling.type") || !strcmp(key,"qwen2.rope.scaling.type")) {
         char scaling[64];
         if (type!=8 || gguf_string(f,scaling,sizeof(scaling))) return -1;
         if (strcmp(scaling,"none")) d->scaled=1;
@@ -143,6 +142,30 @@ static const FlashShape *qwen_shape(Flash *m,Directory *d,int per) {
     return &m->dense;
 }
 
+static const FlashShape *moe_shape(Flash *m,Directory *d) {
+    const char *a=m->info.arch;
+    int layers=dimension(field(d,a,"block_count"),96);
+    int width=dimension(field(d,a,"embedding_length"),4096);
+    int ff=dimension(field(d,a,"feed_forward_length"),32768);
+    int heads=dimension(field(d,a,"attention.head_count"),64);
+    int kv=dimension(field(d,a,"attention.head_count_kv"),16);
+    double key=field(d,a,"attention.key_length");
+    int head=key<0 ? 128 : dimension(key,128);
+    double expert=field(d,a,"expert_feed_forward_length");
+    if (expert<0 && !(ff%8)) expert=ff/8;
+    m->expert_ff=dimension(expert,4096);
+    double eos=field(d,"tokenizer.ggml","eos_token_id");
+    double base=field(d,a,"rope.freq_base"),eps=field(d,a,"attention.layer_norm_rms_epsilon");
+    if (!layers || !width || width%32 || !ff || !heads || !kv || heads%kv ||
+        (head!=64 && head!=128) || !m->expert_ff || m->expert_ff%32 ||
+        (m->info.vocab!=151936 && m->info.vocab!=152064) ||
+        (eos!=151643 && eos!=151645) || !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) ||
+        d->scaled || (m->info.tensors!=2+12*layers && m->info.tensors!=3+12*layers)) return NULL;
+    m->dense=(FlashShape){a,"Qwen3 MoE","qwen2",FLASH_MOE,layers,width,ff,heads,kv,
+        head,head,m->info.vocab,(int)eos,base,eps,m->info.tensors};
+    return &m->dense;
+}
+
 static const FlashShape *llama3_shape(Flash *m,Directory *d) {
     const char *a=m->info.arch;
     int width=dimension(field(d,a,"embedding_length"),8192);
@@ -204,6 +227,7 @@ static int identify(Flash *m,Directory *d) {
         if (!strcmp(a,shapes[i].arch) && field(d,a,"embedding_length")==shapes[i].width) s=shapes+i;
     if (!strcmp(a,"llama") && m->info.vocab==128256) s=llama3_shape(m,d);
     if (!strcmp(a,"gemma3")) s=gemma3_shape(m,d);
+    if (!strcmp(a,"qwen3moe")) s=moe_shape(m,d);
     if (!s || (s->family!=FLASH_GEMMA3 && (strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
         !m->info.tokens || !m->info.merges || m->info.pairs<1 || m->info.pairs>480000 ||
         field(d,"tokenizer.ggml","eos_token_id")!=s->eos))) return 1;
@@ -243,7 +267,9 @@ static int identify(Flash *m,Directory *d) {
     if (s->family==FLASH_GLM || s->family==FLASH_MOE) {
         EXPECT("expert_count",s->family==FLASH_GLM ? 64 : 128)
         EXPECT("expert_used_count",s->family==FLASH_GLM ? 4 : 8)
-        EXPECT("expert_feed_forward_length",s->family==FLASH_GLM ? 1536 : 768)
+        if (!m->expert_ff) {
+            EXPECT("expert_feed_forward_length",s->family==FLASH_GLM ? 1536 : 768)
+        }
     }
     if (s->family==FLASH_HYBRID) {
         EXPECT("ssm.conv_kernel",4)
@@ -285,6 +311,7 @@ static int bind_model(Flash *m,Directory *d) {
     if (bind_view(m,d,&m->embed,-1,"token_embd.weight",x,s->vocab,0) ||
         bind_view(m,d,&m->final,-1,"output_norm.weight",x,0,0)) return 1;
     int tied=(f==FLASH_Q3 || f==FLASH_SKY) && m->info.tensors==2+s->layers*(f==FLASH_Q3 ? 11 : 12);
+    if (m->expert_ff) tied=m->info.tensors==2+s->layers*12;
     if (f==FLASH_LLAMA3 || f==FLASH_GEMMA3) {
         tied=1;
         for (int i=0;i<m->info.tensors;i++) {
@@ -335,7 +362,7 @@ static int bind_model(Flash *m,Directory *d) {
             }
         }
         if ((f==FLASH_GLM && l) || f==FLASH_MOE) {
-            int e=f==FLASH_GLM ? 64 : 128,r=f==FLASH_GLM ? 1536 : 768;
+            int e=f==FLASH_GLM ? 64 : 128,r=f==FLASH_GLM ? 1536 : m->expert_ff ? m->expert_ff : 768;
             W(router,"ffn_gate_inp",x,e);
             B(eg,"ffn_gate_exps.weight",x,r,e); B(eu,"ffn_up_exps.weight",x,r,e);
             B(ed,"ffn_down_exps.weight",r,x,e);

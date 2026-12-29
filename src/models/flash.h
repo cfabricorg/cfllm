@@ -30,10 +30,10 @@ typedef struct {
     void *map;
     int context,hist[31];
     FlashMatrix embed,final,out;
-    FlashLayer layer[80];
+    FlashLayer layer[96];
     FlashMatrix freqs;
     long scores,types;
-    int window,period;
+    int window,period,expert_ff;
     float local_base,rope_scale;
 } Flash;
 // GLM-4.6V native grid. Patch groups contain four contiguous patches.
