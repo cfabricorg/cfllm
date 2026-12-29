@@ -262,7 +262,6 @@ static int open_in(TensorFile *f, const char *dir, const char *name, int index) 
 // its inputs live while the CPU prepares the following MLP projections.
 typedef struct {
     AttentionLaunch launch;
-    CudaDeltaInputs pending;
     union {
         struct { float qkvz[Q_TILE*12288], decay[Q_TILE*32], rate[Q_TILE*32]; } delta;
         struct { float queries[Q_TILE*8192]; int selected[Q_TILE*ATTENTION_STRIDE]; } attention;
@@ -400,7 +399,7 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
         f->mixer->tiled_qkv=NULL;
         f->mixer->tiled_z=NULL;
         f->mixer->join_qkvz=0;
-        f->mixer->pending=NULL;
+        f->mixer->async_qkv=0;
         f->mixer->rows=mix;
         f->mixer->scales=injection;
         return 0;
@@ -505,7 +504,7 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
         f->mixer->tiled_qkv=p->packed_qkv;
         f->mixer->tiled_z=p->packed_z;
         f->mixer->join_qkvz=joined;
-        if (p->packed_qkv && f->attention) f->mixer->pending=&work->pending;
+        f->mixer->async_qkv=p->packed_qkv && f->attention;
     }
     if (projections(n,ops,4,f->mixer)) return 1;
     if (!gpu) widen(filter,p->conv.data,32768);

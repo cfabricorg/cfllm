@@ -116,12 +116,6 @@ int cuda_draft_attention(int n,int pos,const float *queries,const float *keys,
 int cuda_draft_mlp(int n,float *x,const void *gate,const void *up,const void *down,
                    const CudaDraftFilter *filter);
 int cuda_project_group(int n,const float *x,const CudaOutput *ops,int count);
-// Retain the packed DeltaNet projection arguments through the next
-// worker stream wait. A joined projection uses only the first slot.
-typedef struct {
-    unsigned long qkv[6], z[6];
-} CudaDeltaInputs;
-
 // Keep the mixed rows live through their consumers on the single Qwen4
 // stream. The next mixer may reuse this device buffer after the last read.
 typedef struct {
@@ -138,7 +132,7 @@ typedef struct {
     const void *tiled_up, *tiled_qkv, *tiled_z;
     // With packed QKV and Z, return after the two small projections
     // are ready on the host. Rows and both large outputs remain in use.
-    CudaDeltaInputs *pending;
+    int async_qkv;
     // Join consecutive QKV and Z weights from one cuda_pack allocation.
     // Outputs point to columns 0 and 8192 of one [n,12288] matrix.
     int join_qkvz;
@@ -149,7 +143,7 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // Its slots and all GPU inputs/outputs must live to the next synchronous
 // worker call. Explicitly drain on validation failure before that call.
 typedef struct {
-    unsigned long conv[7], rope[8], first[9], second[6], projection[5];
+    unsigned long rope[8], first[9], second[6], projection[5];
 } AttentionLaunch;
 int cuda_worker_wait(void);
 // Normalize the current Q and K rows in place, then rotate the first

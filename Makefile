@@ -384,18 +384,23 @@ $(BUILD)/mtpbank.ptx: src/kernels/cuda/bf16.c $(dir $(CF))include/cf_cuda.h $(CF
 $(BUILD)/expertdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DEXPERT_DOWN --gpu=cuda --gpu-kernel=experts $< -o $@
 $(BUILD)/expertgroup.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
-	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP --gpu=cuda --gpu-kernel=experts $< -o $@
+	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP $(CUDA_ARGS) --gpu=cuda --gpu-kernel=experts $< -o $@
 $(BUILD)/groupdown.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_DOWN --gpu=cuda --gpu-kernel=experts $< -o $@
 $(BUILD)/expertgroup110.ptx $(BUILD)/groupdown110.ptx: src/kernels/cuda/experts.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
-	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_NATIVE $(if $(filter %/groupdown110.ptx,$@),-DEXPERT_DOWN) --gpu=cuda --gpu-sm=110a --gpu-kernel=experts $< -o $@
+	$(CF) -I$(dir $(CF))include -DEXPERT_GROUP -DEXPERT_NATIVE $(if $(filter %/groupdown110.ptx,$@),-DEXPERT_DOWN) $(CUDA_ARGS) --gpu=cuda --gpu-sm=110a --gpu-kernel=experts $< -o $@
 $(BUILD)/tiled.ptx: src/kernels/cuda/tiled.chpl $(CF) | $(BUILD)
-	$(CF) --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed --gpu-kernel=tiled $< -o $@
+	$(CF) $(CUDA_ARGS) --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed --gpu-kernel=tiled $< -o $@
 $(BUILD)/qscore.ptx $(BUILD)/swiglu.ptx: $(BUILD)/%.ptx: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=cuda --gpu-auto-loop --gpu-kernel=cf_$* $< -o $@
 $(BUILD)/deltaconv.ptx $(BUILD)/delta.ptx $(BUILD)/replay.ptx: src/kernels/cuda/replay.h
 $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
-	$(CF) -I$(dir $(CF))include --gpu=cuda --gpu-kernel=$* $< -o $@
+	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
+
+# These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
+VALUE_PTX := $(addprefix $(BUILD)/,tiled.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
+$(VALUE_PTX): Makefile
 
 $(BUILD)/embed-ptx: tools/embed-ptx.c $(CF) | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $<

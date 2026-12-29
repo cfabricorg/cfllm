@@ -238,10 +238,17 @@ int cuda_start(void) {
            LOAD_KERNEL(gate,gate) || LOAD_KERNEL(hcmix,hcmix);
 }
 
-static int enqueue(void *fn, unsigned long *args,unsigned blocks,unsigned threads,void *stream) {
+// The driver copies inline PTX parameters at launch. Pointees still
+// belong to the stream until the last consumer completes.
+static int enqueue_values(void *fn,void *args,unsigned blocks,unsigned threads,void *stream) {
     unsigned long globals=0;
-    void *params[]={&args,&globals};
+    void *params[]={args,&globals};
     return check(launch(fn,blocks,1,1,threads,1,1,0,stream,params,NULL),"launch");
+}
+
+// The pointer ABI copies only the address of the live argument array.
+static int enqueue(void *fn,unsigned long *args,unsigned blocks,unsigned threads,void *stream) {
+    return enqueue_values(fn,&args,blocks,threads,stream);
 }
 
 // Inkling uses explicit VRAM allocations on discrete cards. Keep the
@@ -378,14 +385,9 @@ int cuda_pack(const CudaPack *ops,int count,void **allocation) {
     return 0;
 }
 
-static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int rows,int cols,unsigned long *args) {
-    args[0]=(unsigned long)x;
-    args[1]=(unsigned long)packed;
-    args[2]=(unsigned long)y;
-    args[3]=rows;
-    args[4]=cols;
-    args[5]=n;
-    return enqueue(tiled,args,rows/64,128,WORKER_STREAM);
+static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int rows,int cols) {
+    unsigned long args[]={(unsigned long)x,(unsigned long)packed,(unsigned long)y,rows,cols,n};
+    return enqueue_values(tiled,args,rows/64,128,WORKER_STREAM);
 }
 
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down) {
@@ -445,7 +447,7 @@ static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,i
 static int enqueue_dense(int n,unsigned long *args,unsigned long boundaries) {
     unsigned rows=args[3];
     if (n==8 && rows>=64 && rows<=12288 && !(boundaries&1) && !(args[1]&7))
-        return enqueue(split8,args,((rows+127)/128)*32,128,WORKER_STREAM);
+        return enqueue_values(split8,args,((rows+127)/128)*32,128,WORKER_STREAM);
     return enqueue(tiles[n],args,(rows+3)/4,128,WORKER_STREAM);
 }
 
@@ -675,7 +677,7 @@ int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
 }
 
 static int enqueue_hcdown(int n,unsigned long *args) {
-    if (n>4 && !(args[2]&7)) return enqueue(hcdown8,args,260,128,WORKER_STREAM);
+    if (n>4 && !(args[2]&7)) return enqueue_values(hcdown8,args,260,128,WORKER_STREAM);
     return enqueue(hcdown,args,n>4 ? 520 : 260,128,WORKER_STREAM);
 }
 
@@ -710,10 +712,10 @@ int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out) 
     unsigned long args[5];
     if (enqueue_projection(n,low,&projection,args)) return finish(1);
     unsigned long b[]={(unsigned long)x,(unsigned long)gates,(unsigned long)out};
-    return run(hcmix,b,n*16,128);
+    return finish(enqueue_values(hcmix,b,n*16,128,WORKER_STREAM));
 }
 
-// Keep all argument arrays live until the last consumer drains the stream.
+// Keep pointer arguments live until the last consumer drains the stream.
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) {
     if (n<1 || n>8 || !mix || (!mix->block && !mix->normalized) || !mix->rows || !mix->scales ||
         !valid_dense(mix->down,256,8192) || !valid_dense(mix->inject,4,8192) ||
@@ -731,45 +733,40 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
              ops[1].out!=ops[0].out+8192)) return 1;
     }
     const float *normalized=mix->normalized;
-    unsigned long residual[5];
     if (mix->block) {
         if (!mix->residual || !mix->norm || ((unsigned long)mix->norm&1)) return 1;
         // The split attention scratch is idle until after this projection.
         normalized=scratch->work.hc.normalized;
-        residual[0]=(unsigned long)mix->residual;
-        residual[1]=(unsigned long)mix->block;
-        residual[2]=(unsigned long)mix->scales;
-        residual[3]=(unsigned long)mix->norm;
-        residual[4]=(unsigned long)normalized;
-        if (enqueue(hcres,residual,n*4,256,WORKER_STREAM)) return finish(1);
+        unsigned long residual[]={(unsigned long)mix->residual,(unsigned long)mix->block,
+                                  (unsigned long)mix->scales,(unsigned long)mix->norm,
+                                  (unsigned long)normalized};
+        if (enqueue_values(hcres,residual,n*4,256,WORKER_STREAM)) return finish(1);
     }
     float *low=scratch->hidden;
     unsigned long down[]={(unsigned long)mix->down,(unsigned long)mix->inject,
                           (unsigned long)normalized,(unsigned long)low,
                           (unsigned long)mix->scales,n,1};
     CudaOutput projection={mix->up,scratch->work.hc.gates,8192,256};
-    unsigned long up[6];
+    unsigned long up[5];
     unsigned long reduce[]={(unsigned long)normalized,(unsigned long)scratch->work.hc.gates,
                             (unsigned long)rows};
     if (enqueue_hcdown(n,down) ||
-        (mix->tiled_up ? enqueue_tiled(n,low,mix->tiled_up,projection.out,8192,256,up) :
+        (mix->tiled_up ? enqueue_tiled(n,low,mix->tiled_up,projection.out,8192,256) :
                          enqueue_projection(n,low,&projection,up)) ||
-        enqueue(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
+        enqueue_values(hcmix,reduce,n*16,128,WORKER_STREAM)) return finish(1);
     // Consume the same packed matrices for every width including
     // one-token decode. The two 32-row projections remain grouped.
-    CudaDeltaInputs local;
     if (mix->tiled_qkv) {
         // The CPU can compute decay and rate while this same stream
         // produces QKV and Z for the subsequent DeltaNet kernels.
-        CudaDeltaInputs *slots=mix->pending ? mix->pending : &local;
-        if (mix->pending && project_group(n,rows,ops+2,2)) return 1;
+        if (mix->async_qkv && project_group(n,rows,ops+2,2)) return 1;
         // Both weights end on a complete tile and share the same K.
         // The convolution and gate kernels consume the joined rows directly.
         int width=mix->join_qkvz ? 12288 : 8192;
-        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,width,2048,slots->qkv) ||
-            (!mix->join_qkvz && enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048,slots->z)))
+        if (enqueue_tiled(n,rows,mix->tiled_qkv,ops[0].out,width,2048) ||
+            (!mix->join_qkvz && enqueue_tiled(n,rows,mix->tiled_z,ops[1].out,4096,2048)))
             return finish(1);
-        if (mix->pending) return 0;
+        if (mix->async_qkv) return 0;
         ops+=2;
         count-=2;
     }
@@ -853,7 +850,6 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     CudaOutput projection={mix->shared_weights,mix->out,2048,512};
     ExpertLaunch local;
     ExpertLaunch *slots=mix->launch ? mix->launch : &local;
-    memcpy(slots->first,a,sizeof(a));
     memcpy(slots->down,b,sizeof(b));
     slots->mix[0]=(unsigned long)out;
     slots->mix[1]=(unsigned long)mix->weights;
@@ -861,17 +857,20 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
     slots->mix[3]=(unsigned long)mix->out;
     slots->mix[4]=widths;
     int groups=rows*8;
-    void *first_fn=experts, *down_fn=expertdown;
+    int failed;
+    void *down_fn=expertdown;
     if (rows>1 && mix->ids && !((unsigned long)x&7)) {
         groups=group_experts(rows,widths,mix->ids,slots->routes);
         if (!groups) return 1;
-        slots->first[6]=slots->down[6]=(unsigned long)slots->routes;
-        first_fn=expertgroup;
+        a[6]=slots->down[6]=(unsigned long)slots->routes;
+        failed=enqueue_values(expertgroup,a,groups*128,128,WORKER_STREAM);
         down_fn=groupdown;
+    } else {
+        memcpy(slots->first,a,sizeof(a));
+        failed=enqueue(experts,slots->first,groups*128,128,WORKER_STREAM);
     }
     unsigned down_blocks=down_fn==groupdown ? 128 : 256;
-    if (enqueue(first_fn,slots->first,groups*128,128,WORKER_STREAM) ||
-        enqueue(down_fn,slots->down,groups*down_blocks,128,WORKER_STREAM)) return finish(1);
+    if (failed || enqueue(down_fn,slots->down,groups*down_blocks,128,WORKER_STREAM)) return finish(1);
     if (mix->activate) mix->activate(mix->hidden,mix->up,rows*512);
     if (enqueue_projection(rows,mix->hidden,&projection,slots->shared) ||
         enqueue(expertmix,slots->mix,rows*16,128,WORKER_STREAM)) return finish(1);
@@ -916,10 +915,9 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
     unsigned long b[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm,gate_stride};
     AttentionLaunch local;
     AttentionLaunch *slots=launch ? launch : &local;
-    memcpy(slots->conv,conv,sizeof(conv));
     memcpy(slots->first,a,sizeof(a));
     memcpy(slots->second,b,sizeof(b));
-    if ((filter && enqueue(deltaconv,slots->conv,64,128,WORKER_STREAM)) ||
+    if ((filter && enqueue_values(deltaconv,conv,64,128,WORKER_STREAM)) ||
         enqueue(delta,slots->first,256,128,WORKER_STREAM) ||
         enqueue(gate,slots->second,8*n,128,WORKER_STREAM) ||
         (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);

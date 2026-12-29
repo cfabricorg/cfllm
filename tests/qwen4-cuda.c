@@ -191,14 +191,13 @@ static int tiled_projections(void) {
             memcmp(ref,out,n*12352*sizeof(float))) { bad=1; break; }
         // The CPU consumes the two small projections immediately. The
         // packed QKV and Z outputs belong to the stream until the wait.
-        CudaDeltaInputs pending;
-        m.pending=&pending;
+        m.async_qkv=1;
         memset(out,0xff,n*12352*sizeof(float));
         if (cuda_hc_project(n,&m,ops,4)) { bad=1; break; }
         bad=memcmp(ref+n*12288,out+n*12288,n*64*sizeof(float))!=0;
         if (cuda_worker_wait() || bad || out[n*12352]!=123 ||
             memcmp(ref,out,n*12352*sizeof(float))) { bad=1; break; }
-        m.pending=NULL;
+        m.async_qkv=0;
     }
     cuda_free_tiles(owner);
     free(base);
