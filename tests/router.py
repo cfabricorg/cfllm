@@ -70,6 +70,8 @@ class Provider(Handler):
             self.end_headers()
             self.wfile.write(b'data: {"choices":[]}\n\n')
             self.wfile.flush()
+            if model == "truncate":
+                return
             if model == "hold":
                 self.server.release.wait(5)
             self.wfile.write(b"data: [DONE]\n\n")
@@ -203,6 +205,15 @@ strategy="round_robin"
         finally:
             mock.release.set()
             c.close()
+
+
+    config.write_text(config.read_text().replace('"hold"', '"truncate"'))
+    with serve("router", config) as port:
+        mock.calls.clear()
+        data, _ = request(port, CHAT, dict(AUTO, stream=True))
+        assert len(mock.calls) == 1 and data == b'data: {"choices":[]}\n\n'
+        assert request(port, STATS)[0]["data"][0]["failures"] == 1
+        assert request(port, CHAT, AUTO)[0]["model"] == "other"
 
 
 def distill(tmp, mock):

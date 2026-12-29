@@ -113,6 +113,7 @@ def read_json(reply):
     data = reply.read(MAX_REPLY + 1)
     require(len(data) <= MAX_REPLY, "upstream response too large")
     obj = json.loads(data)
+    json.dumps(obj, allow_nan=False)
     require(isinstance(obj, dict), "expected JSON object")
     return obj
 

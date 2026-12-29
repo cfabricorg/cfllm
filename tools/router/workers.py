@@ -170,6 +170,19 @@ class Workers:
             self.closed.wait(.05)
         raise Busy("worker failed to start")
 
+    def _wait_for_start(self, m, s):
+        try:
+            self._ready(m, s)
+        except Busy:
+            # Retry a failed student boot once without the generated draft file.
+            with self.changed:
+                if not s.seeded or self.closed.is_set():
+                    raise
+                self._stop(s)
+                s.seed_error = True
+                self._start(m, s)
+            self._ready(m, s)
+
     @contextmanager
     def acquire(self, m, wait=True, background=False):
         deadline = time.monotonic() + (self.queue if wait else 0)
@@ -205,17 +218,7 @@ class Workers:
         try:
             if start:
                 try:
-                    try:
-                        self._ready(m, s)
-                    except Busy:
-                        # An incompatible example must not permanently disable a student.
-                        with self.changed:
-                            if not s.seeded or self.closed.is_set():
-                                raise
-                            self._stop(s)
-                            s.seed_error = True
-                            self._start(m, s)
-                        self._ready(m, s)
+                    self._wait_for_start(m, s)
                 except Exception:
                     with self.changed:
                         self._failed(s)
@@ -224,7 +227,11 @@ class Workers:
                     with self.changed:
                         s.loading = False
                         self.changed.notify_all()
-            yield s.endpoint or m.endpoint
+            with self.changed:
+                endpoint = s.endpoint if m.name in self.managed else m.endpoint
+                if self.closed.is_set() or not endpoint:
+                    raise Busy("shutting down")
+            yield endpoint
         finally:
             with self.changed:
                 s.active -= 1

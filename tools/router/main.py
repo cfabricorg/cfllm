@@ -244,9 +244,13 @@ class Handler(BaseHTTPRequestHandler):
         chunk = response.read1(65536)
         require(chunk, "empty stream")
         self.begin(200, headers)
+        tail = b""
         while chunk:
             self.wfile.write(chunk)
+            tail = (tail + chunk)[-128:]
             chunk = response.read1(65536)
+        if self.path != "/v1/responses":
+            require(tail.rstrip().endswith(b"[DONE]"), "truncated stream")
 
     def forward(self, r, route, body, private):
         task, models, pinned = r.policy.routes(route, body, private, r.classify)
@@ -272,8 +276,12 @@ class Handler(BaseHTTPRequestHandler):
                                 return
                             result = read_json(response)
                     if status == 200 and valid(route, body, result):
+                        # Register feedback before writing the last byte to the client.
                         r.history.observe(model.name, task, start, request_id=request_id)
-                        self.send(result, **headers)
+                        try:
+                            self.send(result, **headers)
+                        except OSError:
+                            return
                         if lesson and model.name == lesson.teacher:
                             lesson.capture(body, result)
                         return
@@ -283,7 +291,9 @@ class Handler(BaseHTTPRequestHandler):
                         failure = status, result
                     else:
                         raise ValueError("unusable reply")
-            except Busy:
+            except Busy as e:
+                if pinned:
+                    return self.error(503, f"{model.name}: {e}")
                 continue
             except NETWORK_ERRORS:
                 failure = 502, {"error": {"message": "no usable response from " + model.name}}
