@@ -109,9 +109,35 @@ static int answer(FILE *f,Json *j) {
     return ferror(f);
 }
 
-static char *example(TrainChat *c,const char *reply) {
+// Serializers may sort an object's keys. Align the supervised label
+// with the declaration the student sees. The input row and arguments
+// have already been checked and nested values remain byte-for-byte intact.
+static int emit_label(FILE *out,TrainChat *c,const char *row) {
+    Json *j=&c->j;
+    size_t fn=c->items[c->count-1].fn;
+    size_t args=json_get(j,fn,"arguments");
+    size_t tool=json_get(j,c->tool,"function");
+    size_t props=json_get(j,json_get(j,tool,"parameters"),"properties");
+    size_t fields[TrainFields];
+    int n=train_argument_order(j,args,props,fields);
+    if (n<0) return 1;
+    if (n) {
+        size_t first=j->tokens[args].start+1;
+        if (fwrite(row,1,first,out)!=first) return 1;
+        for (int i=0;i<n;i++) {
+            if (i) fputc(',',out);
+            json_raw(out,j,fields[i]-1);
+            fputc(':',out);
+            json_raw(out,j,fields[i]);
+        }
+        row+=j->tokens[args].end-1;
+    }
+    return fprintf(out,"%s\n",row)<0 || ferror(out);
+}
+
+static int example(FILE *out,TrainChat *c,const char *reply) {
     Json j;
-    if (!json_parse(&j,reply)) return NULL;
+    if (!json_parse(&j,reply)) return 1;
     char *row=NULL;
     size_t bytes;
     FILE *f=open_memstream(&row,&bytes);
@@ -120,12 +146,10 @@ static char *example(TrainChat *c,const char *reply) {
     json_free(&j);
     if (f && fclose(f)) bad=1;
     TrainChat check={0};
-    if (bad || !row || bytes>=65536 || train_chat(&check,row)) {
-        free(row);
-        row=NULL;
-    }
+    bad=bad || !row || bytes>=65536 || train_chat(&check,row) || emit_label(out,&check,row);
     train_chat_free(&check);
-    return row;
+    free(row);
+    return bad;
 }
 
 static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long *rows) {
@@ -137,12 +161,10 @@ static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long 
         int bad=chat_prompt(&c,line) || c.turns || ambiguous(&c.j);
         char *body=bad ? NULL : request(&c,model,limit);
         char *reply=body ? provider_completion(port,body) : NULL;
-        char *row=reply ? example(&c,reply) : NULL;
-        if (!row) fprintf(stderr,"Line %ld: %s\n",number,!body ?
+        bad=!reply || example(out,&c,reply);
+        if (bad) fprintf(stderr,"Line %ld: %s\n",number,!body ?
             "expected one user prompt, optional system message and at most one function" :
             "need one complete assistant reply or valid tool call (check -n and the teacher)");
-        bad=!row || fprintf(out,"%s\n",row)<0;
-        free(row);
         free(reply);
         free(body);
         train_chat_free(&c);
