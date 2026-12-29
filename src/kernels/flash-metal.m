@@ -96,17 +96,21 @@ static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
     return 0;
 }
 
-static int encode_rows(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n) {
+static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n,int first) {
     if (!x || !out || m->type<0 || m->type>14 || !packed[m->type][n] ||
         m->cols%256 || bind_weight(enc,m,0)) return 1;
     unsigned shape[4]={m->rows,m->cols,m->stride,n};
-    [enc setBuffer:x offset:0 atIndex:1];
+    [enc setBuffer:x offset:first*m->cols*4 atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     int group=m->type==GG_Q8_0 || (m->type==GG_Q4_K && n>1) ? 4 : 2;
     if (m->rows%group) return 1;
     launch(enc,packed[m->type][n],m->rows/group*32);
     return 0;
+}
+
+static int encode_rows(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n) {
+    return encode_rows_at(enc,m,x,out,n,0);
 }
 
 static Buffer stage(const float *x,int count) {
@@ -310,9 +314,11 @@ static int encode_attention(Encoder enc,const FlashLayer *b,Buffer h,Buffer delt
     return encode_rows(enc,&b->o,a,delta,n);
 }
 
-static int layers(const FlashLayer *layers,const FlashMetalState *states,float *x,
-                  const float *angles,int pos,int n,void *handle) {
+static int layers(const Flash *model,const FlashMetalState *states,float *x,
+                  const float *angles,int pos,int n,void *handle,
+                  float *hidden,float *scores,int predictions) {
     @autoreleasepool {
+        const FlashLayer *layers=model->layer;
         int d=layers->norm.cols, bytes=n*d*4;
         Buffer banks=(__bridge Buffer)handle;
         Buffer stream=scratch(@"cfllm.flash.stream",bytes);
@@ -332,8 +338,20 @@ static int layers(const FlashLayer *layers,const FlashMetalState *states,float *
             if (add_norm(enc,stream,delta,h,&b->ffn,d,n,1) ||
                 encode_feed(enc,b,h,delta,n)) return 1;
         }
-        if (add_norm(enc,stream,delta,h,NULL,d,n,1) || finish(cmd,enc)) return 1;
-        memcpy(x,stream.contents,bytes);
+        if (add_norm(enc,stream,delta,h,predictions ? &model->final : NULL,d,n,1)) return 1;
+        if (predictions) {
+            // Prompt tiles need only the last row. Verification uses all
+            // four. Preserve normalized hidden rows for output adapters.
+            int first=n-predictions;
+            int size=predictions*model->out.rows*4;
+            Buffer logits=scratch(@"cfllm.flash.logits",size);
+            if (encode_rows_at(enc,&model->out,h,logits,predictions,first) || finish(cmd,enc)) return 1;
+            memcpy(hidden,(char *)h.contents+first*d*4,predictions*d*4);
+            memcpy(scores,logits.contents,size);
+        } else {
+            if (finish(cmd,enc)) return 1;
+            memcpy(x,stream.contents,bytes);
+        }
         return 0;
     }
 }
@@ -347,7 +365,7 @@ static void close_model(void) {
     size=0;
 }
 
-const FlashMetal *flash_metal_open_v5(const Flash *model) {
+const FlashMetal *flash_metal_open_v6(const Flash *model) {
     // The checked 32-layer layouts have six FP32 tensors per recurrent
     // layer, four per attention layer and one final norm. Every other
     // tensor is a matrix with whole superblocks.

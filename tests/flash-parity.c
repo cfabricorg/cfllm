@@ -367,15 +367,15 @@ static int expand_half(void) {
 // boundary, then exercise the Metal rollback banks against serial Metal.
 static int metal_parity(Flash *m) {
     void *lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v5") : NULL;
+    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v6") : NULL;
     if (!open_metal || m->shape->family!=FLASH_HYBRID || m->shape->heads!=16) return 1;
     const FlashMetal *api=open_metal(m);
     if (!api) return 1;
     FlashState serial={0},batch={0};
     serial.model=batch.model=m;
-    serial.cap=batch.cap=32;
+    serial.cap=batch.cap=64;
     int bad=1, n=m->shape->vocab;
-    size_t bytes=sizeof(FlashWork)+flash_cache(m->shape,32);
+    size_t bytes=sizeof(FlashWork)+flash_cache(m->shape,batch.cap);
     skip=1;
     q_threads(8);
     serial.w=calloc(1,bytes);
@@ -426,7 +426,18 @@ static int metal_parity(Flash *m) {
         }
         flash_commit4(&batch,used);
     }
-    puts("Metal prompt, sampling and rollback logits match serial Metal");
+    // Continue after rollback across the host attention pool threshold,
+    // then compare a normal single-token decode and its adapter input.
+    batch.sampling=0;
+    for (int tile=0;tile<2;tile++) {
+        if (flash_metal_prefill(&batch,input,8,&b,0)) goto done;
+        for (int i=0;i<8;i++) if (flash_step(&serial,input[i],i==7 ? &a : NULL)) goto done;
+        if (a!=b || !(relative(serial.w->logits,batch.w->logits,n)<0.001f)) goto done;
+    }
+    if (flash_step(&batch,input[3],&b) || flash_step(&serial,input[3],&a) || a!=b ||
+        !(relative(serial.w->logits,batch.w->logits,n)<0.001f) ||
+        !(relative(serial.w->h,batch.w->h,m->shape->width)<0.001f)) goto done;
+    puts("Metal prompt, sampling, rollback and decode match serial Metal");
     bad=0;
 done:
     api->release(batch.metal_workspace);

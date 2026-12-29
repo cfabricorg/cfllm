@@ -1035,7 +1035,7 @@ static void angles_at(const Flash *m,int pos,int j,float *angle) {
 // Keep cache layout and rollback decisions on the host. The GPU consumes
 // all layer addresses in one command without a per-layer readback.
 static int metal_layers(FlashState *s,DenseTile *w,const float *angles,int verify,
-                        int count,int history_row,long stride) {
+                        int count,int history_row,long stride,int predictions) {
     unsigned short *cache=s->w->cache;
     FlashMetalState states[32]={0};
     for (int l=0;l<32;l++) {
@@ -1048,10 +1048,11 @@ static int metal_layers(FlashState *s,DenseTile *w,const float *angles,int verif
             cache+=stride;
         }
     }
-    return s->metal->layers(s->model->layer,states,w->x,angles,s->pos,count,s->metal_workspace);
+    return s->metal->layers(s->model,states,w->x,angles,s->pos,count,s->metal_workspace,
+                            verify ? w->h : s->w->h,verify ? s->tile_scores : s->w->logits,predictions);
 }
 
-static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int history_row) {
+static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int history_row,int predict_last) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     int d=p->width;
@@ -1084,7 +1085,14 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
     long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
     unsigned short *cache=s->w->cache;
     if (s->metal_workspace) {
-        if (metal_layers(s,w,global,best!=NULL,count,history_row,stride)) return 1;
+        int predictions=best ? (s->tile_scores ? count : 0) : predict_last;
+        if (metal_layers(s,w,global,best!=NULL,count,history_row,stride,predictions)) return 1;
+        if (predictions) {
+            if (best && !s->sampling) for (int i=0;i<count;i++)
+                if (choose(s,s->tile_scores+i*p->vocab,best+i)) return 1;
+            s->pos+=count;
+            return 0;
+        }
     } else for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
         norm(s,w->x,&b->norm,w->h,count,d);
@@ -1505,7 +1513,7 @@ static int tile4(FlashState *s,const int *tokens,int *best) {
 
 int flash_prompt4(FlashState *s,const int *tokens) {
     if (s->pos>s->cap-4 || !flash_can_tile(s)) return 1;
-    return glm_tile(s) ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL,4,0);
+    return glm_tile(s) ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL,4,0,0);
 }
 
 // A prompt tile can end exactly at the prediction boundary. Only its
@@ -1515,12 +1523,14 @@ static int prefill_impl(FlashState *s,const int *tokens,int count,int *best,int 
     // width <= 4096, Q <= 8192, KV <= 1024, rotary width 64.
     if (!s->metal || count<1 || count>8 || s->pos>s->cap-count ||
         history_row<0 || history_row>=count || (history_row && !s->history_state) ||
-        dense_verify(s,tokens,NULL,count,history_row)) return 1;
+        dense_verify(s,tokens,NULL,count,history_row,best!=NULL)) return 1;
     if (!best) return 0;
-    const Flash *m=s->model;
-    DenseTile *w=(DenseTile *)s->w->logits;
-    norm(s,w->x+(count-1)*m->shape->width,&m->final,s->w->h,1,0);
-    project(s,&m->out,s->w->h,s->w->logits,1,0,0);
+    if (!s->metal_workspace) {
+        const Flash *m=s->model;
+        DenseTile *w=(DenseTile *)s->w->logits;
+        norm(s,w->x+(count-1)*m->shape->width,&m->final,s->w->h,1,0);
+        project(s,&m->out,s->w->h,s->w->logits,1,0,0);
+    }
     return s->failed || (!s->sampling && choose(s,s->w->logits,best));
 }
 
@@ -1531,7 +1541,7 @@ static int verify_impl(FlashState *s,const int *tokens,int *best) {
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         (s->image && s->pos<s->image_start+FV_TOKENS) ||
         (s->gpu && fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4))) return 1;
-    return glm_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best,4,0);
+    return glm_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best,4,0,0);
 }
 
 static int choose(FlashState *s,const float *scores,int *best) {
