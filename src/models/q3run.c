@@ -181,6 +181,22 @@ static int q3_predict(const float *hidden) {
     return best;
 }
 
+// Learned batches are greedy and unconstrained. Each lane can apply the
+// output adapter and select a token without sharing a sampler or scratch.
+// Commit in order so errors beyond the first correction stay irrelevant.
+typedef struct { const float *hidden; int rows; } ScoreRows;
+
+static void score_rows(void *arg,int lane,int lanes) {
+    ScoreRows *job=arg;
+    for (int i=lane;i<job->rows;i+=lanes) {
+        float *y=decoder.scores+i*Q3_VOCAB;
+        int best=0;
+        if (decoder.adapter && q3_apply(decoder.adapter,job->hidden+i*Q3_D,y)) best=-1;
+        else for (int j=1;j<Q3_VOCAB;j++) if (y[j]>y[best]) best=j;
+        decoder.lookup.ready[i]=best;
+    }
+}
+
 static int verify_rows(int start,const float *hidden,int rows) {
     CfLookup *d=&decoder.lookup;
     const int *ids=d->ids;
@@ -192,13 +208,15 @@ static int verify_rows(int start,const float *hidden,int rows) {
     if (batch && decoder.model.linear && !decoder.adapter)
         reduced=linear_greedy_rows(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,d->ready,rows);
     if (reduced>0) return -1;
-    if (reduced<0 && batch && q3_head(&decoder.model,hidden,decoder.scores,rows)) return -1;
+    if (reduced<0 && batch) {
+        if (q3_head(&decoder.model,hidden,decoder.scores,rows)) return -1;
+        ScoreRows job={hidden,rows};
+        q_parallel(score_rows,&job);
+    }
     for (int i=0;reduced<0 && i<rows;i++) {
-        const float *row=hidden+i*Q3_D;
-        int id=batch ? select_row(row,decoder.scores+i*Q3_VOCAB) : q3_predict(row);
-        if (id<0) return -1;
-        d->ready[i]=id;
-        if (i+1<rows && id!=ids[i+1]) break;
+        if (!batch) d->ready[i]=q3_predict(hidden+i*Q3_D);
+        if (d->ready[i]<0) return -1;
+        if (i+1<rows && d->ready[i]!=ids[i+1]) break;
     }
     int used=cf_lookup_commit(d,rows,151643,151645);
     if (q3_rewind(decoder.state,start+used)) return -1;
