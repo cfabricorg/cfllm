@@ -51,6 +51,13 @@ with tempfile.TemporaryDirectory() as tmp:
         profile.write_text(source.replace(before, after).replace("gemma4:31b", "absent.gguf"))
         assert "Invalid settings" in invoke("inspect", profile)
 
+    gemma = (root/"etc/gemma4.toml").read_text().replace("gemma4:31b", "missing.gguf")
+    assert 'assistant = "auto"' in gemma
+    for value in ('"auto"', '"weights/draft.safetensors"', 'true', '1'):
+        profile.write_text(gemma.replace('assistant = "auto"', 'assistant = ' + value))
+        log = invoke("inspect", profile)
+        assert ("Invalid settings" in log) == (value in ("true", "1")), log
+
     assert "one worker" in invoke("-j", "2", gpu/"qwen3.toml")
     assert "absent.json" in invoke("--hip", "run", gpu/"qwen3.toml", "--chat", "absent.json")
     for name in ("qwen3", "gemma4"):
