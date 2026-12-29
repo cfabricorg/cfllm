@@ -1,0 +1,4 @@
+Follow this repository test map.
+Use check-gemma4-cuda for g4*.c, the 31B decoder, Q4_K or Q6_K Tensor Core kernels, rotary embeddings and sliding window attention.
+Use check-linear-cuda for Qwen3, generic linear operators, BF16, NVFP4, nv*.c, rowgrad.c, joined QKV and transpose gradients.
+Use check-flash-cuda for f*.c, GLM, latent attention, expert dispatch and recurrent state updates.
