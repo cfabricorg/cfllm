@@ -170,7 +170,7 @@ cannot establish the cost of the full checkpoint.
 [Automatic speculative decoding](gpu.md#automatic-speculative-decoding)
 uses the same model and packed weights as ordinary generation. Four
 causal rows can share each dense projection. CUDA uses specialized
-Q4_K, Q5_K, Q6_K and Q8_0 kernels and a shared unpack for other
+Q1_0, I2_S, Q4_K, Q5_K, Q6_K and Q8_0 kernels and a shared unpack for other
 supported formats. CPU and staged execution can verify with a bounded
 host buffer. With insufficient scratch they keep single-token decoding.
 
@@ -197,7 +197,7 @@ run one token at a time.
 - [GGUF bindings](../src/models/flash.c) validate dimensions and disjoint
   mapped views before device allocation. [CPU](../src/kernels/ggml.c)
   and [CUDA](../src/kernels/cuda/flash.inc) paths consume F32, F16, BF16,
-  Q4_K, Q5_K, Q6_K, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL and IQ4_XS. Weight storage stays packed. Thor
+  Q4_K, Q5_K, Q6_K, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q1_0 and model-specific I2_S. Weight storage stays packed. Thor
   reads the mapped file through unified addressing. Devices without
   host page table access use an uploaded device copy, so also check
   available VRAM and host file cache pressure.
@@ -210,7 +210,13 @@ run one token at a time.
   shared expert. Bias affects only top-four selection. The resulting
   sigmoid scores are normalized and scaled by 1.8. See the [config][config]
   and [reference model][ref].
-- Dense Qwen2 and Qwen3 GGUF files can have tied or separate output
+- [Bonsai 8B](models.md#run-a-low-bit-model) uses a Qwen3 decoder with
+  151,669 entries, 4× YaRN scaling and a 16,384-token original context.
+  BitNet 2B adds attention and FFN subnormalization and squared ReLU.
+  Falcon-E 1B and 3B use Llama blocks and Falcon-E BPE. All three ternary
+  models quantize each activation vector to signed 8-bit values before
+  projecting it against packed I2_S weights.
+- Other dense Qwen2 and Qwen3 GGUF files can have tied or separate output
   weights. The metadata selects up to 64 layers, width 6,144, FFN width
   27,648, 64 query heads and 16 KV heads of 64 or 128 channels. These
   are full-attention models with unscaled RoPE, Qwen2 BPE and 151,936

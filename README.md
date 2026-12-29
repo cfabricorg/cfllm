@@ -64,6 +64,10 @@ use `./cfllm pull OWNER/REPO FILE.gguf`. It prints the cached path.
 Run `./cfllm pull --list` to see shortcuts, download sizes and local
 cache paths without contacting the Hub.
 
+See [recommended models](doc/models.md) for memory estimates, coding
+models and tested binary and ternary GGUFs. Try a small download with
+`./cfllm --cuda -n 64 run bitnet:2b "Why is the sky blue?"`.
+
 The [Gemma 4 31B shortcut](doc/getting-started.md#gemma-4-31b)
 downloads an 18.32 GB Q4_K_M file once. Use `--cuda` for NVIDIA, `--hip`
 for AMD or omit the flag to run on CPU.

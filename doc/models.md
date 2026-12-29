@@ -33,6 +33,59 @@ above have had their GGUF directories checked only.
 prompt (including chat formatting) and the response. See [benchmarking](testing.md#benchmark-generation)
 for separating prompt processing from generation.
 
+## Run a low-bit model
+
+```sh
+./cfllm inspect bitnet:2b
+./cfllm --cuda -n 64 run bitnet:2b "Explain the difference between RAM and disk."
+./cfllm --cpu -n 64 run falcon-e:1b "Explain how a lever works."
+./cfllm --cuda chat bonsai:8b
+```
+
+All four low-bit shortcuts have been run on CPU and CUDA. The pinned
+GGUFs include the tokenizer. CFLLM uses the publisher's role markers for
+each model and limits the default context to the smaller of 8192 and the
+model maximum. For example, use `-c 4096` or less for BitNet. With a local
+file, look for `Q1_0` or `I2_S` in the output of `inspect`.
+
+| Model | Default context | Estimated GB | CUDA decode (tokens/s) | Prompt time (ms) |
+|---|---:|---:|---:|---:|
+| Falcon-E 1B | 8192 | 4.87 | 52.9 | 261 |
+| Falcon-E 3B | 8192 | 5.27 | 31.1 | 432 |
+| BitNet 2B | 4096 | 5.50 | 36.4 | 295 |
+| Bonsai 8B | 8192 | 6.37 | 34.3 | 543 |
+
+The memory estimates include one worker, the packed file, FP16 cache and
+a 4 GB reserve. They are planning figures. Timings are medians of three
+short runs on a shared NVIDIA Jetson AGX Thor, with a warmup and automatic
+speculation enabled. Prompt time excludes model loading. Token counts
+differ by tokenizer. Other jobs shared the GPU, so expect variation.
+Each run of a given model produced the same output hash.
+
+```sh
+for model in falcon-e:1b falcon-e:3b bitnet:2b bonsai:8b; do
+    ./cfllm bench --cuda --warmup --repeat 3 -n 24 "$model" \
+        "List the first ten planets and dwarf planets in our Solar System."
+done
+```
+
+For a local server, save the following as `bitnet.toml` and run
+`./cfllm -j 2 bitnet.toml`. Each worker has its own cache and scratch
+buffers. Both share the packed weights.
+
+```toml
+[flash]
+weights = "bitnet:2b"
+device = "cuda"
+context = 4096
+```
+
+`make check-lowbit-real` downloads any missing pins (about 4 GB in total)
+and requires CUDA. It checks CPU and CUDA answers, ternary tokenizer IDs,
+four-position logits, graph replay and cache rollback. For offline fixtures
+without model files, use `make check`. The GPU kernel tests in
+`make check-flash-cuda` also work without model files.
+
 ## DeepSeek V4 Flash on 64 GB
 
 Try the 9B student first. It uses the Qwen3.5 decoder and has different
@@ -47,6 +100,11 @@ decoder, split-file loading and IQ1_S support to run these exports.
 Bonsai Q1_0 stores 128 signs and one FP16 scale in 18 bytes, or 1.125 bits
 per weight. BitNet and Falcon-E I2_S store three values (−1, 0, +1) in
 two-bit codes with a scale per matrix. The 1.58 figure is log₂(3).
+The I2_S loader accepts the pinned BitNet and Falcon-E layouts with
+128-column groups. Other layouts such as TQ1_0, IQ1_S and BitNet TL1/TL2
+need their own decoders. Use full CUDA for GPU ternary projections.
+Staged CUDA runs those projections on the CPU and the FP16 head on CUDA.
+
 Their FP16 vocabulary projections can account for a large fraction of the
 bytes read during generation. A smaller download alone cannot predict
 tokens per second.
