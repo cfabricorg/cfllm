@@ -96,31 +96,46 @@ int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
     LinearDriver *d=&state.driver;
     if (!d->stage || n<1 || n>TILE || width<1 || width>WIDTH || hidden<1 ||
         hidden>WIDTH || width%16 || hidden%16) return 0;
-    Address data[3],scales[3];
+    Address data[3];
+    int strides[3],scale_rows[3];
     int result=-1;
     pthread_mutex_lock(&lock);
     if (d->activate()) goto done;
     for (int i=0;i<3;i++) {
         int rows=i==2 ? width : hidden,cols=i==2 ? hidden : width;
         int nv=w[i].type==LINEAR_NVFP4;
-        int stride=nv ? cols/2 : gg_row_bytes(w[i].type,cols);
-        if (!w[i].data || !stride || nv!=!!w[i].scales || !(w[i].factor>0)) goto done;
-        Entry *e=resident(w[i].data,w[i].scales,(long)rows*stride,nv ? (long)rows*(cols/16) : 0);
+        strides[i]=nv ? cols/2 : gg_row_bytes(w[i].type,cols);
+        scale_rows[i]=nv ? cols/16 : 0;
+        if (!w[i].data || !strides[i] || nv!=!!w[i].scales || !(w[i].factor>0)) goto done;
+        long bytes=(long)rows*strides[i],extra=(long)rows*scale_rows[i];
+        Entry *e=resident(w[i].data,w[i].scales,bytes,extra);
         if (!e) goto done;
-        if (!e->host) { result=0; goto done; }
-        data[i]=e->device;
-        scales[i]=nv ? e->device+e->bytes : 0;
+        // A split projection writes contiguous offsets for one row.
+        // Tiled inputs need the scatter path if the weight spans slabs.
+        if (!e->host && n>1 && bytes+extra>SLAB) { result=0; goto done; }
+        data[i]=e->host ? e->device : 0;
     }
     unsigned long bytes=n*width*sizeof(float);
     if (d->put(norm ? state.z : state.x,x,bytes)) goto done;
     if (norm && (d->put(state.y,norm,width*(bf16 ? 2 : 4)) ||
         d->stage(state.z,state.y,state.x,width,n,bf16,eps))) goto done;
-    for (int i=0;i<2;i++)
-        if (d->launch(w[i].type,data[i],scales[i],w[i].factor,hidden,width,
-                      state.x,i ? state.z : state.y,n)) goto done;
-    if (d->stage(state.y,state.z,state.y,hidden,n,gelu ? 3 : 2,0) ||
-        d->launch(w[2].type,data[2],scales[2],w[2].factor,width,hidden,state.y,state.x,n) ||
-        d->get(out,state.x,bytes)) goto done;
+    for (int i=0;i<3;i++) {
+        int rows=i==2 ? width : hidden,cols=i==2 ? hidden : width;
+        Address src=i==2 ? state.y : state.x;
+        Address dst=i==2 ? state.x : i ? state.z : state.y;
+        if (i==2 && d->stage(state.y,state.z,state.y,hidden,n,gelu ? 3 : 2,0)) goto done;
+        int block=data[i] ? rows : SLAB/(strides[i]+scale_rows[i]);
+        for (int start=0;start<rows;start+=block) {
+            int r=rows-start<block ? rows-start : block;
+            Address matrix=data[i] ? data[i] : state.slab;
+            long size=(long)r*strides[i];
+            Address sc=scale_rows[i] ? matrix+size : 0;
+            if (!data[i] && copy_matrix(matrix,(const unsigned char *)w[i].data+(long)start*strides[i],
+                    sc ? w[i].scales+(long)start*scale_rows[i] : NULL,size,(long)r*scale_rows[i])) goto done;
+            if (d->launch(w[i].type,matrix,sc,w[i].factor,r,cols,src,dst+start*sizeof(float),n)) goto done;
+        }
+    }
+    if (d->get(out,state.x,bytes)) goto done;
     result=1;
 done:
     pthread_mutex_unlock(&lock);
