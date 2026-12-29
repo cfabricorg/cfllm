@@ -906,3 +906,48 @@ $(BUILD)/g4adapt-test: tests/g4adapt.c src/train/g4adapt.c src/train/g4adapt.h $
 check: check-g4adapt
 check-g4adapt: $(BUILD)/g4adapt-test
 	./$<
+
+# Install the CLI and its documentation.
+#   sudo make install                  # /usr/local
+#   make install PREFIX=$HOME/.local   # per-user
+#   make symstall                      # links into ~/.local (cfabric style)
+#   make symstall PREFIX=/opt/cfllm    # links into an explicit prefix
+# Runtime helpers (the HIP plugin in build/project.so and the Python tools used
+# by `router` and `inkling`) are located relative to the binary, so `symstall`
+# keeps them working while an `install` copy only ships the executable.
+ifdef PREFIX
+SYMPREFIX := $(PREFIX)
+else
+PREFIX := /usr/local
+SYMPREFIX := $(HOME)/.local
+endif
+DESTDIR ?=
+INSTALL ?= install
+BINDIR := $(DESTDIR)$(PREFIX)/bin
+DOCDIR := $(DESTDIR)$(PREFIX)/share/doc/cfllm
+SYMBIN := $(DESTDIR)$(SYMPREFIX)/bin
+SYMDOC := $(DESTDIR)$(SYMPREFIX)/share/doc/cfllm
+DOCS := $(wildcard doc/*.md)
+
+.PHONY: install uninstall symstall unsymstall
+install: cfllm
+	$(INSTALL) -d $(BINDIR) $(DOCDIR)/doc
+	$(INSTALL) -m 755 cfllm $(BINDIR)/cfllm
+	$(INSTALL) -m 644 README.md $(DOCDIR)/README.md
+	$(INSTALL) -m 644 $(DOCS) $(DOCDIR)/doc/
+
+uninstall:
+	rm -f $(BINDIR)/cfllm $(DOCDIR)/README.md
+	rm -rf $(DOCDIR)
+
+symstall: cfllm
+	$(INSTALL) -d $(SYMBIN) $(SYMDOC)/doc
+	rm -f $(SYMBIN)/cfllm $(SYMDOC)/README.md
+	ln -fs $(CURDIR)/cfllm $(SYMBIN)/cfllm
+	ln -fs $(CURDIR)/README.md $(SYMDOC)/README.md
+	for f in $(DOCS) ; do ln -fs "$(CURDIR)/$$f" "$(SYMDOC)/$$f" ; done
+
+unsymstall:
+	rm -f $(SYMBIN)/cfllm $(SYMDOC)/README.md
+	for f in $(DOCS) ; do rm -f "$(SYMDOC)/$$f" ; done
+	-rmdir $(SYMDOC)/doc $(SYMDOC) 2>/dev/null
