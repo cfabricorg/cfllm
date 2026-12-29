@@ -232,6 +232,17 @@ for n in 1024 4096 8192; do
 done
 ```
 
+On Thor, each CUDA run filled the indicated context with its prompt
+and 40 generated tokens. All three runs had zero swap and a peak RSS
+of 18.43 GB. First-token time includes model load. These are individual
+runs on a shared system. The 1K and 8K runs overlapped other tests.
+
+| Context | Prompt tokens | Load (s) | First token (s) | Prefill tokens/s | Decode tokens/s |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 984 | 1.46 | 46.13 | 22.03 | 26.11 |
+| 4,096 | 4,056 | 1.45 | 142.59 | 28.74 | 23.65 |
+| 8,192 | 8,152 | 1.52 | 383.75 | 21.33 | 18.19 |
+
 RSS includes mapped weights. The cgroup peak can omit pages already
 charged to another process and device allocations. On Linux, use
 `--private-weights` with a local path to create a temporary in-memory
