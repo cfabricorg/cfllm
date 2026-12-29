@@ -25,5 +25,10 @@ float ink_half(unsigned h);
 int ink_listen(int port,int context);
 int ink_begin(const char *text,int chat);
 int ink_next(const char **piece,int *marker,const Sampling *sampling);
+typedef struct {
+    int device,port,context,limit,threads,raw,inspect;
+    const char *tokenizer;
+} InkOptions;
+int ink_run(const char *path,const char *prompt,const InkOptions *options);
 int ink_main(int argc,char **argv);
 #endif

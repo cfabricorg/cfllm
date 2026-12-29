@@ -1,0 +1,8 @@
+# Native SC117 SQ15 decoder. Keep strata-tokenizer/ beside the pack.
+[inkling]
+native = true
+weights = "../../build/models/Inkling-2-Mini-SQ-15-abliterated.strata"
+device = "cuda"
+context = 8192
+port = 8181
+threads = 8

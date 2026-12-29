@@ -61,10 +61,14 @@ or pass `--tokenizer DIR`. Use `--cpu` to run the reference path without a GPU.
 Use `--raw` for direct completion. All options precede the model path.
 The native engine supports greedy text inference and one active request.
 The server accepts `/v1/completions` and `/v1/chat/completions` with optional
-SSE streaming. Chat supports system, user and assistant text. Default
-reasoning effort is none. This opens the answer channel directly.
-Images, tool calls, nonzero temperatures and speculative decoding are
-outside the native path.
+SSE streaming. Chat supports system, developer, user and assistant text
+and [guided function calls](gpu.md#tool-calls). Return a tool result with
+the matching call ID. The default reasoning effort is none. Guided
+generation opens the answer channel directly. The native path excludes
+images, nonzero temperatures and speculative decoding.
+
+Use `./cfllm --hip etc/gpu/inkling-native.toml` with the local pack and
+tokenizer. Set `context` up to 32,768 and `threads` between 1 and 64.
 
 ```sh
 curl -sS http://127.0.0.1:8181/v1/chat/completions \

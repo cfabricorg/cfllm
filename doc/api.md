@@ -48,8 +48,9 @@ exact file contents. An abbreviated vocabulary can change identifiers.
 
 See the [GPU tool loop](gpu.md#tool-calls) for a complete client that
 discovers the loaded model and returns the result of a function call.
-Native Inkling uses the guided decoder with greedy sampling. The Inkling
-TOML gateway forwards requests to Strata.
+[Native Inkling](../etc/gpu/inkling-native.toml) uses the guided decoder
+with greedy sampling. [Inkling with Strata](../etc/gpu/inkling.toml)
+forwards requests to the local Strata server.
 
 This example uses [GPT-OSS on its default port](gpt-oss.md#start-the-server).
 

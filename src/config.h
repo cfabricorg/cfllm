@@ -6,7 +6,7 @@ enum { PROFILE_DEFAULT, PROFILE_QWEN3, PROFILE_GEMMA4, PROFILE_INKLING };
 enum { DEFAULT_WORKERS=4, MAX_WORKERS=64 };
 typedef struct {
     Sampling sampling;
-    int profile, raw;
+    int profile, raw, native_ink;
     int port, workers, warmup, max_body, idle, count;
     int flash,thinking;
     long memory_bytes;

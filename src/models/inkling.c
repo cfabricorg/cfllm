@@ -4,6 +4,7 @@
 #include "qtoken.h"
 #include "json.h"
 #include "../guide.h"
+#include "../config.h"
 #include "../kernels/hip.h"
 #include "../kernels/qwen4.h"
 #include <math.h>
@@ -572,25 +573,34 @@ static int text_channel(QTokens *t) {
 }
 
 int ink_main(int argc,char **argv) {
-    int port=0,context=8192;
-    enum { HIP,CPU,CUDA };
-    int device=HIP,limit=32,threads=8,raw=0,i=2;
-    const char *dir=NULL;
+    InkOptions opts={.device=DEVICE_HIP,.context=8192,.limit=32,.threads=8};
+    int i=2;
     while (i<argc && argv[i][0]=='-') {
         const char *arg=argv[i++];
-        if (!strcmp(arg,"--cpu")) device=CPU;
-        else if (!strcmp(arg,"--hip")) device=HIP;
-        else if (!strcmp(arg,"--cuda")) device=CUDA;
-        else if (!strcmp(arg,"--raw")) raw=1;
-        else if (i<argc && !strcmp(arg,"--port")) port=atoi(argv[i++]);
-        else if (i<argc && !strcmp(arg,"--context")) context=atoi(argv[i++]);
-        else if (i<argc && !strcmp(arg,"-n")) limit=atoi(argv[i++]);
-        else if (i<argc && !strcmp(arg,"--threads")) threads=atoi(argv[i++]);
-        else if (i<argc && !strcmp(arg,"--tokenizer")) dir=argv[i++];
+        if (!strcmp(arg,"--cpu")) opts.device=DEVICE_CPU;
+        else if (!strcmp(arg,"--hip")) opts.device=DEVICE_HIP;
+        else if (!strcmp(arg,"--cuda")) opts.device=DEVICE_CUDA;
+        else if (!strcmp(arg,"--raw")) opts.raw=1;
+        else if (i<argc && !strcmp(arg,"--port")) opts.port=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--context")) opts.context=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"-n")) opts.limit=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--threads")) opts.threads=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--tokenizer")) opts.tokenizer=argv[i++];
         else goto usage;
     }
-    if (argc-i!=(port ? 1 : 2) || port<0 || port>65535 || context<1 || context>32768 || threads<1 || threads>64 || limit<1 || limit>32768) goto usage;
-    const char *path=argv[i],*prompt=argv[i+1];
+    if (argc-i==(opts.port ? 1 : 2)) return ink_run(argv[i],opts.port ? NULL : argv[i+1],&opts);
+usage:
+    fprintf(stderr,"usage: cfllm inkling [--hip|--cuda|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] [--context N] [--port PORT] MODEL [PROMPT]\n");
+    return 1;
+}
+
+int ink_run(const char *path,const char *prompt,const InkOptions *options) {
+    int device=options->device,port=options->port,context=options->context;
+    int limit=options->limit,threads=options->threads,raw=options->raw;
+    const char *dir=options->tokenizer;
+    if ((device!=DEVICE_CPU && device!=DEVICE_HIP && device!=DEVICE_CUDA) ||
+        port<0 || port>65535 || context<1 || context>32768 || threads<1 || threads>64 ||
+        limit<1 || limit>32768 || (!options->inspect && (!!port==!!prompt))) goto usage;
     char folder[1024];
     if (!dir) {
         const char *slash=strrchr(path,'/');
@@ -605,10 +615,14 @@ int ink_main(int argc,char **argv) {
         fprintf(stderr,"Expected SC117 Inkling 2 Mini abliterated SQ15 layout\n");
         return 1;
     }
-    if (device==HIP) {
+    if (options->inspect) {
+        printf("model=%s format=SQ15 context=%d tokenizer=%s\n",INK_NAME,context,dir);
+        return 0;
+    }
+    if (device==DEVICE_HIP) {
         if (!(m->hip=cfllm_hip_init())) return 1;
         m->upload=hip_expert_upload;
-    } else if (device==CUDA) {
+    } else if (device==DEVICE_CUDA) {
         if (cuda_ink_start()) return 1;
         m->cuda=1;
         m->upload=cuda_ink_upload;
@@ -627,7 +641,7 @@ int ink_main(int argc,char **argv) {
     int bad=raw ? q_text(&t,prompt) :
         message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt) || text_channel(&t);
     if (bad || t.count<1 || t.count+limit>context) goto usage;
-    fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",device==CPU ? "CPU" : device==CUDA ? "CUDA" : "gfx1030",threads,t.count);
+    fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",device==DEVICE_CPU ? "CPU" : device==DEVICE_CUDA ? "CUDA" : "gfx1030",threads,t.count);
     if (prepare(m,t.count+limit,threads)) return 1;
     double start=now();
     int next=0;
@@ -650,7 +664,7 @@ int ink_main(int argc,char **argv) {
     fputc('\n',stderr);
     return 0;
 usage:
-    fprintf(stderr,"usage: cfllm inkling [--hip|--cuda|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] [--context N] [--port PORT] MODEL [PROMPT]\n");
+    fprintf(stderr,"Invalid native Inkling options or prompt exceeds context (maximum 32768)\n");
     return 1;
 }
 

@@ -775,6 +775,15 @@ int main(int argc, char **argv) {
             fprintf(stderr,"Inkling supports --cuda or --hip, -c, -n, -p and --dflash\n");
             return 1;
         }
+        if (cfg.native_ink) {
+            if (dflash>0 || thinking>=0 || flash_budget) {
+                fprintf(stderr,"Native Inkling does not use a draft model or Flash options\n");
+                return 1;
+            }
+            InkOptions opts={.device=device,.port=port,.context=context,.limit=limit ? limit : 32,
+                             .threads=cfg.threads,.inspect=inspect};
+            return ink_run(path,run ? argv[3] : NULL,&opts);
+        }
         return inkling_launch(packaged ? NULL : path,device,run ? argv[3] : NULL,limit,context,port,dflash,inspect);
     }
     if (gguf) {

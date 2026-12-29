@@ -38,17 +38,23 @@ int set_gpt_effort(Config *cfg,const char *level) {
 }
 
 // These profiles describe one checkpoint. Qwen3 and Gemma use their
-// existing prompt decoders. Inkling starts Strata and optionally the relay.
+// existing prompt decoders. Inkling defaults to the Strata engine.
 static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
     if (model->kind!=CFPKG_TOML_TABLE) return 1;
     int keys=1;
+    if (cfg->profile==PROFILE_INKLING) {
+        CfPkgTomlValue *native=cfpkg_toml_table_get(model,"native");
+        if (native && native->kind!=CFPKG_TOML_BOOL) return 1;
+        cfg->native_ink=native && native->as.boolean;
+        keys+=native!=NULL;
+    }
     size_t n;
     if (cfpkg_toml_table_get(model,"device")) {
         const char *name=cfpkg_toml_table_get_string(model,"device",&n);
         if (!name || strlen(name)!=n) return 1;
         if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
         else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
-        else if (cfg->profile==PROFILE_INKLING || strcmp(name,"cpu")) return 1;
+        else if ((cfg->profile==PROFILE_INKLING && !cfg->native_ink) || strcmp(name,"cpu")) return 1;
         keys++;
     } else if (cfg->profile==PROFILE_INKLING) return 1;
     if (cfg->profile==PROFILE_QWEN3) {
@@ -67,13 +73,19 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         CfPkgTomlValue *ctx=cfpkg_toml_table_get(model,"context");
         CfPkgTomlValue *port=cfpkg_toml_table_get(model,"port");
         CfPkgTomlValue *draft=cfpkg_toml_table_get(model,"dflash");
-        cfg->context=ctx ? number(ctx,1048576) : 8192;
+        cfg->context=ctx ? number(ctx,cfg->native_ink ? 32768 : 1048576) : 8192;
         cfg->port=port ? number(port,65535) : 8181;
         if (!cfg->context || !cfg->port) return 1;
-        if (cfg->port==8102) return 1; // Reserved for the local Strata process.
+        if (!cfg->native_ink && cfg->port==8102) return 1; // Reserved for the local Strata process.
         if (draft && draft->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->dflash=draft && draft->as.boolean;
         keys+=(ctx!=NULL)+(port!=NULL)+(draft!=NULL);
+        if (cfg->native_ink) {
+            CfPkgTomlValue *threads=cfpkg_toml_table_get(model,"threads");
+            cfg->threads=threads ? number(threads,64) : 8;
+            if (!cfg->threads || cfg->dflash) return 1;
+            keys+=threads!=NULL;
+        }
     }
     if (model->as.table.count!=keys) return 1;
     const char *path=cfpkg_toml_table_get_string(model,"weights",&n);

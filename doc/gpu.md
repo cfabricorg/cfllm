@@ -27,6 +27,7 @@ make hip HIP_ARCH=gfx1030
 | [qwen4.toml](../etc/gpu/qwen4.toml) | `qwen4` | 9999 | Qwen4-35B-A3B NVFP4 directory. BF16 matrices and routed NVFP4 experts. Coherent CUDA devices also run recurrent and attention kernels |
 | [gemma4.toml](../etc/gpu/gemma4.toml) | `gemma4:31b` | 8186 | Gemma 4 31B Q4_K_M GGUF. Q4_K and Q6_K projections. Full CUDA runs all 60 decoder layers |
 | [gptoss.toml](../etc/gpu/gptoss.toml) | `gpt-oss:20b` | 8184 | GPT-OSS 20B MXFP4 GGUF. BF16 attention matrices, head and selected MXFP4 experts |
+| [inkling-native.toml](../etc/gpu/inkling-native.toml) | `inkling-2-mini-sq-15-abliterated` | 8181 | Native SQ15, CUDA or gfx1030, guided tools |
 | [inkling.toml](../etc/gpu/inkling.toml) | `inkling-2-mini-sq-15-abliterated` | 8181 | Inkling 2 Mini SQ15 pack. Local Strata CUDA or HIP engine |
 
 Replace `weights` or the Qwen4 snapshot paths with your files. Relative
@@ -59,7 +60,7 @@ The [Metal profile](gpt-oss.md) also supports reasoning channels.
 
 ## Tool calls
 
-All six profiles accept OpenAI function definitions at
+All listed profiles accept OpenAI function definitions at
 `POST /v1/chat/completions`. Start a profile on a common port, then try
 the example below from another terminal. Change the profile file or
 device flag to switch models. `GET /v1/models` supplies the model ID.
@@ -122,7 +123,7 @@ Use `auto` to let the model decide when to call another tool. See
   tools and JSON response formats. It guides greedy text generation and
   returns one action per turn. Start it with
   `./cfllm inkling --hip --port 8181 MODEL` or substitute `--cuda`.
-  The TOML profile uses the separate Strata server.
+  Use `inkling-native.toml` for this path. The original `inkling.toml` launches Strata.
 * TinyStories can demonstrate protocol handling with a short, forced
   zero-argument call. Its 512-token context and story training make it
   unreliable for selecting functions or supplying meaningful arguments.
@@ -170,6 +171,19 @@ No throughput guarantee follows from fitting the model.
 
 ## Inkling SQ15
 
+For native execution place `strata-tokenizer/` next to the SQ15 pack
+and set `weights` in [inkling-native.toml](../etc/gpu/inkling-native.toml).
+This server uses one worker and greedy decoding. Both profiles default
+to port 8181. Use `-p` to change it.
+
+```sh
+./cfllm --cuda etc/gpu/inkling-native.toml
+# Or on a Radeon RX 6800
+./cfllm --hip etc/gpu/inkling-native.toml
+```
+
+### Strata engine
+
 Install [Strata](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#inkling-2-mini)
 with its Python environment and the Inkling engine for the selected GPU.
 CFLLM looks in `../Strata`, then `build/Strata`. Set `STRATA_DIR` to
@@ -195,18 +209,17 @@ already running engine see [the forwarding profile](radeon.md).
 
 ## Checks
 
-`make check-linear-cuda` and `make check-linear-hip` compare all five
-matrix formats to independent host results without a checkpoint.
-`make check-profiles-cuda` and `make check-profiles-hip` exercise all six
+`make check-linear-cuda` and `make check-linear-hip` cover BF16, NVFP4,
+MXFP4, Q4_K and Q6_K without a checkpoint.
+`make check-profiles-cuda` and `make check-profiles-hip` exercise the original six
 local profiles in sequence. Prepare the weights and Strata engine first.
 `make check-gpt-oss-cuda` and `make check-gpt-oss-hip` test streaming and
 non-streaming chat, context rejection and the model listing.
 
 `make check-tools-cuda` or `make check-tools-hip` runs the call and
-streamed follow-up against all six profiles, one server at a time.
+streamed follow-up against the original six profiles, one server at a time.
 Select a subset with `MODELS="qwen3 gptoss"`. These checks require the
 local weights, and Inkling needs port 8102 available.
 
-The HIP plugin has been cross-compiled and linked for x86-64 Linux and
-gfx1030. Run the HIP checks on a ROCm host to verify the driver, hardware
-results and performance.
+The new HIP attention, reduction and projection paths still need hardware
+validation on a ROCm host.
