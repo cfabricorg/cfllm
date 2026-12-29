@@ -1,5 +1,57 @@
 # XP — lessons from inference experiments
 
+## Keep the packed Qwen4 mixer gates in the block
+
+In the default Exuo Tensor Core path, each block owns 16 channels from
+all four heads. Compute the four 16-by-8 gate tiles in separate warps
+and retain them in 2,560 bytes of shared memory. The extra eight floats
+between token pairs spread the four groups of eight lanes across the
+banks. All threads reach the barrier, including those outside a partial
+batch. Only live rows enter the ordered FP32 sum. Keep the two grids for
+an explicitly matched offline tile profile. The ordinary BF16 path also
+keeps its existing arithmetic.
+
+CFLLM `8dd01c8` fuses projection and reduction. `5b93004` starts the four
+stream reads before the matrix products. Both versions keep the packed
+weights and 16 ordered MMA steps. In the 48-token greedy Exuo completion
+of `def fibonacci(n):`, 400 eight-row and 160 four-row mixer calls remove
+560 launches from the decode. The grid count falls from 5,855 to 5,295.
+The 8,192 intermediate FP32 gates per token previously required 120 MiB
+of stores and 120 MiB of loads in total. These are logical bytes. Cache
+hits affect the traffic seen by memory controllers.
+
+On Thor, compare the span from the start of the packed up projection
+through the end of the four-way reduction. For the fused version time
+the single kernel. In a one-worker Nsight Systems run, rotate the four
+variants forward then backward. After two warmups use the first six
+complete decodes per variant. Match the 560 positions after the prompt
+peak and sum the median spans at each position. All 36 responses agreed.
+
+| Mixer | Time per decode, ms |
+| --- | ---: |
+| Two grids | 15.82 |
+| Fused, loop over heads | 12.59 |
+| Fused, unrolled sum | 12.72 |
+| Fused, unrolled sum and early input loads | 12.22 |
+
+Run `tools/thor-codegen.py` after building. For sm_110 the early-load
+kernel used 40 registers with CFabric and 42 with the offline NVCC
+adapter. Both emitted 16 HMMA instructions and no spills. Run
+`make check-qwen4-cuda` with fractional gates as well as saturated gates.
+The former expose wrong head or token selection even when the final
+logits would have picked the same token.
+
+For the [server pairs](../thor-mixer-pairs.csv) keep both paths in one
+process, switching only at request boundaries. Use one client with the
+Exuo TOML, full target head and the same prompt. Drop eight warmups per
+run. With A for separate grids and B for fusion, the first four-worker
+run repeated BAAB ABBA and the second repeated ABBA BAAB. Across 40
+adjacent pairs the two decode medians were 120.05 and 125.70 tokens/s,
+but B won only 20 pairs. The median paired difference was +0.03 tokens/s.
+A single-worker repeat under heavy GPU contention won 10/24 pairs.
+All 152 completions matched. The kernel savings are measurable, while
+a consistent end-to-end gain still needs an isolated GPU run.
+
 ## Separate the PLE convolution from the ring update
 
 On Thor the host PLE work between the eight-row key/value projection
