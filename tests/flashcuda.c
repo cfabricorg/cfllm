@@ -59,6 +59,19 @@ static int projections(void *fn,int type,int cols) {
     return 0;
 }
 
+static int router_rows(void *fn) {
+    float *weights=(float *)cpu->weights;
+    for (int i=0;i<2048;i++) cpu->x[i]=(i%13-6)/16.0f;
+    for (int i=0;i<8*2048;i++) weights[i]=(i%31-15)/32.0f;
+    GRID(fn,2,128,ADDR(weights),ADDR(x),ADDR(y),GG_F32,8,2048,8192,0,1,0);
+    for (int i=0;i<8;i++) {
+        float sum=0;
+        for (int j=0;j<2048;j++) sum+=weights[i*2048+j]*cpu->x[j];
+        if (cpu->y[i]!=sum) return 1;
+    }
+    return 0;
+}
+
 static int latent(void *fn) {
     for (int i=0;i<2048;i++) cpu->x[i]=0;
     for (int i=0;i<3*576;i++) cpu->cache[i]=i<576 ? 0x3c00 : i<1152 ? 0x4000 : 0x7e00;
@@ -163,7 +176,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
+    if (router_rows(proj) || latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }
