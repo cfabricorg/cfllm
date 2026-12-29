@@ -12,6 +12,7 @@ typedef struct {
     void *worker;
     int (*metal)(const char *,struct Guide *);
 } LocalScorer;
+int local_learn(void);
 int local_decision(void *context,const char *prompt,int choices,float *logits);
 int parse_ink(char *json,int chat,Request *req);
 void ink_reply(int client,char *json,int chat,int context,const Sampling *defaults);

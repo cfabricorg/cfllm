@@ -260,6 +260,12 @@ done:
     return result;
 }
 
+void gpt_learn_begin(CfMemory *memory) {
+    cf_lookup_begin(&seq.lookup,memory,seq.tokens,seq.pos);
+}
+
+void gpt_learn_finish(void) { cf_lookup_finish(&seq.lookup); }
+
 static int advance_gpt(void) {
     CfLookup *d=&seq.lookup;
     int id=cf_lookup_take(d);
@@ -280,7 +286,8 @@ static int advance_gpt(void) {
     int used=cf_lookup_commit(d,rows,-1,-1);
     seq.pos=start+used;
     seq.next=cf_lookup_take(d);
-    if (d->trace) fprintf(stderr,"GPT-OSS lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
+    if (d->trace) fprintf(stderr,"GPT-OSS lookup position=%d proposed=%d matched=%d source=%s\n",
+                          start,rows-1,used-1,d->learned ? "learned" : "prompt");
     return 0;
 }
 
@@ -293,6 +300,7 @@ int gpt_next(const char **piece) {
     int id=seq.next;
     if (id>=199998) return 0;
     *piece=q_piece(id);
+    cf_lookup_emit(&seq.lookup,id);
     seq.remaining--;
     seq.pending=1;
     return 1;

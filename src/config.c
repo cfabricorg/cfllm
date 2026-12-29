@@ -37,6 +37,17 @@ int set_gpt_effort(Config *cfg,const char *level) {
     return 0;
 }
 
+// Shared server learners are process-local. Only Gemma supports a
+// writable file, which is parsed separately in checkpoint().
+static int memory_option(CfPkgTomlValue *model,Config *cfg) {
+    CfPkgTomlValue *v=cfpkg_toml_table_get(model,"learn");
+    if (!v) return 0;
+    if (v->kind!=CFPKG_TOML_BOOL) return 1;
+    cfg->learn_set=1;
+    if (v->as.boolean) strcpy(cfg->learn,":memory:");
+    return 0;
+}
+
 // These profiles describe one checkpoint. Qwen3 and Gemma use their
 // existing prompt decoders. Inkling defaults to the Strata engine.
 static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
@@ -344,7 +355,8 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
             size_t len=0;
             const char *level=cfpkg_toml_table_get_string(gptoss,"reasoning_effort",&len);
             if (level && (strlen(level)!=len || set_gpt_effort(cfg,level))) return 1;
-            return gptoss->as.table.count!=1+device+(ctx!=NULL)+(cap!=NULL)+(level!=NULL);
+            if (memory_option(gptoss,cfg)) return 1;
+            return gptoss->as.table.count!=1+device+(ctx!=NULL)+(cap!=NULL)+(level!=NULL)+cfg->learn_set;
         }
         if (ctx || device || gptoss->as.table.count!=2) return 1;
         int port = number(cfpkg_toml_table_get(gptoss,"ollama_port"),65535);

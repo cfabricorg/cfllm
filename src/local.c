@@ -13,6 +13,14 @@
 #include <string.h>
 #include <time.h>
 
+// Each local HTTP worker serves a single checkpoint. Keep the bounded
+// history private to this worker and skip all non-generation requests.
+static _Thread_local CfMemory *worker_memory;
+int local_learn(void) {
+    worker_memory=cf_memory_open(1);
+    return !worker_memory;
+}
+
 static int send_text(int fd, const char *s) {
     return send_all(fd, s, strlen(s));
 }
@@ -309,7 +317,10 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (deferred && send_text(o->fd,headers)) return;
     if (finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing)) return;
     if (gemma && g4_chat_complete(gc)) g4_learn_finish();
-    if (qwen3 && complete_reply && !invalid_call) q3_learn_finish();
+    if (complete_reply && !invalid_call) {
+        if (qwen3) q3_learn_finish();
+        if (gpt) gpt_learn_finish();
+    }
 }
 
 void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model) {
@@ -329,7 +340,10 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     int prompt;
     if (model==LOCAL_GEMMA4) prompt=g4_begin_chat(&gc,req.prompt,req.limit);
     else if (model==LOCAL_QWEN3) prompt=q3_begin(&c,req.prompt,req.limit,&req.sampling);
-    else if (model==LOCAL_GPT) prompt=gpt_begin(req.prompt,chat,req.limit,&req.sampling);
+    else if (model==LOCAL_GPT) {
+        prompt=gpt_begin(req.prompt,chat,req.limit,&req.sampling);
+        if (prompt>0 && worker_memory) gpt_learn_begin(worker_memory);
+    }
     else if (s) {
         s->sampling=req.sampling;
         s->limit=req.limit;
