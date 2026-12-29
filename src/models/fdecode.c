@@ -131,13 +131,38 @@ static void combine(FlashState *s,int n,int width,int shared) {
     }
 }
 
+// Both matrices have identical output axes and independent packed
+// formats. Each lane owns the same row range through the activation.
+// This saves one wakeup and join per separate gate/up pair on CPU.
+static void gated_rows(void *arg,int lane,int lanes) {
+    Rows *pair=arg;
+    rows(pair,lane,lanes);
+    rows(pair+1,lane,lanes);
+    int n=pair->n*pair->m->rows;
+    for (int i=n*lane/lanes;i<n*(lane+1)/lanes;i++) {
+        float a=pair[0].out[i];
+        pair[0].out[i]=a/(1+expf(-a))*pair[1].out[i];
+    }
+}
+
+static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,int n) {
+    FlashWork *w=s->w;
+    if (s->gpu) {
+        project(s,gate,w->h,w->gate,n,0,n>1);
+        project(s,up,w->h,w->up,n,0,n>1);
+        activate(s,w->gate,w->up,gate->rows*n);
+    } else {
+        const int *ids=n>1 ? w->ids : NULL;
+        Rows pair[]={{gate,w->h,w->gate,ids,n,0},{up,w->h,w->up,ids,n,0}};
+        q_parallel(gated_rows,pair);
+    }
+}
+
 static void feed(FlashState *s,const FlashLayer *b) {
     FlashWork *w=s->w;
     if (b->down.data) {
         if (b->gate.data) {
-            project(s,&b->gate,w->h,w->gate,1,0,0);
-            project(s,&b->up,w->h,w->up,1,0,0);
-            activate(s,w->gate,w->up,b->down.cols);
+            gated(s,&b->gate,&b->up,1);
         } else {
             project(s,&b->up,w->h,w->gate,1,0,0);
             activate(s,w->gate,w->gate+b->down.cols,b->down.cols);
@@ -148,9 +173,7 @@ static void feed(FlashState *s,const FlashLayer *b) {
     int count=b->bias.data ? 4 : 8;
     project(s,&b->router,w->h,w->scores,1,0,0);
     route(s,b,count);
-    project(s,&b->eg,w->h,w->gate,count,0,1);
-    project(s,&b->eu,w->h,w->up,count,0,1);
-    activate(s,w->gate,w->up,b->eg.rows*count);
+    gated(s,&b->eg,&b->eu,count);
     project(s,&b->ed,w->gate,w->experts,count,b->ed.cols,1);
     combine(s,count,b->ed.rows,b->down.data!=NULL);
 }
