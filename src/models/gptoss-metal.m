@@ -33,7 +33,7 @@ static int shortlist(NSArray<NSNumber *> *tokens) {
     return vocab_select(hits,VOCAB,199998,vocabRows,vocabPages.contents);
 }
 static int tileWidth=TILE, promptWidth=PREFILL;
-static BOOL traceMetal, noDraft;
+static BOOL traceMetal, traceDraft, noDraft;
 static int context;
 static GptWeights g;
 static Pipeline qkvBatch[PREFILL+1], outBatch[PREFILL+1], vocabBatch[TILE+1];
@@ -713,7 +713,10 @@ int gpt_metal_init(const char *path,Send send_fn,int quiet,int capacity,int budg
         if (!vocabRows) return 1;
         if (getenv("CFLLM_GPT_SERIAL")) tileWidth=1;
         traceMetal=getenv("CFLLM_METAL_TRACE")!=NULL;
-        noDraft=getenv("CFLLM_GPT_NO_DRAFT")!=NULL;
+        // This Metal plugin is also built independently of the gateway.
+        const char *disable=getenv("CFLLM_NO_DRAFT"),*trace=getenv("CFLLM_DRAFT_TRACE");
+        noDraft=getenv("CFLLM_GPT_NO_DRAFT")!=NULL || (disable && !strcmp(disable,"1"));
+        traceDraft=trace && !strcmp(trace,"1");
         send_bytes=send_fn;
         silent=quiet;
         return setup(path) || vocabulary() || shortlist(nil);
@@ -1019,7 +1022,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
                 double us=(lastCompute-draftStart)*1e6;
                 int delay=cf_draft_delay(cost,rows,count,(int)MIN(us,INT_MAX));
                 retryAt[rows]=generated+count+delay;
-                if (traceMetal) fprintf(stderr,"Metal verify offered=%d rows=%d useful=%d us=%.0f delay=%d\n",
+                if (traceMetal || traceDraft) fprintf(stderr,"Metal verify offered=%d rows=%d useful=%d us=%.0f delay=%d\n",
                     offered,rows,count,us,delay);
             }
             cursor=0;
