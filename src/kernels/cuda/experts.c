@@ -106,9 +106,22 @@ typedef unsigned StripeIndex;
 #define PROJECT_ONE() for (StripeIndex i=FIRST_STRIPE; i<ROW_WORDS; i+=128) FOUR(STRIPE_AT(i))
 #endif
 #define PROJECT_MANY(ROWS) for (StripeIndex i=FIRST_STRIPE; i<ROW_WORDS; i+=32) STRIPE(STRIPE_AT(i),ROWS)
+#if defined(EXPERT_NATIVE) && defined(EXPERT_GROUP) && !defined(EXPERT_DOWN)
+// PackedBatch places factors after two pointer arrays. Gate and up
+// always start at an even index, so the pair is eight-byte aligned.
+#define LOAD_FACTORS() \
+    unsigned long long pair=cf_cuda_load_f32x2(factors+m); \
+    float gate_factor=cf_cuda_uint_as_float(pair), up_factor=cf_cuda_uint_as_float(pair>>32)
+#define FACTOR_A gate_factor
+#define FACTOR_B up_factor
+#else
+#define LOAD_FACTORS()
+#define FACTOR_A factors[m]
+#define FACTOR_B factors[down ? m : m+1]
+#endif
 #define OUTPUT(A,B,IDX) do { \
-    A=cf_cuda_warp_sum(A)*factors[m]; \
-    B=cf_cuda_warp_sum(B)*factors[down ? m : m+1]; \
+    A=cf_cuda_warp_sum(A)*FACTOR_A; \
+    B=cf_cuda_warp_sum(B)*FACTOR_B; \
     if (down) { if (!lane) out[(IDX)+1]=B; } \
     else A=A*B/(1.0f+cf_cuda_exp2(-1.44269504f*A)); \
     if (!lane) out[IDX]=A; \
@@ -155,6 +168,7 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     unsigned unaligned=!down && ((unsigned long)x&7);
 #endif
     unsigned m=down ? expert : expert*2;
+    LOAD_FACTORS();
     unsigned base=down ? (idx%2048)*128 : (idx%512)*512;
     const unsigned short *wa=weights[m]+base;
     const unsigned char *sa=scales[m]+base/4;
