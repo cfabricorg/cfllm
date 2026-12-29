@@ -188,8 +188,12 @@ static int verify_rows(int start,const float *hidden,int rows) {
     // Keep early exit for short or prompt-only guesses. In either case
     // use only the scores through the first target correction.
     int batch=d->learned && rows>=4;
-    if (batch && q3_head(&decoder.model,hidden,decoder.scores,rows)) return -1;
-    for (int i=0;i<rows;i++) {
+    int reduced=-1;
+    if (batch && decoder.model.linear && !decoder.adapter)
+        reduced=linear_greedy_rows(LINEAR_BF16,decoder.model.head,Q3_VOCAB,Q3_D,hidden,d->ready,rows);
+    if (reduced>0) return -1;
+    if (reduced<0 && batch && q3_head(&decoder.model,hidden,decoder.scores,rows)) return -1;
+    for (int i=0;reduced<0 && i<rows;i++) {
         const float *row=hidden+i*Q3_D;
         int id=batch ? select_row(row,decoder.scores+i*Q3_VOCAB) : q3_predict(row);
         if (id<0) return -1;
