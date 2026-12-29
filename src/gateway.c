@@ -677,7 +677,7 @@ int main(int argc, char **argv) {
             !strcmp(argv[first],"--learn") || !strcmp(argv[first],"--no-learn") ||
             !strncmp(argv[first],"--learn=",8)) first++;
         else if (!strcmp(argv[first],"-n") || !strcmp(argv[first],"--adapter") ||
-                 !strcmp(argv[first],"--threads")) first+=2;
+                 !strcmp(argv[first],"--threads") || !strcmp(argv[first],"--learn-from")) first+=2;
         else break;
     }
     if (first+2<argc && !strcmp(argv[first],"run") && !strcmp(argv[first+1],"qwen3")) {
@@ -698,7 +698,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (argc>1 && !strcmp(argv[1],"prepare")) return prepare_qwen3(argc,argv);
-    const char *adapter=NULL,*learn=NULL;
+    const char *adapter=NULL,*learn=NULL,*examples=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -752,6 +752,13 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Specify --max-reasoning-tokens once with 0 to 131072 tokens\n");
                 return 1;
             }
+        }
+        else if (!strcmp(argv[i],"--learn-from")) {
+            if (examples || !argv[++i]) {
+                fprintf(stderr,"Specify --learn-from once with a JSONL file\n");
+                return 1;
+            }
+            examples=argv[i];
         }
         else if (!strcmp(argv[i],"--learn") || !strncmp(argv[i],"--learn=",8) ||
                  !strcmp(argv[i],"--no-learn")) {
@@ -882,6 +889,10 @@ int main(int argc, char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
+    if (examples && (inspect || cfg.profile!=PROFILE_QWEN3 || (learn && !*learn))) {
+        fprintf(stderr,"--learn-from requires Qwen3 NVFP4 generation without --no-learn\n");
+        return 1;
+    }
     if (learn && !gguf && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
         fprintf(stderr,"--learn requires Gemma 4 or Qwen3 NVFP4 generation\n");
         return 1;
@@ -900,7 +911,8 @@ int main(int argc, char **argv) {
                 return 1;
             }
             if (inspect) return q3_inspect(cfg.weights);
-            if (q3_learn(learn ? learn : cfg.learn)) return 1;
+            if (!examples && cfg.learn_from[0] && (!learn || *learn)) examples=cfg.learn_from;
+            if (q3_learn(learn ? learn : cfg.learn,examples)) return 1;
             if (run) return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,
                                         cfg.threads,adapter,cfg.raw,chat_mode);
             if (workers) cfg.workers=workers;

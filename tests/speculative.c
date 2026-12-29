@@ -86,6 +86,26 @@ static int check_learning(CfMemory *m) {
     return 0;
 }
 
+static int check_seed(void) {
+    int ids[]={31,4,9,13,26,17,22,12,5,0,1,7};
+    CfMemory *m=cf_memory_open(0);
+    if (!m) return 1;
+    cf_memory_seed(m,ids,8,4);
+    Sampling s={0};
+    for (int i=0;i<2;i++) {
+        CfLookup d;
+        cf_lookup_init(&d,&s,8);
+        cf_lookup_begin(&d,m,ids,8);
+        if (cf_lookup_plan(&d,ids,9,8,32,-1,-1)!=4 || !d.learned || d.ids[1]!=0) return 1;
+        // A contradictory live reply must not modify the seed.
+        cf_lookup_emit(&d,5);
+        cf_lookup_emit(&d,11);
+        cf_lookup_finish(&d);
+    }
+    cf_memory_close(m);
+    return 0;
+}
+
 static int check_fallback(void) {
     int committed=0;
     // Six tokens in the first four tiles, then a highly predictable run.
@@ -120,8 +140,8 @@ static int check_fallback(void) {
 }
 
 int main(void) {
-    if (check_lookup()) return 8;
-    CfMemory *m=cf_memory_open();
+    if (check_lookup() || check_seed()) return 8;
+    CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);
     if (check_fallback()) return 6;

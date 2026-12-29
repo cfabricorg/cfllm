@@ -74,6 +74,10 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         }
     }
     if (cfg->profile==PROFILE_QWEN3) {
+        if (cfpkg_toml_table_get(model,"learn_from")) {
+            if (file_path(model,"learn_from",cfg->learn_from,config)) return 1;
+            keys++;
+        }
         CfPkgTomlValue *threads=cfpkg_toml_table_get(model,"threads");
         CfPkgTomlValue *raw=cfpkg_toml_table_get(model,"raw");
         cfg->threads=threads ? number(threads,16) : 8;

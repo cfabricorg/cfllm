@@ -86,6 +86,7 @@ static struct {
     int ids[Q3_CONTEXT],count,previous,cached;
     CfLookup lookup;
     CfMemory *memory;
+    const char *examples;
     int remaining;
     const float *hidden;
     Sampling sampling;
@@ -102,21 +103,40 @@ int q3_enable_gpu(Q3Model *m,int device) {
     return 0;
 }
 
-int q3_learn(const char *setting) {
-    if (!setting || !*setting) return 0;
-    if (strcmp(setting,":memory:")) {
+int q3_learn(const char *setting,const char *examples) {
+    int online=setting && *setting;
+    if (!online && !examples) return 0;
+    if (online && strcmp(setting,":memory:")) {
         fprintf(stderr,"File replay requires Gemma 4. Use --learn for Qwen3 memory only.\n");
         return 1;
     }
-    decoder.memory=cf_memory_open();
+    if (examples && (!*examples || !strcmp(examples,"-"))) {
+        fprintf(stderr,"--learn-from requires a JSONL file\n");
+        return 1;
+    }
+    decoder.examples=examples;
+    decoder.memory=cf_memory_open(online);
     return !decoder.memory;
+}
+
+// The training reader renders assistant text and tool syntax with the
+// student tokenizer. Teacher token IDs never enter the student history.
+static int seed_turn(void *ctx,const QTokens *t,int start,long line,int turn) {
+    if (start<1 || start>=t->count) return 1;
+    cf_memory_seed(ctx,t->ids,start,t->count-start);
+    return 0;
 }
 
 void q3_learn_finish(void) { cf_lookup_finish(&decoder.lookup); }
 
 int q3_start(const char *dir,int device,int threads,const char *path) {
     Q3Model *m=&decoder.model;
-    if (q3_tokenizer(dir) || q3_open(m,dir)) return 1;
+    if (q3_tokenizer(dir)) return 1;
+    if (decoder.examples && q3_dataset(decoder.examples,seed_turn,decoder.memory)) {
+        fprintf(stderr,"Cannot load Qwen3 draft examples from %s\n",decoder.examples);
+        return 1;
+    }
+    if (q3_open(m,dir)) return 1;
     q_threads(threads);
     int rows=decoder.memory ? CF_LOOKUP_ROWS : 1;
     decoder.scores=malloc(sizeof(float)*Q3_VOCAB*rows);
@@ -309,10 +329,11 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
 
 int q3_run(int argc,char **argv) {
     int limit=128,threads=8,raw=0,json=0,device=-1;
-    const char *path=NULL,*learn=NULL;
+    const char *path=NULL,*learn=NULL,*examples=NULL;
     if (argc<5) goto usage;
     for (int i=4;i<argc-1;i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (i+2<argc && !examples && !strcmp(argv[i],"--learn-from")) examples=argv[++i];
         else if (!learn && !strcmp(argv[i],"--learn")) learn=":memory:";
         else if (!learn && !strcmp(argv[i],"--no-learn")) learn="";
         else if (!learn && !strncmp(argv[i],"--learn=",8) && argv[i][8]) learn=argv[i]+8;
@@ -332,7 +353,8 @@ int q3_run(int argc,char **argv) {
         } else goto usage;
     }
     if (threads>16 || limit>Q3_CONTEXT) goto usage;
-    if (q3_learn(learn)) return 1;
+    if (learn && !*learn && examples) goto usage;
+    if (q3_learn(learn,examples)) return 1;
     return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json);
 usage:
     fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--learn|--no-learn] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");

@@ -7,6 +7,8 @@ threads = 8
 raw = false
 # Learn private, target-verified draft continuations in RAM across requests.
 # learn = true
+# Optional reviewed drafts in the student's training format. Read-only by default.
+# learn_from = "../../build/student/answers.jsonl"
 
 [server]
 port = 8183

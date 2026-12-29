@@ -27,9 +27,19 @@ void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width) {
 struct CfMemory {
     CfContinuations model;
     CfExample pending;
+    int online;
 };
 
-CfMemory *cf_memory_open(void) { return calloc(1,sizeof(CfMemory)); }
+CfMemory *cf_memory_open(int online) {
+    CfMemory *m=calloc(1,sizeof(CfMemory));
+    if (m) m->online=online;
+    return m;
+}
+
+void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated) {
+    cf_continuations_save(&m->model,ids,prompt,generated);
+}
+
 void cf_memory_close(CfMemory *m) { free(m); }
 
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
@@ -38,13 +48,14 @@ void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt) {
     // alternatives to the deterministic cross-request learner.
     if (!m || !d->width || d->sampled || !ids || prompt<1) return;
     d->memory=m;
+    if (!m->online) return;
     CfExample *e=&m->pending;
     e->n=e->prompt=prompt<CF_PREFIX ? prompt : CF_PREFIX;
     memcpy(e->ids,ids+prompt-e->prompt,e->n*sizeof(int));
 }
 
 void cf_lookup_emit(CfLookup *d,int id) {
-    if (!d->memory || id<0) return;
+    if (!d->memory || !d->memory->online || id<0) return;
     CfExample *e=&d->memory->pending;
     if (e->n<CF_SEQUENCE) e->ids[e->n++]=id;
 }
@@ -52,7 +63,7 @@ void cf_lookup_emit(CfLookup *d,int id) {
 void cf_lookup_finish(CfLookup *d) {
     if (!d->memory) return;
     CfExample *e=&d->memory->pending;
-    cf_continuations_save(&d->memory->model,e->ids,e->prompt,e->n-e->prompt);
+    if (d->memory->online) cf_memory_seed(d->memory,e->ids,e->prompt,e->n-e->prompt);
     d->memory=NULL;
 }
 

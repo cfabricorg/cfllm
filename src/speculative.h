@@ -20,7 +20,10 @@ void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width);
 void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width);
 // One private memory per sequential decoder. Staged output is discarded
 // on the next begin unless the caller confirms successful delivery.
-CfMemory *cf_memory_open(void);
+// An offline memory proposes from imported examples only. It never
+// copies a live request into the pending training record.
+CfMemory *cf_memory_open(int online);
+void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated);
 void cf_memory_close(CfMemory *m);
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt);
 void cf_lookup_emit(CfLookup *d,int id);
