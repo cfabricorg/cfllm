@@ -24,7 +24,7 @@ typedef struct {
     TensorFile shards[2];
     const unsigned short *embed,*head,*norm;
     Q3Block layers[Q3_LAYERS];
-    Linear linear; // Inference only. CPU by default.
+    Linear linear; // CPU by default. GPU for inference or frozen features.
     LinearAttention attend;
     LinearFfn ffn;
 } Q3Model;
@@ -33,6 +33,7 @@ int q3_open(Q3Model *m,const char *dir);
 void q3_close(Q3Model *m);
 int q3_inspect(const char *dir);
 int q3_run(int argc,char **argv);
+int q3_enable_gpu(Q3Model *m,int device);
 int q3_start(const char *dir,int device,int threads,const char *path);
 int q3_cached(void);
 int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling);

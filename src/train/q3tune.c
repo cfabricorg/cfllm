@@ -1,6 +1,7 @@
 // FP32 rank-eight LoRA on the untied Qwen3 output projection.
 // Frozen hidden rows are sufficient statistics for this specific objective.
 #include "q3tune.h"
+#include "../config.h"
 #include "q3lora.h"
 #include "qwen3.h"
 #include "lora.h"
@@ -173,7 +174,9 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
 }
 
 static int features(Samples *d,const Q3Model *m,const char *path) {
-    d->data=seed;
+    // A resumed optimizer must see the same projection reduction order.
+    // Keep old CPU identities and allow either adapter on either device.
+    d->data=m->linear ? q3_hash(seed,"cuda",4) : seed;
     d->s=q3_state(m,Q3_CONTEXT);
     int bad=!d->s || q3_dataset(path,collect,d);
     q3_free(d->s);
@@ -262,16 +265,18 @@ static int fit(Q3Adapter *a,const Q3Model *m,Samples *d,Samples *eval,int epochs
 int q3_tune(int argc,char **argv) {
     const char *resume=NULL,*eval=NULL,*module=NULL;
     Q3Options options={0};
-    int threads=0,epochs=0;
+    int threads=0,epochs=0,cuda=0;
     if (argc<6) goto usage;
-    for (int i=6;i<argc;i+=2) {
-        if (i+1>=argc) goto usage;
-        const char *v=argv[i+1];
-        if (!strcmp(argv[i],"--resume") && !resume) resume=v;
-        else if (!strcmp(argv[i],"--eval") && !eval) eval=v;
-        else if (!strcmp(argv[i],"--lora") && !module && (!strcmp(v,"qv") || !strcmp(v,"head"))) module=v;
-        else if (!strcmp(argv[i],"--lr") || !strcmp(argv[i],"--alpha")) {
-            float *out=!strcmp(argv[i],"--lr") ? &options.lr : &options.alpha;
+    for (int i=6;i<argc;) {
+        const char *key=argv[i++];
+        if (!strcmp(key,"--cuda") && !cuda) { cuda=1; continue; }
+        if (i>=argc) goto usage;
+        const char *v=argv[i++];
+        if (!strcmp(key,"--resume") && !resume) resume=v;
+        else if (!strcmp(key,"--eval") && !eval) eval=v;
+        else if (!strcmp(key,"--lora") && !module && (!strcmp(v,"qv") || !strcmp(v,"head"))) module=v;
+        else if (!strcmp(key,"--lr") || !strcmp(key,"--alpha")) {
+            float *out=!strcmp(key,"--lr") ? &options.lr : &options.alpha;
             char *end=NULL;
             if (*out || !*v || strspn(v,"0123456789.eE+-")!=strlen(v)) goto usage;
             *out=strtod(v,&end);
@@ -279,16 +284,17 @@ int q3_tune(int argc,char **argv) {
         }
         else {
             if (strlen(v)>5 || strspn(v,"0123456789")!=strlen(v) || atoi(v)<1) goto usage;
-            if (!strcmp(argv[i],"--epochs") && !epochs) epochs=atoi(v);
-            else if (!strcmp(argv[i],"--threads") && !threads) threads=atoi(v);
-            else if (!strcmp(argv[i],"--rank") && !options.rank) options.rank=atoi(v);
-            else if (!strcmp(argv[i],"--layers") && !options.layers) options.layers=atoi(v);
-            else if (!strcmp(argv[i],"--accum") && !options.accum) options.accum=atoi(v);
+            if (!strcmp(key,"--epochs") && !epochs) epochs=atoi(v);
+            else if (!strcmp(key,"--threads") && !threads) threads=atoi(v);
+            else if (!strcmp(key,"--rank") && !options.rank) options.rank=atoi(v);
+            else if (!strcmp(key,"--layers") && !options.layers) options.layers=atoi(v);
+            else if (!strcmp(key,"--accum") && !options.accum) options.accum=atoi(v);
             else goto usage;
         }
     }
     if (threads>16 || epochs>MaxEpochs || (eval && !strcmp(eval,"-") && !strcmp(argv[4],"-"))) goto usage;
     int qv=module ? !strcmp(module,"qv") : q3_is_qv(resume);
+    if (cuda && qv) { fprintf(stderr,"--cuda requires Qwen3 head training\n"); return 1; }
     if (!qv && (options.rank || options.layers || options.lr || options.alpha || options.accum)) goto usage;
     if (!access(argv[5],F_OK)) { fprintf(stderr,"Use a new Qwen3 adapter path\n"); return 1; }
     if (!epochs) epochs=1;
@@ -300,6 +306,7 @@ int q3_tune(int argc,char **argv) {
         q3_close(&m);
         return rc;
     }
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA)) { q3_close(&m); return 1; }
     Q3Adapter *a=resume ? q3_adapter(resume,&m,argv[3]) : calloc(1,sizeof(Q3Adapter));
     Samples *train=calloc(1,sizeof(Samples)),*held=calloc(1,sizeof(Samples));
     int bad=1;
@@ -319,7 +326,7 @@ int q3_tune(int argc,char **argv) {
     }
     if (features(train,&m,argv[4])) goto done;
     if (resume && (a->data!=train->data || a->steps!=a->epochs*train->batches)) {
-        fprintf(stderr,"Incompatible training tokens, masks or step count\n");
+        fprintf(stderr,"Incompatible training tokens, masks, device or step count\n");
         goto done;
     }
     a->data=train->data;
@@ -331,26 +338,29 @@ done:
     free(train);
     free(held);
     free(a);
+    if (cuda) linear_close();
     q3_close(&m);
     if (bad) fprintf(stderr,"Qwen3 tuning failed\n");
     return bad;
 usage:
-    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
-                   "  [--lora head|qv]  Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
+    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
+                   "  [--lora head|qv]  CUDA supports head only. Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
     return 1;
 }
 
 // Q/V evaluation reruns the affected layers. Only head adapters share all
 // frozen features. Neither path performs optimizer steps or writes files.
 int q3_eval(int argc,char **argv) {
-    int threads=0;
+    int threads=0,cuda=0;
     const char *path=NULL;
     if (argc<5) goto usage;
-    for (int i=5;i<argc;i+=2) {
-        if (i+1>=argc) goto usage;
-        const char *v=argv[i+1];
-        if (!strcmp(argv[i],"--adapter") && !path) path=v;
-        else if (!strcmp(argv[i],"--threads") && !threads && strlen(v)<=2 &&
+    for (int i=5;i<argc;) {
+        const char *key=argv[i++];
+        if (!strcmp(key,"--cuda") && !cuda) { cuda=1; continue; }
+        if (i>=argc) goto usage;
+        const char *v=argv[i++];
+        if (!strcmp(key,"--adapter") && !path) path=v;
+        else if (!strcmp(key,"--threads") && !threads && strlen(v)<=2 &&
                  strspn(v,"0123456789")==strlen(v) && atoi(v)>0 && atoi(v)<=16) threads=atoi(v);
         else goto usage;
     }
@@ -358,10 +368,12 @@ int q3_eval(int argc,char **argv) {
     Q3Model m;
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
     if (q3_is_qv(path)) {
+        if (cuda) { fprintf(stderr,"--cuda requires Qwen3 head evaluation\n"); q3_close(&m); return 1; }
         int rc=q3_eval_qv(&m,argv[3],argv[4],path);
         q3_close(&m);
         return rc;
     }
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA)) { q3_close(&m); return 1; }
     Q3Adapter *base=calloc(1,sizeof(Q3Adapter));
     Q3Adapter *a=path ? q3_adapter(path,&m,argv[3]) : NULL;
     Samples *d=calloc(1,sizeof(Samples));
@@ -387,9 +399,10 @@ done:
     free(base);
     free(a);
     free(w);
+    if (cuda) linear_close();
     q3_close(&m);
     return bad;
 usage:
-    fprintf(stderr,"cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N]\n");
+    fprintf(stderr,"cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda]\n");
     return 1;
 }

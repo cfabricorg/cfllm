@@ -512,9 +512,9 @@ static void show_usage(void) {
          "cfllm merge INPUT.jsonl ...\n"
          "cfllm prepare stories INPUT.jsonl [--profile PROFILE]\n"
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
-         "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N]\n"
-         "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
-         "  [--lora head|qv]  Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n"
+         "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda]\n"
+         "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
+         "  [--lora head|qv]  CUDA supports head only. Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or model shortcut.\n"
@@ -1119,7 +1119,6 @@ int main(int argc, char **argv) {
     }
     int use_mtp=mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp);
     int use_dflash=!use_mtp && (dflash<0 ? cfg.dflash : dflash);
-    if (dflash==0 || mtp==0) q_disable_lookup();
     if (draft_vocab && (draft_vocab<4096 || !cfg.snapshot || inspect || !use_dflash)) {
         fprintf(stderr,"--draft-vocab requires DFlash2 generation and at least 4096 rows\n");
         return 1;

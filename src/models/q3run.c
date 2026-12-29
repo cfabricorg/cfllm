@@ -91,6 +91,16 @@ static struct {
     unsigned rng;
 } decoder;
 
+int q3_enable_gpu(Q3Model *m,int device) {
+    m->linear=linear_open(device,0);
+    if (!m->linear) return 1;
+    m->ffn=linear_ffn;
+    m->attend=linear_attention(Q3_LAYERS,Q3_KV,Q3_CONTEXT);
+    if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
+                         device==DEVICE_HIP ? "HIP" : "CUDA");
+    return 0;
+}
+
 int q3_start(const char *dir,int device,int threads,const char *path) {
     Q3Model *m=&decoder.model;
     if (q3_tokenizer(dir) || q3_open(m,dir)) return 1;
@@ -102,15 +112,7 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
         else decoder.adapter=q3_adapter(path,m,dir);
         if (!decoder.adapter && !decoder.qv) return 1;
     }
-    if (device>DEVICE_CPU) {
-        m->linear=linear_open(device,0);
-        if (!m->linear) return 1;
-        m->ffn=linear_ffn;
-        m->attend=linear_attention(Q3_LAYERS,Q3_KV,Q3_CONTEXT);
-        if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0\n",
-                             device==DEVICE_HIP ? "HIP" : "CUDA");
-    }
-    return 0;
+    return device>DEVICE_CPU && q3_enable_gpu(m,device);
 }
 
 static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling) {
