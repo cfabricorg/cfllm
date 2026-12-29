@@ -11,7 +11,7 @@ enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128, CF_TOOL_EDITS=3 }
 typedef struct {
     // A longer call is consumed in independently verified tiles.
     int start,count,ids[CF_TOOL_TOKENS];
-} CfToolDraft;
+} CfCopyDraft;
 
 typedef struct {
     int begin,end;
@@ -40,7 +40,7 @@ typedef struct {
     CfMemory *memory;
     int width,prompt_width,prompt,trace,delay,available,cursor,learned,sampled;
     int ids[CF_LEARN_ROWS],ready[CF_LEARN_ROWS];
-    CfToolDraft copy;
+    CfCopyDraft copy;
 } CfLookup;
 
 int cf_draft_enabled(void);
@@ -62,9 +62,9 @@ int cf_source_draft(const int *ids,int prompt,int n,int *draft,int room);
 int cf_code_spans(const int *stored,const int *left,int n,const int *live,const int *right,int m,
                   int *spans,int capacity);
 int cf_copy_spans(const int *stored,int n,const int *live,int m,int *spans,int capacity);
-void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+void cf_tool_copy(CfCopyDraft *d,const CfReplay *r,const int *ids,int prompt,
                   const CfToolFormat *format,int trace);
-int cf_tool_extend(const CfToolDraft *d,const int *history,int n,int *out,int room);
+int cf_copy_extend(const CfCopyDraft *d,const int *history,int n,int *out,int room);
 void cf_lookup_copy(CfLookup *d,const int *ids,int prompt,const CfToolFormat *format);
 void cf_lookup_emit(CfLookup *d,int id);
 void cf_lookup_finish(CfLookup *d);

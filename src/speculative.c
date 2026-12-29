@@ -156,7 +156,7 @@ static int substitute(const CfToolFormat *f,const CfExample *e,const int *live,
 // A copied call needs two different examples of the same operation.
 // An exact match or any disagreement leaves normal suffix lookup in charge.
 // The candidate is request-local and never bypasses target verification.
-static void copy_fields(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+static void copy_fields(CfCopyDraft *d,const CfReplay *r,const int *ids,int prompt,
                         const CfToolFormat *format,int trace,int whole) {
     int window=prompt<CF_PREFIX ? prompt : CF_PREFIX;
     ids+=prompt-window;
@@ -200,7 +200,7 @@ static void copy_fields(CfToolDraft *d,const CfReplay *r,const int *ids,int prom
     }
 }
 
-void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
+void cf_tool_copy(CfCopyDraft *d,const CfReplay *r,const int *ids,int prompt,
                   const CfToolFormat *format,int trace) {
     d->count=0;
     if (!r || r->count<2 || !ids || prompt<17) return;
@@ -212,7 +212,7 @@ void cf_lookup_copy(CfLookup *d,const int *ids,int prompt,const CfToolFormat *fo
     if (d->memory) cf_tool_copy(&d->copy,&d->memory->model.replay,ids,prompt,format,d->trace);
 }
 
-int cf_tool_extend(const CfToolDraft *d,const int *history,int n,int *out,int room) {
+int cf_copy_extend(const CfCopyDraft *d,const int *history,int n,int *out,int room) {
     int used=n-d->start;
     if (room<1 || used<0 || used>=d->count ||
         memcmp(d->ids,history+d->start,used*sizeof(int))) return 0;
@@ -225,7 +225,7 @@ int cf_tool_extend(const CfToolDraft *d,const int *history,int n,int *out,int ro
 // Extend a private suffix. Never overwrite live history or expose an
 // observed token without first scoring the proposed row on the target.
 static int learned_draft(CfLookup *d,const int *history,int n,int room) {
-    int copied=cf_tool_extend(&d->copy,history,n,d->ids+1,room-1);
+    int copied=cf_copy_extend(&d->copy,history,n,d->ids+1,room-1);
     if (copied) return copied;
     int ids[CF_PREFIX+CF_LEARN_ROWS];
     int prefix=n<CF_PREFIX ? n : CF_PREFIX;

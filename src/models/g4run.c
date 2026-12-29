@@ -32,7 +32,7 @@ typedef struct {
     G4Cuda *gpu;
     G4Profile *profile;
     G4Learn *learn;
-    CfToolDraft copy;
+    CfCopyDraft copy;
     G4Adapter *adapter;
     int emitted,learn_delay,verified_first;
     Linear linear;
@@ -378,7 +378,7 @@ static int literal(const void *tokenizer,const int *ids,int n,int *out,int capac
 }
 
 static int learned_draft(State *s,int n,int room) {
-    int count=cf_tool_extend(&s->copy,s->prompt,n,s->prompt+n,room);
+    int count=cf_copy_extend(&s->copy,s->prompt,n,s->prompt+n,room);
     if (count) return cf_g4_rows(s->prompt+n-1,count,room+1,G4_VOCAB)-1;
     return g4_learn_draft(s->learn,s->prompt,n,room);
 }

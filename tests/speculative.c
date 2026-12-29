@@ -218,7 +218,7 @@ static int check_copy(void) {
     if (d.copy.count!=CF_TOOL_TOKENS || memcmp(d.copy.ids,call,CF_TOOL_TOKENS*sizeof(int)) ||
         cf_lookup_plan(&d,long_prompt,17+64,32,256,-1,-1)!=32 || d.ids[12]!=33) return 1;
     call[1]=0;
-    if (cf_tool_extend(&d.copy,long_prompt,17+64,d.ids,32)) return 1;
+    if (cf_copy_extend(&d.copy,long_prompt,17+64,d.ids,32)) return 1;
     // The value would expand a full call beyond its proposal storage.
     cf_lookup_copy(&d,q,18,&f);
     if (d.copy.count) return 1;
@@ -247,7 +247,7 @@ static int check_code(void) {
         cf_code_spans(old,parts,23,old,parts,23,spans,2)!=-1) return 1;
     CfReplay *r=calloc(1,sizeof(CfReplay));
     if (!r) return 1;
-    CfToolDraft d={0};
+    CfCopyDraft d={0};
     CfToolFormat f={40,41,literal,NULL,word};
     for (int i=0;i<2;i++) {
         old[9]=old[13]=old[25]=old[28]=91+i;
@@ -281,7 +281,7 @@ static int check_fields(void) {
         span[12]!=333 || span[0]!=15 || span[4]!=12 || span[8]!=8 || span[11]!=2) return 1;
     CfReplay *r=calloc(1,sizeof(CfReplay));
     if (!r) return 1;
-    CfToolDraft d={0};
+    CfCopyDraft d={0};
     CfToolFormat f={40,41,literal,NULL};
     cf_replay_append(r,old,24,7);
     old[8]=old[27]=91;
