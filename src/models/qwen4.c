@@ -1611,11 +1611,8 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
             // Reuse its input row until all four history taps are read.
             float *dots=keys+r*8192+h;
             ple_convolve(filter,oldest+h,middle+h,recent+h,b,dots);
-            for (int i=0; i<2048; i++) {
-                float z=dots[i];
-                oldest[h+i]=b[i];
-                x[h+i]+=a[i]+z/(1+exp(-z));
-            }
+            memcpy(oldest+h,b,sizeof(b));
+            cf_ple_residual(x+h,a,dots,2048);
         }
         s->pos++;
     }

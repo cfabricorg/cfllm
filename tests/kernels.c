@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 #include <time.h>
 #include "../src/kernels/qwen4.h"
@@ -204,7 +205,26 @@ static int packed_norm(void) {
     return 0;
 }
 
+// Include both endpoints of the polynomial, their neighbors, large
+// inputs, and residuals that almost cancel the activation.
+static int test_ple_residual(void) {
+    float x[2049], a[2049], z[2049], expected[2049];
+    for (int pass=0; pass<3; pass++) {
+        for (int i=0; i<2049; i++) {
+            z[i]=(i-1024)*(pass==2 ? 0.125f : 1.0f/4096);
+            a[i]=pass==1 ? 0 : (i%37-18)*0.03125f;
+            double y=z[i]/(1+exp(-z[i]));
+            x[i]=pass==1 ? -y : (i%29-14)*0.125f;
+            expected[i]=x[i]+(a[i]+y);
+        }
+        cf_ple_residual(x,a,z,2049);
+        if (memcmp(x,expected,sizeof(x))) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
+    if (test_ple_residual()) { puts("PLE residual mismatch"); return 15; }
     int sizes[] = {1, 3, 7, 8, 15, 16, 17, 31, 33, 257, 512, 2048};
     for (int i = 0; i < 25000; i++) {
         input[i] = (i%37 - 18)*0.125f;

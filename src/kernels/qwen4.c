@@ -24,6 +24,27 @@ float cf_bf16_dot(const float *x, const unsigned short *w, int n) {
     return sum;
 }
 
+// For |z| <= 1/8 the first omitted SiLU term, 31*z^10/1451520,
+// bounds the series error by 2e-14. Allow for FP64 arithmetic as well.
+// Test the final residual because cancellation can expose low bits.
+void cf_ple_residual(float *x,const float *input,const float *conv,int n) {
+    for (int i=0; i<n; i++) {
+        double z=conv[i], a=input[i], v=x[i];
+        if (fabs(z)<=0.125) {
+            double q=z*z;
+            double y=z*0.5+q*(0.25+q*(-1.0/48.0+q*(1.0/480.0-q*(17.0/80640.0))));
+            double sum=v+(a+y);
+            double error=5e-14*(1.0+fabs(a)+fabs(v));
+            float lo=sum-error, hi=sum+error;
+            if (lo==hi) {
+                x[i]=lo;
+                continue;
+            }
+        }
+        x[i]=v+(a+z/(1+exp(-z)));
+    }
+}
+
 static int fits(Rows a, int rows, int width) {
     if (rows < 0 || width <= 0) return 0;
     if (!rows) return 1;
