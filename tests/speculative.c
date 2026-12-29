@@ -1,5 +1,6 @@
 #include "../src/speculative.h"
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 
 static int check_lookup(void) {
@@ -170,6 +171,34 @@ static int check_copy(void) {
             q[18]=40;
         }
     }
+    cf_memory_close(m);
+
+    // Copy an argument in the third tile. A corrected token anywhere
+    // in the earlier tiles must invalidate the rest of the proposal.
+    int long_prompt[17+CF_TOOL_TOKENS];
+    memcpy(long_prompt,e,17*sizeof(int));
+    int *call=long_prompt+17;
+    for (int i=0;i<CF_TOOL_TOKENS;i++) call[i]=100+i;
+    call[0]=40;
+    call[CF_TOOL_TOKENS-1]=41;
+    m=cf_memory_open(0);
+    if (!m) return 1;
+    for (int i=0;i<2;i++) {
+        long_prompt[8]=call[75]=90+i;
+        cf_memory_seed(m,long_prompt,17,CF_TOOL_TOKENS);
+    }
+    CfToolFormat f={40,41,literal,NULL};
+    long_prompt[8]=call[75]=33;
+    cf_lookup_init(&d,&s,32);
+    cf_lookup_begin(&d,m,long_prompt,17);
+    cf_lookup_copy(&d,long_prompt,17,&f);
+    if (d.copy.count!=CF_TOOL_TOKENS || memcmp(d.copy.ids,call,CF_TOOL_TOKENS*sizeof(int)) ||
+        cf_lookup_plan(&d,long_prompt,17+64,32,256,-1,-1)!=32 || d.ids[12]!=33) return 1;
+    call[1]=0;
+    if (cf_tool_extend(&d.copy,long_prompt,17+64,d.ids,32)) return 1;
+    // The value would expand a full call beyond its proposal storage.
+    cf_lookup_copy(&d,q,18,&f);
+    if (d.copy.count) return 1;
     cf_memory_close(m);
     return 0;
 }

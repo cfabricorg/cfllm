@@ -7,9 +7,10 @@
 // storage and must rewind to start + committed before another target call.
 // Prompt-only matches can be weak. Allow a full tile only for
 // continuations supported by the learned history.
-enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32 };
+enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128 };
 typedef struct {
-    int start,count,ids[CF_LEARN_ROWS];
+    // A longer call is consumed in independently verified tiles.
+    int start,count,ids[CF_TOOL_TOKENS];
 } CfToolDraft;
 
 typedef struct {

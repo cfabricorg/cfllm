@@ -85,7 +85,7 @@ static int substitute(const CfToolFormat *f,const int *before,int n,const int *a
     if (!length || reply[0]!=f->begin) return 0;
     int end=1;
     while (end<length && reply[end]!=f->end) end++;
-    if (end>=length || end>=2*CF_LEARN_ROWS) return 0;
+    if (end>=length || end>=CF_TOOL_TOKENS) return 0;
     int tmp[CF_LEARN_ROWS];
     int width=f->literal(f->tokenizer,before,n,tmp,CF_LEARN_ROWS);
     if (width<1 || width>CF_LEARN_ROWS) return 0;
@@ -97,7 +97,7 @@ static int substitute(const CfToolFormat *f,const int *before,int n,const int *a
     }
     if (!at) return 0;
     int size=f->literal(f->tokenizer,after,m,tmp,CF_LEARN_ROWS);
-    if (size<1 || size>CF_LEARN_ROWS || end+1-width+size>CF_LEARN_ROWS) return 0;
+    if (size<1 || size>CF_LEARN_ROWS || end+1-width+size>CF_TOOL_TOKENS) return 0;
     memcpy(out,reply,at*sizeof(int));
     memcpy(out+at,tmp,size*sizeof(int));
     memcpy(out+at+size,reply+at+width,(end+1-at-width)*sizeof(int));
@@ -117,7 +117,7 @@ void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
     const int *first=NULL;
     for (int i=0;i<r->count;i++) {
         const CfExample *e=r->examples+i;
-        int span[4],candidate[CF_LEARN_ROWS];
+        int span[4],candidate[CF_TOOL_TOKENS];
         int match=cf_copy_span(e->ids,e->prompt,ids,window,span);
         if (match<0) return;
         if (!match) continue;
