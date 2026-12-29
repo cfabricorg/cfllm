@@ -763,9 +763,13 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
     }
     norm(s,w->x,&m->final,w->h,4,d);
     if (!s->gpu) {
-        if (s->sampling) {
+        // On the CPU each unpacked vocabulary row can serve all four
+        // queries. Keep the low-memory and device argmax paths below.
+        if (s->sampling || (s->tile_scores && !s->greedy)) {
             four_project(s,&m->out,w->h,s->tile_scores,0);
             if (s->failed) return 1;
+            if (!s->sampling) for (int i=0;i<4;i++)
+                if (choose(s,s->tile_scores+i*p->vocab,best+i)) return 1;
             s->pos+=4;
             return 0;
         }
