@@ -17,6 +17,12 @@ until request "$base/models" 2>/dev/null | grep -q '"stories260K"'; do
 done
 request "$base/completions" -d '{"model":"stories260K","prompt":"Once upon a time","max_tokens":12}' |
     grep -Fq '"text":", there was a little girl named Lily. She"'
+# Sequential connections should find the same worker's prompt cache.
+# Hybrid Stories deliberately distributes requests across CPU and CUDA.
+if [ "${1-}" != --hybrid ]; then
+    request "$base/completions" -d '{"model":"stories260K","prompt":"Once upon a time","max_tokens":3}' |
+        grep -Fq '"prompt_tokens_details":{"cached_tokens":4}'
+fi
 events=$(request "$base/chat/completions" -d '{"model":"stories260K","messages":[{"role":"user","content":"Once upon a time"}],"max_tokens":4,"stream":true}')
 printf '%s\n' "$events" | grep -Fq '"content":" there"'
 printf '%s\n' "$events" | grep -Fq 'data: [DONE]'

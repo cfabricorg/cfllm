@@ -429,7 +429,7 @@ typedef struct IdleWorker {
     int client;
 } IdleWorker;
 
-static int accept_local(IdleWorker *self) {
+static int accept_local(IdleWorker *self,int previous) {
     static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
     static IdleWorker *idle;
     static int accepting;
@@ -438,12 +438,20 @@ static int accept_local(IdleWorker *self) {
         self->client=-1;
         self->next=idle;
         idle=self;
+        // A client reading until EOF can immediately connect again.
+        // Publish this worker before close, with no socket I/O under lock.
+        if (previous>=0) {
+            pthread_mutex_unlock(&lock);
+            close(previous);
+            pthread_mutex_lock(&lock);
+        }
         while (self->client<0) pthread_cond_wait(&self->ready,&lock);
         pthread_mutex_unlock(&lock);
         return self->client;
     }
     accepting=1;
     pthread_mutex_unlock(&lock);
+    if (previous>=0) close(previous);
     for (;;) {
         int client=accept(listener,NULL,NULL);
         pthread_mutex_lock(&lock);
@@ -484,6 +492,7 @@ static void *worker(void *gpu) {
     int affinity=cfg.workers>1 && (cfg.snapshot || cfg.flash ||
                                   (story && cfg.device!=DEVICE_HYBRID));
     worker_ready();
+    int previous=-1;
     for (;;) {
         // A residency request expires quickly on an idle Metal queue.
         // Sleep on the listener and stop refreshing after the idle timeout.
@@ -491,9 +500,11 @@ static void *worker(void *gpu) {
             struct pollfd ready={listener,POLLIN,0};
             while (poll(&ready,1,500)==0 && keep_warm(cfg.idle)) {}
         }
-        int client=affinity ? accept_local(&self) : accept(listener,NULL,NULL);
+        int client=affinity ? accept_local(&self,previous) : accept(listener,NULL,NULL);
+        previous=-1;
         if (client < 0) { sleep(1); continue; }
         serve(client,state);
+        if (affinity) { previous=client; continue; }
         close(client);
         // Only a single-worker backend may prepare its live cache here.
         // Finish the response first and yield between tiles to queued clients.
