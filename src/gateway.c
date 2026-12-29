@@ -550,15 +550,14 @@ static int converse(Console *c,int model,int default_limit) {
 }
 
 static int start_flash(const char *path,int warmup,Console *console) {
-    if (console) {
-        cfg.workers=1;
-        if (console->limit>=cfg.context) {
-            fprintf(stderr,"Flash output limit must be smaller than the context\n");
-            return 1;
-        }
-    }
+    if (console) cfg.workers=1;
     if (fs_load(&flash_engine,path,cfg.context,cfg.device,cfg.memory_bytes,cfg.workers)) return 1;
+    cfg.context=flash_engine.cap;
     int n=0,rc=1;
+    if (console && console->limit>=cfg.context) {
+        fprintf(stderr,"Flash output limit must be smaller than the context\n");
+        goto done;
+    }
     while (n<cfg.workers) {
         FlashSession *q=flash_workers+n;
         if (fs_allocate(q,&flash_engine,cfg.context,n ? flash_workers : NULL)) goto done;
@@ -994,7 +993,7 @@ int inference(int argc,char **argv) {
         if (inspect) {
             printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
                    info.arch,info.version,info.tensors,info.keys);
-            if (flash_candidate(&info)) return flash_inspect(path,context ? context : 8192);
+            if (flash_candidate(&info)) return flash_inspect(path,context);
             return 0;
         }
         if (device<0 && (flash_candidate(&info) || gpt || !strcmp(info.arch,"gemma4")))
@@ -1016,7 +1015,7 @@ int inference(int argc,char **argv) {
             if (!run || console) {
                 cfg.flash=1;
                 cfg.device=device;
-                cfg.context=context ? context : 8192;
+                cfg.context=context;
                 cfg.memory_bytes=flash_budget;
                 cfg.thinking=thinking>0;
                 return start_flash(path,warmup>0,console);

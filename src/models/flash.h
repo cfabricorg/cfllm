@@ -3,7 +3,10 @@
 #include "gguf.h"
 
 enum { FLASH_GLM, FLASH_V, FLASH_REKA, FLASH_SKY, FLASH_Q3, FLASH_VL,
-       FLASH_MOE, FLASH_HYBRID, FLASH_LLAMA3, FLASH_GEMMA3 };
+       FLASH_MOE, FLASH_HYBRID, FLASH_LLAMA3, FLASH_GEMMA3, FLASH_BITNET, FLASH_FALCON };
+// The BitNet fork reuses GGML type 36 (otherwise TQ1_0). The layout
+// is only meaningful for an identified BitNet or Falcon-E directory.
+enum { FLASH_I2_S=36 };
 typedef struct {
     const char *arch,*name,*pre;
     int family,layers,width,ff,heads,kv,head,rot,vocab,eos;
@@ -20,6 +23,7 @@ typedef struct {
 typedef struct {
     FlashMatrix norm,q,k,v,o,qn,kn,qb,kb,vb,qa,ka;
     FlashMatrix ffn,gate,up,down,router,bias,eg,eu,ed,post,postff;
+    FlashMatrix attn_sub,ffn_sub;
     FlashMatrix conv,dt,decay,beta,alpha,z;
 } FlashLayer;
 typedef struct {

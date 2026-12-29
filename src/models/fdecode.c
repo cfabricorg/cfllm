@@ -75,6 +75,58 @@ static void rows(void *arg,int lane,int lanes) {
     }
 }
 
+// Ternary projections use the same per-token signed activation on every
+// output row. The dense layouts leave the expert scratch idle.
+typedef struct {
+    const FlashMatrix *m;
+    const signed char *q;
+    float *out,scale[4];
+    int count;
+} TernaryRows;
+
+static void ternary_rows(void *arg,int lane,int lanes) {
+    TernaryRows *r=arg;
+    const FlashMatrix *m=r->m;
+    for (int i=m->rows*lane/lanes;i<m->rows*(lane+1)/lanes;i++) {
+        const unsigned char *w=m->data+(long)i*m->stride;
+        int sum[4]={0};
+        for (int j=0;j<m->cols;j+=128,w+=32) {
+            for (int k=0;k<32;k++) {
+                int bits=w[k];
+                int a=(bits>>6)-1,b=((bits>>4)&3)-1,c=((bits>>2)&3)-1,d=(bits&3)-1;
+                for (int t=0;t<r->count;t++) {
+                    const signed char *p=r->q+t*m->cols+j+k;
+                    sum[t]+=a*p[0]+b*p[32]+c*p[64]+d*p[96];
+                }
+            }
+        }
+        for (int t=0;t<r->count;t++) r->out[t*m->rows+i]=sum[t]*r->scale[t];
+    }
+}
+
+static void ternary(FlashState *s,const FlashMatrix *m,const float *x,float *out,int count) {
+    float scale;
+    memcpy(&scale,m->data+(long)m->stride*m->rows,4);
+    signed char *q=(signed char *)s->w->experts;
+    if (s->gpu) {
+        FAddr a[]={(FAddr)x,(FAddr)q,(FAddr)s->w->scores,m->cols};
+        fg_launch(s,FQUANT,count,256,a,sizeof(a));
+        FAddr b[]={fg_weight(s,m->data),(FAddr)q,(FAddr)s->w->scores,(FAddr)out,
+                   m->rows,m->cols,count==4,fg_float(scale)};
+        fg_launch(s,FTERNARY,(m->rows+3)/4,128,b,sizeof(b));
+        return;
+    }
+    TernaryRows r={m,q,out,{0},count};
+    for (int t=0;t<count;t++,x+=m->cols,q+=m->cols) {
+        float peak=1e-5f;
+        for (int j=0;j<m->cols;j++) if (fabsf(x[j])>peak) peak=fabsf(x[j]);
+        float factor=127.f/peak;
+        for (int j=0;j<m->cols;j++) q[j]=(signed char)((x[j]*factor+12582912.f)-12582912.f);
+        r.scale[t]=scale*(1.f/factor);
+    }
+    q_parallel(ternary_rows,&r);
+}
+
 static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,const int *ids) {
     FAddr data=fg_weight(s,m->data);
     if (m->type==GG_Q1_0 && n==1 && !ids) {
@@ -95,6 +147,7 @@ static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float 
 }
 
 static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,int routed) {
+    if (m->type==FLASH_I2_S) { ternary(s,m,x,out,1); return; }
     const int *ids=routed ? s->w->ids : NULL;
     if (s->gpu) {
         project_gpu(s,m,x,out,n,step,ids);
@@ -157,23 +210,26 @@ static void add(FlashState *s,float *x,const float *y,int n) {
 
 typedef struct {
     float *gate,*up;
-    int n;
+    int n,relu2;
 } ActJob;
 
 static void act_rows(void *arg,int lane,int lanes) {
     ActJob *j=arg;
-    for (int i=j->n*lane/lanes;i<j->n*(lane+1)/lanes;i++)
-        j->gate[i]=j->gate[i]/(1+expf(-j->gate[i]))*j->up[i];
+    for (int i=j->n*lane/lanes;i<j->n*(lane+1)/lanes;i++) {
+        float a=j->gate[i];
+        j->gate[i]=j->relu2 ? (a>0 ? (a*a)*j->up[i] : 0) : a/(1+expf(-a))*j->up[i];
+    }
 }
 
 static void activate(FlashState *s,float *gate,const float *up,int n) {
+    int relu2=s->model->shape->family==FLASH_BITNET;
     if (s->gpu) {
-        FAddr a[]={(FAddr)gate,(FAddr)up,n,1,0,0,0};
+        FAddr a[]={(FAddr)gate,(FAddr)up,n,relu2 ? 5 : 1,0,0,0};
         fg_launch(s,FVEC,(n+255)/256,256,a,sizeof(a));
         return;
     }
-    if (n>=4096) {
-        ActJob j={gate,(float *)up,n};
+    if (n>=4096 || relu2) {
+        ActJob j={gate,(float *)up,n,relu2};
         q_parallel(act_rows,&j);
         return;
     }
@@ -252,7 +308,7 @@ static void gated_rows(void *arg,int lane,int lanes) {
 static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,int n) {
     FlashWork *w=s->w;
     int gemma=s->model->shape->family==FLASH_GEMMA3;
-    if (s->gpu || s->linear || gemma) {
+    if (s->gpu || s->linear || gemma || gate->type==FLASH_I2_S) {
         project(s,gate,w->h,w->gate,n,0,gate->slices>1);
         project(s,up,w->h,w->up,n,0,gate->slices>1);
         if (gemma) cf_geglu(w->gate,w->up,gate->rows*n);
@@ -281,6 +337,7 @@ static void feed(FlashState *s,const FlashLayer *b) {
             project(s,&b->up,w->h,w->gate,1,0,0);
             activate(s,w->gate,w->gate+b->down.cols,b->down.cols);
         }
+        if (b->ffn_sub.data) norm(s,w->gate,&b->ffn_sub,w->gate,1,0);
         project(s,&b->down,w->gate,w->out,1,0,0);
     }
     if (!b->router.data) return;
@@ -520,9 +577,10 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
             norm(s,w->q,&b->qn,w->q,p->heads,step);
             norm(s,w->k,&b->kn,w->k,p->kv,p->head);
         }
-        rotate(s,w->q,p->heads,step,p->family==FLASH_REKA || p->family==FLASH_LLAMA3);
-        rotate(s,w->k,p->kv,p->head,p->family==FLASH_REKA || p->family==FLASH_LLAMA3);
+        rotate(s,w->q,p->heads,step,p->family==FLASH_REKA || p->family==FLASH_LLAMA3 || p->family==FLASH_FALCON);
+        rotate(s,w->k,p->kv,p->head,p->family==FLASH_REKA || p->family==FLASH_LLAMA3 || p->family==FLASH_FALCON);
         attend(s,cache);
+        if (b->attn_sub.data) norm(s,w->a,&b->attn_sub,w->a,1,0);
         project(s,&b->o,w->a,w->out,1,0,0);
     }
 }
@@ -599,11 +657,12 @@ static int glm_tile(const FlashState *s) {
 }
 
 int flash_can_tile(const FlashState *s) {
-    if (s->gpu) return glm_tile(s) || (s->model->yarn_gain && flash_can_verify(s));
+    if (s->gpu) return glm_tile(s) || ((s->model->yarn_gain || s->model->hist[FLASH_I2_S]) && flash_can_verify(s));
     return !s->image && flash_can_verify(s);
 }
 
 static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
+    if (m->type==FLASH_I2_S) { ternary(s,m,x,out,4); return; }
     if (!s->gpu) {
         if (s->linear) {
             if (s->linear(m->type,m->data,NULL,1,m->rows,m->cols,x,out,4)) s->failed=1;
@@ -767,7 +826,7 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         norm(s,w->q,&b->qn,w->q,4*p->heads,step);
         norm(s,w->k,&b->kn,w->k,4*p->kv,d);
     }
-    int adjacent=p->family==FLASH_REKA || p->family==FLASH_LLAMA3;
+    int adjacent=p->family==FLASH_REKA || p->family==FLASH_LLAMA3 || p->family==FLASH_FALCON;
     if (!s->gpu) {
         // Q, K, V and the output projection each read a weight row
         // once. Keep the serial rotary and causal cache operations.
@@ -785,6 +844,7 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
             memcpy(w->a+i*h,one->a,h*sizeof(float));
         }
         s->pos=start;
+        if (b->attn_sub.data) norm(s,w->a,&b->attn_sub,w->a,4,h);
         four_project(s,&b->o,w->a,w->out,0);
         return;
     }
@@ -795,6 +855,7 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
     fg_launch(s,FROPE,(half*4*p->kv+127)/128,128,kr,sizeof(kr));
     for (int i=0;i<4;i++)
         dense_attend(s,cache,w->q+i*b->q.rows,w->k+i*k,w->v+i*k,w->a+i*h,s->pos+i);
+    if (b->attn_sub.data) norm(s,w->a,&b->attn_sub,w->a,4,h);
     four_project(s,&b->o,w->a,w->out,0);
 }
 
@@ -833,6 +894,7 @@ static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b) {
         if (s->failed) return;
         if (s->model->shape->family==FLASH_GEMMA3) cf_geglu(gate,up,4*f);
         else activate(s,gate,up,4*f);
+        if (b->ffn_sub.data) norm(s,gate,&b->ffn_sub,gate,4,f);
         four_project(s,&b->down,gate,w->out,0);
     } else {
         // GLM-4.6V interleaves a gate and an up row per position.

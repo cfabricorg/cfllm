@@ -26,6 +26,39 @@ static int close_value(float got,float want) {
     return 1;
 }
 
+// Fixed-point products use one scale per matrix and independent A8 scales
+// per token. Include zero input, both signs, half ties and a partial grid.
+static int ternary_projection(void) {
+    void *quant,*dot;
+    if (LOAD_KERNEL(quant,fquant) || LOAD_KERNEL(dot,fternary)) return 1;
+    int rows=7,cols=512;
+    for (int i=0;i<rows*cols/4;i++) {
+        int bits=0,u=i*17%81;
+        for (int j=0;j<4;j++,u/=3) bits=4*bits+u%3;
+        cpu->weights[i]=bits;
+    }
+    for (int t=0;t<4;t++) for (int j=0;j<cols;j++)
+        cpu->x[t*cols+j]=(t==0 ? 0 : (j ? (j*7%229-114)*0.5f : -127.f)*(1<<t));
+    for (int count=1;count<=4;count+=3) {
+        GRID(quant,count,256,ADDR(x),ADDR(packed),ADDR(prob),cols);
+        GRID(dot,2,128,ADDR(weights),ADDR(packed),ADDR(prob),ADDR(y),rows,cols,count==4,fg_float(0.125f));
+        for (int t=0;t<count;t++) for (int i=0;i<rows;i++) {
+            int sum=0;
+            for (int j=0;j<cols;j++) {
+                int bits=cpu->weights[i*cols/4+j/128*32+j%32];
+                int w=((bits>>(6-2*(j/32%4)))&3)-1;
+                float a=cpu->x[t*cols+j]/(1<<t);
+                int q=(int)a;
+                if ((q&1) && a!=q) q+=a>0 ? 1 : -1;
+                if (((signed char *)cpu->packed)[t*cols+j]!=q) return 1;
+                sum+=w*q;
+            }
+            if (close_value(cpu->y[t*rows+i],sum*(1<<t)*0.125f)) return 1;
+        }
+    }
+    return 0;
+}
+
 static int projections(void *fn,int type,int cols) {
     int stride=gg_row_bytes(type,cols);
     for (int i=0;i<21*stride;i++) cpu->weights[i]=i*79+i/11;
@@ -340,7 +373,7 @@ int main(void) {
                  GG_Q4_0,GG_Q4_1,GG_Q5_1,GG_IQ4_NL,GG_IQ4_XS,GG_Q1_0};
     for (int i=0;i<sizeof(types)/sizeof(*types);i++)
         if (projections(proj,types[i],types[i]==GG_Q8_0 ? 192 : 512)) return 1;
-    if (adjacent_rows() || expert_products() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;
+    if (ternary_projection() || adjacent_rows() || expert_products() || four_rows() || router_rows(proj) || latent(att) || paired_attention() || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }

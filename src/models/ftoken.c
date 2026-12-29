@@ -28,9 +28,12 @@ static int splitter(FlashTokens *t) {
     t->match=dlsym(t->lib,"pcre2_match_8");
     t->range=dlsym(t->lib,"pcre2_get_ovector_pointer_8");
     if (!compile || !t->create || !t->release || !t->destroy || !t->match || !t->range) return 1;
-    const char *re=t->s->family<=FLASH_REKA || t->s->family==FLASH_LLAMA3 ?
+    const char *re=t->s->family<=FLASH_REKA || t->s->family==FLASH_LLAMA3 || t->s->family==FLASH_BITNET ?
         "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+" :
         "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+    // Falcon-E isolates punctuation runs before case-sensitive splitting.
+    if (t->s->family==FLASH_FALCON) re=
+        "[\\p{P}!-/:-@\\[-`{-~]+|[^\\p{P}!-/:-@\\[-`{-~\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+|[^\\p{P}!-/:-@\\[-`{-~\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*|\\p{N}| ?[^\\p{P}!-/:-@\\[-`{-~\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
     size_t at;
     int err;
     t->pattern=compile(re,strlen(re),0xa0000,&err,&at,NULL);
@@ -195,13 +198,20 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
     long off=m->info.tokens;
     for (int i=0;i<t->s->vocab;i++) {
         if (read_word(m,&off,word)) return 1;
+        if (t->s->family==FLASH_FALCON && i<524) {
+            if ((i==11 && strcmp(word,"<|end_of_text|>")) ||
+                (i==227 && strcmp(word,"<|im_start|>")) ||
+                (i==228 && strcmp(word,"<|im_end|>"))) return 1;
+            t->start=227; t->end=228;
+            continue;
+        }
         if (t->chatml && i>=t->ordinary) {
             if (!strcmp(word,"<|im_start|>")) t->start=i;
             if (!strcmp(word,"<|im_end|>")) t->end=i;
             if ((i==128000 && strcmp(word,"<|begin_of_text|>")) ||
                 (i==128001 && strcmp(word,"<|end_of_text|>"))) return 1;
         }
-        if (t->s->family==FLASH_LLAMA3 && !t->chatml &&
+        if ((t->s->family==FLASH_LLAMA3 || t->s->family==FLASH_BITNET) && !t->chatml &&
             ((i==128000 && strcmp(word,"<|begin_of_text|>")) || (i==128001 && strcmp(word,"<|end_of_text|>")) ||
              (i==128006 && strcmp(word,"<|start_header_id|>")) || (i==128007 && strcmp(word,"<|end_header_id|>")) ||
              (i==128009 && strcmp(word,"<|eot_id|>")))) return 1;
@@ -211,7 +221,7 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
         *slot=i+1;
     }
     if (t->chatml && (!t->start || !t->end ||
-        (t->s->eos!=128001 && t->s->eos!=128009 && t->s->eos!=t->end))) return 1;
+        (t->s->family!=FLASH_FALCON && t->s->eos!=128001 && t->s->eos!=128009 && t->s->eos!=t->end))) return 1;
     off=m->info.merges;
     for (int i=0;i<m->info.pairs;i++) {
         if (read_word(m,&off,word)) return 1;
@@ -233,7 +243,7 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
         decode[direct ? i : extra++]=i;
         t->bytes[i]=-1;
     }
-    for (int i=0;i<t->ordinary;i++) {
+    for (int i=t->s->family==FLASH_FALCON ? 524 : 0;i<t->ordinary;i++) {
         char *p=t->pieces[i],*q=p;
         while (*p) {
             unsigned c=(unsigned char)*p++;
@@ -248,7 +258,12 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
         if (q-t->pieces[i]>512) return 1;
         if (q-t->pieces[i]==1) t->bytes[(unsigned char)t->pieces[i][0]]=i;
     }
-    for (int i=0;i<256;i++) if (t->bytes[i]<0) return 1;
+    // Falcon-E omits the 13 bytes that cannot occur in valid UTF-8.
+    // PCRE2 validates the entire input before the first merge.
+    for (int i=0;i<256;i++) {
+        if (t->s->family==FLASH_FALCON && (i==192 || i==193 || i>=245)) continue;
+        if (t->bytes[i]<0) return 1;
+    }
     return 0;
 }
 
@@ -271,8 +286,8 @@ FlashTokens *ft_open(const Flash *m) {
     t->s=m->shape;
     t->chatml=m->chatml; t->think_tags=m->think_tags; t->chat_bos=m->chat_bos;
     int f=t->s->family;
-    t->ordinary=f==FLASH_LLAMA3 ? 128000 : f==FLASH_REKA ? 100256 : f==FLASH_HYBRID ? 248044 : f<=FLASH_V ? t->s->eos : 151643;
-    if (f==FLASH_GEMMA3) t->ordinary=t->s->vocab;
+    t->ordinary=f==FLASH_LLAMA3 || f==FLASH_BITNET ? 128000 : f==FLASH_REKA ? 100256 : f==FLASH_HYBRID ? 248044 : f<=FLASH_V ? t->s->eos : 151643;
+    if (f==FLASH_GEMMA3 || f==FLASH_FALCON) t->ordinary=t->s->vocab;
     int *table=calloc(MASK+1,sizeof(int));
     t->pairs=calloc(MASK+1,sizeof(Pair));
     t->pieces=calloc(t->ordinary,sizeof(char *));
@@ -295,6 +310,7 @@ FlashTokens *ft_open(const Flash *m) {
 int ft_stop(const FlashTokens *t,int id) {
     if (t->s->family==FLASH_GEMMA3) return id==1 || id==t->end;
     if (id==t->s->eos) return 1;
+    if (t->s->family==FLASH_BITNET) return id==128009;
     if (t->chatml) return id==128001 || id==t->end;
     if (t->s->family==FLASH_LLAMA3) return id==128001 || id==128008 || id==128009;
     if (t->s->family<=FLASH_V) return id==t->ordinary+7 || id==t->ordinary+9;
@@ -360,7 +376,7 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
 #define ID(x) do { if (n>=cap) goto fail; ids[n++]=(x); } while (0)
 #define TEXT(x) do { if (text(t,match,x,ids,&n,cap)) goto fail; } while (0)
     if (f==FLASH_GEMMA3) ID(2);
-    if (f==FLASH_LLAMA3 && t->chat_bos) ID(128000);
+    if (f==FLASH_BITNET || (f==FLASH_LLAMA3 && t->chat_bos)) ID(128000);
     if (f<=FLASH_V) { ID(b+2); ID(b+4); }
     if (f==FLASH_SKY && strcmp(messages[0].role,"system")) {
         ID(b+1); TEXT("system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.");
@@ -381,6 +397,19 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
                 if (!system && strcmp(role,"user")) goto fail;
             }
             TEXT(body); ID(t->end); TEXT("\n");
+        } else if (f==FLASH_BITNET) {
+            TEXT(system ? "System:" : assistant ? "Assistant:" : "User:");
+            // The leading space belongs to the first BPE word.
+            while (*body==' ' || *body=='\n' || *body=='\r' || *body=='\t') body++;
+            size_t len=strlen(body);
+            while (len && strchr(" \t\n\r",body[len-1])) len--;
+            char *line=malloc(len+2);
+            if (!line) goto fail;
+            line[0]=' '; memcpy(line+1,body,len); line[len+1]=0;
+            int bad=text(t,match,line,ids,&n,cap);
+            free(line);
+            if (bad) goto fail;
+            ID(128009);
         } else if (t->chatml) {
             ID(t->start); TEXT(system ? "system\n" : assistant ? "assistant\n" : "user\n");
             TEXT(body); ID(t->end); TEXT("\n");
@@ -429,6 +458,8 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     }
     if (f==FLASH_GEMMA3) {
         ID(t->start); TEXT("model\n");
+    } else if (f==FLASH_BITNET) {
+        TEXT("Assistant: ");
     } else if (t->chatml) {
         ID(t->start); TEXT("assistant\n");
     } else if (f==FLASH_LLAMA3) {
@@ -472,7 +503,7 @@ int ft_continuation(FlashTokens *t,const char *prompt,int *ids,int cap) {
 }
 
 int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
-    int bos=t->s->family==FLASH_GEMMA3 ? 2 : t->s->family==FLASH_LLAMA3 ? 128000 : 0;
+    int bos=t->s->family==FLASH_GEMMA3 ? 2 : (t->s->family==FLASH_LLAMA3 || t->s->family==FLASH_BITNET) ? 128000 : 0;
     if (bos && cap<1) return -1;
     if (bos) *ids++=bos;
     int n=ft_continuation(t,prompt,ids,cap-(bos!=0));
@@ -481,7 +512,7 @@ int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
 
 int ft_think(const FlashTokens *t,int id) {
     int f=t->s->family;
-    if (f==FLASH_REKA || f==FLASH_SKY || f==FLASH_LLAMA3 || f==FLASH_GEMMA3) return 0;
+    if (f==FLASH_BITNET || f==FLASH_FALCON || f==FLASH_REKA || f==FLASH_SKY || f==FLASH_LLAMA3 || f==FLASH_GEMMA3) return 0;
     int first=t->ordinary+(f<=FLASH_V ? 21 : 24);
     return id==first ? 1 : id==first+1 ? -1 : 0;
 }

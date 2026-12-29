@@ -278,7 +278,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         CfPkgTomlValue *memory=cfpkg_toml_table_get(flash,"memory_bytes");
         if (thinking && thinking->kind!=CFPKG_TOML_BOOL) return 1;
         if (memory && (memory->kind!=CFPKG_TOML_INTEGER || memory->as.integer<=0)) return 1;
-        cfg->context=context ? number(context,Q_MAX_CONTEXT) : 8192;
+        cfg->context=context ? number(context,Q_MAX_CONTEXT) : 0;
         cfg->thinking=thinking && thinking->as.boolean;
         cfg->memory_bytes=memory ? memory->as.integer : 32000000000L;
         int device=cfpkg_toml_table_get(flash,"device")!=NULL;
@@ -286,7 +286,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         const char *name=cfpkg_toml_table_get_string(flash,"device",&len);
         if (device && (!name || len!=strlen(name) || (strcmp(name,"auto") && strcmp(name,"cpu") && strcmp(name,"cuda") && strcmp(name,"hip")))) return 1;
         cfg->device=name && !strcmp(name,"auto") ? DEVICE_AUTO : name && !strcmp(name,"cuda") ? DEVICE_CUDA : name && !strcmp(name,"hip") ? DEVICE_HIP : DEVICE_CPU;
-        if (memory_option(flash,cfg,config) || !cfg->context ||
+        if (memory_option(flash,cfg,config) || (context && !cfg->context) ||
             flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)+cfg->learn_set+(cfg->learn_from[0]!=0))
             return 1;
         const char *w=cfpkg_toml_table_get_string(flash,"weights",&len);

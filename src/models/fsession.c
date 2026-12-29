@@ -206,7 +206,7 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     memset(e,0,sizeof(*e));
     Flash *m=&e->model;
     if (flash_open(m,path)) return 1;
-    e->cap=cap ? cap : 8192;
+    e->cap=cap ? cap : m->context<8192 ? m->context : 8192;
     const char *staged=getenv("CFLLM_CUDA_STAGED");
     // The CUDA graph keeps router IDs in device scratch. Offline probes
     // use staged projections so IDs are available before the next layer.
@@ -312,6 +312,9 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
         s->linear=batch_project;
         s->ffn=batch_ffn;
     }
+    // A staged linear backend can run the F16 head. I2_S projections
+    // use the host packed dot and need the model-specific activation.
+    if (s->model->hist[FLASH_I2_S]) s->ffn=NULL;
     s->cap=cap;
     long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
     q->prompt=malloc(cap*sizeof(int));

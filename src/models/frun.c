@@ -7,12 +7,13 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
               const char *image,const char *projector,const Sampling *defaults) {
     double start=seconds();
     FlashEngine e;
-    if (!context) context=8192;
+    if (fs_load(&e,path,context,device,budget,1)) return 1;
+    context=e.cap;
     if (limit<1 || limit>=context) {
+        fs_unload(&e);
         fprintf(stderr,"Invalid Flash context or completion limit\n");
         return 1;
     }
-    if (fs_load(&e,path,context,device,budget,1)) return 1;
     FlashSession q={0};
     int bad=1;
     float *embeddings=NULL;

@@ -8,6 +8,9 @@
 #include <unistd.h>
 
 static const FlashShape shapes[]={
+    {"bitnet-b1.58","BitNet-b1.58-2B","",FLASH_BITNET,30,2560,6912,20,5,128,128,128256,128001,5e5f,1e-5f,332},
+    {"llama","Falcon-E-1B","falcon_e",FLASH_FALCON,24,2048,9216,16,2,128,128,32768,11,1e6f,1e-5f,219},
+    {"llama","Falcon-E-3B","falcon_e",FLASH_FALCON,32,2048,13312,16,2,128,128,32768,11,1e6f,1e-5f,291},
     {"glm4moelite","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,20,256,64,154880,154820,1e6f,1e-5f,844},
     {"deepseek2","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,1,256,64,154880,154820,1e6f,1e-5f,844},
     {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f,523},
@@ -255,7 +258,8 @@ static int identify(Flash *m,Directory *d) {
     int per=dense_qwen(&m->info);
     const FlashShape *s=per ? qwen_shape(m,d,per) : NULL;
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
-        if (!strcmp(a,shapes[i].arch) && field(d,a,"embedding_length")==shapes[i].width) s=shapes+i;
+        if (!strcmp(a,shapes[i].arch) && field(d,a,"embedding_length")==shapes[i].width &&
+            (shapes[i].family==FLASH_GLM || m->info.tensors==shapes[i].tensors)) s=shapes+i;
     if (!strcmp(a,"llama") && m->info.vocab==128256) s=llama3_shape(m,d);
     if (!strcmp(a,"gemma3")) s=gemma3_shape(m,d);
     if (!strcmp(a,"qwen3moe")) s=moe_shape(m,d);
@@ -263,11 +267,15 @@ static int identify(Flash *m,Directory *d) {
         !m->info.tokens || !m->info.merges || m->info.pairs<1 || m->info.pairs>480000 ||
         field(d,"tokenizer.ggml","eos_token_id")!=s->eos))) return 1;
     m->shape=s;
-    m->chatml=s->family==FLASH_LLAMA3 && d->chatml;
+    m->chatml=s->family==FLASH_FALCON || (s->family==FLASH_LLAMA3 && d->chatml);
+    if ((s->family==FLASH_BITNET || s->family==FLASH_FALCON) &&
+        (field(d,"tokenizer.ggml","bos_token_id")!=(s->family==FLASH_BITNET ? 128000 : 1) ||
+         field(d,a,"attention.sliding_window")>0)) return 1;
     m->chat_bos=!m->chatml || field(d,"tokenizer.ggml","add_bos_token")==1;
     m->think_tags=s->family==FLASH_HYBRID ||
         ((s->family==FLASH_Q3 || !strcmp(a,"qwen3moe")) && (!d->chatml || d->think_tags));
-    m->chat=s->family==FLASH_GEMMA3 ? "gemma-turn" :
+    m->chat=s->family==FLASH_BITNET ? "bitnet" :
+            s->family==FLASH_GEMMA3 ? "gemma-turn" :
             s->family==FLASH_LLAMA3 && !m->chatml ? "llama-header" :
             s->family==FLASH_REKA ? "reka" : s->family<=FLASH_V ? "glm" :
             m->think_tags ? "chatml-thinking" : "chatml";
@@ -336,7 +344,15 @@ static int bind_view(Flash *m,Directory *d,FlashMatrix *w,int layer,const char *
         w->cols=x;
         w->rows=y ? y : 1;
         w->slices=z ? z : 1;
-        w->stride=gg_row_bytes(t->type,x);
+        if (m->shape->family==FLASH_BITNET || m->shape->family==FLASH_FALCON) {
+            if (y && t->type!=(layer<0 ? GG_F16 : FLASH_I2_S)) break;
+        }
+        w->stride=t->type==FLASH_I2_S ? x/4 : gg_row_bytes(t->type,x);
+        if (t->type==FLASH_I2_S) {
+            float scale;
+            memcpy(&scale,w->data+(long)w->rows*w->stride,4);
+            if (!(scale>0 && scale<=0x1.fffffep127f)) break;
+        }
         d->used[i]=1;
         return 0;
     }
@@ -365,7 +381,7 @@ static int bind_model(Flash *m,Directory *d) {
             }
         }
     }
-    if (tied) m->out=m->embed;
+    if (tied || f==FLASH_BITNET) m->out=m->embed;
     else if (bind_view(m,d,&m->out,-1,"output.weight",x,s->vocab,0)) return 1;
     for (int l=0;l<s->layers;l++) {
         FlashLayer *b=m->layer+l;
@@ -396,7 +412,9 @@ static int bind_model(Flash *m,Directory *d) {
             W(k,"attn_k",x,k); W(v,"attn_v",x,k); W(o,"attn_output",h,x);
             if (f==FLASH_SKY || f==FLASH_V) {
                 B(qb,"attn_q.bias",h,0,0); B(kb,"attn_k.bias",k,0,0); B(vb,"attn_v.bias",k,0,0);
-            } else if (f!=FLASH_REKA && f!=FLASH_LLAMA3) {
+            } else if (f==FLASH_BITNET) {
+                W(attn_sub,"attn_sub_norm",h,0); W(ffn_sub,"ffn_sub_norm",s->ff,0);
+            } else if (f!=FLASH_REKA && f!=FLASH_LLAMA3 && f!=FLASH_FALCON) {
                 W(qn,"attn_q_norm",s->head,0); W(kn,"attn_k_norm",s->head,0);
             }
         }
@@ -489,6 +507,15 @@ static int bind_vision(FlashVision *v,Directory *d) {
     return 0;
 }
 
+// I2_S rows contain four 32-column groups per 32 bytes. A single
+// little-endian FP32 scale and padding follow the complete matrix.
+static long tensor_bytes(const Flash *m,const GgufTensor *t) {
+    if (t->type!=FLASH_I2_S) return gguf_bytes(t);
+    if (!m->shape || (m->shape->family!=FLASH_BITNET && m->shape->family!=FLASH_FALCON) ||
+        t->rank!=2 || t->dim[0]%128 || t->dim[0]>13312 || t->dim[1]>13312) return 0;
+    return t->dim[0]/4*t->dim[1]+32;
+}
+
 static int open_file(Flash *m,const char *path,FlashVision *vision) {
     memset(m,0,sizeof(*m));
     FILE *f=fopen(path,"rb");
@@ -501,7 +528,7 @@ static int open_file(Flash *m,const char *path,FlashVision *vision) {
     for (int i=0;i<g->tensors;i++) {
         GgufTensor *t=d->t+i;
         if (gguf_tensor(f,g->alignment,t)) goto done;
-        long bytes=gguf_bytes(t);
+        long bytes=tensor_bytes(m,t);
         if (bytes<=0) {
             fprintf(stderr,"Unsupported or invalid type %u in %s\n",t->type,t->name);
             goto done;
@@ -510,7 +537,7 @@ static int open_file(Flash *m,const char *path,FlashVision *vision) {
         for (int j=0;j<i;j++) {
             GgufTensor *p=d->t+j;
             long delta=t->offset-p->offset;
-            if (!strcmp(p->name,t->name) || (delta>=0 ? delta<gguf_bytes(p) : -delta<bytes)) {
+            if (!strcmp(p->name,t->name) || (delta>=0 ? delta<tensor_bytes(m,p) : -delta<bytes)) {
                 fprintf(stderr,"Duplicate or overlapping tensor %s\n",t->name);
                 goto done;
             }
@@ -522,7 +549,7 @@ static int open_file(Flash *m,const char *path,FlashVision *vision) {
     m->size=ftell(f);
     if (m->size<d->base) goto done;
     for (int i=0;i<g->tensors;i++)
-        if (d->t[i].offset>m->size-d->base-gguf_bytes(d->t+i)) goto done;
+        if (d->t[i].offset>m->size-d->base-tensor_bytes(m,d->t+i)) goto done;
     void *map=mmap(NULL,m->size,PROT_READ,MAP_PRIVATE,fileno(f),0);
     if (map==MAP_FAILED) goto done;
     m->map=map;
@@ -555,11 +582,12 @@ long flash_cache(const FlashShape *s,int context) {
 int flash_inspect(const char *path,int context) {
     Flash m;
     if (flash_open(&m,path)) return 1;
-    const char *names[42]={[0]="F32",[1]="F16",[2]="Q4_0",[3]="Q4_1",[6]="Q5_0",[7]="Q5_1",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[20]="IQ4_NL",[23]="IQ4_XS",[30]="BF16",[GG_Q1_0]="Q1_0"};
+    const char *names[42]={[0]="F32",[1]="F16",[2]="Q4_0",[3]="Q4_1",[6]="Q5_0",[7]="Q5_1",[8]="Q8_0",[12]="Q4_K",[13]="Q5_K",[14]="Q6_K",[20]="IQ4_NL",[23]="IQ4_XS",[30]="BF16",[GG_Q1_0]="Q1_0",[FLASH_I2_S]="I2_S"};
+    if (!context) context=m.context<8192 ? m.context : 8192;
     long cache=flash_cache(m.shape,context);
     printf("family=%s layers=%d context=%d weights=%ld cache[%d]=%ld estimated_bytes=%ld\n",
            m.shape->name,m.shape->layers,m.context,m.size,context,cache,m.size+cache+4000000000L);
-    printf("tokenizer=%s chat=%s\n",m.scores ? "sentencepiece-bpe" : m.shape->pre,m.chat);
+    printf("tokenizer=%s chat=%s\n",m.scores ? "sentencepiece-bpe" : m.shape->family==FLASH_BITNET ? "llama-bpe" : m.shape->pre,m.chat);
     for (int i=0;i<42;i++) if (m.hist[i]) printf("%s=%d ",names[i],m.hist[i]);
     putchar('\n');
     flash_close(&m);
