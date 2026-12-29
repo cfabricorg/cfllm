@@ -58,6 +58,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Download
     threading.Thread(target=http.serve_forever, daemon=True).start()
     listing = cli("pull", "--list", offline=True)
     rows = {line.split()[0]: line.split()[1:] for line in listing.splitlines()[1:]}
+    assert rows["gemma4:31b-assistant"][1].endswith("/model.safetensors")
     assert rows["glm-4.7-flash"][0] == "18.31"
     assert rows["sophon:4b"][0] == "2.50"
     assert rows["reka-flash:3.1"][0] == "13.61"
@@ -85,6 +86,10 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Download
     cli("pull", link + "2", "--sha256", "0"*64, ok=False)
     cli("pull", "file:///etc/hosts", ok=False)
     cache = Path(tmp) / "build/models"
+    assistant = cache / "gemma4-31b-assistant.safetensors"
+    assistant.write_bytes(model)
+    assert "SHA-256 verification failed" in cli("pull", "gemma4:31b-assistant", ok=False, offline=True)
+    assistant.unlink()
     assert list(cache.glob("*.gguf")) == [Path(tmp) / path]
     assert not list(cache.glob("*.part"))
     resume = url + "/resume"

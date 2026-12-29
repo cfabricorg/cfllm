@@ -834,12 +834,18 @@ int main(int argc, char **argv) {
                 return 1;
             }
             g4_set_tensor_cores(tensor_cores);
-            if (mtp==1 || (mtp<0 && cfg.draft[0])) {
+            int cached=cfg.mtp && device==DEVICE_CUDA && tensor_cores!=0 &&
+                       !access(GEMMA_ASSISTANT_PATH,F_OK);
+            if (mtp==1 || (mtp<0 && (cfg.draft[0] || cached))) {
                 if (device!=DEVICE_CUDA || tensor_cores==0) {
                     fprintf(stderr,"Gemma MTP requires CUDA Tensor Cores\n");
                     return 1;
                 }
-                g4_set_assistant(cfg.draft[0] ? cfg.draft : "build/models/gemma4-31b-assistant.safetensors");
+                if (!cfg.draft[0] && !cached && access(GEMMA_ASSISTANT_PATH,F_OK)) {
+                    fprintf(stderr,"Run ./cfllm pull gemma4:31b-assistant before using --mtp\n");
+                    return 1;
+                }
+                g4_set_assistant(cfg.draft[0] ? cfg.draft : GEMMA_ASSISTANT_PATH);
             }
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || dflash>=0 || expert_mass>=0 ||

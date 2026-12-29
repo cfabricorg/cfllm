@@ -13,12 +13,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define ASSISTANT_URL "https://huggingface.co/google/gemma-4-31B-it-assistant/resolve/" \
+    "627c5ec1458b9086b841a91e0512fd31fd2fbbf1/model.safetensors"
 #define GEMMA_URL "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/" \
     "c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf"
 #define GEMMA_SHA "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
 
 static const struct { const char *name,*url,*sha; long bytes; } pins[]={
     {"gemma4:31b",GEMMA_URL,GEMMA_SHA,18323733440L},
+    {"gemma4:31b-assistant",ASSISTANT_URL,
+     "9f80df6099fa1fd7db71220ec9ee864d5ecff769878697dd5763e4285b15a1da",939042560L},
     {"glm-4.7-flash","https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/0d32489ecb9db6d2a4fc93bd27ef01519f95474d/GLM-4.7-Flash-Q4_K_M.gguf",
      "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174",18312339808L},
     {"glm-4.6v-flash","https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/resolve/c78a0727cb5ee489db2f218a212f613943023ee8/GLM-4.6V-Flash-Q4_K_M.gguf",
@@ -118,6 +122,7 @@ static int normalize(const char *source,char url[8192]) {
 }
 
 static void cache_path(const char *url,char *path) {
+    if (!strcmp(url,ASSISTANT_URL)) { strcpy(path,GEMMA_ASSISTANT_PATH); return; }
     char key[65];
     CfPkgSha256 hash;
     cfpkg_sha256_init(&hash);
@@ -139,12 +144,16 @@ static int download(const char *source,const char *sha,char *path) {
         fprintf(stderr,"Digest differs from pinned %s\n",pins[idx].name);
         return 1;
     }
+    // Only the pinned assistant is SafeTensors. Require the exact digest
+    // even on a cache hit, before bypassing the GGUF metadata probe.
+    int assistant=idx>=0 && !strcmp(url,ASSISTANT_URL);
+    if (assistant) sha=pins[idx].sha;
     cache_path(url,path);
     // Only the final rename publishes a checkpoint. Readers can use
     // that immutable file while another process still holds the writer
     // lock. A miss must check again after winning the lock.
     GgufInfo info;
-    if (!access(path,F_OK)) return verify(path,sha) || gguf_probe(path,&info,1);
+    if (!access(path,F_OK)) return verify(path,sha) || (!assistant && gguf_probe(path,&info,1));
     snprintf(lock,sizeof(lock),"%s.lock",path);
     snprintf(part,sizeof(part),"%s.part",path);
     if ((mkdir("build",0755) && errno!=EEXIST) ||
@@ -154,7 +163,7 @@ static int download(const char *source,const char *sha,char *path) {
     int bad=1;
     if (flock(fd,LOCK_EX)) { perror(lock); goto done; }
     if (!access(path,F_OK)) {
-        bad=verify(path,sha) || gguf_probe(path,&info,1);
+        bad=verify(path,sha) || (!assistant && gguf_probe(path,&info,1));
         goto done;
     }
     if (idx>=0) sha=pins[idx].sha;
@@ -166,10 +175,10 @@ static int download(const char *source,const char *sha,char *path) {
     close(tmp);
     if (transfer(url,part,sha!=NULL)) {
         if (!sha) unlink(part);
-        fprintf(stderr,"GGUF download failed\n");
+        fprintf(stderr,"Model download failed\n");
         goto done;
     }
-    if (verify(part,sha) || gguf_probe(part,&info,1)) { unlink(part); goto done; }
+    if (verify(part,sha) || (!assistant && gguf_probe(part,&info,1))) { unlink(part); goto done; }
     if (rename(part,path)) { perror(path); goto done; }
     bad=0;
 done:

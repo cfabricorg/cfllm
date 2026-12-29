@@ -9,3 +9,5 @@ idle_seconds = 120
 weights = "gemma4:31b"
 device = "cuda"
 context = 8192
+# Use the local draft model after ./cfllm pull gemma4:31b-assistant
+assistant = "auto"
