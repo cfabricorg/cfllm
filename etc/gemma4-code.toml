@@ -9,3 +9,4 @@ idle_seconds = 120
 weights = "../build/models/gemma4-code-16128.gguf"
 device = "cuda"
 context = 8192
+assistant = "auto"

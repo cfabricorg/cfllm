@@ -1,0 +1,4 @@
+{"id":"arithmetic","prompt":"A tray has 7 rows of 6 apples. How many apples? Output only the number.","text":"42"}
+{"id":"slice","prompt":"What does the Python expression list(range(9))[1::3] produce? Output only a JSON array.","json":[1,4,7]}
+{"id":"function","prompt":"Return exactly this Python function on one line with no Markdown or explanation: def double(x): return x * 2","text":"def double(x): return x * 2"}
+{"id":"weather","request":{"messages":[{"role":"user","content":"Call weather for Madrid."}],"tools":[{"type":"function","function":{"name":"weather","description":"Get current weather for a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]},"tool":{"name":"weather","arguments":{"city":"Madrid"}}}

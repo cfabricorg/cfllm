@@ -175,3 +175,47 @@ Other providers receive it by default.
 pmai --base-url http://127.0.0.1:8180/v1 --model cfllm-auto --api-key local \
   --tool-approval ask 'Use files_read to read README.md and reply with its first line.'
 ```
+
+## Rebuild and evaluate as activity changes
+
+[The worker](../tools/gemma-evolve.py) can compare an existing candidate
+against the parent, build one revision, or watch the calibration snapshot.
+The supplied [smoke cases](../tests/data/gemma4-heldout.jsonl) cover short
+answers, JSON, literal code and a tool call. Replace them with independent
+checks from your workload before enabling automatic serving. Each JSONL
+line has a unique `id`, a `prompt` or full chat `request`, an optional
+`limit`, and exactly one expected `text`, `json` or `tool` value.
+
+```sh
+python3 tools/gemma-evolve.py --candidate build/models/gemma4-code-16128.gguf \
+  --checks tests/data/gemma4-heldout.jsonl --repeat 3 --assistant
+```
+
+For continuous use, start the parent with `CFLLM_G4_PROFILE` and start
+the router as above. Leave port 8182 free for the worker. Point the worker
+at the same profile and at your own independent test file.
+
+```sh
+python3 tools/gemma-evolve.py --profile build/coding.stats \
+  --checks my-heldout.jsonl --directory build/specialists --width 16128 \
+  --every 8192 --watch --serve-port 8182 --context 8192 --assistant
+```
+
+The worker checks every 30 seconds. After each additional 8,192 evaluated
+rows it freezes a profile snapshot, builds a new GGUF and runs two private
+loopback servers, alternating parent and candidate order. Evaluation has
+profiling disabled. Both models must pass every case and every repetition.
+The median of paired parent/candidate elapsed-time ratios must reach
+`--min-speedup` (default 1.05). The JSON report records timings, test IDs,
+pass/fail, checkpoint size, profile digest and selection. Check the report
+for variance and use enough repetitions. No generated code is executed.
+
+With `--serve-port`, the worker starts the latest accepted revision and
+restarts that listener after a newly accepted build. The router can use
+the parent during the change. A restart can interrupt an in-flight call.
+Omit `--serve-port` to build and grade only. Omit `--watch` for one run.
+Select `--selection blocks` to compare the block variant. Reports and
+GGUF revisions remain on disk for review and rollback. Budget roughly
+15 GB per candidate at width 16,128 and RAM for the evaluation workers.
+The worker defers new builds when free space falls below the parent size
+plus 1 GiB. Keep a separate output directory per deployment.
