@@ -60,6 +60,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Download
     rows = {line.split()[0]: line.split()[1:] for line in listing.splitlines()[1:]}
     assert rows["glm-4.7-flash"][0] == "18.31"
     assert rows["sophon:4b"][0] == "2.50"
+    assert rows["reka-flash:3.1"][0] == "13.61"
+    assert rows["reka-flash:3.1"][1].endswith("/RekaAI_reka-flash-3.1-Q4_K_M.gguf")
     assert rows["glm-4.6v-flash:mmproj"][1].endswith("/mmproj-F16.gguf")
     assert not (Path(tmp) / "build").exists()
     url = f"http://127.0.0.1:{http.server_port}"

@@ -29,6 +29,8 @@ static const struct { const char *name,*url,*sha; long bytes; } pins[]={
      "b52f47b86b7287c63c19379530a4021ed4c50de35be13b81deb655fd73b49329",5910783104L},
     {"sky-t1-flash:32b","https://huggingface.co/bartowski/Sky-T1-32B-Flash-GGUF/resolve/e79cdba26f7426e62952450066f5709e05cae36a/Sky-T1-32B-Flash-Q4_K_M.gguf",
      "ab0cd5e7898d841131b3f2ea2197ab8b7bbfb0b4f2846d32798fd725c63d845f",19851337088L},
+    {"reka-flash:3.1","https://huggingface.co/bartowski/RekaAI_reka-flash-3.1-GGUF/resolve/763a6913e3e9851b58a8a019f3b50f2f2c559b07/RekaAI_reka-flash-3.1-Q4_K_M.gguf",
+     "1536f4dbc281af78319a000150ff2e1a4b58120f07f43f5c55c4e564d77a1734",13610362720L},
     {"reka-flash:3","https://huggingface.co/bartowski/RekaAI_reka-flash-3-GGUF/resolve/02951df8711b30e85faaa672a4ec4c3c3c6c0e37/RekaAI_reka-flash-3-Q4_K_M.gguf",
      "8a32d0c9edb872d812223e1f64695fe4fbc2fe143f07e81aa4527003c5e505e0",13610362624L},
     {"micius-flash","https://huggingface.co/bartowski/zhiman-ai_Micius-Flash-GGUF/resolve/cfdbb77fdb9356a0cfed773609b6e243411995bc/zhiman-ai_Micius-Flash-Q4_K_M.gguf",

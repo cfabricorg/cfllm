@@ -85,7 +85,7 @@ copy, bounded prompt tiles and no draft model.
 | [GLM-4.7-Flash Q4_K_S / UD-Q4_K_XL][quants] | 17.27 / 17.52 | 21.71 / 21.96 | Directory checks only |
 | [GLM-4.6V-Flash Q4_K_M][vflash] | 6.17 | 10.50 | `glm-4.6v-flash`, CUDA text and image tests |
 | [Sophon Realtime 4B Flash][s4] | 2.50 | 7.71 | `sophon:4b`, CPU and CUDA |
-| [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | `reka-flash:3`, CUDA reasoning smoke test for 3 |
+| [Reka Flash 3][r3] and [3.1][r31] | 13.61 each | 18.72 each | `reka-flash:3` and `reka-flash:3.1`, CUDA reasoning smoke tests |
 | [Sky-T1-32B-Flash][sky] | 19.85 | 26.00 | `sky-t1-flash:32b`, CUDA text test |
 | [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | `copaw-flash:9b`, CUDA text test |
 | [Micius Flash][micius] | 17.14 | 21.83 | `micius-flash`, CUDA fused Qwen3.5 test |
