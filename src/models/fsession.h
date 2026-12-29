@@ -24,7 +24,7 @@ typedef struct FlashSession {
     FlashEngine *engine;
     float *hidden;
     int *prompt,*history;
-    int token,cached,history_end;
+    int token,cached,history_end,system_end;
     int greedy_length,greedy_first;
     CfLookup lookup;
     int cost[5];

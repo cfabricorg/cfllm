@@ -853,6 +853,7 @@ static float *recurrent_input(FlashState *s,int l,unsigned short *cache) {
     const FlashLayer *b=s->model->layer+l;
     if (s->pos && s->pos==s->prompt_pos) return saved_layer(b,l,s->prompt_state);
     if (s->pos && s->pos==s->history_pos) return saved_layer(b,l,s->history_state);
+    if (s->pos && s->pos==s->system_pos) return saved_layer(b,l,s->system_state);
     return recurrent_bank(s,l,cache,s->bank);
 }
 
@@ -863,6 +864,10 @@ static void metal_state(FlashState *s,int l,unsigned short *cache,int verify,int
     if (verify) for (int i=0;i<3;i++) state->next[i]=recurrent_bank(s,l,cache,(s->bank+i+1)%4);
     if (history_row) state->next[history_row-1]=saved_layer(b,l,s->history_state);
     state->next[count-1]=s->save ? saved_layer(b,l,s->save) : recurrent_bank(s,l,cache,s->bank);
+    // When the boundary lands on the last row, the next batch resumes
+    // directly from this bank, just as it does from the history bank.
+    int row=s->system_pos-s->pos;
+    if (!verify && row>0 && row<=count) state->next[row-1]=saved_layer(b,l,s->system_state);
 }
 
 static void dense_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache,int verify,int count,int history_row) {

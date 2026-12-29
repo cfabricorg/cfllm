@@ -29,8 +29,8 @@ typedef struct {
     int bank;
     // Recurrent state at the end of chat history and of the full
     // prompt. The boundary step writes directly to the chosen buffer.
-    float *history_state,*prompt_state,*save;
-    int history_pos,prompt_pos;
+    float *history_state,*prompt_state,*system_state,*save;
+    int history_pos,prompt_pos,system_pos;
     float *tile_ws;
     long tile_ws_floats;
     int parts;

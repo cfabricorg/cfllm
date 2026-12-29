@@ -385,10 +385,12 @@ static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap
 
 // Literal control strings in user content are always byte-pair encoded.
 int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap) {
-    return ft_chat(t,messages,count,think,ids,cap,NULL);
+    return ft_chat(t,messages,count,think,ids,cap,NULL,NULL);
 }
 
-int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap,int *history) {
+int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap,int *history,int *prefix) {
+    if (prefix) *prefix=0;
+    int leading=1;
     if (count<1 || cap<1) return -1;
     void *match=t->create ? t->create(t->pattern,NULL) : NULL;
     if (t->create && !match) return -1;
@@ -484,6 +486,8 @@ int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int 
         } else {
             ID(b+1); TEXT(system ? "system\n" : assistant ? "assistant\n" : "user\n");
             TEXT(body); ID(b+2); TEXT("\n");
+            if (!system) leading=0;
+            if (prefix && leading && f==FLASH_HYBRID) *prefix=n;
         }
     }
     if (f==FLASH_GEMMA3) {

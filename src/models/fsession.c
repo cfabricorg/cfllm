@@ -278,7 +278,10 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     // resident weights or verification scratch to make room for either.
     if (m->shape->family==FLASH_HYBRID) {
         long bytes=flash_cache(m->shape,0);
-        for (int i=1;i<=2;i++) {
+        // An optional third Metal bank keeps the leading system messages
+        // reusable even when the next user question changes.
+        int banks=e->metal ? 3 : 2;
+        for (int i=1;i<=banks;i++) {
             long work=cache+sizeof(FlashWork)+e->snapshots+i*bytes;
             if (budget-e->estimate<workers*bytes || (e->cuda && fg_needs_staging(m->size,work,workers))) break;
             e->checkpoint+=bytes;
@@ -345,6 +348,7 @@ static void checkpoints(FlashState *s,long offset,long bytes) {
     long bank=flash_cache(s->model->shape,0);
     s->history_state=(float *)((char *)s->w+offset);
     if (bytes>bank) s->prompt_state=(float *)((char *)s->w+offset+bank);
+    if (bytes>2*bank) s->system_state=(float *)((char *)s->w+offset+2*bank);
 }
 
 int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
@@ -411,7 +415,7 @@ int fs_bind(FlashSession *q) {
 
 int fs_input(FlashSession *q,Json *j,int chat,int think,int cap) {
     FlashTokens *t=q->engine->tokens;
-    q->history_end=0;
+    q->history_end=q->system_end=0;
     if (cap<1) return -1;
     if (!chat) {
         char *raw=json_string(j,json_get(j,1,"prompt"));
@@ -432,7 +436,7 @@ int fs_input(FlashSession *q,Json *j,int chat,int think,int cap) {
         m->body=json_string(j,json_get(j,i,"content"));
         if (!m->role || !m->body) goto done;
     }
-    n=ft_chat(t,messages,count,think,q->prompt,cap,&q->history_end);
+    n=ft_chat(t,messages,count,think,q->prompt,cap,&q->history_end,&q->system_end);
 done:
     for (int i=0;i<count;i++) { free((void *)messages[i].role); free((void *)messages[i].body); }
     free(messages);
@@ -487,6 +491,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int hybrid=s->model->shape->family==FLASH_HYBRID;
     int history=s->history_state && !s->image ? q->history_end : 0;
+    int system=s->system_state && !capture && q->system_end<history ? q->system_end : 0;
     // With one bank, raw prompts can still use it for the final state.
     if (!history && s->history_state && !s->prompt_state && !s->image) history=n;
     int reusable=!s->sampling && !s->image && (!hybrid || s->prompt_state || history==n);
@@ -510,10 +515,12 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     // at its live position, restore the exact prompt boundary or restart.
     if (hybrid && i<s->pos) {
         if (s->prompt_pos && s->prompt_pos<=i) i=s->prompt_pos;
-        else i=s->history_pos<=i ? s->history_pos : 0;
+        else if (s->history_pos && s->history_pos<=i) i=s->history_pos;
+        else i=s->system_pos<=i ? s->system_pos : 0;
     }
     if (i<s->prompt_pos) s->prompt_pos=0;
     if (i<s->history_pos) s->history_pos=0;
+    if (i<s->system_pos) s->system_pos=0;
     i=prefix_restore(q,i,n-1);
     if (i<0) { s->pos=0; return 1; }
     s->pos=q->cached=i;
@@ -546,6 +553,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
         if (s->metal && n-i>=2) {
             int count=n-i<8 ? n-i : 8;
             int history_row=i<history && history<i+count ? history-i : 0;
+            if (i<system && system<=i+count) s->system_pos=system;
             memcpy(q->history+i,q->prompt+i,count*sizeof(int));
             if (i+count==history) s->save=s->history_state;
             else if (i+count==n) s->save=s->prompt_state;
@@ -553,7 +561,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
             int bad=flash_metal_prefill(s,q->prompt+i,count,last ? &q->token : NULL,history_row);
             s->save=NULL;
             if (bad || (last && s->sampling && sample_prompt(q))) {
-                s->pos=s->prompt_pos=s->history_pos=0;
+                s->pos=s->prompt_pos=s->history_pos=s->system_pos=0;
                 return 1;
             }
             i+=count;
@@ -579,7 +587,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
             else if (i+1==n && !s->image) s->save=s->prompt_state;
             int failed=advance(q,q->prompt[i],i==n-1);
             s->save=NULL;
-            if (failed) { fg_drain(s); s->pos=s->prompt_pos=s->history_pos=0; return 1; }
+            if (failed) { fg_drain(s); s->pos=s->prompt_pos=s->history_pos=s->system_pos=0; return 1; }
             i++;
             if (i==history) s->history_pos=i;
             if (i==n && s->prompt_state && !s->image) s->prompt_pos=i;

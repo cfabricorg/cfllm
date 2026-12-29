@@ -90,6 +90,14 @@ or four Q4_K rows for prompts and two for single-token decode. A batch can cross
 that intermediate state for the next turn. Verification keeps four
 intermediate states for rollback.
 
+For repeated requests with the same leading system or developer messages,
+each Metal worker can retain one additional recurrent checkpoint (50.25 MiB).
+It is included in the memory estimate and skipped when the budget is tight.
+Only matching token prefixes can use the checkpoint. A changed question
+can reuse the instructions while an exact repeat can reuse the full prompt.
+Run `python3 tests/flash-system-cache.py etc/tev1.toml` or substitute
+`etc/ornith.toml` to compare cached and uncached requests.
+
 Run `make check-flash-metal MODEL=build/models/tev1.gguf` or substitute
 `build/models/ornith.gguf` to compare logits with the CPU and exercise
 speculative rollback. Run `python3 tests/prompt-reuse.py --metal -c 128
