@@ -228,6 +228,26 @@ checkpoint and [query/value LoRA](doc/tune.md#tune-qwen3-query-and-value-project
 The [project test example](doc/coding.md#train-the-student-to-choose-a-project-test)
 uses `--teacher-system` to give only the teacher a repository-specific test map.
 
+## Train from live traffic
+
+The [training router](doc/router.md#automatically-train-and-roll-back-a-qwen3-adapter)
+can collect eligible Gemma tool calls and train Qwen3 when idle.
+**This saves prompts, arguments and tool results to disk.** Use trusted,
+non-sensitive traffic. Set the student weight path and replace the sample
+validation set with independent cases from your project. Stop standalone
+workers before asking the router to supervise them.
+
+```sh
+./cfllm router --supervise --check etc/router-train.toml
+./cfllm router --supervise etc/router-train.toml
+```
+
+Send tool requests to `http://127.0.0.1:8180/v1` with model `auto`.
+The [example policy](etc/router-train.toml) trains after 32 new examples
+using up to 128 recent rows. It checks held-out answers and latency before
+trying the adapter on live traffic, and keeps the previous version for
+rollback. Check progress with `curl -sS http://127.0.0.1:8180/v1/router/stats`.
+
 ## More examples
 
 - [Coding tools and edits](doc/coding.md) covers a Qwen3-8B coding worker,
