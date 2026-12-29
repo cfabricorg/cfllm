@@ -1,5 +1,25 @@
 #ifndef CFLLM_SPECULATIVE_H
 #define CFLLM_SPECULATIVE_H
+#include "sampling.h"
+
+// Each request owns its guesses and target predictions. Backends own KV
+// storage and must rewind to start + committed before another target call.
+enum { CF_LOOKUP_ROWS=8 };
+typedef struct {
+    int width,trace,delay,available,cursor;
+    int ids[CF_LOOKUP_ROWS],ready[CF_LOOKUP_ROWS];
+} CfLookup;
+
+int cf_draft_enabled(void);
+int cf_draft_trace(void);
+void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width);
+// history[n-1] is the last delivered token. Room includes the anchor.
+int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int stop,int alt);
+// Only target IDs up through the first correction or bonus are visible.
+int cf_lookup_commit(CfLookup *d,int rows,int stop,int alt);
+static inline int cf_lookup_take(CfLookup *d) {
+    return d->cursor<d->available ? d->ready[d->cursor++] : -1;
+}
 
 // Borrow rows-1 guesses (without the anchor) and rows target predictions.
 // Return the number of usable target rows, including any correction.

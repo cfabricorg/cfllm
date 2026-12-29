@@ -1,4 +1,42 @@
 #include "speculative.h"
+#include <stdlib.h>
+#include <string.h>
+
+static int enabled(const char *name) {
+    const char *value=getenv(name);
+    return value && !strcmp(value,"1");
+}
+
+int cf_draft_enabled(void) { return !enabled("CFLLM_NO_DRAFT"); }
+int cf_draft_trace(void) { return enabled("CFLLM_DRAFT_TRACE"); }
+
+void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width) {
+    memset(d,0,sizeof(*d));
+    if (width<2 || sampling->guide || (sampling->temperature && sampling->top_k!=1) ||
+        !cf_draft_enabled()) return;
+    d->width=width>CF_LOOKUP_ROWS ? CF_LOOKUP_ROWS : width;
+    d->trace=cf_draft_trace();
+}
+
+int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int stop,int alt) {
+    if (d->delay) { d->delay--; return 1; }
+    if (room>d->width) room=d->width;
+    if (room<2 || n<4 || !history || d->cursor<d->available) return 1;
+    d->ids[0]=history[n-1];
+    int guesses=gpt_draft(history,n,d->ids+1,room-1);
+    for (int i=1;i<=guesses;i++) {
+        int id=d->ids[i];
+        if (id<0 || id>=vocab || id==stop || id==alt) return i;
+    }
+    return guesses+1;
+}
+
+int cf_lookup_commit(CfLookup *d,int rows,int stop,int alt) {
+    d->cursor=0;
+    d->available=cf_verified_rows(d->ids+1,d->ready,rows,stop,alt);
+    if (2*d->available<=rows) d->delay=8;
+    return d->available;
+}
 
 int greedy_step(const int *draft, int count, const int *target, int target_count,
                 int remaining, int eos, GreedyStep *step) {

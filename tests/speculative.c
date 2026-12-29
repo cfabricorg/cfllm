@@ -1,5 +1,46 @@
 #include "../src/speculative.h"
 #include <stdio.h>
+#include <stdlib.h>
+
+static int check_lookup(void) {
+    CfLookup d;
+    Sampling s={0};
+    int history[]={10,11,12,13};
+    unsetenv("CFLLM_NO_DRAFT");
+    for (int room=1;room<=10;room++) {
+        cf_lookup_init(&d,&s,32);
+        int rows=cf_lookup_plan(&d,history,4,room,32,-1,-1);
+        if (rows!=(room>8 ? 8 : room)) return 1;
+        if (rows==1) continue;
+        for (int i=0;i<rows;i++) {
+            if (d.ids[i]!=13+i) return 1;
+            d.ready[i]=14+i;
+        }
+        d.ready[1]=27;
+        if (cf_lookup_commit(&d,rows,-1,-1)!=2 || cf_lookup_take(&d)!=14 ||
+            cf_lookup_take(&d)!=27 || cf_lookup_take(&d)!=-1) return 1;
+    }
+    for (int i=0;i<8;i++) if (cf_lookup_plan(&d,history,4,8,32,-1,-1)!=1) return 1;
+    if (cf_lookup_plan(&d,history,4,8,32,14,-1)!=1 ||
+        cf_lookup_plan(&d,history,4,8,32,-1,15)!=2 ||
+        cf_lookup_plan(&d,history,4,8,16,-1,-1)!=3) return 1;
+    d.ready[0]=14;
+    cf_lookup_commit(&d,3,14,-1);
+    s.temperature=0.7;
+    cf_lookup_init(&d,&s,4);
+    if (d.width || cf_lookup_take(&d)!=-1) return 1;
+    s.top_k=1;
+    cf_lookup_init(&d,&s,4);
+    if (d.width!=4) return 1;
+    s.guide=(struct Guide *)&d;
+    cf_lookup_init(&d,&s,4);
+    if (d.width) return 1;
+    s.guide=NULL;
+    setenv("CFLLM_NO_DRAFT","1",1);
+    cf_lookup_init(&d,&s,4);
+    unsetenv("CFLLM_NO_DRAFT");
+    return d.width!=0;
+}
 
 static int check_fallback(void) {
     int committed=0;
@@ -35,6 +76,7 @@ static int check_fallback(void) {
 }
 
 int main(void) {
+    if (check_lookup()) return 8;
     if (check_fallback()) return 6;
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||

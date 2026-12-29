@@ -113,6 +113,7 @@ SERVER += src/providers.c
 SERVER += src/models/g4compact.c src/models/g4profile.c src/models/quantize.c src/kernels/requant.c
 cfllm: src/models/g4chat.h
 SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c
+SERVER += src/speculative.c
 cfllm: src/models/fsession.h src/models/freply.inc
 cfllm: src/models/fdecode.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
@@ -188,8 +189,8 @@ bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h $(VERIFY)
-	$(CF) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/speculative.c $(VERIFY)
+$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h src/sampling.h $(VERIFY) $(BUILD)/gpt-draft.o
+	$(CF) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/speculative.c $(VERIFY) $(BUILD)/gpt-draft.o
 
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
