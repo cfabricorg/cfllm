@@ -353,7 +353,8 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int reusable=!s->sampling && !s->image && s->model->shape->family!=FLASH_HYBRID;
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
-    int verify=reusable && !(disable && !strcmp(disable,"1")) && flash_can_verify(s);
+    int verify=!(disable && !strcmp(disable,"1")) && flash_can_verify(s) &&
+               (!s->image || n>=s->image_start+FV_TOKENS);
     cf_lookup_init(&q->lookup,sampling,verify ? 4 : 0);
     const char *trace=getenv("CFLLM_FLASH_TRACE");
     if (trace && !strcmp(trace,"1")) q->lookup.trace=1;
@@ -413,7 +414,10 @@ static int next_greedy(FlashSession *q,int remaining) {
     if (remaining<4 || start>s->cap-4 || fg_schedule(p,start+1)!=fg_schedule(p,start+4))
         return advance(q,q->token,1);
     q->history[start]=q->token;
-    if (cf_lookup_plan(d,q->history,start+1,4,p->vocab,p->eos,-1)!=4)
+    // Image placeholders share an ID but carry different embeddings.
+    // Only the text following the image can supply draft candidates.
+    int offset=s->image ? s->image_start+FV_TOKENS : 0;
+    if (cf_lookup_plan(d,q->history+offset,start+1-offset,4,p->vocab,p->eos,-1)!=4)
         return advance(q,q->token,1);
     for (int i=1;i<4;i++)
         if (ft_stop(q->engine->tokens,d->ids[i])) return advance(q,q->token,1);

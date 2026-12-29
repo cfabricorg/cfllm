@@ -91,10 +91,11 @@ Prompt lookup requires no additional weights or conversion.
 
 Lookup works in token IDs. Weight format matters to the target loader
 and kernels. A different GGUF architecture or unsupported quantization
-still needs a compatible decoder. Qwen3.5 Flash hybrids, image inputs,
-native Inkling SQ15 and TinyStories keep their existing execution
-paths. Forwarded requests depend on the upstream engine. The shared
-lookup skips sampling and guided output. Gemma's existing assistant
+still needs a compatible decoder. GLM-4.6V can draft text after the
+image. Qwen3.5 Flash hybrids, native Inkling SQ15 and TinyStories keep
+their existing execution paths. Forwarded requests depend on the
+upstream engine. Shared lookup skips sampling and guided output.
+Gemma's existing assistant
 can also verify sampled tokens.
 
 Use `CFLLM_DRAFT_TRACE=1` for proposal counts and `CFLLM_NO_DRAFT=1`

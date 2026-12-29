@@ -628,6 +628,12 @@ static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b) {
 
 static int choose(FlashState *s,const float *scores,int *best);
 
+// GLM-4.6V packs the image into a 12x12 grid. Subsequent text advances
+// from its last rotary position while the cache retains all patch rows.
+static int text_position(const FlashState *s,int pos) {
+    return s->image && pos>=s->image_start+FV_TOKENS ? pos-(FV_TOKENS-12) : pos;
+}
+
 static int dense_verify(FlashState *s,const int *tokens,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
@@ -643,7 +649,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         else if (gg_unpack(src,m->embed.type,input+i*d,d)) return 1;
         if (gemma) for (int j=0;j<d;j++) input[i*d+j]*=sqrtf(d);
         for (int j=0;j<p->rot/2;j++) {
-            double a=(s->pos+i)*pow(p->base,-2.0*j/p->rot);
+            double a=text_position(s,s->pos+i)*pow(p->base,-2.0*j/p->rot);
             if (gemma) {
                 double b=(s->pos+i)*pow(m->local_base,-2.0*j/p->rot);
                 local[i*p->rot+j]=cos(b);
@@ -720,7 +726,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
 }
 
 int flash_can_verify(const FlashState *s) {
-    return s->partial && !s->sampling && !s->image && s->cap>=4 &&
+    return s->partial && !s->sampling && s->cap>=4 &&
            s->model->shape->family!=FLASH_HYBRID;
 }
 
@@ -768,6 +774,7 @@ int flash_prompt4(FlashState *s,const int *tokens) {
 int flash_verify4(FlashState *s,const int *tokens,int *best) {
     const FlashShape *p=s->model->shape;
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
+        (s->image && s->pos<s->image_start+FV_TOKENS) ||
         fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4)) return 1;
     return flash_can_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
 }
@@ -801,9 +808,8 @@ int flash_step(FlashState *s,int token,int *best) {
         for (int i=0;i<p->width;i++) x[i]*=gain;
     }
     for (int i=0;i<p->rot/2;i++) {
-        int pos=s->pos;
+        int pos=text_position(s,s->pos);
         if (visual) pos=s->image_start+(i<8 ? 0 : i<20 ? patch/12 : patch%12);
-        else if (s->image && patch>=FV_TOKENS) pos-=FV_TOKENS-12;
         double a=pos*pow(p->base,-2.0*i/p->rot);
         if (p->family==FLASH_GEMMA3) {
             double b=pos*pow(m->local_base,-2.0*i/p->rot);

@@ -102,8 +102,11 @@ download and accepts a local file or URL as well.
 Inputs up to 16 megapixels are resized to a fixed 336 by 336 RGB grid.
 Non-square images are stretched. The 24-layer encoder merges four patches
 per embedding and adds 144 visual positions plus two delimiters to the
-prompt. The estimate charges the projector and a further 256 MiB for
-image processing. Video, arbitrary aspect ratios, image requests over
+prompt. Greedy generation can draft from the text after the image.
+The verifier uses the same rotary positions as ordinary generation and
+keeps all 144 image rows in the cache. The estimate charges the
+projector and a further 256 MiB for image processing. Video,
+arbitrary aspect ratios, image requests over
 HTTP and image input on other profiles remain unsupported.
 
 ## Which files to target
