@@ -658,7 +658,8 @@ master that had rewritten `fdecode.c` and `g4run.c` (1.23x, 1.97x and
 1.32x again, from 48.05, 22.23 and 8.54 to 59.26, 43.70 and 11.30
 tok/s). The gap that remains is arithmetic rather than structural: the
 projection kernel reaches roughly a quarter of this core's FMA peak, and
-attention is still a scalar loop over positions.
+attention still repeated the same KV-row reads per query head, which the
+next section addresses.
 
 `make build/ggemm-test && ./build/ggemm-test` compares the batched
 projection against the per-row kernels on the shapes the decoders
@@ -674,6 +675,48 @@ themselves over the lane pool (slower than parallelising each projection
 over its own output rows), and two cache-blocked GEMM formulations that
 accumulated into a full-size buffer read and written per microkernel
 call.
+
+### Shared KV rows and batched chunk attention
+
+The Flash CPU attention loop walked query heads and unpacked the KV row
+for each one. The cache stores KV rows, so with 32 query heads over 8 KV
+heads (Sophon-4B) each row was read and unpacked four times per
+position, and eight times with 4 KV heads (Qwen3-Coder-30B). Measured
+attention was 28.6% of a 223-position chunk on Sophon, and the traffic
+arithmetic matched the time: 223 positions x ~655 visible x 4 KB per
+position x 4x x 36 layers = 86 GB at 20 GB/s = 4.3 s, measured 4.29 s.
+
+`attend_group()` now works per KV-head group: it unpacks a KV row once
+and scores every query head that shares it, keeping each head's online
+softmax arithmetic and summation order unchanged. The chunk path no
+longer calls `attend()` once per position (which was 95% of all prefill
+dispatches on Sophon); one dispatch packs every chunk K/V row into the
+FP16 cache and one more runs attention as (position, KV head) tasks
+across the lane pool.
+
+Q6_K was also added to the batched packed-weight projection
+(`gg_dequant_q6k_block`): all 36 `ffn_down` matrices in Sophon Q4_K_M
+are Q6_K and were still falling back to the per-row dot kernel.
+
+Pool and phase accounting (`CF_POOL_STATS=1`, `CF_PHASE=1`) report
+dispatch counts and the split between lock, lane-0 work and wait, so
+synchronisation cost is measured rather than guessed at. An empty
+16-lane dispatch costs 24 us in the condvar pool.
+
+Measured on this machine, 768-token prompt, alternating medians,
+greedy output byte-identical on the counting, code, short, long and
+very-long oracles:
+
+| Model | Prefill before | Prefill after | Decode before | Decode after |
+|---|---:|---:|---:|---:|
+| Sophon-4B Q4_K_M | 60.1 | 87.3 (1.45x) | 25.7 | 29.6 (1.15x) |
+| Qwen3-Coder-30B-A3B Q4_K_M | 44.2 | 59.3 (1.34x) | 12.9 | 13.4 (1.04x) |
+| Gemma4-31B Q4_K_M | 11.3 | 12.3 | - | - |
+
+Attempts that lost (see [XP](rules/XP.md)): raising the lane cap from
+16 to 32 (Sophon prefill +11% but Qwen3-Coder prefill -8% and decode
+-10%/-16% on the two models from SMT contention and more expensive
+wakeups).
 
 Reproduce:
 

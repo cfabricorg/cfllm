@@ -4013,3 +4013,51 @@ Write the reference first, make it obviously correct, and check the
 magnitude of both sides before trusting a tolerance. `gg_pack_k`'s
 contract is one block per call; the test now packs a row block by block
 and its differences are 1e-5 to 3e-3 on every shape.
+
+
+## Attention read the KV cache once per query head, not per KV head
+
+The Flash CPU attention loop walked query heads. Each unpacked its KV
+row from the FP16 cache, so a row was read and converted `heads/kv`
+times: four times on Sophon-4B (32 heads, 8 KV heads) and eight on
+Qwen3-Coder-30B (4 KV heads). On a 223-position chunk the attention
+phase measured 4.29 s and the cache-traffic arithmetic matched it
+exactly: 223 positions x ~655 visible x 4 KB per position x 4 x 36
+layers = 86 GB at 20 GB/s.
+
+Grouping by KV head (unpack a row once, score every query head sharing
+it, keep each head's online-softmax order unchanged) cut attention to
+0.90 s and prefill from 60.1 to 87.3 tok/s on Sophon; Qwen3-Coder went
+44.2 to 59.3. The same `heads()` function serves decode, so decode rose
+25.7 to 29.6 tok/s (1.15x) and 12.9 to 13.4 (1.04x). Chunk attention
+also stopped dispatching per position; that had been 95% of Sophon's
+prefill dispatches and is now two dispatches per layer.
+
+## Measure the lane pool before calling its cost small
+
+An empty 16-lane `q_parallel` dispatch measured 24 us (condvar
+broadcast, 15 workers, `p->pending` update), against 1.2 us for a spin
+barrier. On 32k dispatches per prompt that is a 0.8 s floor, and the
+measured lock+wait share was 3.5 s of 12.8 s prefill and 0.38 s of 1.4 s
+decode before attention batching. Batching the per-position attention
+dispatches cut prefill dispatch count 32,329 to 6,085. A hybrid
+spin-then-sleep pool is the obvious next step for the remaining wait,
+which is still ~17-19% of prefill and ~20% of decode; it has not been
+implemented yet.
+
+## More lanes are not automatically faster
+
+Raising the lane cap from 16 to 32 (32 hardware threads on this box)
+gave +11% Sophon prefill but -8% Qwen3-Coder prefill and -10%/-16%
+decode on the two models. SMT siblings share execution units and every
+dispatch has to wake twice as many workers; decode calls the pool
+hundreds of times per token. Keep 16 lanes.
+
+## Q6_K was left out of the batched projection
+
+`gg_gemm` only handled Q4_K, but all 36 `ffn_down` matrices in Sophon
+Q4_K_M are Q6_K, as is `output.weight` in Qwen3-Coder: a third of
+Sophon's weight bytes was still on the per-row dot8 path. Adding a
+`gg_dequant_q6k_block` mirroring `q6_block()` and wiring it into the
+GEMM gave 1.06x prefill on Sophon and 1.02x on Qwen3-Coder. Check
+per-tensor quantisation types before assuming a GEMM covers the model.
