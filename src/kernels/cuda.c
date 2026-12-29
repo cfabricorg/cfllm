@@ -989,7 +989,7 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
 // weights and activation buffers are device addresses even on discrete GPUs.
 #include "linear.h"
 static int (*linear_download)(void *,Address,size_t);
-static void *linear_fn,*linear_q4,*linear_q6;
+static void *linear_fn,*linear_q4,*linear_q5,*linear_q6;
 static Address linear_params;
 
 static int linear_activate(void) {
@@ -1013,8 +1013,8 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     Address gg[]={w,x,y,rows,cols,n};
     void *fn=linear_fn;
     int warps=rows*((n+3)/4);
-    if (type==LINEAR_Q4_K || type==LINEAR_Q6_K) {
-        fn=type==LINEAR_Q4_K ? linear_q4 : linear_q6;
+    if (type==LINEAR_Q4_K || type==LINEAR_Q5_K || type==LINEAR_Q6_K) {
+        fn=type==LINEAR_Q4_K ? linear_q4 : type==LINEAR_Q5_K ? linear_q5 : linear_q6;
         if (linear_upload(linear_params,gg,sizeof(gg))) return 1;
     } else if (linear_upload(linear_params,args,sizeof(args))) return 1;
     return enqueue(fn,(Address *)linear_params,(warps+3)/4,128,NULL);
@@ -1028,7 +1028,8 @@ int cuda_linear_driver(LinearDriver *d) {
     BIND(linear_download,"cuMemcpyDtoH_v2")
     size_t available,total;
     if (check(info(&available,&total),"query memory") ||
-        LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) || LOAD_KERNEL(linear_q6,ggq6) ||
+        LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) ||
+        LOAD_KERNEL(linear_q5,ggq5) || LOAD_KERNEL(linear_q6,ggq6) ||
         (!linear_params && linear_alloc(&linear_params,9*sizeof(Address)))) return 1;
     *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch};
     return 0;

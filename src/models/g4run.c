@@ -44,8 +44,13 @@ static void rows(void *arg,int lane,int lanes) {
     const G4Matrix *w=p->w;
     float row[G4_FF];
     for (int i=w->rows*lane/lanes;i<w->rows*(lane+1)/lanes;i++) {
-        gg_unpack(w->data+(long)i*w->stride,w->type,row,w->cols);
-        for (int r=0;r<p->n;r++) p->y[r*w->rows+i]=cf_dot(p->x+r*w->cols,row,w->cols);
+        const unsigned char *src=w->data+(long)i*w->stride;
+        const float *weights=(const float *)src;
+        if (w->type!=GG_F32) {
+            gg_unpack(src,w->type,row,w->cols);
+            weights=row;
+        }
+        for (int r=0;r<p->n;r++) p->y[r*w->rows+i]=cf_dot(p->x+r*w->cols,weights,w->cols);
     }
 }
 
@@ -138,7 +143,9 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
     for (int r=0;r<n;r++) {
         if (ids[r]<0 || ids[r]>=G4_VOCAB) return 1;
         float *x=s->x+r*G4_D;
-        gg_unpack(w->data+(long)ids[r]*w->stride,w->type,x,G4_D);
+        const unsigned char *src=w->data+(long)ids[r]*w->stride;
+        if (w->type==GG_F32) memcpy(x,src,G4_D*sizeof(float));
+        else if (gg_unpack(src,w->type,x,G4_D)) return 1;
         float scale=sqrtf(G4_D);
         for (int i=0;i<G4_D;i++) x[i]*=scale;
         angles(s->local+256*r,256,s->pos+r,10000,NULL);
@@ -189,9 +196,9 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
     s->prompt=malloc(cap*sizeof(int));
     if (!s->prompt) return 1;
     if (device==DEVICE_CUDA) {
-        int rc=cuda_g4_open(m,s->cap,&s->gpu);
+        int rc=m->staged ? CUDA_NEEDS_STAGING : cuda_g4_open(m,s->cap,&s->gpu);
         if (rc==CUDA_NEEDS_STAGING) {
-            if (!quiet) fprintf(stderr,"Gemma 4 CUDA: staged Q4_K and Q6_K projections, CPU attention\n");
+            if (!quiet) fprintf(stderr,"Gemma 4 CUDA: staged GGUF projections, CPU attention\n");
         } else if (rc) return 1;
     }
     if (!s->gpu) {
@@ -304,7 +311,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     if (putchar('\n')==EOF || fflush(stdout)) return 1;
     report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
                 device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
-                s->linear ? "Gemma 4 HIP projections including prompt" : "Gemma 4 CPU including prompt",start,generated);
+                s->linear ? "Gemma 4 GPU projections including prompt" : "Gemma 4 CPU including prompt",start,generated);
     return 0;
 }
 

@@ -5,7 +5,10 @@
 // weights and NVFP4 scale rows [rows,cols/16] remain valid until close.
 // Packed rows must contain whole blocks. Accumulation is FP32, with a
 // 32-lane tree reduction. Non-finite results fail the projection.
-enum { LINEAR_Q4_K=12, LINEAR_Q6_K=14, LINEAR_BF16=30, LINEAR_MXFP4=39, LINEAR_NVFP4=40 };
+enum { LINEAR_F32=0, LINEAR_F16=1, LINEAR_Q4_0=2, LINEAR_Q4_1=3,
+       LINEAR_Q5_0=6, LINEAR_Q5_1=7, LINEAR_Q8_0=8,
+       LINEAR_Q4_K=12, LINEAR_Q5_K=13, LINEAR_Q6_K=14, LINEAR_BF16=30,
+       LINEAR_MXFP4=39, LINEAR_NVFP4=40 };
 typedef int (*Linear)(int type,const void *weights,const unsigned char *scales,float factor,
                       int rows,int cols,const float *x,float *out,int n);
 

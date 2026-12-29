@@ -33,6 +33,13 @@ static __device__ inline float cf_cuda_warp_max(float x) {
 #undef ggproject
 #undef DOT
 #undef BLOCK_BYTES
+#define GG_Q5
+#define ggproject hip_q5
+#include "cuda/ggproject.c"
+#undef GG_Q5
+#undef ggproject
+#undef DOT
+#undef BLOCK_BYTES
 #define GG_Q6
 #define ggproject hip_q6
 #include "cuda/ggproject.c"

@@ -122,7 +122,7 @@ static const float *vector(Directory *d,int layer,const char *field,int width) {
 
 static int matrix(Directory *d,int layer,const char *field,int cols,int rows,G4Matrix *w) {
     GgufTensor *t=take(d,layer,field);
-    if (!t || (t->type!=GG_Q4_K && t->type!=GG_Q6_K) || t->rank!=2 ||
+    if (!t || !gg_row_bytes(t->type,cols) || t->rank!=2 ||
         t->dim[0]!=cols || t->dim[1]!=rows) return 1;
     w->data=d->base+t->offset;
     w->type=t->type;
@@ -159,6 +159,8 @@ static int bind_weights(Directory *d,G4Model *m) {
     for (int i=0;i<d->count;i++) {
         Entry *e=d->entries+i;
         if (!e->used && strncmp(e->t.name,"v.",2) && strncmp(e->t.name,"mm.",3)) return 1;
+        if (e->used && e->t.rank==2 && e->t.type!=GG_Q4_K && e->t.type!=GG_Q6_K)
+            m->staged=1;
     }
     return 0;
 }
@@ -188,7 +190,7 @@ int g4_open(G4Model *m,const char *path) {
     free(d.entries);
     fclose(f);
     if (bad) {
-        fprintf(stderr,"Expected a complete dense Gemma 4 31B GGUF with Q4_K/Q6_K matrices\n");
+        fprintf(stderr,"Expected a complete dense Gemma 4 31B GGUF with supported GGML matrices\n");
         g4_close(m);
     }
     return bad;

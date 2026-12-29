@@ -136,6 +136,12 @@ the same expert and retains one exact token prefix for subsequent turns.
 It replays the last matched prompt token when sampling a fresh response.
 The KV allocation grows on demand up to the configured context.
 
+The dense Gemma 4 31B loader accepts mixed F32, F16, BF16, Q4_0, Q4_1,
+Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K matrices with the same tensor shapes
+and FP32 vectors. Only Q4_K and Q6_K use the full CUDA decoder. Other
+mixtures use staged CUDA or HIP projections. Rebuild the HIP plugin
+with `make hip-plugin` when upgrading from the older projection interface.
+
 The shared projection cache holds immutable packed matrices up to half
 the free memory measured at startup. Qwen4 HIP reserves separate budgets
 for its grouped BF16 projections and the shared kernels. Uncached rows

@@ -115,6 +115,8 @@ static int multiply(int type,Address w,Address scales,float factor,int rows,int 
     int groups=(rows*((n+3)/4)+3)/4;
     if (type==LINEAR_Q4_K)
         hip_q4<<<groups,128>>>(weights,(float *)x,(float *)out,rows,cols,n);
+    else if (type==LINEAR_Q5_K)
+        hip_q5<<<groups,128>>>(weights,(float *)x,(float *)out,rows,cols,n);
     else if (type==LINEAR_Q6_K)
         hip_q6<<<groups,128>>>(weights,(float *)x,(float *)out,rows,cols,n);
     else
@@ -122,7 +124,7 @@ static int multiply(int type,Address w,Address scales,float factor,int rows,int 
                                     rows,cols,(float *)x,(float *)out,n,type);
     return failed(hipGetLastError());
 }
-extern "C" int cfllm_hip_linear(LinearDriver *driver) {
+extern "C" int cfllm_hip_linear_v2(LinearDriver *driver) {
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return 1;
     *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply};

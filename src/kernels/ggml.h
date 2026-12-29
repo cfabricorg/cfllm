@@ -2,7 +2,12 @@
 #define CFLLM_GGML_H
 enum { GG_F32=0, GG_F16=1, GG_Q4_0=2, GG_Q4_1=3, GG_Q5_0=6, GG_Q5_1=7, GG_Q8_0=8, GG_Q4_K=12, GG_Q5_K=13, GG_Q6_K=14, GG_BF16=30 };
 // Width in elements. K blocks hold 256 values, including the last block.
-static inline long gg_row_bytes(int type,int width) {
+#ifdef CFLLM_HIP_KERNELS
+static __device__ inline
+#else
+static inline
+#endif
+long gg_row_bytes(int type,int width) {
     if (width<=0) return 0;
     if (type==GG_F32) return width*4L;
     if (type==GG_Q4_0 || type==GG_Q4_1 || type==GG_Q5_0 || type==GG_Q5_1 || type==GG_Q8_0) {

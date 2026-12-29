@@ -68,9 +68,7 @@ static int project(int type,const void *weights,const unsigned char *sc,float fa
         stride=cols/2;
         scale=cols/16;
     } else if (type==LINEAR_MXFP4 && !(cols%32)) stride=cols/32*17;
-    else if (type==LINEAR_BF16) stride=cols*2;
-    else if (type==LINEAR_Q4_K || type==LINEAR_Q6_K) stride=gg_row_bytes(type,cols);
-    else return 1;
+    else stride=gg_row_bytes(type,cols);
     if (!stride) return 1;
     long bytes=(long)rows*stride, extra=(long)rows*scale;
     unsigned slot=(((Address)weights>>6)*0x9e3779b97f4a7c15UL >> 50);
@@ -146,7 +144,7 @@ Linear linear_open(int device,int share) {
     if (device==DEVICE_HIP) {
         void *lib=hip_library();
         if (!lib) return NULL;
-        int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear");
+        int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v2");
         if (!init || init(d)) {
             fprintf(stderr,"Cannot initialize HIP projections. Rebuild with make hip\n");
             return NULL;

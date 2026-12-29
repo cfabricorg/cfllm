@@ -10,6 +10,7 @@
 #define GRID __global__
 #endif
 #include "../linear.h"
+#include "ggvalue.h"
 
 LOCAL float fp4_value(unsigned code) {
     unsigned mag=code&7;
@@ -56,7 +57,7 @@ GRID void linear(const unsigned char *w,const unsigned char *scales,float factor
         if (count>1) b*=factor;
         if (count>2) c*=factor;
         if (count>3) d*=factor;
-    } else {
+    } else if (type==LINEAR_MXFP4) {
         w+=(unsigned long)row*(cols/32*17);
         for (unsigned j=lane;j<cols/2;j+=32) {
             unsigned block=j/16, k=j%16, at=block*32+k;
@@ -66,6 +67,14 @@ GRID void linear(const unsigned char *w,const unsigned char *scales,float factor
 #define MX(v) (scale*(lo*(v)[at]+hi*(v)[at+16]))
             ACCUMULATE(MX);
 #undef MX
+        }
+    } else {
+        w+=(unsigned long)row*gg_row_bytes(type,cols);
+        for (unsigned j=lane;j<cols;j+=32) {
+            float weight=gg_value(w,type,j);
+#define GG_TERM(v) (weight*(v)[j])
+            ACCUMULATE(GG_TERM);
+#undef GG_TERM
         }
     }
 #undef ACCUMULATE

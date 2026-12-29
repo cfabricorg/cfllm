@@ -33,6 +33,7 @@ typedef struct {
     const float *norm,*freq;
     G4Layer layers[G4_LAYERS];
     G4Tokenizer *tokenizer;
+    int staged; // Full CUDA kernels require Q4_K or Q6_K matrices.
 } G4Model;
 
 G4Tokenizer *g4_tokenizer(FILE *f,const GgufInfo *info);
