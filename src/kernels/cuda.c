@@ -982,7 +982,7 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
 // weights and activation buffers are device addresses even on discrete GPUs.
 #include "linear.h"
 static int (*linear_download)(void *,Address,size_t);
-static void *linear_fn,*linear_q4,*linear_q5,*linear_q6,*linear_kv,*linear_stage;
+static void *linear_fn,*linear_q4,*linear_q5,*linear_q6,*linear_kv,*linear_stage,*linear_wide_fn;
 static Address linear_params;
 
 static int linear_activate(void) {
@@ -1013,8 +1013,6 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     return enqueue(fn,(Address *)linear_params,(warps+3)/4,128,NULL);
 }
 
-static int linear_attend(Address q,Address k,Address v,Address out,Address sinks,int pos,int n,int window) {
-    Address args[]={q,k,v,out,sinks,pos,n,window};
 static int linear_ffstage(Address x,Address extra,Address out,int width,int n,int op,float eps) {
     unsigned bits;
     memcpy(&bits,&eps,4);
@@ -1024,6 +1022,15 @@ static int linear_ffstage(Address x,Address extra,Address out,int width,int n,in
         enqueue(linear_stage,(Address *)linear_params,(threads+127)/128,128,NULL);
 }
 
+static int linear_wide_launch(Address q,Address k,Address v,Address out,Address ids,int pos,int n,int stride) {
+    Address args[]={q,k,v,out,ids,pos,n,stride};
+    int warps=n*(stride==512 ? 16 : 32);
+    return linear_upload(linear_params,args,sizeof(args)) ||
+        enqueue(linear_wide_fn,(Address *)linear_params,warps/4,128,NULL);
+}
+
+static int linear_attend(Address q,Address k,Address v,Address out,Address sinks,int pos,int n,int window) {
+    Address args[]={q,k,v,out,sinks,pos,n,window};
     int warps=n*(sinks ? 64 : 32);
     return linear_upload(linear_params,args,sizeof(args)) ||
         enqueue(linear_kv,(Address *)linear_params,warps/4,128,NULL);
@@ -1045,9 +1052,9 @@ int cuda_linear_driver(LinearDriver *d) {
     size_t available,total;
     if (check(info(&available,&total),"query memory") ||
         (!peaks && LOAD_KERNEL(peaks,peaks)) ||
-        LOAD_KERNEL(linear_stage,ffstage) || LOAD_KERNEL(linear_kv,kvattend) || LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) ||
+        LOAD_KERNEL(linear_wide_fn,wideattend) || LOAD_KERNEL(linear_stage,ffstage) || LOAD_KERNEL(linear_kv,kvattend) || LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) ||
         LOAD_KERNEL(linear_q5,ggq5) || LOAD_KERNEL(linear_q6,ggq6) ||
         (!linear_params && linear_alloc(&linear_params,9*sizeof(Address)))) return 1;
-    *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch,linear_attend,linear_peaks,linear_ffstage};
+    *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch,linear_attend,linear_peaks,linear_ffstage,linear_wide_launch};
     return 0;
 }

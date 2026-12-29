@@ -26,7 +26,12 @@ typedef struct {
     int (*attend)(Address,Address,Address,Address,Address,int,int,int);
     int (*peaks)(Address,Address,int);
     int (*stage)(Address,Address,Address,int,int,int,float);
+    int (*wide)(Address,Address,Address,Address,Address,int,int,int);
 } LinearDriver;
+typedef int (*LinearWide)(unsigned long *,int,int,int,int,int,const float *,const float *,
+                          const float *,const int *,float *);
+int linear_wide(unsigned long *stamp,int layer,int context,int stride,int pos,int n,
+                const float *q,const float *keys,const float *values,const int *selected,float *out);
 // gate, up and down in order. A zero result requests the slabbed path.
 typedef struct {
     int type;

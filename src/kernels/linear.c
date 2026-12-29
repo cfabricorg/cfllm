@@ -3,6 +3,7 @@
 #include "linear.h"
 #include "ggml.h"
 #include "cuda/peaks.h"
+#include "cuda/attention.h"
 #include "../config.h"
 #include <dlfcn.h>
 #include <math.h>
@@ -20,8 +21,16 @@ typedef struct {
     long bytes,extra;
 } Entry;
 
+typedef struct {
+    Address device;
+    unsigned long stamp;
+    int valid,cap;
+} Mirror;
+
 static struct {
     LinearDriver driver;
+    Mirror mirror[64];
+    unsigned long serial,wide_budget,wide_used;
     Entry table[SLOTS];
     unsigned long room;
     int count;
@@ -258,7 +267,63 @@ LinearAttention linear_attention(int layers,int stride,int context) {
     return attend_tile;
 }
 
+// Each layer has one bounded device mirror. A stamp is issued after
+// successful completion and belongs to a single host KV instance. Another
+// request reusing the device slot forces a refill from its own host cache.
+int linear_wide(unsigned long *stamp,int layer,int context,int stride,int pos,int n,
+                const float *q,const float *keys,const float *values,const int *selected,float *out) {
+    LinearDriver *d=&state.driver;
+    int local=stride==4096,qwen=stride==512;
+    if (!d->wide || !state.wide_budget || pos<0 || n<1 || n>TILE ||
+        layer<0 || layer>=64 || (!local && !qwen && stride!=2048)) return 0;
+    int end=pos+n;
+    if (end<64 || end>context) { *stamp=0; return 0; }
+    unsigned long row=stride*sizeof(float);
+    int rc=-1;
+    pthread_mutex_lock(&lock);
+    Mirror *m=state.mirror+layer;
+    if (d->activate()) goto done;
+    if (!m->device) {
+        unsigned long bytes=state.wide_budget/(qwen ? 11 : 40);
+        int cap=local && context>2048 ? 2048 : context;
+        if (!local && bytes/(2*row)<cap) cap=bytes/(2*row);
+        if (cap<64 || 2*row*cap>state.wide_budget-state.wide_used ||
+            d->alloc(&m->device,2*row*cap)) {
+            m->device=0;
+            rc=0;
+            goto done;
+        }
+        m->cap=cap;
+        state.wide_used+=2*row*cap;
+    }
+    if (!local && end>m->cap) { rc=0; goto done; }
+    int first=*stamp && *stamp==m->stamp && m->valid==pos ? pos : 0;
+    if (local && end-first>m->cap) first=end-m->cap;
+    Address k=m->device,v=k+row*m->cap;
+    m->stamp=0;
+    while (first<end) {
+        int slot=first%m->cap,take=end-first;
+        if (take>m->cap-slot) take=m->cap-slot;
+        if (d->put(k+slot*row,keys+(long)slot*stride,take*row) ||
+            d->put(v+slot*row,values+(long)slot*stride,take*row)) goto done;
+        first+=take;
+    }
+    int channels=stride==2048 ? 16384 : 8192;
+    if (d->put(state.x,q,n*channels*sizeof(float)) ||
+        (selected && d->put(state.z,selected,n*ATTENTION_STRIDE*sizeof(int))) ||
+        d->wide(state.x,k,v,state.y,selected ? state.z : 0,pos,n,stride) ||
+        d->get(out,state.y,n*(qwen ? 4096 : channels)*sizeof(float))) goto done;
+    m->valid=end;
+    *stamp=m->stamp=++state.serial;
+    rc=1;
+done:
+    if (rc<=0) *stamp=0;
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+
 void linear_close(void) {
+    for (int i=0;i<64;i++) if (state.mirror[i].device) state.driver.release(state.mirror[i].device);
     if (state.kv) state.driver.release(state.kv);
     for (int i=0;i<SLOTS;i++) if (state.table[i].host) state.driver.release(state.table[i].device);
     if (state.slab) state.driver.release(state.slab);
@@ -275,7 +340,7 @@ Linear linear_open(int device,int share) {
     if (device==DEVICE_HIP) {
         void *lib=hip_library();
         if (!lib) return NULL;
-        int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v3");
+        int (*init)(LinearDriver *)=dlsym(lib,"cfllm_hip_linear_v4");
         if (!init || init(d) || !d->peaks) {
             fprintf(stderr,"Cannot initialize HIP projections. Rebuild with make hip\n");
             return NULL;
@@ -290,5 +355,15 @@ Linear linear_open(int device,int share) {
     }
     // Reserve room for the grouped Qwen4 BF16 cache when sharing the GPU.
     state.room=d->available/(share ? 4 : 2);
+    const char *enabled=getenv("CFLLM_GPU_KV");
+    if (!enabled || strcmp(enabled,"0")) {
+        state.wide_budget=d->available/8;
+        const char *mb=getenv("CFLLM_GPU_KV_MIB");
+        if (mb && *mb) {
+            char *end;
+            unsigned long value=strtoul(mb,&end,10);
+            state.wide_budget=*end || value>d->available/(4UL<<20) ? 0 : value<<20;
+        }
+    }
     return project;
 }

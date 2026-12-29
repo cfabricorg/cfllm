@@ -140,10 +140,16 @@ static int ff_stage(Address x,Address extra,Address out,int width,int n,int op,f
     ffstage<<<(threads+127)/128,128>>>((const float *)x,(const float *)extra,(float *)out,width,n,op,eps);
     return failed(hipGetLastError());
 }
-extern "C" int cfllm_hip_linear_v3(LinearDriver *driver) {
+static int wide_tile(Address q,Address k,Address v,Address out,Address ids,int pos,int n,int stride) {
+    int warps=n*(stride==512 ? 16 : 32);
+    wideattend<<<warps/4,128>>>((const float *)q,(const float *)k,(const float *)v,
+                               (float *)out,(const int *)ids,pos,n,stride);
+    return failed(hipGetLastError());
+}
+extern "C" int cfllm_hip_linear_v4(LinearDriver *driver) {
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return 1;
-    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile,reduce_head,ff_stage};
+    *driver={available,activate,allocate_buffer,release_buffer,put,get,multiply,attend_tile,reduce_head,ff_stage,wide_tile};
     return 0;
 }
 
