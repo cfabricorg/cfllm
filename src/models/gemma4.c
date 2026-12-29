@@ -23,16 +23,22 @@ static const Property expected[]={
 };
 enum { PROPS=sizeof(expected)/sizeof(*expected) };
 
+typedef struct { unsigned seen,ff; } Shape;
+
 static int check(FILE *f,const char *key,unsigned type,void *arg) {
     if (strncmp(key,"gemma4.",7)) return 0;
     key+=7;
-    unsigned *seen=arg;
+    Shape *shape=arg;
+    unsigned *seen=&shape->seen;
     for (int i=0;i<PROPS;i++) {
         const Property *p=expected+i;
         if (strcmp(key,p->name)) continue;
         union { unsigned u; float x; } v;
-        if ((*seen & (1u<<i)) || type!=p->type || fread(&v,4,1,f)!=1 ||
-            (type==4 ? v.u!=(unsigned)p->value : v.x!=p->value)) return -1;
+        if ((*seen & (1u<<i)) || type!=p->type || fread(&v,4,1,f)!=1) return -1;
+        if (!strcmp(key,"feed_forward_length")) {
+            if (!v.u || v.u>G4_FF || v.u%256) return -1;
+            shape->ff=v.u;
+        } else if (type==4 ? v.u!=(unsigned)p->value : v.x!=p->value) return -1;
         *seen |= 1u<<i;
         return 1;
     }
@@ -132,7 +138,7 @@ static int matrix(Directory *d,int layer,const char *field,int cols,int rows,G4M
     return 0;
 }
 
-static int bind_weights(Directory *d,G4Model *m) {
+static int bind_weights(Directory *d,G4Model *m,int ff) {
     m->freq=vector(d,-1,"rope_freqs",256);
     m->norm=vector(d,-1,"output_norm",G4_D);
     if (!m->freq || !m->norm || matrix(d,-1,"token_embd",G4_D,G4_VOCAB,&m->embed)) return 1;
@@ -152,9 +158,9 @@ static int bind_weights(Directory *d,G4Model *m) {
             matrix(d,i,"attn_q",G4_D,q,&b->q) || matrix(d,i,"attn_k",G4_D,b->kv,&b->k) ||
             (!global(i) && matrix(d,i,"attn_v",G4_D,b->kv,&b->v)) ||
             matrix(d,i,"attn_output",q,G4_D,&b->o) ||
-            matrix(d,i,"ffn_gate",G4_D,G4_FF,&b->gate) ||
-            matrix(d,i,"ffn_up",G4_D,G4_FF,&b->up) ||
-            matrix(d,i,"ffn_down",G4_FF,G4_D,&b->down)) return 1;
+            matrix(d,i,"ffn_gate",G4_D,ff,&b->gate) ||
+            matrix(d,i,"ffn_up",G4_D,ff,&b->up) ||
+            matrix(d,i,"ffn_down",ff,G4_D,&b->down)) return 1;
     }
     for (int i=0;i<d->count;i++) {
         Entry *e=d->entries+i;
@@ -177,14 +183,14 @@ int g4_open(G4Model *m,const char *path) {
     if (!f) { perror(path); return 1; }
     GgufInfo info;
     Directory d={0};
-    unsigned seen=0;
-    int bad=gguf_header(f,&info,check,&seen) || strcmp(info.arch,"gemma4") ||
-            seen!=(1u<<(PROPS+2))-1 || info.tensors<833 || info.tensors>2048 ||
+    Shape shape={0};
+    int bad=gguf_header(f,&info,check,&shape) || strcmp(info.arch,"gemma4") ||
+            shape.seen!=(1u<<(PROPS+2))-1 || info.tensors<833 || info.tensors>2048 ||
             info.vocab!=G4_VOCAB || info.pairs!=514906;
     if (!bad) {
         d.count=info.tensors;
         d.entries=calloc(d.count,sizeof(Entry));
-        bad=!d.entries || directory(f,m,&d,info.alignment) || bind_weights(&d,m) ||
+        bad=!d.entries || directory(f,m,&d,info.alignment) || bind_weights(&d,m,shape.ff) ||
             !(m->tokenizer=g4_tokenizer(f,&info));
     }
     free(d.entries);

@@ -210,7 +210,7 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
         (unsigned long)(parts>1 ? g->partial : s->a),g->pos,b->width,n,parts};
     unsigned long merge[]={(unsigned long)g->partial,0,(unsigned long)s->a,
                            parts,n*G4_HEADS,b->width,b->width};
-    unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*G4_FF};
+    unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*b->gate.rows};
     if (g4_norm(g,n,s->x,b->input,s->h,0,NULL)) return 1;
     const void *input=g4_input(g,s->h,G4_D,n);
     if (g4_project(g,&b->q,input,s->q,n) ||
@@ -225,9 +225,9 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
     input=g4_input(g,s->h,G4_D,n);
     return g4_project(g,&b->gate,input,s->gate,n) ||
            g4_project(g,&b->up,input,s->up,n) ||
-           g4_grid(g,g->act,n*G4_FF/256,256,act,sizeof(act)) ||
+           g4_grid(g,g->act,n*b->gate.rows/256,256,act,sizeof(act)) ||
            (g->energy && g4_energy(g,b,n)) ||
-           g4_project(g,&b->down,g4_input(g,s->gate,G4_FF,n),s->h,n) ||
+           g4_project(g,&b->down,g4_input(g,s->gate,b->down.cols,n),s->h,n) ||
            g4_norm(g,n,s->h,b->out,s->x,1,b->scale);
 }
 

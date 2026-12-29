@@ -81,3 +81,26 @@ device until a request finishes. Profiling adds work and about 7 MB of disk
 writes per request. Leave the variable unset for production benchmarks.
 Protect the profile as workload data. Rare token counts can be identifying.
 Retained activity is a calibration statistic and cannot establish accuracy.
+
+## Build and run a smaller GGUF
+
+```sh
+./cfllm compact gemma4:31b build/coding.stats build/models/gemma4-code-16128.gguf 16128
+./cfllm --cuda -n 64 run build/models/gemma4-code-16128.gguf 'Write a C function to reverse a list.'
+python3 tests/gemma4-tools.py cli build/models/gemma4-code-16128.gguf
+```
+
+The last number is the new feed-forward width. Choose a positive multiple
+of 256 below the parent's width. 16,128 keeps 75% of the original 21,504
+channels in each of 60 layers. Selection is independent for each layer.
+The default `channels` mode copies gate and up rows, gathers the matching
+down columns and re-encodes each down row in its original Q4_K or Q6_K
+format. Append `blocks` to select whole groups of 256 channels and copy
+the down blocks without any additional quantization error. Both modes are
+lossy because they drop channels. Both preserve the full output vocabulary.
+
+The builder reads a complete snapshot while the parent can continue
+collecting activity. Use a fresh output name for every revision. Only
+deploy after the command exits successfully and held-out checks pass.
+Subsequent builds from the full model can bring back previously dropped
+channels. A profile collected from a subset is specific to that subset.
