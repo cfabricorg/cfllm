@@ -7,9 +7,13 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
               const char *image,const char *projector,const Sampling *defaults) {
     double start=seconds();
     FlashEngine e;
+    if (limit<1 || limit>=(context ? context : 8192)) {
+        fprintf(stderr,"Invalid Flash context or completion limit\n");
+        return 1;
+    }
     if (fs_load(&e,path,context,device,budget,1)) return 1;
     context=e.cap;
-    if (limit<1 || limit>=context) {
+    if (limit>=context) {
         fs_unload(&e);
         fprintf(stderr,"Invalid Flash context or completion limit\n");
         return 1;
