@@ -371,17 +371,14 @@ static int learned_draft(State *s,int n,int room) {
 }
 
 static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached) {
-    // Reuse complete identical tiles for ordinary prompt processing.
-    // On an exact repeat, leave two prompt rows for a learned tile.
-    // This preserves the multi-row attention and projection arithmetic
-    // and leaves room to verify up to G4_TILE-2 learned tokens.
+    // A verified partial tile needs only the changed suffix and a
+    // minimum of two prompt rows for multi-row projection arithmetic.
     int joint=limit>3 && s->learn && s->lookup && !s->profile &&
               !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1) &&
               cuda_g4_uses_mma(s->gpu);
     int reuse=0;
     while (reuse<s->count && reuse<n-1 && ids[reuse]==s->prompt[reuse]) reuse++;
-    if (joint && n>=2 && n%G4_TILE!=1 && n==s->count &&
-        reuse==n-1 && ids[n-1]==s->prompt[n-1]) reuse=n-2;
+    if (joint) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_RING);
     else reuse-=reuse%G4_TILE;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;

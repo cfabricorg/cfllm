@@ -159,6 +159,20 @@ static int check_copy(void) {
     return 0;
 }
 
+static int check_prefix(void) {
+    if (cf_g4_prefix(59,70,70,32,2048)!=59 || cf_g4_prefix(69,70,70,32,2048)!=68 ||
+        cf_g4_prefix(65,65,70,32,2048)!=64 || cf_g4_prefix(60,70,65,32,2048)!=32 ||
+        cf_g4_prefix(2047,2050,2050,32,2048)!=2016) return 1;
+    for (int n=1;n<2112;n++) {
+        for (int same=0;same<n;same++) {
+            int k=cf_g4_prefix(same,n,n,32,2048);
+            if (k<same-same%32 || k>same || k>=n) return 1;
+            if (k%32 && (n-k<2 || n-k>29 || n%32==1 || k/2048!=(n-1)/2048)) return 1;
+        }
+    }
+    return 0;
+}
+
 static int check_fallback(void) {
     int committed=0;
     // Six tokens in the first four tiles, then a highly predictable run.
@@ -197,7 +211,7 @@ int main(void) {
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);
-    if (check_fallback()) return 6;
+    if (check_fallback() || check_prefix()) return 6;
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||
         cf_g4_window(8,8,1)!=4 || cf_g4_window(4,4,1)!=0) return 7;

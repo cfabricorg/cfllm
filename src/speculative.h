@@ -64,6 +64,7 @@ int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int al
 int gpt_draft(const int *history,int n,int *draft,int capacity);
 
 // A zero window requests a brief return to ordinary generation.
+int cf_g4_prefix(int same,int previous,int prompt,int tile,int ring);
 int cf_g4_window(int width,int rows,int used);
 int cf_g4_rows(const int *ids,int proposals,int room,int vocab);
 

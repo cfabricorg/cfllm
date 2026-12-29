@@ -108,3 +108,18 @@ export proc cf_copy_span(stored: c_ptrConst(int(32)), n: int(32),
     }
     return 0:int(32);
 }
+
+// A changed suffix and a learned continuation can share a final tile.
+// Keep the usual aligned prefix across a ring wrap, for one-row FP32
+// endings, and when too little space would remain for verification.
+export proc cf_g4_prefix(same: int(32), previous: int(32), prompt: int(32),
+                         tile: int(32), ring: int(32)): int(32) {
+    const aligned = same - same%tile;
+    if prompt < 2 || prompt%tile == 1 then return aligned:int(32);
+    var keep = min(same:int, prompt:int-2);
+    // If a former one-row ending became part of the new prompt, run
+    // that position again using the new prompt's multi-row arithmetic.
+    if keep == previous && previous%tile == 1 then keep -= 1;
+    if prompt-keep > tile-3 || keep/ring != (prompt-1)/ring then return aligned:int(32);
+    return keep:int(32);
+}
