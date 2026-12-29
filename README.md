@@ -273,6 +273,38 @@ using up to 128 recent rows. It checks held-out answers and latency before
 trying the adapter on live traffic, and keeps the previous version for
 rollback. Check progress with `curl -sS http://127.0.0.1:8180/v1/router/stats`.
 
+## Prune and refit Gemma
+
+To reduce the model file itself, collect activity on representative prompts
+and build a new GGUF. The example records private token IDs. Replace the
+sample prompts with your own coding tasks before judging the result.
+
+```sh
+trial=$(mktemp -d build/gemma.XXXXXX)
+CFLLM_G4_PROFILE="$trial/parent.stats" ./cfllm --no-mtp --learn="$trial/parent.replay" \
+  -n 64 run etc/gemma4.toml --chat-stream tests/data/distill-prompts.jsonl
+./cfllm inspect "$trial/parent.stats" --keep 0.75 --replay "$trial/parent.replay"
+./cfllm compact gemma4:31b "$trial/parent.stats" "$trial/student.gguf" \
+  16128 channels --distill "$trial/parent.replay"
+./cfllm --cuda -n 192 run "$trial/student.gguf" \
+  'Write struct Node *reverse(struct Node *head) in C. The next pointer is called next. Only output the function.'
+```
+
+`16128` retains 75% of each feed-forward layer's channels. On the tested
+31B Q4_K_M model this reduced the GGUF from 18.32 to 15.17 GB. The
+result still has all 60 layers. `--distill` fits normalization weights
+against the parent. Dropping channels can hurt quality. Keep the parent and
+[test the candidate](doc/gemma-specialization.md#build-and-run-a-smaller-gguf)
+on new requests before switching. For continuous collection and checked
+rebuilds, see the [Gemma watcher](doc/gemma-specialization.md#automate-distillation-and-serving).
+
+For [Qwen4 pruning](doc/expert-pruning.md), preview savings before
+exporting. This plan keeps tool support and removes selected capabilities.
+
+```sh
+./cfllm inspect --prune-plan etc/gpu/qwen4.toml --drop-caps vision,audio,voice,mtp
+```
+
 ## More examples
 
 - [Coding tools and edits](doc/coding.md) covers a Qwen3-8B coding worker,
