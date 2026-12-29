@@ -11,7 +11,7 @@ import time
 
 def run(*args, fail=False):
     p = subprocess.run(["./cfllm", "diffusion", *map(str, args)], capture_output=True,
-                       text=True, timeout=30)
+                       text=True, stdin=subprocess.DEVNULL, timeout=30)
     assert (p.returncode > 0 if fail else p.returncode == 0), (args, p)
     return p
 
@@ -90,6 +90,19 @@ with tempfile.TemporaryDirectory() as root:
     assert model.read_bytes() == copy.read_bytes()
     p = run("run", model, "x", "-n", 5, "--steps", 4, "--repeat", 2)
     assert p.stdout == "xxxxx\n" and p.stderr.count("generated=5 passes=4 ") == 2
+    # The console keeps completed pairs, honors an initial message and
+    # resets history on /clear and /system. Tiny models continue raw prose.
+    p = subprocess.run(["./cfllm", "-q", "chat", "--json", "--timings", "--system", "s",
+                        "-n", "3", "--steps", "2", "diffusion", model, "a"],
+                       input="b\n/clear\na\n/system\na\n/bye\nignored\n",
+                       capture_output=True, text=True, timeout=15, check=True)
+    turns = list(map(json.loads, p.stdout.splitlines()))
+    assert [t["content"] for t in turns] == ["xxx"] * 4
+    assert [t["timings"]["prompt_n"] for t in turns] == [3, 8, 3, 1]
+    assert all(t["timings"]["generated"] == 3 for t in turns)
+    assert run("chat", model, "x", "-n", 3, "-q").stdout == "xxx\n"
+    run("chat", model, "x", "extra", fail=True)
+    run("chat", model, "--system", "x", "--system", "y", fail=True)
     p = run("run", model, "", "-n", 9, "--steps", 20, "--block-size", 4, "--threshold", .01)
     assert "generated=9 passes=3 " in p.stderr
     assert run("infill", model, "xy<mask>z", "-n", 7).stdout == "xxxxxxx\n"

@@ -184,6 +184,7 @@ static int diffusion_cli(int argc,char **argv) {
 
 static const Command commands[]={
     {"diffusion","Train and run masked or block diffusion models","diffusion run MODEL PROMPT [-n N] [--steps N] [--block-size N] [--raw]\n"
+        "  cfllm diffusion chat MODEL [MESSAGE] [--system TEXT] [-n N] [--steps N]\n"
         "  cfllm diffusion infill MODEL 'left <mask> right' [-n N]\n"
         "  cfllm diffusion serve MODEL [-p PORT] [-n N] [--steps N]\n"
         "  cfllm diffusion train TEXT NEW.safetensors [-n N] [--dim N] [--layers N]\n"
@@ -202,6 +203,7 @@ static const Command commands[]={
         "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_cli},
     {"chat","Chat with a local model","[options] chat MODEL [MESSAGE]\n"
         "  cfllm [options] chat qwen3 MODEL_DIR [MESSAGE]\n"
+        "  cfllm chat qwen3-bd3lm:0.6b [--steps N] [MESSAGE]\n"
         "  cfllm chat --system 'Keep replies short.' sophon:4b\n"
         "  Each line starts a turn. Use /clear, /system TEXT, /help or /bye.\n"
         "  Use -n to limit each reply and -q to hide timings.\n"
@@ -429,7 +431,7 @@ int main(int argc,char **argv) {
     }
     // Only scan options, never reinterpret a literal run prompt or the
     // value of --system as an output flag. Numeric -j keeps its old meaning.
-    int cmd=0,timings=0;
+    int cmd=0,timings=0,first_arg=0;
     for (int i=1;i<argc;i++) {
         const char *s=argv[i];
         if (!strcmp(s,"--timings")) {
@@ -446,16 +448,21 @@ int main(int argc,char **argv) {
         } else if (!cmd && (command(s) || !strcmp(s,"help"))) cmd=i;
         else if (cmd==1 && !strcmp(argv[1],"inspect") && !strcmp(s,"--vocab")) continue;
         else if (!strcmp(s,"-n") || !strcmp(s,"-p") || !strcmp(s,"-c") || !strcmp(s,"--context") ||
+                 !strcmp(s,"--steps") || !strcmp(s,"--block-size") || !strcmp(s,"--mode") ||
+                 !strcmp(s,"--temperature") || !strcmp(s,"--threshold") || !strcmp(s,"--seed") ||
                  !strcmp(s,"--system") || !strcmp(s,"--adapter") || !strcmp(s,"--vocab") ||
                  !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||
                  !strcmp(s,"--effort") || !strcmp(s,"--learn-from") || !strcmp(s,"--max-reasoning-tokens") ||
                  !strcmp(s,"--expert-top") || !strcmp(s,"--drop-experts") || !strcmp(s,"--drop-caps") ||
                  !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--chat") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
         else if (cmd && (!strcmp(argv[cmd],"inspect") || !strcmp(argv[cmd],"list"))) continue;
-        else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
+        else if (*s!='-') { first_arg=i; break; }
+        else if (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat")) break;
     }
+    int chat=cmd && (!strcmp(argv[cmd],"chat") || (!strcmp(argv[cmd],"diffusion") &&
+        cmd+1<argc && !strcmp(argv[cmd+1],"chat")));
     if (timings) {
-        if (timings>1 || !cli_json || !cmd || strcmp(argv[cmd],"chat")) {
+        if (timings>1 || !cli_json || !chat) {
             fprintf(stderr,"Use --timings once with chat --json\n");
             return 1;
         }
@@ -482,10 +489,11 @@ int main(int argc,char **argv) {
     // parsing. Only inspect the model slot, never the text of the prompt.
     if (!cmd && argc>1 && (!strcmp(argv[1],"train") || !strcmp(argv[1],"infill"))) cmd=1;
     if (cmd && cmd+1<argc) {
-        const char *verb=argv[cmd],*model=argv[cmd+1];
+        int at=first_arg>cmd ? first_arg : cmd+1;
+        const char *verb=argv[cmd],*model=argv[at];
         int explicit=!strcmp(model,"diffusion");
         int direct=!strcmp(verb,"infill") || diffusion_mode(model);
-        if ((explicit || direct) && (!strcmp(verb,"run") || !strcmp(verb,"serve") ||
+        if ((explicit || direct) && (!strcmp(verb,"run") || !strcmp(verb,"chat") || !strcmp(verb,"serve") ||
             !strcmp(verb,"tune") || !strcmp(verb,"eval") || !strcmp(verb,"infill") ||
             (explicit && !strcmp(verb,"train")))) {
             if (cli_json && !strcmp(verb,"serve")) return cli_usage("diffusion");
@@ -493,8 +501,8 @@ int main(int argc,char **argv) {
             if (!args) return 1;
             args[0]=argv[0]; args[1]="diffusion"; args[2]=argv[cmd];
             int n=3;
-            for (int i=1;i<argc;i++) if (i!=cmd && (!explicit || i!=cmd+1)) args[n++]=argv[i];
-            int result=cli_json ? json_text(n,args,dispatch) : diffusion_cli(n,args);
+            for (int i=1;i<argc;i++) if (i!=cmd && (!explicit || i!=at)) args[n++]=argv[i];
+            int result=cli_json && !chat ? json_text(n,args,dispatch) : diffusion_cli(n,args);
             free(args);
             return result;
         }
@@ -506,7 +514,7 @@ int main(int argc,char **argv) {
     }
     const char *name=cmd ? argv[cmd] : "help";
     int help=cmd && cmd+1<argc && (!strcmp(argv[cmd+1],"-h") || !strcmp(argv[cmd+1],"--help"));
-    if (!help && (!strcmp(name,"chat") || !strcmp(name,"bench") || !strcmp(name,"list"))) return dispatch(argc,argv);
+    if (!help && (chat || !strcmp(name,"bench") || !strcmp(name,"list"))) return dispatch(argc,argv);
     if (!help && !strcmp(name,"inspect") && argc==3) return json_inspect(argc,argv);
     return json_text(argc,argv,dispatch);
 }

@@ -601,9 +601,10 @@ static int diff_emit(void *arg,const char *piece) {
     return flash_emit(&o->out,piece,o->tail,&o->pending,0);
 }
 
-void diff_reply(int client,Diffusion *d,char *body,int chat) {
+void diff_reply(int client,Diffusion *d,char *body,int chat,char **answer) {
     DiffOutput response={0};
     Output *o=&response.out;
+    o->answer=answer;
     o->fd=client;
     o->chat=chat;
     DiffOptions opt=d->options;
@@ -683,9 +684,12 @@ void diff_reply(int client,Diffusion *d,char *body,int chat) {
         if (!o->stream) fail(client,500,"Diffusion inference failed");
         goto done;
     }
-    if (!o->stream && send_text(client,headers)) goto done;
+    if (answer) {
+        if (putchar('\n')==EOF || fflush(stdout)) goto done;
+    } else if (!o->stream && send_text(client,headers)) goto done;
     GenerationTiming timing;
     generation_timing(&timing,prefix+suffix,0,d->generated,0,start,d->first ? d->first : seconds(),seconds());
+    if (answer) report_chat_rates("chat",&timing,0,start,d->generated);
     finish_reply(o,prefix+suffix,d->generated,0,d->generated==opt.length ? "\"length\"" : "\"stop\"",usage,&timing);
     goto done;
 invalid:

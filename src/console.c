@@ -3,6 +3,7 @@
 #include "output.h"
 #include "timing.h"
 #include "models/fsession.h"
+#include "models/diffusion.h"
 #include "json.h"
 #include <stdio.h>
 #include <poll.h>
@@ -20,7 +21,7 @@ static void message(FILE *out,const char *role,const char *text) {
     fputc('}',out);
 }
 
-// TinyStories is a completion model. Continue its prose across turns.
+// For completion models continue the prose across turns.
 // All chat tokenizers take structured messages and insert their own controls.
 static char *request(const Console *c,const char *system,Turn *history,int count,const char *user) {
     char *body=NULL,*story=NULL;
@@ -29,7 +30,7 @@ static char *request(const Console *c,const char *system,Turn *history,int count
     if (!f) return NULL;
     fprintf(f,"{\"model\":\"%s\",\"max_tokens\":%d,",local_name(c->model),c->limit);
     int bad=0;
-    if (c->story) {
+    if (c->story || (c->diffusion && c->diffusion->tiny)) {
         size_t length;
         FILE *s=open_memstream(&story,&length);
         if (!s) { fclose(f); free(body); return NULL; }
@@ -64,7 +65,8 @@ static char *request(const Console *c,const char *system,Turn *history,int count
 
 static char *respond(const Console *c,char *body) {
     char *answer=NULL;
-    if (c->metal) {
+    if (c->diffusion) diff_reply(-1,c->diffusion,body,!c->diffusion->tiny,&answer);
+    else if (c->metal) {
         int rc=c->metal(body,c->limit,&answer);
         if (rc && rc!=422) fprintf(stderr,rc==400 ? "Invalid GPT-OSS chat or context exceeded\n" : "Metal decode failed\n");
     } else if (c->flash) flash_reply(-1,c->flash,body,1,c->thinking,&c->sampling,&answer);

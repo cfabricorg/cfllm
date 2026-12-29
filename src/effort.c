@@ -149,6 +149,7 @@ int qwen4_chat(char *body, int length) {
 #include <stdlib.h>
 
 const char *local_name(int model) {
+    if (model==LOCAL_DIFFUSION) return "diffusion";
     if (model==LOCAL_FLASH) return "flash";
     if (model==LOCAL_QWEN3) return "qwen3-8b";
     if (model==LOCAL_QWEN) return "qwen4";

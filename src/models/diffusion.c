@@ -4,6 +4,7 @@
 #include "qtoken.h"
 #include "qwen4.h"
 #include "../cli.h"
+#include "../local.h"
 #include "../pull.h"
 #include "../timing.h"
 #include <math.h>
@@ -303,9 +304,10 @@ static int run(Diffusion *d,const char *text,int infill,int repeat) {
 
 int diffusion_command(int argc,char **argv) {
     if (argc<4) return cli_usage("diffusion");
-    const char *verb=argv[2],*args[3],*adapter=NULL,*eval=NULL;
+    const char *verb=argv[2],*args[3],*adapter=NULL,*eval=NULL,*system=NULL;
     int train=!strcmp(verb,"train"),tune=!strcmp(verb,"tune"),test=!strcmp(verb,"eval");
     int serve=!strcmp(verb,"serve"),infill=!strcmp(verb,"infill"),generate=infill || !strcmp(verb,"run");
+    int chat=!strcmp(verb,"chat"),sample=generate || serve || chat;
     int cuda=0,device=0,automatic=0,mode=0,has_steps=0,threads=0,port=8181,repeat=1,count=0,epochs=1;
     int width=64,layers=2,batch=4;
     float lr=.001f;
@@ -327,15 +329,16 @@ int diffusion_command(int argc,char **argv) {
             mode=!strcmp(argv[i],"block") ? 2 : !strcmp(argv[i],"mdlm") ? 1 : !strcmp(argv[i],"ar") ? 3 : 0;
             if (!mode) return cli_usage("diffusion");
         } else if (!strcmp(s,"--adapter") && !train && !tune) adapter=argv[i];
+        else if (!strcmp(s,"--system") && chat && !system) system=argv[i];
         else if (!strcmp(s,"--eval") && train) eval=argv[i];
         else {
             char *end;
             double v=strtod(argv[i],&end);
             if (*end || end==argv[i] || !isfinite(v)) return cli_usage("diffusion");
 #define NUMBER(flag,allow,field,min,max) if (!strcmp(s,flag) && (allow) && v>=min && v<=(max) && v==(int)v) field=(int)v
-            NUMBER("-n",generate || serve || train,opt.length,1,train ? DIFF_TILE : DIFF_CONTEXT);
-            else NUMBER("--steps",generate || serve || train,opt.steps,1,10000000),has_steps=1;
-            else NUMBER("--seed",generate || serve || train,opt.seed,0,2147483647);
+            NUMBER("-n",sample || train,opt.length,1,train ? DIFF_TILE : DIFF_CONTEXT);
+            else NUMBER("--steps",sample || train,opt.steps,1,10000000),has_steps=1;
+            else NUMBER("--seed",sample || train,opt.seed,0,2147483647);
             else NUMBER("--block-size",!train,opt.block,1,DIFF_TILE);
             else NUMBER("--threads",1,threads,1,16);
             else NUMBER("--repeat",generate,repeat,1,1000);
@@ -344,14 +347,15 @@ int diffusion_command(int argc,char **argv) {
             else NUMBER("--batch",train,batch,1,256);
             else NUMBER("--epochs",tune,epochs,1,FHEAD_MAX_EPOCHS);
             else NUMBER("-p",serve,port,1,65535);
-            else if (!strcmp(s,"--temperature") && (generate || serve) && v>=0 && v<=2) opt.temperature=v;
-            else if (!strcmp(s,"--threshold") && (generate || serve) && v>0 && v<=1) opt.threshold=v;
+            else if (!strcmp(s,"--temperature") && sample && v>=0 && v<=2) opt.temperature=v;
+            else if (!strcmp(s,"--threshold") && sample && v>0 && v<=1) opt.threshold=v;
             else if (!strcmp(s,"--lr") && train && v>=1e-8 && v<=.1) lr=v;
             else return cli_usage("diffusion");
 #undef NUMBER
         }
     }
-    if ((!train && !generate && !tune && !test && !serve) || count!=(serve ? 1 : tune ? 3 : 2))
+    if ((!train && !sample && !tune && !test) ||
+        (chat ? count<1 || count>2 : count!=(serve ? 1 : tune ? 3 : 2)))
         return cli_usage("diffusion");
     if (mode==3 && (strcmp(verb,"run") || adapter || opt.threshold || has_steps)) return cli_usage("diffusion");
     q_threads(threads ? threads : train && width<=64 ? 1 : 8);
@@ -364,7 +368,7 @@ int diffusion_command(int argc,char **argv) {
     d->options=opt;
     d->client=-1;
     double start=seconds();
-    int bad=load(d,args[0],automatic && !device ? -1 : cuda,mode,adapter);
+    int bad=load(d,args[0],(automatic || chat) && !device ? -1 : cuda,mode,adapter);
     if (bad) fprintf(stderr,"Cannot load diffusion model %s or adapter\n",args[0]);
     else {
         if (!quiet) fprintf(stderr,"%s %s block=%d device_bytes=%ld load_ms=%.3f\n",
@@ -372,7 +376,11 @@ int diffusion_command(int argc,char **argv) {
             !d->gpu ? "CPU" : cuda==1 ? "CUDA-compact" : "CUDA-packed",
             d->options.block,d->device_bytes,1000*(seconds()-start));
         if (serve) bad=diff_listen(d,port);
-        else if (tune || test) bad=diff_tune(d,args[1],tune ? args[2] : NULL,epochs);
+        else if (chat) {
+            Console session={.interactive=1,.model=LOCAL_DIFFUSION,.diffusion=d,
+                .initial=count==2 ? args[1] : NULL,.system=system,.limit=opt.length};
+            bad=console_chat(&session);
+        } else if (tune || test) bad=diff_tune(d,args[1],tune ? args[2] : NULL,epochs);
         else bad=run(d,args[1],infill,repeat);
     }
     release(d);

@@ -15,7 +15,7 @@ typedef struct {
     int id,position;
     float confidence;
 } DiffChoice;
-typedef struct {
+typedef struct Diffusion {
     Flash model;
     FlashTokens *tokens;
     TensorFile file;
@@ -59,6 +59,6 @@ int diff_tune(Diffusion *d,const char *data,const char *output,int epochs);
 typedef int (*DiffEmit)(void *,const char *);
 int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit emit,void *arg);
 int diff_listen(Diffusion *d,int port);
-void diff_reply(int client,Diffusion *d,char *body,int chat);
+void diff_reply(int client,Diffusion *d,char *body,int chat,char **answer);
 int diffusion_command(int argc,char **argv);
 #endif

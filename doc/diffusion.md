@@ -7,11 +7,17 @@ The CUDA driver JIT compiles the embedded PTX.
 
 ```sh
 ./cfllm pull qwen3-bd3lm:0.6b
+./cfllm chat qwen3-bd3lm:0.6b
 ./cfllm run qwen3-bd3lm:0.6b --auto -n 64 --steps 32 'Explain recursion.'
 ./cfllm pull mdlm:11m
 ./cfllm run mdlm:11m 'KING:' -n 64 --temperature 0.8 --seed 42
 ./cfllm help diffusion
 ```
+
+Terminal chat loads the model once and includes previous turns in the
+prompt. Use `/clear` to reset history, `/system TEXT` to change the system
+prompt, or `/bye` to quit. For a local A2D snapshot use
+`./cfllm diffusion chat DIR --mode block` or `--mode mdlm`.
 
 ## Model selection
 
@@ -58,7 +64,8 @@ when that prefix reaches it.
 - Greedy decoding is the default. `--temperature` accepts 0 through 2.
   Nonzero temperature uses a seeded categorical draw and host-side scores.
   `--seed` defaults to 42. Near ties can differ across devices.
-- `--threads` controls 1 to 16 CPU lanes. Qwen defaults to CPU.
+- `--threads` controls 1 to 16 CPU lanes. Terminal chat defaults to
+  `--auto`. Other native diffusion commands default to CPU.
   `--auto` chooses packed CUDA on detected NVIDIA compute capability 8+
   and CPU otherwise. `--cuda` prepares Tensor Core tiles once, reuses
   packed activations across projections and reduces greedy scores on

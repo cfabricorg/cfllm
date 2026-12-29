@@ -34,6 +34,11 @@ def check(model, chat):
 parser = argparse.ArgumentParser()
 parser.add_argument("--causal", help="optional unmodified Qwen3-0.6B directory")
 options = parser.parse_args()
+conversation = subprocess.run(["./cfllm", "chat", "qwen3-bd3lm:0.6b"],
+                              input="What is 2 + 2?\n/clear\nWhat is 2 + 2?\n/bye\n",
+                              capture_output=True, text=True, timeout=300, check=True)
+assert conversation.stderr.count("BD3LM ") == 1
+assert conversation.stdout.count("4") >= 2, conversation.stdout
 if options.causal:
     answers = []
     for block in ("7", "32"):

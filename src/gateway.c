@@ -330,7 +330,7 @@ static void serve(int client, Story *state) {
         if (diffusion) {
             if (memchr(chat,0,length)) fail(client,400,"Invalid JSON body");
             else if (!is_chat && strcmp(buf,"POST /v1/completions HTTP/1.1")) fail(client,404,"Unsupported diffusion route");
-            else diff_reply(client,diffusion,chat,is_chat);
+            else diff_reply(client,diffusion,chat,is_chat,NULL);
             free(chat);
             return;
         }
