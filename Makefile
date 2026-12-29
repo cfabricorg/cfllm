@@ -408,7 +408,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(addprefix $(BUILD)/,tiled.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(addprefix $(BUILD)/,linear.ptx ffstage.ptx kvattend.ptx wideattend.ptx tiled.ptx split8.ptx hcres.ptx hcdown8.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 

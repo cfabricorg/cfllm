@@ -1012,8 +1012,9 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     if (type==LINEAR_Q4_K || type==LINEAR_Q5_K || type==LINEAR_Q6_K) {
         fn=type==LINEAR_Q4_K ? linear_q4 : type==LINEAR_Q5_K ? linear_q5 : linear_q6;
         if (linear_upload(linear_params,gg,sizeof(gg))) return 1;
-    } else if (linear_upload(linear_params,args,sizeof(args))) return 1;
-    return enqueue(fn,(Address *)linear_params,(warps+3)/4,128,NULL);
+        return enqueue(fn,(Address *)linear_params,(warps+3)/4,128,NULL);
+    }
+    return enqueue_values(fn,args,(warps+3)/4,128,NULL);
 }
 
 static int linear_ffstage(Address x,Address extra,Address out,int width,int n,int op,float eps) {
@@ -1021,22 +1022,19 @@ static int linear_ffstage(Address x,Address extra,Address out,int width,int n,in
     memcpy(&bits,&eps,4);
     Address args[]={x,extra,out,width,n,op,bits};
     int threads=n*(op<2 ? 32 : width);
-    return linear_upload(linear_params,args,sizeof(args)) ||
-        enqueue(linear_stage,(Address *)linear_params,(threads+127)/128,128,NULL);
+    return enqueue_values(linear_stage,args,(threads+127)/128,128,NULL);
 }
 
 static int linear_wide_launch(Address q,Address k,Address v,Address out,Address ids,int pos,int n,int stride) {
     Address args[]={q,k,v,out,ids,pos,n,stride};
     int warps=n*(stride==512 ? 16 : 32);
-    return linear_upload(linear_params,args,sizeof(args)) ||
-        enqueue(linear_wide_fn,(Address *)linear_params,warps/4,128,NULL);
+    return enqueue_values(linear_wide_fn,args,warps/4,128,NULL);
 }
 
 static int linear_attend(Address q,Address k,Address v,Address out,Address sinks,int pos,int n,int window) {
     Address args[]={q,k,v,out,sinks,pos,n,window};
     int warps=n*(sinks ? 64 : 32);
-    return linear_upload(linear_params,args,sizeof(args)) ||
-        enqueue(linear_kv,(Address *)linear_params,warps/4,128,NULL);
+    return enqueue_values(linear_kv,args,warps/4,128,NULL);
 }
 
 static int linear_peaks(Address scores,Address winners,int rows) {
