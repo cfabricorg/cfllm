@@ -349,7 +349,7 @@ static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
     } else if (!bad) putchar('\n');
     free(text);
     if (bad || fflush(stdout) || ferror(stdout)) return 1;
-    bench_tokens(t->count,generated,start,first,seconds());
+    bench_verified(t->count,q3_cached(),generated,q3_verified(),start,first,seconds());
     if (stop) q3_learn_finish();
     return 0;
 }

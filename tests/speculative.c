@@ -4,6 +4,21 @@
 #include <string.h>
 #include <stdlib.h>
 
+static int timing(void) {
+    BenchStats stats={0};
+    bench_stats=&stats;
+    bench_verified(120,74,40,32,1,1.5,2);
+    GenerationTiming *t=&stats.timing;
+    if (stats.generated!=40 || t->prompt_n!=46 || t->predicted_n!=8 ||
+        t->prompt_ms!=500 || t->predicted_per_second!=16) return 1;
+    // Prefill also verified the stop. There is no separate token rate.
+    bench_verified(16,0,8,9,1,2,2);
+    if (stats.generated!=8 || t->predicted_n || t->predicted_ms || t->predicted_per_second) return 1;
+    bench_tokens(12,9,1,2,3);
+    bench_stats=NULL;
+    return t->predicted_n!=8 || t->predicted_per_second!=8;
+}
+
 static int check_lookup(void) {
     CfLookup d;
     Sampling s={0};
@@ -356,7 +371,7 @@ static int check_fallback(void) {
 }
 
 int main(void) {
-    if (check_lookup() || check_seed() || check_copy() || check_code() || check_fields()) return 8;
+    if (timing() || check_lookup() || check_seed() || check_copy() || check_code() || check_fields()) return 8;
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);

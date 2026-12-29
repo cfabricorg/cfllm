@@ -668,7 +668,9 @@ int g4_next_id(void) {
 static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int device) {
     if (prepare(m,s,n+limit-1,device)) return 1;
     double start=seconds();
-    if (prefill(m,s,ids,n,limit,NULL)) return 1;
+    int cached=0;
+    if (prefill(m,s,ids,n,limit,&cached)) return 1;
+    int verified=s->available;
     double first=seconds();
     int generated=0;
     while (generated<limit) {
@@ -678,7 +680,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
         generated++;
     }
     if (putchar('\n')==EOF || fflush(stdout)) return 1;
-    bench_tokens(n,generated,start,first,seconds());
+    bench_verified(n,cached,generated,verified,start,first,seconds());
     report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
                 device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
                 s->linear ? "Gemma 4 GPU projections including prompt" : "Gemma 4 CPU including prompt",start,generated);

@@ -48,10 +48,15 @@ static inline void bench_verify(BenchStats *s,int offered,int rows,int used,doub
     v->us+=us;
 }
 
-static inline void bench_tokens(int prompt,int generated,double start,double first,double last) {
+static inline void bench_verified(int prompt,int cached,int generated,int verified,
+                                  double start,double first,double last) {
     if (!bench_stats) return;
     bench_stats->generated=generated;
-    generation_timing(&bench_stats->timing,prompt,0,generated,0,start,first,last);
+    generation_timing(&bench_stats->timing,prompt,cached,generated,verified,start,first,last);
+}
+
+static inline void bench_tokens(int prompt,int generated,double start,double first,double last) {
+    bench_verified(prompt,0,generated,0,start,first,last);
 }
 
 typedef struct {
