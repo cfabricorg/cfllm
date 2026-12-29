@@ -13,7 +13,7 @@ ln -s "$path" "$tmp/weights"
 PATH="" ./cfllm inspect "$tmp/weights" | grep -q '^architecture=gemma4 '
 if PATH="" ./cfllm --metal run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'supports --cpu' "$tmp/error"
-if PATH="" ./cfllm "$device" -n 1025 run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+if PATH="" ./cfllm "$device" -c 1024 -n 1025 run "$model" hi >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'context limit' "$tmp/error"
 if [ "$device" = --cuda ]; then
     # An explicit CUDA request must never silently run on CPU.

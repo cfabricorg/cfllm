@@ -10,7 +10,8 @@ typedef struct {
     unsigned packed[G4_TILE*G4_FF/2];
     unsigned char weights[8*G4_FF/256*210];
     float x[G4_TILE*G4_FF], y[G4_TILE*G4_FF+1], w[G4_D], scale;
-    float q[3*32*512], k[G4_CONTEXT*4096], v[G4_CONTEXT*4096];
+    float q[3*32*512], k[G4_RING*4096], v[G4_RING*4096];
+    float partial[3*32*4*514];
     float angle[3*512], qn[512], kn[512];
 } Data;
 static Data *cpu,*gpu;
@@ -113,9 +114,11 @@ static int dense_rows(void *norm,void *act) {
     return 0;
 }
 
-static int heads(void *rope,void *attend,int width,int pos) {
+static int heads(void *rope,void *attend,void *merge,int width,int pos) {
     int n=3,kv=width==256 ? 4096 : 2048;
-    float ones[512],ref[512],scores[G4_CONTEXT];
+    int cap=width==256 ? G4_RING : 4096;
+    int slot=pos%cap;
+    float ones[512],ref[512],scores[4096];
     for (int i=0;i<width;i++) {
         cpu->qn[i]=(i%19-9)/32.0f;
         cpu->kn[i]=(i%13-6)/16.0f;
@@ -123,17 +126,20 @@ static int heads(void *rope,void *attend,int width,int pos) {
     }
     for (int i=0;i<n*width;i++) cpu->angle[i]=sin(i*0.2);
     for (int i=0;i<n*32*width;i++) cpu->q[i]=(i%67-33)*0.0625f;
-    for (int i=0;i<(pos+n)*kv;i++) {
+    for (int i=0;i<cap*kv;i++) {
         cpu->k[i]=(i%41-20)/32.0f;
         cpu->v[i]=width==512 && i>=pos*kv ? NAN : (i%53-26)/32.0f;
     }
-    for (int i=0;i<kv && pos+n<G4_CONTEXT;i++)
-        cpu->k[(pos+n)*kv+i]=cpu->v[(pos+n)*kv+i]=NAN;
-    RUN(rope,n*(32+kv/width),width/2,ADDR(q),ADDR(k+pos*kv),ADDR(v+pos*kv),
+    // Poison the oldest excluded local position, or one future global row.
+    if (width==256 && pos>=G4_WINDOW) {
+        int excluded=(pos-G4_WINDOW)%cap;
+        for (int i=0;i<kv;i++) cpu->k[excluded*kv+i]=cpu->v[excluded*kv+i]=NAN;
+    }
+    RUN(rope,n*(32+kv/width),width/2,ADDR(q),ADDR(k+slot*kv),ADDR(v+slot*kv),
         ADDR(qn),ADDR(kn),ADDR(angle),width,kv);
     for (int r=0;r<n;r++) {
         for (int off=0;off<kv;off+=width) {
-            int p=(pos+r)*kv+off;
+            int p=(slot+r)*kv+off;
             for (int j=0;j<width;j++) ref[j]=width==512 ? ((p+j)%41-20)/32.0f : ((p+j)%53-26)/32.0f;
             cf_rms_row(ref,ones,ref,width,1e-6f);
             for (int j=0;j<width;j++) if (compare(cpu->v[p+j],ref[j],p+j)) return 1;
@@ -150,21 +156,25 @@ static int heads(void *rope,void *attend,int width,int pos) {
             for (int j=0;j<width;j++) if (compare(cpu->q[p+j],ref[j],p+j)) return 1;
         }
     }
-    RUN(attend,n*32,256,ADDR(q),ADDR(k),ADDR(v),ADDR(y),pos,width,kv);
+    int parts=width==256 ? 1 : (pos+n+1023)/1024;
+    RUN(attend,n*32*parts,256,ADDR(q),ADDR(k),ADDR(v),parts>1 ? ADDR(partial) : ADDR(y),pos,width,kv,parts);
+    if (parts>1) RUN(merge,n*32*width/128,128,ADDR(partial),0,ADDR(y),parts,n*32,width,width);
     for (int i=0;i<n*32;i++) {
         int offset=(i%32)/(32/(kv/width))*width;
-        cf_attend_row(cpu->q+i*width,cpu->k+offset,cpu->v+offset,scores,ref,pos+i/32+1,width,kv);
+        int end=pos+i/32+1;
+        int first=width==256 && end>G4_WINDOW ? end-G4_WINDOW : 0;
+        cf_attend_row(cpu->q+i*width,cpu->k+offset,cpu->v+offset,scores,ref,end-first,width,kv,first,cap);
         for (int j=0;j<width;j++) if (compare(cpu->y[i*width+j],ref[j],i*width+j)) return 1;
     }
     return 0;
 }
 
 int main(void) {
-    void *q4,*q6,*norm,*act,*rope,*attend,*host;
+    void *q4,*q6,*norm,*act,*rope,*attend,*merge,*host;
     unsigned long address;
     if (open_device(0) || LOAD_KERNEL(q4,ggq4) || LOAD_KERNEL(q6,ggq6) ||
         LOAD_KERNEL(norm,g4norm) || LOAD_KERNEL(act,geglu) ||
-        LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) ||
+        LOAD_KERNEL(rope,g4rope) || LOAD_KERNEL(attend,g4attend) || LOAD_KERNEL(merge,fmerge) ||
         check(alloc_host(&host,sizeof(Data),CU_MEMHOSTALLOC_DEVICEMAP),"test storage")) return 1;
     void *pack=NULL,*mma4=NULL,*mma6=NULL;
     int dev,major;
@@ -181,7 +191,9 @@ int main(void) {
         if (bad) puts("Packed CUDA projection failed");
         else if (dense_rows(norm,act)) { puts("CUDA norm or GeGLU failed"); bad=1; }
         else for (int w=256;w<=512 && !bad;w*=2)
-            bad=heads(rope,attend,w,0) || heads(rope,attend,w,G4_CONTEXT-3);
+            bad=heads(rope,attend,merge,w,0) || heads(rope,attend,merge,w,G4_WINDOW-3) ||
+                heads(rope,attend,merge,w,G4_WINDOW-1) || heads(rope,attend,merge,w,G4_RING+7) ||
+                heads(rope,attend,merge,w,w==256 ? G4_CONTEXT-3 : 4096-3);
     }
     if (check(free_host(host),"free test storage") || bad) return 1;
     puts("Gemma 4 CUDA projections, normalization, GeGLU, rotary and causal attention passed");

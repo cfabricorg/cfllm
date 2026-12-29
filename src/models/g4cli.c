@@ -55,8 +55,8 @@ done:
     return bad;
 }
 
-int g4_chat_cli(const char *path,const char *input,int limit,int device,int stream) {
-    if (limit<1 || limit>=G4_CONTEXT) return 1;
+int g4_chat_cli(const char *path,const char *input,int limit,int device,int stream,int cap) {
+    if (limit<1 || limit>=cap) return 1;
     FILE *in=!strcmp(input,"-") ? stdin : fopen(input,"rb");
     if (!in) { perror(input); return 1; }
     char line[65536];
@@ -72,7 +72,7 @@ int g4_chat_cli(const char *path,const char *input,int limit,int device,int stre
             if (!n || n==sizeof(line) || ferror(in) || memchr(line,0,n)) { bad=1; break; }
             line[n]=0;
         }
-        if (!started && g4_start(path,device)) { bad=1; break; }
+        if (!started && g4_start(path,device,cap)) { bad=1; break; }
         started=1;
         bad=answer(line,limit);
         if (bad || !stream) break;

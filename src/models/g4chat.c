@@ -41,6 +41,8 @@ void g4_chat_free(G4Chat *c) {
     for (int i=0;i<c->used;i++) free(c->history[i]);
     json_free(&c->j);
     free(c->body);
+    free(c->ids);
+    free(c->call);
 }
 
 static int functions(G4Chat *c) {
@@ -95,13 +97,13 @@ static void mark(Prompt *p,int token) {
     G4Chat *c=p->c;
     if (p->bad) return;
     if (p->len) {
-        int n=g4_text(c->tokenizer,p->text,p->len,c->ids+c->n,G4_CONTEXT-c->n);
+        int n=g4_text(c->tokenizer,p->text,p->len,c->ids+c->n,c->cap-c->n);
         if (n<0) { p->bad=1; return; }
         c->n+=n;
         p->len=0;
     }
     if (token<0) return;
-    if (c->n>=G4_CONTEXT) { p->bad=1; return; }
+    if (c->n>=c->cap) { p->bad=1; return; }
     c->ids[c->n++]=token;
 }
 
@@ -282,6 +284,11 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
     json_free(&raw);
     Json *j=&c->j;
     if (!c->body || !json_parse(j,c->body) || functions(c)) return 1;
+    if (!c->cap) c->cap=G4_DEFAULT;
+    if (c->cap<1 || c->cap>G4_CONTEXT) return 1;
+    c->ids=malloc(c->cap*sizeof(int));
+    c->call=malloc(c->cap*sizeof(int));
+    if (!c->ids || !c->call) return 1;
     c->tokenizer=t;
     Prompt p={.c=c};
     size_t msgs=json_get(j,1,"messages"),i=json_first(j,msgs);
@@ -342,7 +349,7 @@ int g4_chat_prompt(G4Chat *c,const G4Tokenizer *t,const char *body) {
         c->length=c->n-start;
         memcpy(c->call,c->ids+start,c->length*sizeof(int));
     }
-    return p.bad || c->n>=G4_CONTEXT;
+    return p.bad || c->n>=c->cap;
 }
 
 // Decode a span between control tokens. Preserve literal spaces and UTF-8,
@@ -468,7 +475,7 @@ int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call) {
         c->calls++;
         return 1;
     } else if (token!=G4_QUOTE && (token<107 || token>=G4_VOCAB)) return -1;
-    if (c->length==G4_CONTEXT) return -1;
+    if (c->length==c->cap) return -1;
     c->call[c->length++]=token;
     return 1;
 }

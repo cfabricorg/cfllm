@@ -24,9 +24,10 @@ struct G4Cuda {
     unsigned long weights;
     G4Control *host,*device;
     G4Work *work;
+    float *partial;
     int pos,cap,used;
     void *pack,*mma4,*mma6;
-    void *q4,*q6,*norm,*rope,*attend,*act,*top;
+    void *q4,*q6,*norm,*rope,*attend,*merge,*act,*top;
 };
 
 void cuda_g4_close(G4Cuda *g) {
@@ -64,7 +65,7 @@ static int g4_upload(unsigned long dst,const unsigned char *src,size_t bytes) {
 static int g4_setup(G4Cuda *g) {
     if (open_device(0) || LOAD_KERNEL(g->q4,ggq4) || LOAD_KERNEL(g->q6,ggq6) ||
         LOAD_KERNEL(g->norm,g4norm) || LOAD_KERNEL(g->rope,g4rope) ||
-        LOAD_KERNEL(g->attend,g4attend) || LOAD_KERNEL(g->act,geglu) ||
+        LOAD_KERNEL(g->attend,g4attend) || LOAD_KERNEL(g->merge,fmerge) || LOAD_KERNEL(g->act,geglu) ||
         LOAD_KERNEL(g->top,peaks)) return 1;
     unsigned long address;
     void *host;
@@ -73,13 +74,16 @@ static int g4_setup(G4Cuda *g) {
     if (check(map_host(&address,host,0),"map Gemma arguments")) return 1;
     g->device=(G4Control *)address;
     const G4Model *m=g->m;
-    size_t width=0;
-    for (int i=0;i<G4_LAYERS;i++) width+=m->layers[i].kv;
-    size_t bytes=sizeof(G4Work)+2*width*g->cap*sizeof(float);
+    size_t cache=0;
+    for (int i=0;i<G4_LAYERS;i++) cache+=2*g4_span(m->layers+i,g->cap);
+    int parts=(g->cap+G4_WINDOW-1)/G4_WINDOW;
+    size_t scratch=parts==1 ? 0 : G4_TILE*G4_HEADS*parts*514;
+    size_t bytes=sizeof(G4Work)+(cache+scratch)*sizeof(float);
     int rc=alloc_device(&address,bytes);
     if (rc==2) return CUDA_NEEDS_STAGING; // CUDA_ERROR_OUT_OF_MEMORY
     if (check(rc,"allocate Gemma workspace and KV")) return 1;
     g->work=(G4Work *)address;
+    g->partial=g->work->cache+cache;
 
     // Thor shares the host page tables. Otherwise upload the packed GGUF
     // once and translate each checked view by its byte offset in the file.
@@ -144,19 +148,24 @@ static int g4_norm(G4Cuda *g,int n,const float *x,const float *w,float *out,int 
 
 static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) {
     G4Work *s=g->work;
-    float *k=keys+g->pos*b->kv,*v=values+g->pos*b->kv;
+    int slot=g4_slot(b,g->pos);
+    float *k=keys+slot*b->kv,*v=values+slot*b->kv;
+    int parts=b->width==256 ? 1 : (g->pos+n+G4_WINDOW-1)/G4_WINDOW;
     const float *angle=b->width==256 ? s->local : s->global;
     unsigned long rope[]={(unsigned long)s->q,(unsigned long)k,(unsigned long)v,
         g4_weight(g,b->qnorm),g4_weight(g,b->knorm),(unsigned long)angle,b->width,b->kv};
     unsigned long attn[]={(unsigned long)s->q,(unsigned long)keys,(unsigned long)values,
-        (unsigned long)s->a,g->pos,b->width,b->kv};
+        (unsigned long)(parts>1 ? g->partial : s->a),g->pos,b->width,b->kv,parts};
+    unsigned long merge[]={(unsigned long)g->partial,0,(unsigned long)s->a,
+                           parts,n*G4_HEADS,b->width,b->width};
     unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*G4_FF};
     return g4_norm(g,n,s->x,b->input,s->h,0,NULL) ||
            g4_project(g,&b->q,s->h,s->q,n) ||
            g4_project(g,&b->k,s->h,k,n) ||
            (b->v.data && g4_project(g,&b->v,s->h,v,n)) ||
            g4_grid(g,g->rope,n*(G4_HEADS+b->kv/b->width),b->width/2,rope,sizeof(rope)) ||
-           g4_grid(g,g->attend,n*G4_HEADS,256,attn,sizeof(attn)) ||
+           g4_grid(g,g->attend,n*G4_HEADS*parts,256,attn,sizeof(attn)) ||
+           (parts>1 && g4_grid(g,g->merge,n*G4_HEADS*b->width/128,128,merge,sizeof(merge))) ||
            g4_project(g,&b->o,s->a,s->h,n) ||
            g4_norm(g,n,s->h,b->post,s->x,1,NULL) ||
            g4_norm(g,n,s->x,b->ffn,s->h,0,NULL) ||
@@ -170,6 +179,7 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best,float *scores) {
     if (!g || (pos && pos!=g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
+    if (pos%G4_RING+n>G4_RING) return 1;
     // A new prompt starts at zero. Causal attention only reads rows written since then.
     g->pos=pos;
     G4Work *s=g->work;
@@ -196,7 +206,7 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
             g4_touch(&b->down,page);
             if (i && i%4==0 && check(sync_stream(WORKER_STREAM),"synchronize Gemma layers")) return 1;
         }
-        long span=(long)g->cap*b->kv;
+        long span=g4_span(b,g->cap);
         bad=g4_layer(g,b,kv,kv+span,n);
         kv+=2*span;
     }

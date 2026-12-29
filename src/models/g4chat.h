@@ -19,8 +19,7 @@ typedef struct {
     G4Function tools[G4_TOOLS], *named;
     char *history[G4_HISTORY];
     int count,used,none,required,parallel;
-    int ids[G4_CONTEXT],n;
-    int call[G4_CONTEXT],length,calls,serial,channel;
+    int *ids,*call,cap,n,length,calls,serial,channel;
 } G4Chat;
 
 // Initialize to zero and free after each request, including rejected prompts.

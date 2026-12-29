@@ -28,23 +28,26 @@ export proc cf_geglu(gate: c_ptr(real(32)), up: c_ptrConst(real(32)), n: int(32)
     }
 }
 
-// One query, unscaled scores. Stride counts elements between time steps.
+// One query, unscaled scores. Wrap the absolute position for a
+// circular cache. Pass the context limit for contiguous storage.
 export proc cf_attend_row(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
                           v: c_ptrConst(real(32)), scores: c_ptr(real(32)),
                           y: c_ptr(real(32)), visible: int(32),
-                          width: int(32), stride: int(32)) {
+                          width: int(32), stride: int(32), first: int(32), capacity: int(32)) {
     var peak = -1e30:real(32);
     for t in 0..<visible {
-        const dot = + reduce [j in 0..<width] q[j]*k[t*stride+j];
+        const off = ((first+t) % capacity)*stride;
+        const dot = + reduce [j in 0..<width] q[j]*k[off+j];
         scores[t] = dot;
         peak = max(peak, dot);
     }
     var mass: real(32);
     for j in 0..<width do y[j] = 0.0:real(32);
     for t in 0..<visible {
+        const off = ((first+t) % capacity)*stride;
         const a = exp(scores[t]-peak);
         mass += a;
-        for j in 0..<width do y[j] += a*v[t*stride+j];
+        for j in 0..<width do y[j] += a*v[off+j];
     }
     forall j in 0..<width do y[j] /= mass;
 }

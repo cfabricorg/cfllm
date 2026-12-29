@@ -80,7 +80,7 @@ static int dense(int n) {
         x[i]=i ? 0 : 1;
         for (int t=0;t<3;t++) kv[t*1024+i]=t==2 ? NAN : 100+t+i%11;
     }
-    cf_attend_row(x,kv,kv,scores,y,2,n,1024);
+    cf_attend_row(x,kv,kv,scores,y,2,n,1024,0,2147483647);
     for (int i=0;i<n;i++)
         if (!(fabs(y[i]-(100+i%11+1/(1+exp(-1))))<2e-5)) return 1;
     return 0;

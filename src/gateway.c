@@ -261,7 +261,7 @@ static void serve(int client, Story *state) {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
             "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\","
             "\"max_model_len\":%d}]}\n",cfg.flash ? "flash" : local_name(model),
-            ink_context ? ink_context : qwen3 ? Q3_CONTEXT : gemma ? G4_CONTEXT : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
+            ink_context ? ink_context : qwen3 ? Q3_CONTEXT : gemma ? cfg.context : cfg.gptoss || cfg.flash ? cfg.context : cfg.snapshot ? q_context : 512);
         if (length>0 && (size_t)length<sizeof(models)) send_all(client,models,length);
         else fail(client,500,"Cannot format model list");
         return;
@@ -803,16 +803,22 @@ int main(int argc, char **argv) {
             return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA,image,projector,NULL);
         }
         if (!strcmp(info.arch,"gemma4")) {
-            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || context || vocab || draft_vocab || effort ||
+            if (context>G4_CONTEXT) {
+                fprintf(stderr,"Gemma 4 context limit is %d tokens\n",G4_CONTEXT);
+                return 1;
+            }
+            if (context) cfg.context=context;
+            if (!cfg.context) cfg.context=G4_DEFAULT;
+            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0 ||
                 thinking>=0 || flash_budget) {
-                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q and -n for greedy text generation\n");
+                fprintf(stderr,"Gemma 4 31B supports --cpu, --cuda, --hip, -q, -c and -n for text generation\n");
                 return 1;
             }
             if (chat_mode) return g4_chat_cli(path,argv[3],limit ? limit : 128,
-                                            device<0 ? DEVICE_CPU : device,chat_mode==2);
-            if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device);
-            if (g4_start(path,device)) return 1;
+                                            device<0 ? DEVICE_CPU : device,chat_mode==2,cfg.context);
+            if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device,cfg.context);
+            if (g4_start(path,device,cfg.context)) return 1;
             const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
             if ((warmup>=0 ? warmup : cfg.warmup) && g4_begin(hello,1)<0) {
                 fprintf(stderr,"Gemma 4 warmup failed\n");

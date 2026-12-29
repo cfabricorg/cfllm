@@ -1,5 +1,6 @@
 #include "config.h"
 #include "models/qwen4.h"
+#include "models/gemma4.h"
 #include "toml.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +58,11 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         if (!cfg->threads || (raw && raw->kind!=CFPKG_TOML_BOOL)) return 1;
         cfg->raw=raw && raw->as.boolean;
         keys+=(threads!=NULL)+(raw!=NULL);
+    } else if (cfg->profile==PROFILE_GEMMA4) {
+        CfPkgTomlValue *ctx=cfpkg_toml_table_get(model,"context");
+        cfg->context=ctx ? number(ctx,G4_CONTEXT) : G4_DEFAULT;
+        if (!cfg->context) return 1;
+        keys+=ctx!=NULL;
     } else if (cfg->profile==PROFILE_INKLING) {
         CfPkgTomlValue *ctx=cfpkg_toml_table_get(model,"context");
         CfPkgTomlValue *port=cfpkg_toml_table_get(model,"port");

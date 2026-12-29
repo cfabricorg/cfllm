@@ -341,9 +341,14 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
             return;
         }
     }
-    if (prompt==-2) fail(client,500,"Model evaluation failed");
+    if (model==LOCAL_GEMMA4 && prompt<0 && prompt!=-2) {
+        char error[192];
+        snprintf(error,sizeof(error),prompt==-3 ?
+            "Gemma 4 prompt and requested output exceed %d tokens. Reduce max_tokens or increase -c." :
+            "Invalid Gemma 4 messages or tool schema, or prompt exceeds %d tokens.",gc.cap);
+        fail(client,400,error);
+    } else if (prompt==-2) fail(client,500,"Model evaluation failed");
     else if (prompt==-1) fail(client,400,s ? "Invalid prompt or context exceeds 512 tokens" :
-                            model==LOCAL_GEMMA4 ? "Invalid Gemma 4 messages, tools or context exceeds 1024 tokens" :
                             model==LOCAL_QWEN3 ? "Invalid Qwen3 messages or context limit exceeded" :
                             model==LOCAL_GPT ? "Invalid GPT-OSS prompt or context limit exceeded" : "Empty Qwen4 prompt");
     else if (prompt>0) {

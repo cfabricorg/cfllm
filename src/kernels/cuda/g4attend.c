@@ -1,18 +1,22 @@
 #include "scratch.h"
 
-// One block per query head, one warp per visible score. The cache holds
-// at most one sliding window. Both head sizes use unscaled dot products.
+// A block scores at most 1024 positions. Global heads split long
+// prefixes into equal spans for a stable softmax merge in fmerge.
 void g4attend(const float *q,const float *k,const float *v,float *out,
-              unsigned pos,unsigned width,unsigned kv) {
-    unsigned head=cf_cuda_block(), tid=cf_cuda_thread(), lane=cf_cuda_lane();
-    unsigned visible=pos+head/32+1, offset=(head%32)*(kv/width)/32*width;
+              unsigned pos,unsigned width,unsigned kv,unsigned parts) {
+    unsigned block=cf_cuda_block(), head=block/parts, part=block%parts, tid=cf_cuda_thread(), lane=cf_cuda_lane();
+    unsigned end=pos+head/32+1, offset=(head%32)*(kv/width)/32*width;
+    unsigned first=width==256 ? (end>1024 ? end-1024 : 0) : end*part/parts;
+    unsigned visible=end*(part+1)/parts-first;
+    unsigned mask=width==256 ? 2047 : 0xffffffffu;
+    out+=parts==1 ? head*width : block*(width+2);
     q+=head*width;
     k+=offset;
     v+=offset;
     float *s=SHARED_FLOATS(1024);
     for (unsigned t=tid/32;t<visible;t+=8) {
         float dot=0;
-        for (unsigned j=lane;j<width;j+=32) dot+=q[j]*k[t*kv+j];
+        for (unsigned j=lane;j<width;j+=32) dot+=q[j]*k[((first+t)&mask)*kv+j];
         dot=cf_cuda_warp_sum(dot);
         if (!lane) s[t]=dot;
     }
@@ -29,7 +33,8 @@ void g4attend(const float *q,const float *k,const float *v,float *out,
     mass=cf_cuda_warp_sum(mass);
     for (unsigned j=tid;j<width;j+=256) {
         float sum=0;
-        for (unsigned t=0;t<visible;t++) sum+=s[t]*v[t*kv+j];
-        out[head*width+j]=sum/mass;
+        for (unsigned t=0;t<visible;t++) sum+=s[t]*v[((first+t)&mask)*kv+j];
+        out[j]=parts==1 ? sum/mass : sum;
     }
+    if (parts>1 && !tid) { out[width]=peak; out[width+1]=mass; }
 }

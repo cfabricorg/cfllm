@@ -1,5 +1,5 @@
-// Greedy Gemma 4 31B text generation. Only the prompt is tiled. The cache
-// holds at most one sliding window, so all layers see the same causal prefix.
+// Gemma 4 31B. Local layers use a rolling KV cache and every sixth layer
+// attends to all prior positions. Both use absolute positions for RoPE.
 #include "gemma4.h"
 #include "g4chat.h"
 #include "qwen4.h"
@@ -28,7 +28,7 @@ typedef struct {
     float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
     float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF];
     float local[G4_TILE*256],global[G4_TILE*512],ones[512];
-    float scores[16][G4_CONTEXT],logits[G4_VOCAB];
+    float *scores,logits[G4_VOCAB];
 } State;
 
 typedef struct {
@@ -82,14 +82,18 @@ static void attend(void *arg,int lane,int lanes) {
     State *s=a->s;
     for (int i=lane;i<a->n*G4_HEADS;i+=lanes) {
         int offset=(i%G4_HEADS)/group*width;
+        int end=s->pos+i/G4_HEADS+1;
+        int first=width==256 && end>G4_WINDOW ? end-G4_WINDOW : 0;
         cf_attend_row(s->q+i*width,a->keys+offset,a->values+offset,
-                      s->scores[lane],s->a+i*width,s->pos+i/G4_HEADS+1,width,stride);
+                      s->scores+lane*s->cap,s->a+i*width,end-first,width,stride,
+                      first,width==256 ? G4_RING : s->cap);
     }
 }
 
 static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     normalize(s->x,b->input,s->h,n);
-    float *k=keys+s->pos*b->kv,*v=values+s->pos*b->kv;
+    int slot=g4_slot(b,s->pos);
+    float *k=keys+slot*b->kv,*v=values+slot*b->kv;
     if (project(s,&b->q,s->h,s->q,n)) return 1;
     if (project(s,&b->k,s->h,k,n)) return 1;
     if (b->v.data) {
@@ -146,7 +150,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
         float *kv=s->cache;
         for (int i=0;i<G4_LAYERS;i++) {
             const G4Layer *b=m->layers+i;
-            long span=(long)s->cap*b->kv;
+            long span=g4_span(b,s->cap);
             if (layer(s,b,kv,kv+span,n)) return 1;
             kv+=2*span;
         }
@@ -187,10 +191,11 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
         long cpus=sysconf(_SC_NPROCESSORS_ONLN);
         q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
-        long width=0;
-        for (int i=0;i<G4_LAYERS;i++) width+=m->layers[i].kv;
-        s->cache=malloc(2*width*s->cap*sizeof(float));
-        if (!s->cache) return 1;
+        long size=0;
+        for (int i=0;i<G4_LAYERS;i++) size+=g4_span(m->layers+i,s->cap);
+        s->cache=malloc(2*size*sizeof(float));
+        s->scores=malloc(16*s->cap*sizeof(float));
+        if (!s->cache || !s->scores) return 1;
         for (int i=0;i<512;i++) s->ones[i]=1;
     }
     return 0;
@@ -200,6 +205,7 @@ static void release(State *s) {
     if (!s) return;
     if (s->linear) linear_close();
     cuda_g4_close(s->gpu);
+    free(s->scores);
     free(s->cache);
     free(s);
 }
@@ -210,6 +216,8 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n) {
     while (s->pos<n) {
         int count=n-s->pos;
         if (count>G4_TILE) count=G4_TILE;
+        int contiguous=G4_RING-s->pos%G4_RING;
+        if (count>contiguous) count=contiguous;
         if (forward(m,s,ids+s->pos,count,s->pos+count==n ? &s->best : NULL)) return 1;
     }
     return 0;
@@ -225,22 +233,23 @@ static int next_token(const G4Model *m,State *s) {
 static G4Model model;
 static State *worker;
 
-int g4_start(const char *path,int device) {
+int g4_start(const char *path,int device,int cap) {
     if (g4_open(&model,path)) return 1;
     worker=calloc(1,sizeof(*worker));
-    if (!worker || prepare(&model,worker,G4_CONTEXT,device)) {
+    if (!worker || prepare(&model,worker,cap,device)) {
         release(worker);
         g4_close(&model);
         return 1;
     }
     if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d tokens\n",
-                        device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",G4_CONTEXT);
+                        device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",cap);
     return 0;
 }
 
 int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
-    if (g4_chat_prompt(chat,model.tokenizer,json) || limit<1 || limit>G4_CONTEXT-chat->n+1)
-        return -1;
+    chat->cap=worker->cap;
+    if (g4_chat_prompt(chat,model.tokenizer,json)) return -1;
+    if (limit<1 || limit>worker->cap-chat->n+1) return -3;
     worker->sampling=chat->sampling;
     worker->rng=chat->sampling.seed<0 ? (unsigned)time(NULL) : (unsigned)chat->sampling.seed;
     return prefill(&model,worker,chat->ids,chat->n) ? -2 : chat->n;
@@ -277,18 +286,18 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     return 0;
 }
 
-int g4_run(const char *path,const char *prompt,int limit,int device) {
+int g4_run(const char *path,const char *prompt,int limit,int device,int cap) {
     const char *name=device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU";
-    if (limit<1 || limit>G4_CONTEXT) {
-        fprintf(stderr,"Gemma 4 %s context limit is %d tokens\n",name,G4_CONTEXT);
+    if (limit<1 || limit>cap) {
+        fprintf(stderr,"Gemma 4 %s context limit is %d tokens\n",name,cap);
         return 1;
     }
     G4Model m;
     if (g4_open(&m,path)) return 1;
-    int ids[G4_CONTEXT];
-    int n=g4_prompt(m.tokenizer,prompt,ids);
-    int bad=n<1 || n>G4_CONTEXT-limit+1;
-    if (bad) fprintf(stderr,"Invalid Gemma 4 prompt or context limit exceeded (%d tokens)\n",G4_CONTEXT);
+    int *ids=malloc(G4_CONTEXT*sizeof(int));
+    int n=ids ? g4_prompt(m.tokenizer,prompt,ids) : -1;
+    int bad=n<1 || n>cap-limit+1;
+    if (bad) fprintf(stderr,"Invalid Gemma 4 prompt or context limit exceeded (%d tokens)\n",cap);
     else {
         if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d prompt tokens\n",name,n);
         State *s=calloc(1,sizeof(*s));
@@ -296,6 +305,7 @@ int g4_run(const char *path,const char *prompt,int limit,int device) {
         if (bad) fprintf(stderr,"Gemma 4 %s generation failed\n",name);
         release(s);
     }
+    free(ids);
     g4_close(&m);
     return bad;
 }

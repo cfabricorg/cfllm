@@ -11,7 +11,7 @@ static int global(int layer) { return layer%6==5; }
 
 typedef struct { const char *name; int type; float value; } Property;
 static const Property expected[]={
-    {"block_count",4,G4_LAYERS}, {"embedding_length",4,G4_D},
+    {"context_length",4,G4_CONTEXT}, {"block_count",4,G4_LAYERS}, {"embedding_length",4,G4_D},
     {"feed_forward_length",4,G4_FF}, {"attention.head_count",4,G4_HEADS},
     {"attention.key_length",4,512}, {"attention.value_length",4,512},
     {"attention.key_length_swa",4,256}, {"attention.value_length_swa",4,256},

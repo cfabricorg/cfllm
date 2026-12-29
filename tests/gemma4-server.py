@@ -41,11 +41,11 @@ try:
     else:
         raise TimeoutError("Server did not start")
     model = json.loads(request("/v1/models"))["data"][0]
-    assert model["id"] == "gemma4:31b" and model["max_model_len"] == 1024
+    assert model["id"] == "gemma4:31b" and model["max_model_len"] == 8192
     chat = "/v1/chat/completions"
     body = dict(model=model["id"], temperature=0, max_tokens=4,
                 messages=[dict(role="user", content="What is 2+2? Answer with one digit.")])
-    request(chat, dict(body, max_tokens=1024), 400)
+    request(chat, dict(body, max_tokens=8192), 400)
     request(chat, dict(body, model="other"), 400)
     request(chat, dict(body, temperature=3), 400)
     sampled = json.loads(request(chat, dict(body, temperature=0.1, seed=42, top_k=16, top_p=0.95)))
