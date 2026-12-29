@@ -1,6 +1,8 @@
 // Structured pruning of a checked Gemma GGUF. The hidden dimension,
 // attention, embeddings, tokenizer and all vocabulary IDs stay intact.
 #include "g4profile.h"
+#include "../cli.h"
+#include "sha256.h"
 #include "../train/g4fit.h"
 #include "qwen4.h"
 #include "../kernels/ggml.h"
@@ -32,6 +34,75 @@ static int select_rows(const float *energy,int *indices,int width,int keep,int g
     int n=0;
     for (int i=0;i<width;i++) if (live[i/group]) indices[n++]=i;
     return n!=keep;
+}
+
+static int by_count(const void *a,const void *b) {
+    unsigned long x=*(const unsigned long *)a,y=*(const unsigned long *)b;
+    return x>y ? -1 : x<y;
+}
+
+// Inspect a frozen snapshot without loading the original weights. Emit only aggregates.
+int g4_activity(int argc,char **argv) {
+    double fraction=0;
+    const char *path=NULL;
+    for (int i=3;i<argc;i+=2) {
+        if (i+1==argc) return cli_usage("inspect");
+        if (!fraction && !strcmp(argv[i],"--keep")) {
+            char *end;
+            fraction=strtod(argv[i+1],&end);
+            if (*end || !(fraction>0 && fraction<=1)) return cli_usage("inspect");
+        } else if (!path && !strcmp(argv[i],"--replay")) path=argv[i+1];
+        else return cli_usage("inspect");
+    }
+    G4Profile *p=g4_profile_read(NULL,argv[2],0);
+    if (!p) return 1;
+    int bad=1,examples=0,unique=0;
+    if (path) {
+        G4Replay replay;
+        int split[G4_EXAMPLES];
+        if (g4_replay_load(&replay,p->sample,path,0)) {
+            fprintf(stderr,"Invalid Gemma replay or mismatched parent\n");
+            goto done;
+        }
+        examples=replay.count;
+        unique=g4_fit_prompts(&replay,split);
+    }
+    double blocks=p->width*(fraction ? fraction : .75)/256;
+    int units=(int)blocks;
+    if (blocks-units>.5 || (blocks-units==.5 && units%2)) units++;
+    int keep=units*256;
+    if (keep<256) keep=256;
+    double mean[2]={0},worst[2]={1,1};
+    int indices[G4_FF];
+    for (int l=0;l<G4_LAYERS;l++) {
+        const float *energy=p->energy[l];
+        double total=0;
+        for (unsigned i=0;i<p->width;i++) total+=energy[i];
+        if (total<=0) { fprintf(stderr,"Empty activity in layer %d\n",l); goto done; }
+        for (int b=0;b<2;b++) {
+            if (select_rows(energy,indices,p->width,keep,b ? 256 : 1)) goto done;
+            double sum=0;
+            for (int i=0;i<keep;i++) sum+=energy[indices[i]];
+            mean[b]+=sum/total/G4_LAYERS;
+            if (sum/total<worst[b]) worst[b]=sum/total;
+        }
+    }
+    qsort(p->tokens,G4_VOCAB,sizeof(*p->tokens),by_count);
+    long top=0;
+    int ids=0;
+    for (int i=0;i<1024;i++) top+=p->tokens[i];
+    while (ids<G4_VOCAB && p->tokens[ids]) ids++;
+    char sample[65];
+    cfpkg_sha256_hex(p->sample,sample);
+    printf("{\"parent_sample\":\"%s\",\"bytes\":%ld,\"rows\":%ld,\"width\":%u,\"keep\":%d,"
+           "\"unique_ids\":%d,\"top1024\":%.9g,\"channels\":{\"mean\":%.9g,\"worst\":%.9g},"
+           "\"blocks\":{\"mean\":%.9g,\"worst\":%.9g},\"examples\":%d,\"unique_prompts\":%d}\n",
+           sample,p->bytes,p->rows,p->width,keep,ids,(double)top/p->rows,
+           mean[0],worst[0],mean[1],worst[1],examples,unique);
+    bad=0;
+done:
+    g4_profile_free(p);
+    return bad;
 }
 
 typedef struct {

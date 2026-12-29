@@ -13,7 +13,7 @@ static unsigned fingerprint(const unsigned char *p,int n) {
 }
 
 int ink_open(InkPack *pack,const char *path) {
-    const size_t size=14348316672ULL;
+    const size_t size=INK_BYTES;
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
     if (fseek(f,0,SEEK_END) || ftell(f)!=size) { fclose(f); return 1; }

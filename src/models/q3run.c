@@ -1,4 +1,5 @@
 // Local Qwen3 inference. The caller handles all function execution.
+#include "../cli.h"
 #include "qwen3.h"
 #include "../config.h"
 #include "../guide.h"
@@ -324,6 +325,8 @@ int q3_next(const char **piece) {
 
 static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
     Sampling greedy={0};
+    double start=seconds(),first=0;
+    int generated=0;
     if (prefill(t,reuse ? Q3_CONTEXT : t->count+limit-1,limit,&greedy)<0) return 1;
     char *text=NULL;
     size_t size=0;
@@ -333,6 +336,7 @@ static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
         const char *piece;
         int rc=q3_next(&piece);
         if (!rc) { stop=1; break; }
+        if (!generated++) first=seconds();
         if (rc<0 || fputs(piece,f)<0 || (!chat && fflush(f))) bad=1;
     }
     if (chat) {
@@ -344,6 +348,7 @@ static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
     } else if (!bad) putchar('\n');
     free(text);
     if (bad || fflush(stdout) || ferror(stdout)) return 1;
+    bench_tokens(t->count,generated,start,first,seconds());
     if (stop) q3_learn_finish();
     return 0;
 }
@@ -425,6 +430,5 @@ int q3_run(int argc,char **argv) {
     if (q3_learn(learn,examples)) return 1;
     return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json,tensor_cores==1);
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--tensor-cores|--no-tensor-cores] [--learn|--no-learn] [--learn-from FILE] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
-    return 1;
+    return cli_usage("run");
 }

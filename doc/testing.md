@@ -10,6 +10,40 @@ make check
 This builds the server and checks kernels, routing, worker options,
 context limits, guided output and speculative decoding.
 
+## Benchmark generation
+
+Run a fresh process for each local trial. To measure a resident server
+instead, pass its loopback port. A missing model ID uses the first entry
+in `/v1/models`. Run the last two examples with the respective servers
+already running.
+
+```sh
+./cfllm bench --compare-draft --repeat 3 -n 40 --cuda --no-think sophon:4b
+./cfllm bench -p 8181 --repeat 3 --cases tests/data/bench-gemma4.jsonl
+./cfllm bench -p 19971 -p 19974 --raw -j 4 --warmup --cases tests/data/bench-qwen4.jsonl qwen4
+```
+
+`--compare-draft` alternates disabled and automatic drafting.
+`--require-draft` also requires at least one measured proposal.
+Use a deterministic profile. The command checks output hashes and
+token counts for each case across rounds and modes, including warmup.
+It excludes warmup from the JSON Lines report. Local hashes cover stdout.
+Server hashes cover answer text or the function name and sorted arguments.
+
+Each result includes wall time, token counts, throughput and a SHA-256 hash.
+The final summaries report aggregate tokens per second and medians across
+rounds. For multiple requests the latency and decode metrics use the mean
+within each round. Decode speed excludes the first token and is zero if
+the server provides no timing. Compare `wall_tok_s` in that case.
+
+Server cases are JSON Lines with a `prompt` string or a chat `request`
+object. The runner sets the model, temperature zero and token limit.
+An optional `limit` overrides `-n` for one case. `expect` requires an exact
+answer. `prefix` requires the output to match the beginning of a reference
+text and fill the token budget. Use `--raw` for completion prompts.
+`-j` sets concurrent clients. Without a case file each client sends the
+same prompt. Repeat `-p` to compare servers in alternating order.
+
 ## CUDA generation across local models
 
 On Thor, run the following check with the three TinyStories fixtures,

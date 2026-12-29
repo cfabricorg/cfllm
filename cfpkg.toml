@@ -8,4 +8,4 @@ toolchain = "make"
 
 [[bin]]
 name = "cfllm"
-path = "src/gateway.c"
+path = "src/cli.c"

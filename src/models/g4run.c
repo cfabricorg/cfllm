@@ -453,6 +453,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         if (extra) {
             // The first unmatched target is a prediction, never a KV row.
             s->available=cf_verified_rows(s->prompt+n,s->ready,extra+1,1,106);
+            bench_verify(bench_stats,extra,extra+1,s->available,0);
             s->pos=n+s->available-1;
             s->cursor=1;
             s->best=s->ready[0];
@@ -551,6 +552,7 @@ static int next_token(const G4Model *m,State *s) {
         // Only matched inputs have valid K/V. Emit the target's first
         // correction (or the bonus token) as the next unconsumed anchor.
         s->available=cf_verified_rows(ids+1,s->ready,rows,1,106);
+        bench_verify(bench_stats,rows-1,rows,s->available,0);
         if (s->trace)
             fprintf(stderr,"Gemma decode source=%s proposed=%d matched=%d draft_ms=%.3f target_ms=%.3f\n",
                     learned ? "learned" : mtp ? "mtp" : rows>1 ? "lookup" : "single",rows-1,s->available-1,
@@ -667,6 +669,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     if (prepare(m,s,n+limit-1,device)) return 1;
     double start=seconds();
     if (prefill(m,s,ids,n,limit,NULL)) return 1;
+    double first=seconds();
     int generated=0;
     while (generated<limit) {
         int rc=next_token(m,s);
@@ -675,6 +678,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
         generated++;
     }
     if (putchar('\n')==EOF || fflush(stdout)) return 1;
+    bench_tokens(n,generated,start,first,seconds());
     report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
                 device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
                 s->linear ? "Gemma 4 GPU projections including prompt" : "Gemma 4 CPU including prompt",start,generated);

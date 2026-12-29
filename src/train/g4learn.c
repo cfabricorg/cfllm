@@ -11,10 +11,7 @@ struct G4Learn {
     int frozen;
 };
 
-static int read_replay(G4Replay *r,const G4Model *m,const char *path,int create) {
-    if (m->size<4096) return 1;
-    unsigned char sample[32];
-    g4_checkpoint_sample(m,sample);
+int g4_replay_load(G4Replay *r,const unsigned char *sample,const char *path,int create) {
     FILE *f=path ? fopen(path,"rb") : NULL;
     if (!f) {
         if (!create || (path && errno!=ENOENT)) return 1;
@@ -34,6 +31,13 @@ static int read_replay(G4Replay *r,const G4Model *m,const char *path,int create)
         for (int j=0;j<e->n;j++) if (e->ids[j]<0 || e->ids[j]>=G4_VOCAB) return 1;
     }
     return 0;
+}
+
+static int read_replay(G4Replay *r,const G4Model *m,const char *path,int create) {
+    if (m->size<4096) return 1;
+    unsigned char sample[32];
+    g4_checkpoint_sample(m,sample);
+    return g4_replay_load(r,sample,path,create);
 }
 
 int g4_replay_read(G4Replay *r,const G4Model *m,const char *path) {

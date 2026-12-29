@@ -310,6 +310,11 @@ int q_run(const char *prompt,int limit,const Sampling *sampling) {
     }
     printf("\n");
     fflush(stdout);
+    bench_tokens(g.prompt-g.cached,generated,g.start,g.first,g.last);
+    if (bench_stats) {
+        bench_stats->proposed+=g.proposals;
+        bench_stats->accepted+=g.hits;
+    }
     q_report(&g,"prompt");
     q_end(&g);
     if (rc<0) fprintf(stderr,"Qwen4 decode failed\n");

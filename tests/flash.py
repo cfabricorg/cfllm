@@ -1,15 +1,8 @@
 """Small sparse GLM directory fixtures, no network, payloads or GPU."""
 from pathlib import Path
 import struct
-import subprocess
 import tempfile
-
-cli = Path(__file__).resolve().parents[1] / "cfllm"
-
-
-def string(value):
-    data = value.encode()
-    return struct.pack("<Q", len(data)) + data
+from support import cli, gguf_string as string
 
 
 def fixture(path, hub, damage=""):
@@ -99,8 +92,7 @@ def fixture(path, hub, damage=""):
 
 
 def run(*args, ok=False):
-    p = subprocess.run([cli, *args], capture_output=True, text=True, timeout=15)
-    assert (p.returncode == 0) == ok and p.returncode >= 0, (args, p.stdout, p.stderr)
+    p = cli(*args, ok=ok)
     return p.stdout if ok else p.stderr
 
 

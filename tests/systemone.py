@@ -1,66 +1,36 @@
 """Pass tev1:0.8b or gemma4:31b for live checks and a repetition count to time them."""
 import contextlib
-import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 from pathlib import Path
-import socket
+from support import Handler, mock, request, server, story_fixture
 import statistics
-import struct
-import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 
 @contextlib.contextmanager
 def serve(config, *args):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory() as tmp:
+        if isinstance(config, Path):
+            with server("-q", *args, config) as port:
+                yield port
+            return
         path = Path(tmp) / "server.toml"
         path.write_text(f"""[server]
-port={port}
+port=8181
 workers=1
 max_body_bytes=1048576
 idle_seconds=120
 {config}
 """)
-        if isinstance(config, Path):
-            path = config
-        proc = subprocess.Popen(["./cfllm", "-q", "-p", str(port), *args, path])
-        try:
-            for _ in range(3000):
-                if proc.poll() is not None:
-                    raise RuntimeError("cfllm failed to start")
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1):
-                        break
-                except ConnectionRefusedError:
-                    time.sleep(.1)
-            else:
-                raise TimeoutError
+        with server("-q", *args, path) as port:
             yield port
-        finally:
-            proc.terminate()
-            proc.wait(timeout=60)
 
 
 def call(port, data=None, route="/v1/systemone", status=200):
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
-    body = json.dumps(data) if data is not None and not isinstance(data, str) else data
-    try:
-        client.request("GET" if data is None else "POST", route, body,
-                       {"Content-Type": "application/json", "Authorization": "Bearer client-only"})
-        r = client.getresponse()
-        raw = r.read()
-        assert r.status == status, (route, r.status, raw)
-        return json.loads(raw)
-    finally:
-        client.close()
+    return json.loads(request(port, route, data, status, headers={"Authorization": "Bearer client-only"}))
 
 
 def ticket(model):
@@ -164,11 +134,7 @@ def fixture_checks():
     # A zero-weight Stories model has uniform candidate scores. Its tokenizer
     # supplies A..Z as byte tokens, with no external model files required.
     with tempfile.TemporaryDirectory() as tmp:
-        weights = Path(tmp) / "model.bin"
-        tokenizer = Path(tmp) / "vocab.bin"
-        weights.write_bytes(struct.pack("<7i", 64, 172, 5, 8, 4, 512, 512) + bytes(1056540 - 28))
-        tokenizer.write_bytes(struct.pack("<i", 7) + struct.pack("<fi1s", 0, 1, b" ") * 512)
-        config = f'[local]\nweights="{weights}"\ntokenizer="{tokenizer}"'
+        config = story_fixture(Path(tmp))
         with serve(config) as port:
             answer = local_checks(port)
             assert answer["answers"]["refund"]["noul"] == .5
@@ -183,17 +149,14 @@ def fixture_checks():
             call(port, dict(req, state="x"*800), status=400)
 
 
-class Upstream(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
+class Upstream(Handler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps({"path": self.path}).encode())
 
     def do_POST(self):
-        data = self.rfile.read(int(self.headers["Content-Length"]))
+        data = self.read()
         assert not self.headers.get("Authorization")
         self.send_response(400 if data == b"bad" else 200)
         self.end_headers()
@@ -215,12 +178,9 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({"path": self.path, "data": data.decode()}).encode())
 
 
-class ChatOnly(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
+class ChatOnly(Handler):
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        req = json.loads(self.read())
         assert not self.headers.get("Authorization")
         status = 200
         if self.path == "/v1/systemone":
@@ -254,21 +214,19 @@ class ChatOnly(BaseHTTPRequestHandler):
 
 
 def chat_checks():
-    with ThreadingHTTPServer(("127.0.0.1", 0), ChatOnly) as backend:
-        threading.Thread(target=backend.serve_forever, daemon=True).start()
-        try:
-            with serve(f"[ollama]\nupstream_ports=[{backend.server_port}]") as port:
-                a = call(port, ticket("all"))
+    with mock(ChatOnly) as backend:
+        with serve(f"[ollama]\nupstream_ports=[{backend.server_port}]") as port:
+            a = call(port, ticket("all"))
+            check(a)
+            assert a["scoring"] == "top_logprobs" and a["usage"]["input_tokens"] == 30
+            for model in ("missing", "plain"):
+                a = call(port, ticket(model))
                 check(a)
-                assert a["scoring"] == "top_logprobs" and a["usage"]["input_tokens"] == 30
-                for model in ("missing", "plain"):
-                    a = call(port, ticket(model))
-                    check(a)
-                    assert a["scoring"] == "model_reported"
-                    assert a["usage"]["output_tokens"] == (2 if model == "missing" else 1)
-                    assert a["answers"]["sentiment"]["score"] == 1.3
-                call(port, ticket("broken"), status=502)
-            with serve(f'''[router]
+                assert a["scoring"] == "model_reported"
+                assert a["usage"]["output_tokens"] == (2 if model == "missing" else 1)
+                assert a["answers"]["sentiment"]["score"] == 1.3
+            call(port, ticket("broken"), status=502)
+        with serve(f'''[router]
 strategy="priority"
 [[router.backends]]
 name="both"
@@ -280,13 +238,11 @@ name="pinned"
 model="all"
 url="http://127.0.0.1:{backend.server_port}/v1"
 ''') as port:
-                assert call(port, tool("auto"))["answers"]["tool"]["choice"] == "tool_0"
-                check(call(port, ticket("both")))
-                check(call(port, ticket("pinned")))
-                req = dict(model="both", messages=[dict(role="user", content="Hello")])
-                assert call(port, req, "/v1/chat/completions")["choices"]
-        finally:
-            backend.shutdown()
+            assert call(port, tool("auto"))["answers"]["tool"]["choice"] == "tool_0"
+            check(call(port, ticket("both")))
+            check(call(port, ticket("pinned")))
+            req = dict(model="both", messages=[dict(role="user", content="Hello")])
+            assert call(port, req, "/v1/chat/completions")["choices"]
 
 
 def router_checks(upstream):
@@ -332,21 +288,17 @@ fallback=true
 def main():
     fixture_checks()
     chat_checks()
-    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as backend:
-        threading.Thread(target=backend.serve_forever, daemon=True).start()
-        try:
-            with serve(f"[ollama]\nupstream_ports=[{backend.server_port}]") as port:
-                for route in ("/v1/models", "/api/tags"):
-                    assert call(port, route=route)["path"] == route
-                for route in ("/v1/systemone", "/api/show", "/v1/chat/completions"):
-                    body = json.dumps(dict(ticket("tev1"), reasoning_effort="off"), indent=2)
-                    assert call(port, body, route) == {"path": route, "data": body}
-                assert call(port, "bad", status=400)["data"] == "bad"
-                call(port, route="/v1/systemone", status=404)
-                call(port, "", "/api/pull", 404)
-            router_checks(backend.server_port)
-        finally:
-            backend.shutdown()
+    with mock(Upstream) as backend:
+        with serve(f"[ollama]\nupstream_ports=[{backend.server_port}]") as port:
+            for route in ("/v1/models", "/api/tags"):
+                assert call(port, route=route)["path"] == route
+            for route in ("/v1/systemone", "/api/show", "/v1/chat/completions"):
+                body = json.dumps(dict(ticket("tev1"), reasoning_effort="off"), indent=2)
+                assert call(port, body, route) == {"path": route, "data": body}
+            assert call(port, "bad", status=400)["data"] == "bad"
+            call(port, route="/v1/systemone", status=404)
+            call(port, "", "/api/pull", 404)
+        router_checks(backend.server_port)
     if sys.argv[1:2] == ["--profile"]:
         with serve(Path(sys.argv[2]), *sys.argv[3:]) as port:
             print(local_checks(port))

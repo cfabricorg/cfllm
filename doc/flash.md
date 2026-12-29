@@ -461,7 +461,7 @@ make check check-gguf check-flash-cuda
 FLASH_GGUF=$(./cfllm pull glm-4.7-flash) make check-flash-real
 python3 tests/flash-http.py etc/sophon-flash.toml 2
 FLASH_V_GGUF=glm-4.6v-flash FLASH_PROJECTOR=glm-4.6v-flash:mmproj sh tests/flash-vision.sh
-python3 tools/bench-flash.py --contexts 8192 --repeat 3
+./cfllm bench --cuda --no-think -c 8192 -n 40 --repeat 3 glm-4.7-flash
 ```
 
 The model-free fixtures cover both GLM directories and malformed files.

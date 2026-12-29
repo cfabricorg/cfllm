@@ -16,8 +16,8 @@ for color in red blue; do
     echo "$answer" | grep -iw "$color"
 done
 # Exercise successful and rejected guesses at the post-image text positions.
-python3 tools/bench-draft.py --require-draft -- --cuda --no-think -c 256 -n 40 \
-    --image "$image" --mmproj "$projector" run "$model" \
+./cfllm bench --require-draft --cuda --no-think -c 256 -n 40 \
+    --image "$image" --mmproj "$projector" "$model" \
     'List the integers from 1 to 50, separated by commas. No other words.'
 if ./cfllm --cuda -c 128 -n 1 --image "$image" --mmproj "$projector" run "$model" 'Color?'; then
     echo 'Expected context rejection for image tokens' >&2

@@ -1,6 +1,6 @@
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
-#include "environment.h"
+#include "cli.h"
 #include "providers.h"
 #include "router.h"
 #include "systemone.h"
@@ -10,9 +10,6 @@
 #include "models/gemma4.h"
 #include "models/g4profile.h"
 #include "train/tune.h"
-#include "train/chat.h"
-#include "train/qwen3.h"
-#include "train/q3tune.h"
 #include "models/qwen3.h"
 #include "timing.h"
 #include "vocab.h"
@@ -68,6 +65,11 @@ static int metal_open(int warmup,int rows) {
     if (!init || !metal_chat || init(cfg.weights,send_all,quiet,cfg.context,rows)) {
         fprintf(stderr,"Cannot initialize GPT-OSS Metal. Check make fetch-gpt-oss and GPU access\n");
         return 1;
+    }
+    if (bench_stats) {
+        void (*collect)(BenchStats *)=dlsym(lib,"gpt_metal_benchmark");
+        if (!collect) { fprintf(stderr,"Rebuild the Metal backend with make metal\n"); return 1; }
+        collect(bench_stats);
     }
     if (*cfg.reasoning_effort || cfg.max_reasoning_tokens>=0) {
         int (*configure)(const char *,int)=dlsym(lib,"gpt_metal_reasoning");
@@ -533,126 +535,7 @@ done:
     return rc;
 }
 
-static void show_usage(void) {
-    puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml | model.gguf]\n"
-         "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
-         "cfllm inkling [--cpu|--hip|--cuda] [-n COUNT] MODEL PROMPT\n"
-         "cfllm inkling [--cpu|--hip|--cuda] --port PORT MODEL\n"
-         "cfllm pull --list          Show model shortcuts, sizes and cache paths\n"
-         "cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
-         "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
-         "cfllm compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n"
-         "cfllm quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]\n"
-         "cfllm inspect MODEL\n"
-         "cfllm run gemma4:31b [--chat FILE | --chat-stream FILE | USER]\n"
-         "cfllm [options] run etc/gpu/qwen3.toml [--chat FILE | --chat-stream FILE | USER]\n"
-         "cfllm inspect qwen3 MODEL_DIR\n"
-         "cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--tensor-cores|--no-tensor-cores] [--learn|--no-learn] [--learn-from FILE] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
-         "cfllm distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT]\n"
-         "  Collect private training pairs from a local chat teacher (default port 8181, 256 tokens)\n"
-         "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
-         "cfllm merge INPUT.jsonl ...\n"
-         "cfllm prepare stories INPUT.jsonl [--profile PROFILE]\n"
-         "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
-         "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]\n"
-         "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda [--tensor-cores]] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
-         "  [--lora head|qv]  Q/V options include [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n"
-         "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
-         "\n"
-         "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or model shortcut.\n"
-         "Use --cuda or --hip with inkling:sq15 or a local SQ15 .strata pack (Strata).\n"
-         "Direct Flash GGUFs select CUDA, HIP or CPU automatically. Use --hip for Radeon.\n"
-         "Options override the TOML profile.\n"
-         "  --cpu, --cuda            Select local inference on the CPU or NVIDIA GPU\n"
-         "  --adapter FILE           Apply a trained output adapter\n"
-         "  --hip                    Select AMD HIP (make hip)\n"
-         "  --metal                  Use Metal for GPT-OSS or Qwen4 index scoring\n"
-         "  --hybrid                 Serve Stories on both with at least two workers\n"
-         "  --warmup                 Run inference before the server starts listening\n"
-         "  --no-warmup              Skip server warmup configured in TOML\n"
-         "  --vocab N                Score at most N output rows (approximate below full size)\n"
-         "  -p PORT                  Set the server port\n"
-         "  -j COUNT                 Set server workers (1 to 64, default 4)\n"
-         "  -n COUNT                 Limit generated tokens for run\n"
-         "  --think, --no-think      Flash thinking mode where supported (default off)\n"
-         "  --image FILE --mmproj FILE  One image and GLM-4.6V F16 projector (CUDA)\n"
-         "  --memory-bytes N         Flash estimated memory limit (default 32000000000)\n"
-         "  -q                       Silence timing reports\n"
-         "  -h, --help               Show this help\n"
-         "\n"
-         "Native GPT-OSS defaults (requests may override these)\n"
-         "  --effort LEVEL           low, medium, high, none or off\n"
-         "  --max-reasoning-tokens N Limit reasoning before the answer (0 skips it)\n"
-         "\n"
-         "Learning with Gemma 4, Qwen3 NVFP4 and local servers\n"
-         "  --learn                  Learn verified draft continuations in memory\n"
-         "                           Also on Flash, GPT-OSS GPU and Qwen4 CUDA servers\n"
-         "                           Qwen4 requires MTP and DFlash2 off\n"
-         "  --learn-from FILE        Seed verified drafts from reviewed chat JSONL\n"
-         "                           Gemma 4, Qwen3 and Qwen4 accept tool calls\n"
-         "                           Flash and GPT-OSS servers accept text only\n"
-         "  --learn=FILE             Gemma only, save private prompt, reply and tool IDs\n"
-         "  --no-learn               Disable replay, overriding TOML and CFLLM_G4_LEARN\n"
-         "\n"
-         "Qwen3 NVFP4 options\n"
-         "  --tensor-cores           Use split FP16/BF16 inputs on batched CUDA projections\n"
-         "  --no-tensor-cores        Keep FP32 inputs (default)\n"
-         "\n"
-         "Gemma 4 31B options\n"
-         "  --mtp                    Require the draft model from cfllm pull gemma4:31b-assistant\n"
-         "  --no-mtp                 Disable the assistant, keep greedy prompt lookup\n"
-         "  --tensor-cores           Require FP16 inputs for batched projections\n"
-         "  --no-tensor-cores        Use FP32 projections and single-token decoding\n"
-         "\n"
-         "Qwen4 generation options\n"
-         "  --dflash, --no-dflash    Use or disable the matching DFlash2 checkpoint\n"
-         "  --tensor-cores           Round selected CUDA projection inputs to BF16 (approximate)\n"
-         "  --no-tensor-cores        Keep FP32 projection inputs\n"
-         "  --draft-vocab N          Limit only the DFlash2 proposal head (minimum 4096)\n"
-         "  --mtp, --no-mtp          Use or disable MTP on the full target\n"
-         "  --expert-mass P          Retain 50 to 99 percent of top-eight mass (approximate)\n"
-         "  --no-expert-mass         Use all eight experts");
-    printf("  -c, --context COUNT      Set 1 to %d tokens (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
-    puts("\nChoose one draft method for greedy generation.\n"
-         "  cfllm --cuda --dflash -p 9999 etc/qwen4-exuo.toml\n"
-         "  cfllm --cuda --mtp -n 32 run etc/qwen4.toml 'def fibonacci(n):'");
-    putchar('\n');
-    environment(0);
-}
-
-int main(int argc, char **argv) {
-    if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
-    if (argc>1 && !strcmp(argv[1],"compact")) {
-        const char *replay=NULL;
-        if (argc>=8 && !strcmp(argv[argc-2],"--distill")) {
-            replay=argv[argc-1];
-            argc-=2;
-        }
-        if ((argc!=6 && argc!=7) || (argc==7 && strcmp(argv[6],"channels") && strcmp(argv[6],"blocks"))) {
-            fprintf(stderr,"Usage: cfllm compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n");
-            return 1;
-        }
-        char *end,cache[1024];
-        long width=strtol(argv[5],&end,10);
-        if (*end || width<=0 || width>=G4_FF || width%256) {
-            fprintf(stderr,"Use a positive multiple of 256 below %d for WIDTH\n",G4_FF);
-            return 1;
-        }
-        const char *path=model_path(argv[2],cache);
-        return !path || g4_compact(path,argv[3],argv[4],width,argc==7 && !strcmp(argv[6],"blocks"),replay);
-    }
-    if (argc>1 && !strcmp(argv[1],"quantize")) {
-        if (argc!=4 && argc!=5) {
-            fprintf(stderr,"Usage: cfllm quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]\n");
-            return 1;
-        }
-        char cache[1024];
-        const char *path=model_path(argv[2],cache);
-        return !path || gguf_quantize(path,!strcmp(argv[3],"--dry-run") ? NULL : argv[3],
-                                      argc==5 ? argv[4] : "q4_k");
-    }
-    if (argc>1 && !strcmp(argv[1],"pull")) return pull_model(argc,argv);
-    if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
+int inference(int argc,char **argv) {
     if (argc>1 && (!strcmp(argv[1],"router") || !strcmp(argv[1],"serve")))
         return router_command(argc,argv);
     // Qwen3 has its own adapter and chat parser. Move leading run options
@@ -674,18 +557,6 @@ int main(int argc, char **argv) {
         argv[1]=command; argv[2]=model; argv[3]=dir;
         return q3_run(argc,argv);
     }
-    if (argc>=3 && !strcmp(argv[1],"eval") && !strcmp(argv[2],"qwen3")) return q3_eval(argc,argv);
-    if (argc>=3 && !strcmp(argv[1],"tune") && !strcmp(argv[2],"qwen3")) return q3_tune(argc,argv);
-    if (argc>1 && !strcmp(argv[1],"tune")) return tune(argc,argv);
-    if (argc>1 && !strcmp(argv[1],"distill")) return distill_chat(argc,argv);
-    if (argc>1 && !strcmp(argv[1],"split")) return split_training(argc,argv);
-    if (argc>1 && !strcmp(argv[1],"merge")) return merge_training(argc,argv);
-    if (argc>=4 && !strcmp(argv[1],"prepare") && !strcmp(argv[2],"stories")) {
-        if (argc==4) return prepare_stories(argv[3],NULL);
-        if (argc==6 && !strcmp(argv[4],"--profile")) return prepare_stories(argv[3],argv[5]);
-        return 1;
-    }
-    if (argc>1 && !strcmp(argv[1],"prepare")) return prepare_qwen3(argc,argv);
     const char *adapter=NULL,*learn=NULL,*examples=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
@@ -698,8 +569,7 @@ int main(int argc, char **argv) {
     int args=1, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
-            show_usage();
-            return 0;
+            return cli_help(NULL);
         }
         if (!strcmp(argv[i],"-q")) quiet=1;
         else if (!strcmp(argv[i],"--think") || !strcmp(argv[i],"--no-think")) {
@@ -839,9 +709,11 @@ int main(int argc, char **argv) {
     argc=args;
     int run = argc == 4 && !strcmp(argv[1],"run");
     int inspect = argc == 3 && !strcmp(argv[1],"inspect");
+    if (argc>1 && !run && !strcmp(argv[1],"run")) return cli_usage("run");
+    if (argc>1 && !inspect && !strcmp(argv[1],"inspect")) return cli_usage("inspect");
     if (adapter && inspect) { fprintf(stderr,"--adapter requires generation\n"); return 1; }
     if ((limit && !run) || ((port || workers) && (run || inspect)) || (!run && !inspect && argc > 2)) {
-        show_usage();
+        cli_help(NULL);
         return 1;
     }
     if (warmup>=0 && (inspect || run)) { fprintf(stderr,"Warmup options require a server\n"); return 1; }
@@ -954,10 +826,16 @@ int main(int argc, char **argv) {
     if (inkling) {
         if (workers || warmup>=0 || adapter || vocab || draft_vocab || effort ||
             reasoning_cap>=0 || mtp>=0 || expert_mass>=0 || tensor_cores>=0) {
-            fprintf(stderr,"Inkling supports --cuda or --hip, -c, -n, -p and --dflash\n");
+            fprintf(stderr,"Use -c, -n, -p and a supported device for Inkling\n");
             return 1;
         }
-        if (cfg.native_ink) {
+        if (cfg.native_ink || (!profile && dflash<=0)) {
+            if (!profile) {
+                if (device<0) device=DEVICE_CPU;
+                if (!context) context=8192;
+                if (!run && !inspect && !port) port=8181;
+                cfg.threads=8;
+            }
             if (dflash>0 || thinking>=0 || flash_budget) {
                 fprintf(stderr,"Native Inkling does not use a draft model or Flash options\n");
                 return 1;
@@ -965,6 +843,10 @@ int main(int argc, char **argv) {
             InkOptions opts={.device=device,.port=port,.context=context,.limit=limit ? limit : 32,
                              .threads=cfg.threads,.inspect=inspect};
             return ink_run(path,run ? argv[3] : NULL,&opts);
+        }
+        if (bench_stats) {
+            fprintf(stderr,"Use cfllm bench -p PORT for an external Strata server\n");
+            return 1;
         }
         return inkling_launch(packaged ? NULL : path,device,run ? argv[3] : NULL,limit,context,port,dflash,inspect);
     }
@@ -1334,7 +1216,9 @@ int main(int argc, char **argv) {
         state->limit=limit ? limit : 64;
         double start=seconds();
         int rc=1;
-        if (stories_begin(state,argv[3]) < 0) goto done;
+        int prompt=stories_begin(state,argv[3]);
+        if (prompt<0) goto done;
+        double first=seconds();
         printf("%s",argv[3]);
         char piece[8];
         int generated=0;
@@ -1345,6 +1229,7 @@ int main(int argc, char **argv) {
             printf("%s",piece);
             generated++;
         }
+        bench_tokens(prompt,generated,start,first,seconds());
         report_rate("prompt",start,generated);
         printf("\n");
         rc=0;

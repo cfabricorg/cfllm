@@ -4,10 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
+from support import cli, root
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("model", type=Path)
 parser.add_argument("--cuda", action="store_true")
@@ -28,10 +27,8 @@ def run(profile, *flags, cities=cities, forecast=None):
     source = forecast or template
     queries = "".join(json.dumps(json.loads(source.replace("Paris", city)))+"\n" for city in cities)
     adapter = ["--adapter", args.adapter.resolve()] if args.adapter else []
-    result = subprocess.run([root/"cfllm", *flags, *adapter, "-n", "72", "run", profile,
-                             "--chat-stream", "-"], cwd=root, env=env, input=queries,
-                            text=True, capture_output=True, timeout=1200)
-    assert result.returncode == 0, (result.stderr, result.stdout)
+    result = cli(*flags, *adapter, "-n", "72", "run", profile, "--chat-stream", "-",
+                 cwd=root, env=env, input=queries, timeout=1200)
     replies = [json.loads(line) for line in result.stdout.splitlines()]
     assert len(replies) == len(cities)
     for city, reply in zip(cities, replies):

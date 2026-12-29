@@ -1,11 +1,11 @@
 """Offline checks for timing visible replies from both streaming APIs."""
 import json
-from pathlib import Path
+from support import root
 import runpy
 import unittest
 from unittest.mock import patch
 
-bench = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/bench-gpt-decode.py"))
+bench = runpy.run_path(str(root / "tools/bench-gpt-decode.py"))
 visible_reply = bench["visible_reply"]
 
 

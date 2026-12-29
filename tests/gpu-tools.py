@@ -1,59 +1,19 @@
 """One real OpenAI function call and a streamed follow-up per local profile."""
-import http.client
+from functools import partial
 import json
-from pathlib import Path
-import socket
-import subprocess
 import sys
-import time
+from support import chat, request as http, root, server
 
-root = Path(__file__).resolve().parents[1]
 profiles = ("stories", "qwen3", "qwen4", "gemma4", "gptoss", "inkling")
-weather = dict(type="function", function=dict(
-    name="weather", description="Get current weather for a city.",
-    parameters=dict(type="object", properties={"city": {"type": "string"}}, required=["city"])))
+weather = json.loads((root / "tests/data/gemma4-weather.json").read_text())["tools"][0]
 choice = dict(type="function", function=dict(name="weather"))
 
 
 def exercise(device, profile):
     print("Testing", profile, device, flush=True)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    proc = subprocess.Popen([root/"cfllm", device, "-p", str(port),
-                             root/"etc/gpu"/(profile+".toml")], cwd=root)
-    try:
-        def request(body=None, status=200):
-            client = http.client.HTTPConnection("127.0.0.1", port, timeout=1800)
-            try:
-                if body is None:
-                    client.request("GET", "/v1/models")
-                else:
-                    client.request("POST", "/v1/chat/completions", json.dumps(body, separators=(",", ":")),
-                                   {"Content-Type": "application/json"})
-                response = client.getresponse()
-                raw = response.read().decode()
-                assert response.status == status, (response.status, raw)
-                if status != 200:
-                    return
-                if body and body.get("stream"):
-                    chunks = [line[5:].strip() for line in raw.splitlines() if line.startswith("data:")]
-                    assert chunks and chunks.pop() == "[DONE]", raw
-                    return [c for chunk in chunks for c in json.loads(chunk)["choices"]]
-                return json.loads(raw)
-            finally:
-                client.close()
-
-        for _ in range(3000):
-            if proc.poll() is not None:
-                raise RuntimeError(profile+" server exited")
-            try:
-                model = request()["data"][0]["id"]
-                break
-            except ConnectionRefusedError:
-                time.sleep(.1)
-        else:
-            raise TimeoutError(profile+" did not start")
+    with server(device, root/"etc/gpu"/(profile+".toml")) as port:
+        request = partial(chat, port)
+        model = json.loads(http(port, "/v1/models"))["data"][0]["id"]
         messages = [dict(role="user", content="Use weather to get the current temperature in Paris.")]
         tool = weather
         if profile == "stories":
@@ -86,9 +46,6 @@ def exercise(device, profile):
             answer = "".join(e["delta"].get("content") or "" for e in events)
             assert answer and (profile == "stories" or "17" in answer), (events, answer)
         print(profile, "tool call and streamed follow-up passed", flush=True)
-    finally:
-        proc.terminate()
-        proc.wait(timeout=120)
 
 
 if __name__ == "__main__":

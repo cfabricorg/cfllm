@@ -7,7 +7,8 @@ import struct
 import subprocess
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
+from support import cli, root
+
 prompt = {"messages": [{"role": "user", "content": "Answer with exactly these five words: blue green white amber red"}],
           "temperature": 0}
 
@@ -17,10 +18,8 @@ def run(learn, *options, times=1):
     env = dict(os.environ, CFLLM_G4_TRACE="1", CFLLM_G4_LEARN=str(work/"env"))
     for name in ("CFLLM_G4_PROFILE", "CFLLM_G4_ADAPT", "CFLLM_CUDA_STAGED", "CFLLM_NO_DRAFT"):
         env.pop(name, None)
-    result = subprocess.run([root/"cfllm", "-n", "32", *options, "run", profile, "--chat-stream", "-"],
-                            input=(json.dumps(prompt)+"\n")*times, text=True, capture_output=True,
-                            timeout=600, cwd=root, env=env)
-    assert result.returncode == 0, result.stderr
+    result = cli("-n", "32", *options, "run", profile, "--chat-stream", "-",
+                 input=(json.dumps(prompt)+"\n")*times, timeout=600, cwd=root, env=env)
     replies = [json.loads(row) for row in result.stdout.splitlines()]
     assert len(replies) == times and all(reply == replies[0] for reply in replies), replies
     return replies[0], result.stderr

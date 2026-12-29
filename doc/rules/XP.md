@@ -288,7 +288,7 @@ the first four rounds, then take the median of 16 rounds per variant.
 CFLLM `89f0671` reduced host selection from 11.21 to 5.85 µs per CUDA
 logit row. Without peaks the full scan took 57.94 and 57.11 µs.
 Replay 426 rows of 32,662 scores from the first five prompts in
-`tools/bench-qwen4-workers.py` three times per round. All top-16 IDs
+`tests/data/bench-qwen4.jsonl` three times per round. All top-16 IDs
 and scores matched. Seven rows save about 37 µs per full draft.
 
 For greedy tile sizing, survival can only decrease. Stop once it falls
@@ -334,7 +334,7 @@ decision unchanged. Alternate request pairs AB and BA with a 48-token
 limit, 142,742 target rows and 32,662 draft rows. All outputs matched.
 On 16 additional prompts the change reduced target rows from 1,216 to
 1,117 but increased passes from 244 to 246. Each policy won eight HTTP
-pairs. The twelve indexed prompts from `tools/bench-qwen4-workers.py`
+pairs. The twelve indexed prompts from `tests/data/bench-qwen4.jsonl`
 went from 173 to 177 passes. Other GPU jobs overlapped both runs.
 Keep the four/eight-row policy until full requests show a repeatable gain.
 
@@ -815,7 +815,7 @@ as the baseline. Compare the expert changes alone (`exp`) and with
 streaming (`stream`) separately. Launch both servers with
 `./cfllm -p PORT etc/qwen4-exuo.toml`, keeping four workers and
 142,742 target rows. Run `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2`
-then `tools/bench-qwen4-workers.py --clients 4 --rounds 1 PORT1 PORT2`.
+then `./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 1 -p PORT1 -p PORT2 qwen4`.
 Restart in reverse order and repeat. Exclude rounds 0–3 for one
 client and round 0 for four clients. All texts matched.
 
@@ -899,7 +899,7 @@ with `./cfllm -p PORT etc/qwen4-exuo.toml`. Keep all 142,742 target
 rows. Compare `8af2ce3` with `a787aeb` in the first run (`speed`) and
 with `b44ea7b` built using CFabric `2d175c39c` in the second (`all`).
 Use `tools/bench-qwen4.sh --pairs=16 PORT1 PORT2` followed by
-`tools/bench-qwen4-workers.py --clients 4 --rounds N PORT1 PORT2`.
+`./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat N -p PORT1 -p PORT2 qwen4`.
 Restart in reverse order and repeat. Exclude rounds zero through three
 for one client and round zero for four clients. All texts matched.
 
@@ -944,7 +944,7 @@ For the [request timings](../thor-expert-vocab.csv), start a fresh
 row. Add `--vocab 8192` for the capped rows. This selected 8,086 rows
 for both target and draft. Full runs scored 142,742 target and 32,662
 draft rows. Use zero-based indices into `PROMPTS` in
-`tools/bench-qwen4-workers.py` and send one greedy request at a time
+`tests/data/bench-qwen4.jsonl` and send one greedy request at a time
 for up to 48 tokens. Send index 3 nine times, discard the first three
 and take the median decode rate. Send each other prompt once in the
 recorded order. Divide their total output tokens by total HTTP time.
@@ -1013,8 +1013,7 @@ The target scored all 142,742 rows. All 24 warm pairs matched.
 | `3e9a563` | 112.31 | 102.80 | 103.00 |
 
 The combined build won nine HTTP pairs. There was no clear single-client
-gain across processes. With `tools/bench-qwen4-workers.py --clients 4
---rounds 1 PORT1 PORT2`, both builds produced the same 1,152 measured
+gain across processes. With `./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 1 -p PORT1 -p PORT2 qwen4`, both builds produced the same 1,152 measured
 tokens across the two launches. Baseline rounds took 7.584 and 7.813 s.
 The new rounds took 7.616 and 7.364 s. Pooled throughput rose from
 74.82 to 76.90 tok/s. Clocks were uncontrolled and the gain came from
@@ -1063,7 +1062,7 @@ page scores halve after each tile. Discard them between requests,
 including prefix hits. Keep target selection independent of the draft.
 
 A single-worker trial cycled four draft caps in forward and reverse
-order through the twelve prompts in `tools/bench-qwen4-workers.py`.
+order through the twelve prompts in `tests/data/bench-qwen4.jsonl`.
 Each column covers 24 requests for 48 greedy tokens after warmup. The
 target scored all 142,742 rows. All four caps gave the same text.
 The 65,536 control kept prompt selection in both runs.
@@ -1097,7 +1096,7 @@ build won 17. Decode excludes prefill and counts the last 47 tokens.
 | `ff736cb` | 58.05 | 398.40 | 102.71 | 94.95 |
 | `e488431` | 47.80 | 398.30 | 105.69 | 97.64 |
 
-With `tools/bench-qwen4-workers.py --clients 4 --rounds 2 PORT1 PORT2`
+With `./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 2 -p PORT1 -p PORT2 qwen4`
 all 2,304 measured tokens per version matched. In the first startup
 order, aggregate throughput went from 65.78 to 69.66 tok/s. In the
 reverse order it went from 68.81 to 73.74. Pooled throughput rose
@@ -1175,7 +1174,7 @@ matched text and accepted 40 of 45 proposals. The new build won
 | `6562639` | 61.25 | 389.90 | 103.55 | 94.65 |
 | `17486c4` | 54.05 | 389.20 | 106.31 | 97.26 |
 
-With `tools/bench-qwen4-workers.py --clients 4 --rounds 2 PORT1 PORT2`,
+With `./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 2 -p PORT1 -p PORT2 qwen4`,
 four measured rounds in the same two startup orders produced 2,304
 matching tokens per build. Aggregate throughput went from 71.14 to
 71.83 tok/s. The first order favored the baseline by 0.12 s over two
@@ -1248,7 +1247,7 @@ To isolate the layouts, a temporary server alternated them between
 requests with the same weights, streams and stride-aware consumers.
 With one worker and the 48-token completion above, joined won 14 of 20
 warm pairs. Median HTTP throughput rose from 90.56 to 91.51 tok/s.
-With four workers, run `tools/bench-qwen4-workers.py --clients 4 --rounds 9 PORT`.
+With four workers, run `./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 9 -p PORT qwen4`.
 Keep one layout throughout each twelve-prompt round, then switch in
 ABBA order. Discard the first round per layout and invert the order on
 restart. All 240 completions matched in text and token count.
@@ -1477,7 +1476,7 @@ Against `34cfb79`, the single-client HTTP result was inconclusive.
 After four discarded pairs per launch and reversing server order halfway,
 the new build won 10/20 pairs at 92.39 versus 93.87 median tokens/s.
 With four workers and four concurrent clients, each warm round of
-`tools/bench-qwen4-workers.py` returned 576 matching tokens. Aggregate
+The `cfllm bench` workload returned 576 matching tokens. Aggregate
 throughput rose from 61.25 and 60.98 to 66.06 and 65.58 tokens/s.
 The first pass gave 57.06 and 62.15 respectively.
 
@@ -2647,7 +2646,7 @@ that. This preserves the reduction order. Rejected drafts remain ahead
 of the next query and need no CPU rollback. The live ring and two
 snapshots together cost an extra 18 MiB at full capacity.
 
-Run `python3 tools/bench-gpt-chat.py cfllm` against a local server on
+Run `python3 tools/bench-gpt-decode.py --check cfllm` against a local server on
 port 8184, or use `ollama` for port 11434. Use one resident engine at
 a time. Loading both 20B instances on the 32 GB M1 Max caused a Metal
 allocation failure. Each run checks streamed answers with low reasoning
@@ -2702,7 +2701,7 @@ favored interleaving in four warm rounds. Median prefill throughput rose
 from 55.41 to 58.86 tokens/s. Repeated inputs can favor expert reuse.
 
 We then alternated the schedules on the 309-token lookup from
-`tools/bench-gpt-chat.py`, clearing the prompt cache before every pass.
+`tools/bench-gpt-decode.py`, clearing the prompt cache before every pass.
 All 201,088 logits matched byte for byte. The first two warm pairs
 took 5.551 vs 5.591 seconds and 5.476 vs 5.467 seconds (original first).
 During the remaining pairs wired memory grew from about 16 to 27 GiB
@@ -2778,7 +2777,7 @@ progressions retain their independent test. A mismatch still returns the
 target's correction. The vocabulary and reasoning settings stay fixed.
 
 On the M1 Max we alternated the original and shorter guesses for four
-rounds per case using the [checked prompts](../../tools/bench-gpt-chat.py).
+rounds per case using the [checked prompts](../../tools/bench-gpt-decode.py).
 Each case started with its own warmup. We reused prompt KV, cleared
 completion replay, used low reasoning effort and checked every generated
 ID against the warmup. The 16 generations per policy took 32.790 s

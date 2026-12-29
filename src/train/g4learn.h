@@ -18,5 +18,6 @@ const G4Replay *g4_learn_examples(const G4Learn *l);
 int g4_learn_save(G4Learn *l,const int *ids,int prompt,int generated);
 // ids includes the committed anchor. Append at most room guesses.
 int g4_learn_draft(const G4Learn *l,int *ids,int n,int room);
+int g4_replay_load(G4Replay *r,const unsigned char *sample,const char *path,int create);
 int g4_replay_read(G4Replay *r,const G4Model *m,const char *path);
 #endif

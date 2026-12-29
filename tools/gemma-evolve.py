@@ -9,16 +9,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import statistics
 import signal
-import struct
 import subprocess
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "cfllm"
+from cfllm_local import binary as BINARY, free_port, process, response, root as ROOT
 
 
 def grade(case, choice):
@@ -43,15 +40,13 @@ def grade(case, choice):
 def measure(port, case):
     body = case.get("request") or {"messages": [{"role": "user", "content": case["prompt"]}]}
     payload = dict(body, model="gemma4:31b", stream=False, temperature=0, max_tokens=case.get("limit", 48))
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     start = time.monotonic()
     try:
-        client.request("POST", "/v1/chat/completions", json.dumps(payload), {"Content-Type": "application/json"})
-        response = client.getresponse()
-        data = response.read()
-        elapsed = time.monotonic() - start
-        if response.status != 200:
-            return dict(ok=False, status=response.status, seconds=elapsed)
+        with response(port, "/v1/chat/completions", payload) as reply:
+            data = reply.read()
+            elapsed = time.monotonic() - start
+            if reply.status != 200:
+                return dict(ok=False, status=reply.status, seconds=elapsed)
         reply = json.loads(data)
         choice, = reply["choices"]
         ok = grade(case, choice)
@@ -60,16 +55,11 @@ def measure(port, case):
                     tok_s=timing["predicted_per_second"])
     except (ValueError, KeyError, TypeError, OSError, http.client.HTTPException) as exc:
         return dict(ok=False, error=type(exc).__name__, seconds=time.monotonic()-start)
-    finally:
-        client.close()
 
 
 @contextlib.contextmanager
 def server(model, args, fixed_port=None, *, collect=False):
-    with socket.socket() as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", fixed_port or 0))
-        port = sock.getsockname()[1]
+    port = free_port(fixed_port or 0)
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "worker.toml"
         weights = str(model) if str(model) == "gemma4:31b" else str(Path(model).resolve())
@@ -99,22 +89,8 @@ weights={json.dumps(weights)}
         elif fixed_port and args.distill:
             # Give each serving revision a private, initially empty history.
             env["CFLLM_G4_LEARN"] = ":memory:"
-        proc = subprocess.Popen([BINARY, str(path)], cwd=ROOT, env=env)
-        try:
-            for i in range(3000):
-                if proc.poll() is not None:
-                    raise RuntimeError(f"server exited for {model}")
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1):
-                        break
-                except ConnectionRefusedError:
-                    time.sleep(.1)
-            else:
-                raise TimeoutError("local model did not start")
+        with process([BINARY, path], port, env=env):
             yield port
-        finally:
-            proc.terminate()
-            proc.wait(timeout=120)
 
 
 def compare(args, candidate, cases):
@@ -141,30 +117,14 @@ def write(path, data):
     tmp.replace(path)
 
 
-def training_sample(path, sample):
-    # Match the bounded G4Replay format. The native reader validates every
-    # ID before building. Avoid rebuilding until a prompt split is possible.
-    header = struct.Struct("<8s32sii")
-    record = struct.Struct("<ii512i")
-    size = header.size + 64 * record.size
-    with path.open("rb") as f:
-        data = f.read(size + 1)
-    if len(data) != size:
-        raise ValueError("unexpected Gemma replay size")
-    magic, parent, count, cursor = header.unpack_from(data)
-    if (magic != b"CF4DATA1" or parent != sample or not 1 <= count <= 64
-            or not 0 <= cursor < 64 or (count < 64 and cursor != count)):
-        raise ValueError("invalid replay or mismatched parent")
-    prompts = set()
-    for i in range(count):
-        prefix, n, *ids = record.unpack_from(data, header.size + record.size * i)
-        if not 1 <= prefix <= 128 or not prefix < n <= 512 or any(not 0 <= t < 262144 for t in ids[:n]):
-            raise ValueError("invalid Gemma replay entry")
-        prompts.add(tuple(ids[:prefix]))
-    if len(prompts) < 2:
-        return None
-    return data, dict(replay_sha256=hashlib.sha256(data).hexdigest(),
-                      examples=count, unique_prompts=len(prompts))
+def freeze(source, target):
+    # Bound reads even if a configured path has been replaced by a larger file.
+    with source.open("rb") as f:
+        data = f.read(8 << 20)
+    if len(data) == 8 << 20:
+        raise ValueError("oversized calibration snapshot")
+    target.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
 
 
 def iteration(args, cases, key):
@@ -174,40 +134,32 @@ def iteration(args, cases, key):
         candidate = args.candidate.resolve()
         metadata = {}
     else:
-        with args.profile.open("rb") as f:
-            snapshot = f.read(7258177)
-        if len(snapshot) != 7258176:
-            raise ValueError("unexpected profile size")
-        magic, size, rows, width, layers, sample = struct.unpack_from("<8sQQII32s", snapshot)
-        if magic != b"CF4STAT1" or layers != 60 or width <= args.width or not rows:
-            raise ValueError("invalid calibration profile or target width")
-        if previous.get("parent_sample", sample.hex()) != sample.hex():
-            raise ValueError("profile changed parent, choose a new output directory")
-        if rows - previous.get("rows", 0) < args.every:
-            return None
-        training = None
-        if args.distill:
-            training = training_sample(args.distill, sample)
-            if training is None or training[1]["replay_sha256"] == previous.get("replay_sha256"):
-                return None
-        if shutil.disk_usage(args.directory).free < size + 2**30:
-            raise OSError("reserve at least the parent size plus 1 GiB for another checkpoint")
-        stem = f"{key}-{rows}-{time.time_ns()}"
-        candidate = args.directory / (stem + ".gguf")
-        metadata = dict(rows=rows, parent_sample=sample.hex(), profile_sha256=hashlib.sha256(snapshot).hexdigest(),
-                        width=args.width, selection=args.selection)
-        # Freeze the activity used for the manifest even if the server updates it during conversion.
+        # Inspect exactly the revisions that compact will consume, even during live collection.
         with tempfile.TemporaryDirectory(dir=args.directory) as tmp:
-            profile = Path(tmp) / "activity"
-            profile.write_bytes(snapshot)
-            output = Path(tmp) / "model.gguf"
+            profile, replay, output = (Path(tmp)/name for name in ("activity", "replay", "model.gguf"))
+            metadata = dict(profile_sha256=freeze(args.profile, profile), width=args.width, selection=args.selection)
+            inspect = [BINARY, "inspect", profile]
+            if args.distill:
+                metadata["replay_sha256"] = freeze(args.distill, replay)
+                inspect.extend(["--replay", replay])
+            stats = json.loads(subprocess.check_output(inspect, cwd=ROOT))
+            rows, sample = stats["rows"], stats["parent_sample"]
+            if stats["width"] <= args.width or previous.get("parent_sample", sample) != sample:
+                raise ValueError("invalid target width or profile changed parent")
+            if rows - previous.get("rows", 0) < args.every:
+                return None
+            if args.distill:
+                if stats["unique_prompts"] < 2 or metadata["replay_sha256"] == previous.get("replay_sha256"):
+                    return None
+                metadata.update(examples=stats["examples"], unique_prompts=stats["unique_prompts"])
+            if shutil.disk_usage(args.directory).free < stats["bytes"] + 2**30:
+                raise OSError("reserve at least the parent size plus 1 GiB for another checkpoint")
+            candidate = args.directory / f"{key}-{rows}-{time.time_ns()}.gguf"
+            metadata.update(rows=rows, parent_sample=sample)
             command = [BINARY, "compact", args.parent, profile, output, str(args.width), args.selection]
-            if training:
-                replay = Path(tmp) / "replay"
-                replay.write_bytes(training[0])
-                metadata.update(training[1])
+            if args.distill:
                 command.extend(["--distill", replay])
-            subprocess.run(command, cwd=ROOT, check=True)
+            subprocess.check_call(command, cwd=ROOT)
             output.rename(candidate)
     report = compare(args, candidate, cases)
     report.update(metadata, parent=args.parent, candidate=str(candidate), bytes=candidate.stat().st_size,

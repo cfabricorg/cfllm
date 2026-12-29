@@ -2,32 +2,23 @@
 """Exercise a running native chat server without executing any tools."""
 import json
 import sys
-import urllib.error
-import urllib.request
+from support import events as sse, request as post
 
 port, model = sys.argv[1:]
-url = f"http://127.0.0.1:{int(port)}/v1/chat/completions"
+port = int(port)
 messages = [{"role": "user", "content": "Call ping with target local to get the status. Then report it."}]
 schema = {"type": "object", "properties": {"target": {"type": "string", "enum": ["local"]}},
           "required": ["target"], "additionalProperties": False}
 tools = [{"type": "function", "function": {"name": "ping", "parameters": schema, "strict": True}}]
 
 
-def request(**options):
+def request(status=200, **options):
     body = dict(model=model, messages=messages, max_tokens=128)
     body.update(options)
-    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as response:
-            if options.get("stream"):
-                events = [line[6:].strip() for line in response if line.startswith(b"data: ")]
-                assert events[-1] == b"[DONE]"
-                return [json.loads(e) for e in events[:-1]]
-            return json.load(response)["choices"][0]
-    except urllib.error.HTTPError as error:
-        if error.code == 400:
-            return error.read()
-        raise
+    raw = post(port, "/v1/chat/completions", body, status, timeout=120)
+    if status != 200:
+        return raw
+    return sse(raw) if options.get("stream") else json.loads(raw)["choices"][0]
 
 
 def check_call(call):
@@ -52,16 +43,16 @@ assert short["finish_reason"] == "length" and "tool_calls" not in short["message
 fmt = {"type": "json_schema", "json_schema": {"name": "target", "schema": schema, "strict": True}}
 reply = request(response_format=fmt)
 assert json.loads(reply["message"]["content"]) == {"target": "local"}, reply
-assert isinstance(request(tools=[], tool_choice="required"), bytes)
-assert isinstance(request(tools=tools, tool_choice={"type": "function", "function": {"name": "other"}}), bytes)
+request(400, tools=[], tool_choice="required")
+request(400, tools=tools, tool_choice={"type": "function", "function": {"name": "other"}})
 if model == "gpt-oss:20b":
     # pmai serializes an assistant turn with no visible output as null.
     empty = {"role": "assistant", "content": None}
     interrupted = [{"role": "user", "content": "Hi"}, empty] + messages
     replay = request(messages=interrupted, stream=True, reasoning_effort="none", max_tokens=8)
     assert isinstance(replay, list) and replay[-1]["choices"][0]["finish_reason"], replay
-    assert isinstance(request(messages=[empty]), bytes)
-    assert isinstance(request(messages=[{"role": "user", "content": None}]), bytes)
+    request(400, messages=[empty])
+    request(400, messages=[{"role": "user", "content": None}])
     resumed = request(messages=interrupted, tools=tools, tool_choice="required")
     check_call(resumed["message"]["tool_calls"][0])
     events = request(tools=tools, stream=True, stream_options={"include_usage": True},
@@ -72,12 +63,8 @@ if model == "gpt-oss:20b":
     assert any(d.get("reasoning_content") for d in deltas), "Missing streamed reasoning"
     assert not any(d.get("content") for d in deltas), deltas
     check_call(next(d["tool_calls"][0] for d in deltas if "tool_calls" in d))
-    try:
-        request(model="unavailable", tools=tools, tool_choice="auto")
-    except urllib.error.HTTPError as error:
-        assert error.code == 404 and model in json.load(error)["error"]["message"]
-    else:
-        raise AssertionError("Expected the server to identify the unavailable tool agent model")
+    error = request(404, model="unavailable", tools=tools, tool_choice="auto")
+    assert model in json.loads(error)["error"]["message"]
     auto = request(tools=tools, tool_choice="auto")
     assert auto["finish_reason"] == "tool_calls", auto
     check_call(auto["message"]["tool_calls"][0])
@@ -117,5 +104,5 @@ if model == "gpt-oss:20b":
                  reasoning_effort="none", temperature=0.8, top_k=20, seed=42)
     a = request(**plain)
     assert a["message"]["content"] and a == request(**plain)
-    assert isinstance(request(temperature=3), bytes)
+    request(400, temperature=3)
 print(model, "guided tool calls, SSE, truncation and JSON schema passed")

@@ -119,7 +119,8 @@ cfllm: src/models/fdecode.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
 G4_CUDA_HEADERS := src/kernels/cuda/peaks.h src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
-SERVER += src/pull.c $(CFPKG)/sha256.c
+cfllm: src/cli.h src/digest.h
+SERVER += src/cli.c src/bench.c src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
 cfllm: src/train/q3tune.h src/models/q3ops.h src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
@@ -148,6 +149,8 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	./tests/split.sh
 	./tests/qcontext.sh
 	./tests/workers.sh
+	python3 tests/bench.py
+	python3 tests/bench-gpt-decode.py
 	python3 tests/strata.py
 	python3 tests/profiles.py
 	python3 tests/pull.py
@@ -190,14 +193,14 @@ bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/speculative-test: tests/speculative.c src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(BUILD)/gpt-draft.o
+$(BUILD)/speculative-test: tests/speculative.c src/timing.h src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(BUILD)/gpt-draft.o
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/speculative.c src/train/continuation.c $(VERIFY) $(BUILD)/gpt-draft.o
 
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 STORY_INPUTS := src/guide.c $(JSON) $(FORMATS) src/models/stories.c $(STORIES) $(CUDA) $(LORA) src/train/lora.h
-STORY_INPUTS += src/speculative.h src/speculative.c src/train/continuation.h src/train/continuation.c $(VERIFY) $(BUILD)/gpt-draft.o
+STORY_INPUTS += src/timing.h src/speculative.h src/speculative.c src/train/continuation.h src/train/continuation.c $(VERIFY) $(BUILD)/gpt-draft.o
 $(BUILD)/story-test: tests/stories.c $(STORY_INPUTS) src/models/formats.h src/models/stories.h
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $< $(filter-out %.h,$(STORY_INPUTS))
 
@@ -261,7 +264,7 @@ profile-experts: $(BUILD)/profile-experts
 check-gpt-oss-metal: $(BUILD)/gptoss-metal
 	./$< build/models/gpt-oss-20b.gguf
 
-$(BUILD)/gptoss.dylib: src/models/gptoss-metal.m $(BUILD)/gpt-draft.o src/kernels/gptoss-metal.h src/models/gptoss.h src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
+$(BUILD)/gptoss.dylib: src/models/gptoss-metal.m src/timing.h $(BUILD)/gpt-draft.o src/kernels/gptoss-metal.h src/models/gptoss.h src/models/gguf.c src/models/formats.c src/models/formats.h | $(BUILD)
 	xcrun clang -I$(LSP) -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $< $(filter %.c %.o,$^)
 
 ifeq ($(shell uname -s),Darwin)

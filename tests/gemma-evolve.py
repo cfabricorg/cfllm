@@ -5,11 +5,13 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 from types import SimpleNamespace
+from support import root
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("evolve", "tools/gemma-evolve.py")
+spec = importlib.util.spec_from_file_location("evolve", root/"tools/gemma-evolve.py")
 evolve = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evolve)
 cases = [dict(id="sum", prompt="two plus two", text="4")]
@@ -32,6 +34,10 @@ def capture(path, rows):
     header = struct.pack("<8sQQII32s", b"CF4STAT1", 1024, rows, 21504, 60, bytes(32))
     with path.open("wb") as f:
         f.write(header)
+        f.write(struct.pack("<Q", rows))
+        for layer in range(60):
+            f.seek(64+262144*8+layer*21504*4)
+            f.write(struct.pack("<f", 1.0))
         f.truncate(7258176)
 
 
@@ -42,10 +48,13 @@ with tempfile.TemporaryDirectory() as d:
                            assistant=False, min_speedup=1.05, distill=None)
     state = folder / "test.json"
     capture(args.profile, 100)
+    stats = json.loads(subprocess.check_output([evolve.BINARY, "inspect", args.profile, "--keep", ".5"]))
+    assert stats["keep"] == 10752 and stats["unique_ids"] == 1 and stats["top1024"] == 1
+    assert stats["channels"]["mean"] == stats["blocks"]["worst"] == 1
     control = dict(ok=True, seconds=2)
     fast = dict(ok=True, seconds=1)
     runs = [control, fast, control, dict(fast, ok=False), control, dict(fast, seconds=2.1)]
-    with patch.object(evolve.subprocess, "run", fake_build), \
+    with patch.object(evolve.subprocess, "check_call", fake_build), \
          patch.object(evolve.shutil, "disk_usage", return_value=SimpleNamespace(free=2**32)), \
          patch.object(evolve, "server", lambda *_: contextlib.nullcontext(1)), \
          patch.object(evolve, "measure", lambda _, c: runs.pop(0) if "id" in c else control):
@@ -86,7 +95,7 @@ with tempfile.TemporaryDirectory() as d:
         assert command[-1].read_bytes() == original
         fake_build(command)
 
-    with patch.object(evolve.subprocess, "run", verify_frozen), \
+    with patch.object(evolve.subprocess, "check_call", verify_frozen), \
          patch.object(evolve.shutil, "disk_usage", return_value=SimpleNamespace(free=2**32)), \
          patch.object(evolve, "compare", return_value=dict(passed=True, accepted=True, median_speedup=2)):
         assert evolve.iteration(args, cases, "fit")
@@ -97,11 +106,13 @@ with tempfile.TemporaryDirectory() as d:
         args.distill.write_bytes(original)
         assert evolve.iteration(args, cases, "fit") is None
     for sample in (bytes([1])*32, bytes(32)):
-        if sample == bytes(32):
-            args.distill.write_bytes(make_replay([7, 262144]))
+        invalid = make_replay([7, 262144 if sample == bytes(32) else 8])
+        invalid[8:40] = sample
+        args.distill.write_bytes(invalid)
         try:
-            evolve.training_sample(args.distill, sample)
-        except ValueError:
+            subprocess.check_output([evolve.BINARY, "inspect", args.profile, "--replay", args.distill],
+                                    stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError:
             pass
         else:
             raise AssertionError("incorrect parent or invalid token accepted")

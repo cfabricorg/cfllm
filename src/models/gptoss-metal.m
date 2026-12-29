@@ -12,6 +12,8 @@
 enum { VOCAB=GPT_VOCAB, TILE=GPT_TILE, LOCAL_SLOTS=256 };
 enum { PREFILL=16 };
 extern int gpt_draft(const int *,int,int *,int);
+static BenchStats *benchmarkStats;
+void gpt_metal_benchmark(BenchStats *s) { benchmarkStats=s; }
 static int vocabRows=VOCAB;
 static Buffer vocabPages;
 static Pipeline pagedHead[TILE+1];
@@ -1021,6 +1023,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
             // remains a full target prediction, including the correction.
             if (!noDraft && tileWidth>1) {
                 double us=(lastCompute-draftStart)*1e6;
+                bench_verify(benchmarkStats,offered,rows,count,us);
                 int delay=cf_draft_delay(cost,rows,count,(int)MIN(us,INT_MAX));
                 retryAt[rows]=generated+count+delay;
                 if (traceMetal || traceDraft) fprintf(stderr,"Metal verify offered=%d rows=%d useful=%d us=%.0f delay=%d\n",
@@ -1043,6 +1046,10 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     }
     GenerationTiming timing;
     generation_timing(&timing,(int)tokens.count,cached,generated-forced,replay,start,decode,end);
+    if (benchmarkStats) {
+        benchmarkStats->generated=generated;
+        benchmarkStats->timing=timing;
+    }
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);
     if (!silent && proposed) fprintf(stderr,"Metal: %d/%d draft tokens accepted\n",accepted,proposed);
     if (traceMetal) fprintf(stderr,"Metal draft skipped=%d baseline_us=%d\n",skipped,cost[1]);

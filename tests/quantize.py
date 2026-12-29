@@ -2,16 +2,12 @@
 import io
 from pathlib import Path
 import struct
-import subprocess
+from support import cli, gguf_string as string
 import tempfile
 
 
 def pack(fmt, *values):
     return struct.pack("<" + fmt, *values)
-
-
-def string(text):
-    return pack("Q", len(text)) + text.encode()
 
 
 def make(path, x=1.0, overlap=False, kind=0):
@@ -56,8 +52,7 @@ def check(path, kind, stride, file_type):
 
 
 def run(*args, ok=True):
-    result = subprocess.run(["./cfllm", "quantize", *args], capture_output=True)
-    assert (result.returncode == 0) == ok, (args, result.stderr)
+    cli("quantize", *args, ok=ok)
 
 
 with tempfile.TemporaryDirectory() as d:

@@ -70,7 +70,7 @@ and [preference-based routing](https://arxiv.org/abs/2406.18665).
 ```sh
 CFLLM_G4_PROFILE=build/coding.stats ./cfllm --cuda etc/gemma4.toml
 # In another terminal, after representative requests
-python3 tools/gemma-activity.py build/coding.stats --keep 0.75
+./cfllm inspect build/coding.stats --keep 0.75
 ```
 
 The same environment variable works with `run` and `--chat-stream`.
@@ -272,7 +272,7 @@ slice. That candidate failed the acceptance gate.
 
 For a separate workload comparison, both servers used a 4,096-token
 context, CUDA and the local Gemma assistant. Run
-`python3 tools/bench-gemma4.py --port PORT --repeat 1` in parent, candidate,
+`./cfllm bench -p PORT --cases tests/data/bench-gemma4.jsonl` in parent, candidate,
 candidate, parent order. The table shows both observed decode rates in
 tokens per second. It excludes the first token and prompt processing.
 
@@ -487,7 +487,7 @@ python3 tools/gemma-evolve.py --candidate build/personal/trial.gguf --assistant 
 With the original activity profile and the ordinary 16,128-channel
 candidate, the server trace showed the following target pass counts.
 The repeat column uses the online continuation learner after one exposure
-to each case in `tools/bench-gemma4.py`. Each repeated message digest
+to each case in `tests/data/bench-gemma4.jsonl`. Each repeated message digest
 matched that model's initial response.
 
 | Request | Parent with assistant | Compact with assistant | Compact repeat with learned drafts |

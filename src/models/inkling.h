@@ -30,6 +30,7 @@ void ink_unpack(float *dst,const unsigned char *p,int bits,int count);
 void ink_sf4(float *dst,const unsigned char *p,const unsigned char *scales,float outer,int count);
 void ink_indexed(unsigned char *dst,const unsigned char *p,int bits,int count,float outer);
 float ink_half(unsigned h);
+#define INK_BYTES 14348316672L
 #define INK_NAME "inkling-2-mini-sq-15-abliterated"
 int ink_listen(int port,int context);
 int ink_begin(const char *text,int chat);

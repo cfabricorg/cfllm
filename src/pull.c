@@ -1,7 +1,9 @@
 // Download a single data file. No shell, repository checkout or model code.
+#include "cli.h"
 #include "pull.h"
 #include "models/gguf.h"
-#include "sha256.h"
+#include "models/inkling.h"
+#include "digest.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -18,6 +20,20 @@
 #define GEMMA_URL "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/" \
     "c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf"
 #define GEMMA_SHA "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
+
+#define INK_URL "https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata/resolve/" \
+    "06fd00259d5bd1cd6a4e6c233b3a62452d741116/"
+#define INK_SHA "b52a4827f9fef6a1bb2fc58bf55a2eff376646a6382447020ed54bf0d047925d"
+static const struct { const char *name,*sha; } tokenizer[]={
+    {"chat_template.jinja","53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"},
+    {"merges.txt","31adaca150ddf0854db8921fca2f55294a28fa149a12eb7cd763a878acda08a7"},
+    {"token_type.json","40bc8fac625623eab04a1645833e3f2f3aab0adeb581e8793e2350ca53922c3a"},
+    {"tokenizer.json","6dc20cc00088745b809be45a0b002150ccdb67de68d55bb47c21f7bc214815c5"},
+    {"vocab.json","e31303ccaacbe11b82275695f26c25515505210a379193a6336a760cf91888f6"},
+};
+#define DRAFT_URL "https://huggingface.co/strata-engine/Inkling-2-Mini-DFlash2/resolve/" \
+    "04ecd36faef74e696f0a7b6b3c119264442a6234/Inkling-2-Mini-DFlash2-mix.safetensors"
+#define DRAFT_SHA "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
 
 static const struct { const char *name,*url,*sha; long bytes; } pins[]={
     {"gemma4:31b",GEMMA_URL,GEMMA_SHA,18323733440L},
@@ -53,34 +69,21 @@ static int pin(const char *s) {
     return -1;
 }
 
-static void finish(CfPkgSha256 *s,char hex[65]) {
-    unsigned char digest[32];
-    cfpkg_sha256_final(s,digest);
-    cfpkg_sha256_hex(digest,hex);
-}
-
-static int verify(const char *path,const char *expected) {
+static int verify_file(const char *path,const char *expected,size_t bytes) {
     if (!expected) return 0;
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
-    fprintf(stderr,"Verifying SHA-256 for %s\n",path);
-    CfPkgSha256 s;
-    cfpkg_sha256_init(&s);
-    unsigned char buf[65536];
-    size_t n,total=0;
-    while ((n=fread(buf,1,sizeof(buf),f))) {
-        cfpkg_sha256_update(&s,buf,n);
-        total+=n;
-        if (!(total%1073741824) && isatty(2))
-            fprintf(stderr,"  Hashed %zu GiB\n",total/1073741824);
-    }
-    int bad=ferror(f);
-    fclose(f);
+    if (!bytes) fprintf(stderr,"Verifying SHA-256 for %s\n",path);
     char hex[65];
-    finish(&s,hex);
+    int bad=sha_stream(f,hex,bytes);
+    fclose(f);
     if (!bad && !strcasecmp(hex,expected)) return 0;
     fprintf(stderr,"SHA-256 verification failed for %s\n",path);
     return 1;
+}
+
+static int verify(const char *path,const char *expected) {
+    return verify_file(path,expected,0);
 }
 
 static int transfer(char *url,char *part,int resume) {
@@ -124,17 +127,62 @@ static int normalize(const char *source,char url[8192]) {
 static void cache_path(const char *url,char *path) {
     if (!strcmp(url,ASSISTANT_URL)) { strcpy(path,GEMMA_ASSISTANT_PATH); return; }
     char key[65];
-    CfPkgSha256 hash;
-    cfpkg_sha256_init(&hash);
-    cfpkg_sha256_update(&hash,url,strlen(url));
-    finish(&hash,key);
+    sha_text(url,key);
     snprintf(path,1024,"build/models/%s.gguf",key);
+}
+
+static int directory(const char *path,int mode) {
+    if (!mkdir(path,mode) || errno==EEXIST) return 0;
+    perror(path);
+    return 1;
+}
+
+static int model_dir(void) {
+    return directory("build",0755) || directory("build/models",0700);
+}
+
+static int fetch(char *url,const char *path,const char *sha,const char *pin_sha,int gguf) {
+    char lock[1040],part[1040];
+    // Only the final rename publishes a checkpoint. Readers can use
+    // that immutable file while another process still holds the writer
+    // lock. A miss must check again after winning the lock.
+    GgufInfo info;
+    if (!access(path,F_OK)) return verify(path,sha) || (gguf && gguf_probe(path,&info,1));
+    snprintf(lock,sizeof(lock),"%s.lock",path);
+    snprintf(part,sizeof(part),"%s.part",path);
+    if (!strncmp(path,"build/models/",13) && model_dir()) return 1;
+    int fd=open(lock,O_CREAT|O_RDWR|O_NOFOLLOW,0600);
+    if (fd<0) { perror(lock); return 1; }
+    int bad=1;
+    if (flock(fd,LOCK_EX)) { perror(lock); goto done; }
+    if (!access(path,F_OK)) {
+        bad=verify(path,sha) || (gguf && gguf_probe(path,&info,1));
+        goto done;
+    }
+    if (pin_sha) sha=pin_sha;
+    // Resume only when the final digest is known. A changed URL must
+    // never splice two different revisions into a published model.
+    if (!sha) unlink(part);
+    int tmp=open(part,O_CREAT|O_WRONLY|O_NOFOLLOW,0600);
+    if (tmp<0) { perror(part); goto done; }
+    close(tmp);
+    if (transfer(url,part,sha!=NULL)) {
+        if (!sha) unlink(part);
+        fprintf(stderr,"Model download failed\n");
+        goto done;
+    }
+    if (verify(part,sha) || (gguf && gguf_probe(part,&info,1))) { unlink(part); goto done; }
+    if (rename(part,path)) { perror(path); goto done; }
+    bad=0;
+done:
+    close(fd);
+    return bad;
 }
 
 static int download(const char *source,const char *sha,char *path) {
     int idx=pin(source);
     if (idx>=0) source=pins[idx].url;
-    char url[8192],lock[1024],part[1024];
+    char url[8192];
     if (normalize(source,url)) {
         fprintf(stderr,"Expected a direct HTTP(S) URL to a GGUF file\n");
         return 1;
@@ -149,41 +197,54 @@ static int download(const char *source,const char *sha,char *path) {
     int assistant=idx>=0 && !strcmp(url,ASSISTANT_URL);
     if (assistant) sha=pins[idx].sha;
     cache_path(url,path);
-    // Only the final rename publishes a checkpoint. Readers can use
-    // that immutable file while another process still holds the writer
-    // lock. A miss must check again after winning the lock.
-    GgufInfo info;
-    if (!access(path,F_OK)) return verify(path,sha) || (!assistant && gguf_probe(path,&info,1));
-    snprintf(lock,sizeof(lock),"%s.lock",path);
-    snprintf(part,sizeof(part),"%s.part",path);
-    if ((mkdir("build",0755) && errno!=EEXIST) ||
-        (mkdir("build/models",0700) && errno!=EEXIST)) { perror("build/models"); return 1; }
-    int fd=open(lock,O_CREAT|O_RDWR|O_NOFOLLOW,0600);
-    if (fd<0) { perror(lock); return 1; }
-    int bad=1;
-    if (flock(fd,LOCK_EX)) { perror(lock); goto done; }
-    if (!access(path,F_OK)) {
-        bad=verify(path,sha) || (!assistant && gguf_probe(path,&info,1));
-        goto done;
+    return fetch(url,path,sha,idx>=0 ? pins[idx].sha : NULL,!assistant);
+}
+
+static int inkling(int argc,char **argv) {
+    int tokens=0,full=0,draft=0,offline=0;
+    const char *model=NULL;
+    for (int i=3;i<argc;i++) {
+        const char *s=argv[i];
+        if (!tokens && !strcmp(s,"--tokenizer")) tokens=1;
+        else if (!full && !strcmp(s,"--verify")) full=1;
+        else if (!draft && !strcmp(s,"--draft")) draft=1;
+        else if (!offline && !strcmp(s,"--check")) offline=1;
+        else if (i==3 && *s && *s!='-' && strlen(s)<960) model=s;
+        else return cli_usage("pull");
     }
-    if (idx>=0) sha=pins[idx].sha;
-    // Resume only when the final digest is known. A changed URL must
-    // never splice two different revisions into a published model.
-    if (!sha) unlink(part);
-    int tmp=open(part,O_CREAT|O_WRONLY|O_NOFOLLOW,0600);
-    if (tmp<0) { perror(part); goto done; }
-    close(tmp);
-    if (transfer(url,part,sha!=NULL)) {
-        if (!sha) unlink(part);
-        fprintf(stderr,"Model download failed\n");
-        goto done;
+    int download=!model && !tokens && !draft && !offline;
+    if (!model) model=INK_PATH;
+    const char *slash=strrchr(model,'/');
+    int prefix=slash ? slash-model+1 : 0;
+    char path[1024],url[1024];
+    // Explicit paths always refer to an existing pack. Never fetch 14 GB
+    // when the user requested only the tokenizer or a draft beside it.
+    if (download) {
+        strcpy(url,INK_URL INK_FILE);
+        if (fetch(url,model,INK_SHA,NULL,0)) return 1;
+    } else {
+        struct stat st;
+        if (stat(model,&st) || st.st_size!=INK_BYTES) {
+            fprintf(stderr,"Missing or invalid SQ15 pack %s\n",model);
+            return 1;
+        }
+        const char *header="2e0416e4de6c8417959e3b96a665b21a8d1ccb45de8d4c83beff5d02caee8b90";
+        if (full ? verify(model,INK_SHA) : verify_file(model,header,4096)) return 1;
     }
-    if (verify(part,sha) || (!assistant && gguf_probe(part,&info,1))) { unlink(part); goto done; }
-    if (rename(part,path)) { perror(path); goto done; }
-    bad=0;
-done:
-    close(fd);
-    return bad;
+    snprintf(path,sizeof(path),"%.*sstrata-tokenizer",prefix,model);
+    if (!offline && directory(path,0700)) return 1;
+    for (size_t i=0;i<sizeof(tokenizer)/sizeof(*tokenizer);i++) {
+        snprintf(path,sizeof(path),"%.*sstrata-tokenizer/%s",prefix,model,tokenizer[i].name);
+        snprintf(url,sizeof(url),INK_URL "strata-tokenizer/%s",tokenizer[i].name);
+        if (offline ? verify(path,tokenizer[i].sha) : fetch(url,path,tokenizer[i].sha,NULL,0)) return 1;
+    }
+    if (draft) {
+        snprintf(path,sizeof(path),"%.*sdflash2.safetensors",prefix,model);
+        strcpy(url,DRAFT_URL);
+        if (offline ? verify(path,DRAFT_SHA) : fetch(url,path,DRAFT_SHA,NULL,0)) return 1;
+    }
+    puts(model);
+    return 0;
 }
 
 const char *model_path(const char *source,char cache[1024]) {
@@ -195,8 +256,12 @@ const char *model_path(const char *source,char cache[1024]) {
 int pull_model(int argc,char **argv) {
     char url[8192],path[1024];
     const char *sha=NULL;
+    if (argc>=3 && !strcmp(argv[2],"inkling:sq15")) return inkling(argc,argv);
     if (argc==3 && !strcmp(argv[2],"--list")) {
         puts("Shortcut                 File GB  Source");
+        struct stat pack;
+        printf("%-23s %7.2f  %s\n","inkling:sq15",INK_BYTES/1e9,
+               !stat(INK_PATH,&pack) && pack.st_size==INK_BYTES ? INK_PATH : INK_URL INK_FILE);
         for (int i=0;i<sizeof(pins)/sizeof(*pins);i++) {
             struct stat st;
             cache_path(pins[i].url,path);
@@ -227,8 +292,5 @@ int pull_model(int argc,char **argv) {
     puts(path);
     return 0;
 usage:
-    fprintf(stderr,"cfllm pull --list\n"
-                   "cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
-                   "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n");
-    return 1;
+    return cli_usage("pull");
 }

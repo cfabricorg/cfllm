@@ -81,11 +81,13 @@ published tokenizer files. Use the first command for an existing pack,
 or the second to download the 14.35 GB pack under `build/models`.
 
 ```sh
-python3 tools/inkling.py "$model" --fetch-tokenizer --verify --download-only
-python3 tools/inkling.py --fetch --download-only
+./cfllm pull inkling:sq15 "$model" --tokenizer --verify
+./cfllm pull inkling:sq15
 ```
 
-The reader pins the SC117 revision in `tools/inkling.py`. Layout checks
+Use `./cfllm pull inkling:sq15 --check` to validate the pack header,
+size and tokenizer digests offline. Add `--verify` to hash the entire pack.
+The reader pins the SC117 revision in `src/pull.c`. Layout checks
 cover the header, compressed manifest and expert directory. Run the
 full SHA-256 verification before using a new file. The runtime skips
 decompression by using the matching section offsets in `ink-layout.h`.
@@ -95,7 +97,7 @@ decompression by using the matching section offsets in `ink-layout.h`.
 ```sh
 make check-inkling INK_MODEL="$model"
 make check-inkling INK_MODEL="$model" INK_DEVICE=--cpu
-python3 tools/inkling.py --running-port 8181 --tokens 128
+./cfllm bench -p 8181 -n 128 --warmup --cases tests/data/bench-inkling.jsonl
 ```
 
 The integration test starts its own server, checks a factual completion,
@@ -118,17 +120,18 @@ The relay profile `etc/inkling-sq15.toml` is only for comparing with a
 separate server on port 8102. To launch the reference engine, install
 its [HIP runtime](https://github.com/Niko1221/Strata/blob/main/docs/AMD_HIP.md)
 and Inkling component. Set `STRATA_DIR` and `STRATA_PYTHON` for that
-installation and pass `--strata` to the helper. DFlash options also
-select this external engine. Use `--backend cuda` or `--backend hip`
-to select a Strata backend. The [Inkling GPU profile](../etc/gpu/inkling.toml)
-and `cfllm --hip run inkling:sq15 PROMPT` also use Strata. The gateway
+installation. The optional helper launches Strata with `--backend cuda`
+or `--backend hip`. Use the [Strata profile](../etc/gpu/inkling.toml)
+or `--dflash` to request Strata from CFLLM. A direct `.strata` path or
+`inkling:sq15` uses native inference by default. The gateway
 forwards JSON bodies and streamed replies unchanged.
 
 Stop any server using port 8102. To measure and then serve the selected
 configuration, run
 
 ```sh
-python3 tools/inkling.py "$model" --fetch-draft --tune
+./cfllm pull inkling:sq15 "$model" --draft
+python3 tools/inkling.py "$model" --tune
 ```
 
 Add `--bench` to print the selected flags and exit. The tuner holds KV
@@ -156,13 +159,13 @@ adds 552 MB on disk. Check the engine log for actual drafting and expert
 residency. Strata can disable speculation when memory is tight.
 
 ```sh
-python3 tools/inkling.py "$model" --strata --bench --kv fp8
-python3 tools/inkling.py "$model" --strata --bench --kv fp16
-python3 tools/inkling.py "$model" --strata --bench --kv fp8 --fetch-draft --draft dflash2
-python3 tools/inkling.py "$model" --strata --bench --kv fp16 --draft dflash2
+python3 tools/inkling.py "$model" --bench --kv fp8
+python3 tools/inkling.py "$model" --bench --kv fp16
+python3 tools/inkling.py "$model" --bench --kv fp8 --draft dflash2
+python3 tools/inkling.py "$model" --bench --kv fp16 --draft dflash2
 ```
 
-Repeat in reverse order. Compare message hashes and completion counts
+Repeat in reverse order. Compare answer hashes and completion counts
 before interpreting changes in speed. KV precision can change answers.
 Server decode timing counts completion tokens including hidden reasoning.
 The end-to-end rate includes prompt processing and transport. A goal of

@@ -1,4 +1,4 @@
-// Launch the local engine for [inkling], inkling:sq15 or a .strata file.
+// Launch the optional Strata engine for a Strata profile or DFlash2.
 // A plain [strata] profile remains a forwarding gateway.
 #include "../config.h"
 #include <stdio.h>

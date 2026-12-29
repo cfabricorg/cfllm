@@ -1,4 +1,5 @@
 // One sequential function call per turn. Both renderers consume this parser.
+#include "../cli.h"
 #include "chat.h"
 #include "reader.h"
 #include <stdlib.h>
@@ -217,7 +218,7 @@ static int write_chat(TrainChat *c) {
 
 int merge_training(int argc,char **argv) {
     long rows=0,turns=0,calls=0,results=0;
-    if (argc<3) { fprintf(stderr,"cfllm merge INPUT.jsonl ...\n"); return 1; }
+    if (argc<3) return cli_usage("merge");
     for (int i=2;i<argc;i++) {
         FILE *f=!strcmp(argv[i],"-") ? stdin : fopen(argv[i],"rb");
         if (!f) { perror(argv[i]); return 1; }

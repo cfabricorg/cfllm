@@ -1,5 +1,6 @@
 // Qwen3 non-thinking supervised turns. A completed assistant message has
 // a different template when it becomes history after a tool observation.
+#include "../cli.h"
 #include "qwen3.h"
 #include "reader.h"
 #include "../models/qtoken.h"
@@ -402,8 +403,7 @@ int prepare_qwen3(int argc,char **argv) {
     int prompt=argc==6 && !strcmp(argv[5],"--prompt");
     if ((argc!=5 && argc!=6) || strcmp(argv[2],"qwen3") ||
         (argc==6 && !prompt && strcmp(argv[5],"--tokens"))) {
-        fprintf(stderr,"cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n");
-        return 1;
+        return cli_usage("prepare");
     }
     if (q3_tokenizer(argv[3])) return 1;
     Stats stats={0};

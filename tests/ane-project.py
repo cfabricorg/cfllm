@@ -1,7 +1,6 @@
 """Check the streaming worker and optionally measure overlap with a local GPT-OSS server."""
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
-import json
+from support import chat
 import statistics
 import subprocess
 import sys
@@ -30,16 +29,11 @@ def check(command, vectors):
 
 def request(port, start):
     prompt = f"Starting at {start}, list 40 consecutive integers separated by commas. Output only the numbers."
-    body = json.dumps(dict(model="gpt-oss:20b", temperature=0, reasoning_effort="none",
-                           max_tokens=48, messages=[dict(role="user", content=prompt)]))
-    conn = HTTPConnection("127.0.0.1", port, timeout=120)
-    try:
-        begin = time.monotonic()
-        conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
-        response = json.loads(conn.getresponse().read())
-        end = time.monotonic()
-    finally:
-        conn.close()
+    body = dict(model="gpt-oss:20b", temperature=0, reasoning_effort="none",
+                max_tokens=48, messages=[dict(role="user", content=prompt)])
+    begin = time.monotonic()
+    response = chat(port, body)
+    end = time.monotonic()
     usage = response["usage"]
     if usage["completion_tokens_details"]["cached_tokens"]:
         raise RuntimeError("completion replay invalidates measurement")

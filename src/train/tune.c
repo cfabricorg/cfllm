@@ -1,5 +1,6 @@
 // CPU reference trainer. Only the output projection changes, so teacher
 // features and base logits are identical across epochs.
+#include "../cli.h"
 #include "tune.h"
 #include "reader.h"
 #include "lora.h"
@@ -330,6 +331,5 @@ int tune(int argc,char **argv) {
     free(eval.items);
     return bad;
 usage:
-    fprintf(stderr,"cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n");
-    return 1;
+    return cli_usage("tune");
 }

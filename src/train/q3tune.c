@@ -1,5 +1,6 @@
 // FP32 rank-eight LoRA on the untied Qwen3 output projection.
 // Frozen hidden rows are sufficient statistics for this specific objective.
+#include "../cli.h"
 #include "q3tune.h"
 #include "../config.h"
 #include "q3lora.h"
@@ -412,9 +413,7 @@ done:
     if (bad) fprintf(stderr,"Qwen3 tuning failed\n");
     return bad;
 usage:
-    fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda [--tensor-cores]] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
-                   "  [--lora head|qv]  Q/V options include [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
-    return 1;
+    return cli_usage("tune");
 }
 
 // Q/V evaluation reruns the affected layers. Only head adapters share all
@@ -422,7 +421,7 @@ usage:
 int q3_eval(int argc,char **argv) {
     int threads=0,cuda=0,tensor_cores=0;
     const char *path=NULL;
-    if (argc<5) goto usage;
+    if (argc<5 || strcmp(argv[2],"qwen3")) goto usage;
     for (int i=5;i<argc;) {
         const char *key=argv[i++];
         if (!strcmp(key,"--cuda") && !cuda) { cuda=1; continue; }
@@ -474,6 +473,5 @@ done:
     q3_close(&m);
     return bad;
 usage:
-    fprintf(stderr,"cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]\n");
-    return 1;
+    return cli_usage("eval");
 }

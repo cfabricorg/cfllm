@@ -1,5 +1,6 @@
 // Sequence-level distillation. Keep teacher token IDs and reasoning out of
 // the student dataset. The student's own chat template and tokenizer run later.
+#include "../cli.h"
 #include "chat.h"
 #include "reader.h"
 #include "../providers.h"
@@ -66,8 +67,6 @@ static char *request(TrainChat *c,const char *model,int limit) {
     return body;
 }
 
-// Chat completions normally encode function arguments as a JSON string.
-// Both native student trainers consume an object and validate the schema.
 static int function_call(FILE *out,Json *j,size_t call) {
     size_t fn=json_get(j,call,"function"),args=json_get(j,fn,"arguments");
     if (!equal(j,call,"type","function")) return 1;
@@ -76,14 +75,7 @@ static int function_call(FILE *out,Json *j,size_t call) {
     fputs(",\"type\":\"function\",\"function\":{\"name\":",out);
     json_raw(out,j,json_get(j,fn,"name"));
     fputs(",\"arguments\":",out);
-    int bad;
-    if (json_is(j,args,'"')) {
-        Json obj={0};
-        char *data=json_string(j,args);
-        bad=!data || !json_parse(&obj,data) || !json_is(&obj,1,'{') || !json_sorted(out,&obj,1);
-        json_free(&obj);
-        free(data);
-    } else bad=!json_is(j,args,'{') || !json_sorted(out,j,args);
+    int bad=provider_arguments(out,j,args);
     fputs("}}]",out);
     return bad || ferror(out);
 }
@@ -158,7 +150,7 @@ static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long 
         TrainChat c={0};
         int bad=chat_prompt(&c,line) || c.turns || ambiguous(&c.j);
         char *body=bad ? NULL : request(&c,model,limit);
-        char *reply=body ? provider_completion(port,body) : NULL;
+        char *reply=body ? provider_local(port,body,0) : NULL;
         bad=!reply || example(out,&c,reply);
         if (bad) fprintf(stderr,"Line %ld: %s\n",number,!body ?
             "expected one user prompt, optional system message and distinct function names" :
@@ -210,6 +202,5 @@ int distill_chat(int argc,char **argv) {
     if (!bad) printf("{\"rows\":%ld}\n",rows);
     return bad;
 usage:
-    fprintf(stderr,"Usage: cfllm distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT]\n");
-    return 1;
+    return cli_usage("distill");
 }

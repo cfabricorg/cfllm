@@ -21,12 +21,12 @@ The `-j` option overrides `workers` in the TOML `[server]` section.
 Use `-j 1` for single-worker traces and for comparisons with older builds.
 
 Start these servers in separate terminals. The last command runs the
-[concurrent benchmark](../tools/bench-qwen4-workers.py) from a third terminal.
+[concurrent benchmark](testing.md#benchmark-generation) from a third terminal.
 
 ```sh
 ./cfllm --warmup -j 1 -p 19971 etc/qwen4-exuo.toml
 ./cfllm --warmup -p 19974 etc/qwen4-exuo.toml
-python3 tools/bench-qwen4-workers.py --clients 4 --rounds 2 19971 19974
+./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 2 -p 19971 -p 19974 qwen4
 ```
 
 Four clients submit twelve greedy prompts covering code and prose,
@@ -36,12 +36,12 @@ It checks each response against the first server's corresponding text
 and token count. Round zero warms the servers. The measured rounds
 alternate server order. Only one server receives traffic at a time.
 
-To locate a slow completion, add `--timings` and redirect stderr to
-a TSV file. The request timer starts on a client thread and includes
+To locate a slow completion, check `wall_s` by case in the JSON Lines
+report. The request timer starts on a client thread and includes
 server queueing. It excludes time waiting for a client to become free.
 
 ```sh
-python3 tools/bench-qwen4-workers.py --clients 4 --rounds 3 --timings 19971 19974 2>requests.tsv
+./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 3 -p 19971 -p 19974 qwen4 >requests.jsonl
 ```
 
 The warm total divides all measured output tokens by total round time.
@@ -128,7 +128,7 @@ back to Exuo and exchange the builds on the two ports.
 ```sh
 ./cfllm --warmup -p 19881 etc/qwen4-exuo.toml
 ./cfllm --warmup -p 19882 etc/qwen4-exuo.toml
-python3 tools/bench-qwen4-workers.py --clients 4 --rounds 3 --timings 19881 19882 2>requests.tsv
+./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl -j 4 --repeat 3 -p 19881 -p 19882 qwen4 >requests.jsonl
 ```
 
 The [rounds and request times](qwen4-workers-thor.csv) include warmup

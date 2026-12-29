@@ -4,8 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 profile=$(mktemp build/context.XXXXXX)
 trap 'unlink "$profile"' EXIT
-help=$(./cfllm --help)
-test "$help" = "$(./cfllm -h)"
+help=$(./cfllm help options)
 for option in -j --cpu --cuda --hip --metal --hybrid --context --mtp --no-mtp --dflash --no-dflash --vocab --draft-vocab --expert-mass --no-expert-mass --tensor-cores --no-tensor-cores; do
     printf '%s\n' "$help" | grep -q -- "$option"
 done

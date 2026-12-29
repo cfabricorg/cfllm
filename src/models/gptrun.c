@@ -343,6 +343,7 @@ int gpt_run(const char *prompt,int limit,const Sampling *sampling) {
         fprintf(stderr,"%s\n",n==-1 ? "Invalid GPT-OSS prompt or context limit exceeded" : "GPT-OSS evaluation failed");
         return 1;
     }
+    double first=seconds();
     int generated=0,bad=0;
     while (generated<limit) {
         const char *piece;
@@ -351,6 +352,7 @@ int gpt_run(const char *prompt,int limit,const Sampling *sampling) {
         if (rc<0 || fputs(piece,stdout)<0 || fflush(stdout)) { bad=1; break; }
         generated++;
     }
+    bench_tokens(n,generated,start,first,seconds());
     gpt_end();
     linear_close();
     gpt_close(&weights);

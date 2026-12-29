@@ -59,6 +59,11 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     }
     if (fputs(turn.held,stdout)<0) goto done;
     if (putchar('\n')==EOF || fflush(stdout)) goto done;
+    bench_tokens(n,count,ready,first,end);
+    if (bench_stats) {
+        bench_stats->load_s=ready-start;
+        bench_stats->estimate=e.estimate;
+    }
     if (!quiet) fprintf(stderr,"load %.3fs, first token %.3fs, prefill %.2f tok/s, decode %.2f tok/s (%d tokens)\n",
         ready-start,first-start,n/(first-ready),count>1 && end>first ? (count-1)/(end-first) : 0.0,count);
     bad=0;

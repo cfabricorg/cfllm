@@ -1,5 +1,7 @@
 #ifndef CFLLM_PULL_H
 #define CFLLM_PULL_H
+#define INK_FILE "Inkling-2-Mini-SQ-15-abliterated.strata"
+#define INK_PATH "build/models/" INK_FILE
 #define GEMMA_ASSISTANT_PATH "build/models/gemma4-31b-assistant.safetensors"
 int pull_model(int argc,char **argv);
 // Leave local paths untouched. Only explicit remote sources use the cache.

@@ -1,6 +1,5 @@
 """Benchmark Flash CLI launches or a running local Flash server with prefix reuse."""
 import argparse
-import http.client
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -65,30 +63,19 @@ private = private_copy() if args.private_weights else None
 
 
 def measure_server(context, prompt):
-    body = dict(model="flash", max_tokens=args.tokens, temperature=0, enable_thinking=False,
-                messages=[dict(role="user", content=prompt)])
-    conn = http.client.HTTPConnection("127.0.0.1", args.server_port, timeout=1800)
-    start = time.monotonic()
-    try:
-        conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
-        response = conn.getresponse()
-        data = response.read()
-        if response.status != 200:
-            raise SystemExit(f"HTTP {response.status} {data[:512]!r}")
-    finally:
-        conn.close()
-    elapsed = time.monotonic() - start
-    result = json.loads(data)
-    usage, timing = result["usage"], result["timings"]
-    total, tokens = usage["prompt_tokens"], usage["completion_tokens"]
-    if total + args.tokens != context:
+    body = dict(enable_thinking=False, messages=[dict(role="user", content=prompt)])
+    with tempfile.NamedTemporaryFile(mode="w") as case:
+        json.dump(dict(request=body), case)
+        case.flush()
+        out = subprocess.check_output([args.binary, "bench", "-p", str(args.server_port),
+                                       "-n", str(args.tokens), "--cases", case.name, "flash"])
+    row = json.loads(out.splitlines()[0])
+    if row["prompt"] + args.tokens != context:
         raise SystemExit("Unexpected GLM prompt length for --fill")
-    record = dict(port=args.server_port, context=context, prompt=total, cached=total - timing["prompt_n"],
-                  prompt_ms=timing["prompt_ms"], tokens=tokens, decode=timing["predicted_per_second"],
-                  decode_tokens=timing["predicted_n"], elapsed_ms=round(elapsed * 1000, 3),
-                  elapsed_s=round(elapsed, 4))
-    print(json.dumps(record), flush=True)
-    return result["choices"][0]["message"]["content"], tokens
+    row.update(context=context, cached=row["prompt"]-row["prompt_n"], decode=row["decode_tok_s"],
+               elapsed_ms=round(row["wall_s"]*1000, 3), elapsed_s=row["wall_s"])
+    print(json.dumps(row), flush=True)
+    return row["sha256"], row["tokens"]
 
 
 def measure(binary, context, prompt):

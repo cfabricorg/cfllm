@@ -24,6 +24,15 @@ with tempfile.TemporaryDirectory() as tmp:
     help_text = invoke("-h", ok=True)
     assert help_text == invoke("--help", ok=True)
     index_names = set(re.findall(r"\b[A-Z][A-Z_0-9]+\b", help_text))
+    assert len(help_text.splitlines()) <= 24
+    for cmd in ("run", "pull", "inspect", "inkling", "bench", "compact", "quantize",
+                "distill", "prepare", "tune", "eval", "split", "merge"):
+        detail = invoke("help", cmd, ok=True)
+        assert detail == invoke(cmd, "--help", ok=True) == invoke(cmd, "-h", ok=True)
+        assert cmd in detail and detail != help_text
+    invoke("help", "missing")
+    help_text = invoke("help", "env", ok=True)
+    assert help_text in invoke("help", "all", ok=True)
     documented = set(re.findall(r"^    ([A-Z][A-Z_0-9]+)(?=[ =])", help_text, re.M))
     variables = {"PATH"}
     sources = [p for p in (root/"src").rglob("*")
@@ -43,6 +52,8 @@ with tempfile.TemporaryDirectory() as tmp:
     stub = work/"python3"
     stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     stub.chmod(0o755)
+    for pack in ("inkling:sq15", "missing.strata"):
+        assert "Expected SC117" in invoke("inspect", pack)
     template = (gpu/"inkling.toml").read_text().replace("../../build/models/", "packs/")
     profile.write_text(template)
     args = invoke("--hip", "-c", "2048", "-n", "3", "run", profile, "--fetch", ok=True).splitlines()

@@ -4,14 +4,13 @@
 #include "systemone.h"
 #include "local.h"
 #include "timing.h"
-#include "json.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
-// Load libcurl only for chat providers or distillation. Use the stable easy
+// Load libcurl only for HTTP clients. Use the stable easy
 // API option numbers so other builds need neither curl headers nor a link.
 enum {
     WRITE_DATA=10001,URL=10002,WRITER=20011,TIMEOUT=13,POST_FIELDS=10015,
@@ -121,7 +120,7 @@ static void finish(int i,int group,double ms,int failed) {
 }
 
 typedef struct {
-    int fd,stream,started;
+    int fd,stream,started,raw;
     long status;
     const char *name;
     void *easy;
@@ -169,9 +168,11 @@ static int header(void **list,const char *value) {
     return 0;
 }
 
-static int post(const Provider *p,const char *body,Response *r) {
+static int exchange(const Provider *p,const char *body,Response *r) {
     char auth[4096],url[560];
-    snprintf(url,sizeof(url),"%s/%s",p->url,p->systemone==DECISION_ONLY ? "systemone" : "chat/completions");
+    const char *path=!body ? "models" : r->raw ? "completions" :
+        p->systemone==DECISION_ONLY ? "systemone" : "chat/completions";
+    snprintf(url,sizeof(url),"%s/%s",p->url,path);
     r->easy=easy_init();
     if (!r->easy) return 1;
     void *list=NULL;
@@ -187,7 +188,7 @@ static int post(const Provider *p,const char *body,Response *r) {
     void *e=r->easy;
     bad=bad || setopt(e,URL,url) || setopt(e,NO_SIGNAL,1L) || setopt(e,NO_PROXY,"localhost,127.0.0.1") ||
         setopt(e,CONNECT_TIMEOUT,5L) || setopt(e,TIMEOUT,(long)p->timeout) ||
-        setopt(e,HEADERS,list) || setopt(e,POST_FIELDS,body) ||
+        setopt(e,HEADERS,list) || (body && setopt(e,POST_FIELDS,body)) ||
         setopt(e,WRITE_DATA,r) || setopt(e,WRITER,receive) || perform(e);
     easy_cleanup(e);
     free_list(list);
@@ -206,7 +207,7 @@ static int chat_decision(const Provider *p,const Json *j,Response *r,double dead
         Provider chat=*p;
         chat.systemone=CHAT_ONLY;
         chat.timeout=(int)(deadline-seconds()+.999);
-        int bad=chat.timeout<1 || post(&chat,payload,r);
+        int bad=chat.timeout<1 || exchange(&chat,payload,r);
         free(payload);
         if (bad) return 1;
         if (r->status==200) {
@@ -243,7 +244,7 @@ void provider_decision(int client,int port,int timeout,const char *body,int leng
     snprintf(p.url,sizeof(p.url),"http://127.0.0.1:%d/v1",port);
     Response r={.fd=client,.name="loopback"};
     double start=seconds();
-    int bad=post(&p,body,&r);
+    int bad=exchange(&p,body,&r);
     if (!bad && unsupported(&r) && length<=65536) {
         Json j;
         if (json_parse(&j,body)) {
@@ -264,14 +265,27 @@ void provider_decision(int client,int port,int timeout,const char *body,int leng
     free(r.data);
 }
 
-// A distillation batch uses one named teacher on the local chat API.
-// Reuse the bounded non-streaming transport without forwarding any credentials.
-char *provider_completion(int port,const char *body) {
+// OpenAI normally encodes tool arguments as a JSON string. Accept objects
+// too, and canonicalize both forms before comparing or saving the answer.
+int provider_arguments(FILE *out,Json *j,size_t args) {
+    int bad;
+    if (json_is(j,args,'"')) {
+        Json obj={0};
+        char *data=json_string(j,args);
+        bad=!data || !json_parse(&obj,data) || !json_is(&obj,1,'{') || !json_sorted(out,&obj,1);
+        json_free(&obj);
+        free(data);
+    } else bad=!json_is(j,args,'{') || !json_sorted(out,j,args);
+    return bad || ferror(out);
+}
+
+// Local benchmarks and distillation share the bounded transport without credentials.
+char *provider_local(int port,const char *body,int raw) {
     Provider p={.timeout=600};
     snprintf(p.url,sizeof(p.url),"http://127.0.0.1:%d/v1",port);
-    Response r={0};
-    if (post(&p,body,&r) || r.status!=200 || !r.used || memchr(r.data,0,r.used)) {
-        fprintf(stderr,"Teacher on port %d failed (HTTP %ld)\n",port,r.status);
+    Response r={.raw=raw};
+    if (exchange(&p,body,&r) || r.status!=200 || !r.used || memchr(r.data,0,r.used)) {
+        fprintf(stderr,"Local request on port %d failed (HTTP %ld)\n",port,r.status);
         free(r.data);
         return NULL;
     }
@@ -373,7 +387,7 @@ void providers_request(int client,const Config *cfg,const char *body,int length,
             Provider target=*p;
             if (decision) target.systemone=DECISION_ONLY;
             char *payload=request(&j,model,&target);
-            failed=!payload || post(&target,payload,&r);
+            failed=!payload || exchange(&target,payload,&r);
             free(payload);
             if (!failed && decision && p->systemone==PINNED_DECISIONS && unsupported(&r) && !json_get(&j,1,"images")) {
                 free(r.data);

@@ -20,7 +20,8 @@ The profiles support [OpenAI tool calls](doc/gpu.md#tool-calls), including
 [native Inkling](etc/gpu/inkling-native.toml).
 See [Radeon RX 6800 experiments](doc/radeon.md) for hardware checks.
 
-Run SC117 Inkling 2 Mini SQ15 directly with `./cfllm inkling --cuda MODEL PROMPT`
+Download SC117 Inkling 2 Mini SQ15 with `./cfllm pull inkling:sq15` (14.35 GB).
+Run it with `./cfllm inkling --cuda MODEL PROMPT`
 on NVIDIA or `./cfllm inkling --hip MODEL PROMPT` on Radeon RX 6800.
 See [Inkling setup and verification](doc/radeon.md) for the tokenizer,
 standalone chat server and CPU reference path.
@@ -44,6 +45,12 @@ make fetch-gguf
 ```
 
 > Once upon a time, there was a little girl named Lily.
+
+Use `./cfllm -h` for the command list and `./cfllm help run` for examples
+of accepted arguments. See `./cfllm help options` for generation flags,
+`./cfllm help env` for environment variables and `./cfllm help all` for both.
+To [benchmark](doc/testing.md#benchmark-generation) the demo, run
+`./cfllm bench -n 11 --repeat 3 etc/gguf.toml 'Once upon a time'`.
 
 ## Run a GGUF
 

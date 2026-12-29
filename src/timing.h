@@ -21,6 +21,39 @@ static inline void generation_timing(GenerationTiming *t,int prompt,int cached,
     t->predicted_per_second=t->predicted_ms>0 ? t->predicted_n*1000.0/t->predicted_ms : 0;
 }
 
+// Only the isolated, single-request benchmark process collects these counters.
+// Normal CLI runs and concurrent server workers leave the pointer unset.
+typedef struct {
+    int calls,useful,skipped;
+    double us;
+} Verification;
+typedef struct {
+    GenerationTiming timing;
+    int generated,proposed,accepted;
+    double load_s;
+    long estimate;
+    Verification widths[33];
+} BenchStats;
+extern BenchStats *bench_stats;
+
+static inline void bench_verify(BenchStats *s,int offered,int rows,int used,double us) {
+    if (!s || rows<1 || used<1) return;
+    s->proposed+=rows-1;
+    s->accepted+=used-1;
+    if (rows>32) return;
+    Verification *v=s->widths+rows;
+    v->calls++;
+    v->useful+=used;
+    v->skipped+=offered+1-rows;
+    v->us+=us;
+}
+
+static inline void bench_tokens(int prompt,int generated,double start,double first,double last) {
+    if (!bench_stats) return;
+    bench_stats->generated=generated;
+    generation_timing(&bench_stats->timing,prompt,0,generated,0,start,first,last);
+}
+
 typedef struct {
     char line[65536];
     int used, generated;

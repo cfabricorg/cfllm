@@ -6,7 +6,7 @@
 #include <string.h>
 
 // Split by prompt so repeated generations cannot appear on both sides.
-int g4_fit_split(const G4Replay *r,int *validation) {
+int g4_fit_prompts(const G4Replay *r,int *validation) {
     int unique=0;
     for (int i=0;i<r->count;i++) {
         const G4Example *e=r->examples+i;
@@ -17,7 +17,11 @@ int g4_fit_split(const G4Replay *r,int *validation) {
         }
         validation[i]=j<i ? validation[j] : unique++%5==0;
     }
-    return unique<2;
+    return unique;
+}
+
+int g4_fit_split(const G4Replay *r,int *validation) {
+    return g4_fit_prompts(r,validation)<2;
 }
 
 int g4_fit_observe(G4Moment *m,const float *teacher,const float *student,int rows) {

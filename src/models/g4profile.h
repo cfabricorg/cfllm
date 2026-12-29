@@ -16,4 +16,5 @@ G4Profile *g4_profile_read(const G4Model *m,const char *path,int create);
 int g4_profile_store(const G4Profile *p);
 void g4_profile_free(G4Profile *p);
 void g4_profile_flush(void);
+int g4_activity(int argc,char **argv);
 #endif

@@ -1,0 +1,205 @@
+#include "cli.h"
+#include "environment.h"
+#include "pull.h"
+#include "models/gguf.h"
+#include "models/g4profile.h"
+#include "models/inkling.h"
+#include "models/qwen3.h"
+#include "models/qwen4.h"
+#include "train/tune.h"
+#include "train/chat.h"
+#include "train/qwen3.h"
+#include "train/q3tune.h"
+#include <sys/stat.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int compact(int argc,char **argv) {
+    const char *replay=NULL;
+    if (argc>=8 && !strcmp(argv[argc-2],"--distill")) {
+        replay=argv[argc-1];
+        argc-=2;
+    }
+    if ((argc!=6 && argc!=7) || (argc==7 && strcmp(argv[6],"channels") && strcmp(argv[6],"blocks")))
+        return cli_usage("compact");
+    char *end,cache[1024];
+    long width=strtol(argv[5],&end,10);
+    if (*end || width<=0 || width>=G4_FF || width%256) {
+        fprintf(stderr,"Use a positive multiple of 256 below %d for WIDTH\n",G4_FF);
+        return 1;
+    }
+    const char *path=model_path(argv[2],cache);
+    return !path || g4_compact(path,argv[3],argv[4],width,argc==7 && !strcmp(argv[6],"blocks"),replay);
+}
+
+static int quantize(int argc,char **argv) {
+    if (argc!=4 && argc!=5) return cli_usage("quantize");
+    char cache[1024];
+    const char *path=model_path(argv[2],cache);
+    return !path || gguf_quantize(path,!strcmp(argv[3],"--dry-run") ? NULL : argv[3],
+                                  argc==5 ? argv[4] : "q4_k");
+}
+
+static int inspect(int argc,char **argv) {
+    if (argc==4 && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
+    if (argc>3 && (!strcmp(argv[3],"--keep") || !strcmp(argv[3],"--replay")))
+        return g4_activity(argc,argv);
+    struct stat st;
+    if (argc==3 && !stat(argv[2],&st) && st.st_size==sizeof(G4Profile)) {
+        FILE *f=fopen(argv[2],"rb");
+        char magic[8];
+        if (f) {
+            int stats=fread(magic,1,8,f)==8 && !memcmp(magic,"CF4STAT1",8);
+            fclose(f);
+            if (stats) return g4_activity(argc,argv);
+        }
+    }
+    return argc<3 ? cli_usage("inspect") : inference(argc,argv);
+}
+
+static int prepare(int argc,char **argv) {
+    if (argc>=4 && !strcmp(argv[2],"stories")) {
+        if (argc==4) return prepare_stories(argv[3],NULL);
+        if (argc==6 && !strcmp(argv[4],"--profile")) return prepare_stories(argv[3],argv[5]);
+        return cli_usage("prepare");
+    }
+    return prepare_qwen3(argc,argv);
+}
+
+static int train(int argc,char **argv) {
+    return argc>=3 && !strcmp(argv[2],"qwen3") ? q3_tune(argc,argv) : tune(argc,argv);
+}
+
+typedef struct {
+    const char *name,*summary,*usage;
+    int (*run)(int,char **);
+} Command;
+
+static const Command commands[]={
+    {"run","Generate text","[options] run MODEL PROMPT\n"
+        "  cfllm [options] run MODEL (--chat FILE | --chat-stream FILE)\n"
+        "  cfllm run qwen3 MODEL_DIR [options] [--threads N] [--learn-from FILE] [--raw] PROMPT\n"
+        "  For Qwen3 and Gemma 4, use - for chat input from stdin.",inference},
+    {"pull","Download a model or list shortcuts","pull --list\n"
+        "  cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
+        "  cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
+        "  cfllm pull inkling:sq15 [PACK] [--tokenizer] [--verify] [--draft] [--check]\n"
+        "  SQ15 downloads the pack and tokenizer. Supply PACK to reuse a local file.\n"
+        "  --tokenizer and --draft require a pack. --check validates files offline.\n"
+        "  Add --verify for the complete pack digest.",pull_model},
+    {"inspect","Show model or activity statistics","inspect MODEL\n"
+        "  cfllm inspect qwen3 MODEL_DIR\n"
+        "  cfllm inspect PROFILE.stats [--keep FRACTION] [--replay FILE]",inspect},
+    {"bench","Benchmark a model or local server","bench [options] MODEL [PROMPT]\n"
+        "  cfllm bench -p PORT [-j CLIENTS] [MODEL [PROMPT]]\n"
+        "  -n N  --repeat N  --warmup\n"
+        "  Local runs accept generation options, --compare-draft and --require-draft.\n"
+        "  For servers use --raw, --cases FILE.jsonl or repeat -p PORT to compare.\n"
+        "  Writes JSON Lines. Defaults to 48 tokens, one round and one client.",benchmark},
+    {"inkling","Run or serve native SQ15","inkling [options] MODEL PROMPT\n"
+        "  cfllm inkling [options] --port PORT MODEL\n"
+        "  --hip | --cuda | --cpu   --raw   --threads N   -n N   --context N   --tokenizer DIR",ink_main},
+    {"quantize","Convert GGUF weights","quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]",quantize},
+    {"compact","Reduce Gemma feed-forward width","compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]",compact},
+    {"tune","Train an adapter","tune PROFILE TRAIN.jsonl NEW_ADAPTER [options]\n"
+        "  cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [options]\n"
+        "  --epochs N  --eval FILE  --resume FILE\n"
+        "  Qwen3 adds --threads N, --lora head|qv and --cuda [--tensor-cores].\n"
+        "  Q/V accepts --layers N  --rank N  --alpha F  --lr F  --accum N",train},
+    {"eval","Evaluate an adapter","eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]",q3_eval},
+    {"distill","Collect private teacher replies","distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT]\n"
+        "  Local teacher defaults to port 8181 and 256 tokens.",distill_chat},
+    {"prepare","Check or tokenize training data","prepare stories INPUT.jsonl [--profile PROFILE]\n"
+        "  cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]",prepare},
+    {"split","Split training and validation rows","split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]",split_training},
+    {"merge","Merge training rows","merge INPUT.jsonl ...",merge_training},
+    {NULL}
+};
+
+static const Command *command(const char *name) {
+    for (const Command *c=commands;c->name;c++) if (!strcmp(c->name,name)) return c;
+    return NULL;
+}
+
+int cli_usage(const char *name) {
+    const Command *c=command(name);
+    if (c) fprintf(stderr,"Usage: cfllm %s\n",c->usage);
+    return 1;
+}
+
+static void options(void) {
+    puts("Options override the TOML profile. MODEL accepts a path, shortcut or GGUF URL.\n"
+         "Use etc/gpu/inkling.toml for Strata. Direct SQ15 packs run natively.\n"
+         "  --cpu  --cuda  --hip  --metal   Select a local device\n"
+         "  --hybrid                        Serve Stories on CPU and CUDA with 2+ workers\n"
+         "  -p PORT  -j WORKERS             Server port and workers (1 to 64, default 4)\n"
+         "  --warmup  --no-warmup           Run or skip inference before listening\n"
+         "  -n N  -q                        Limit output tokens and silence timing reports\n"
+         "  --adapter FILE                  Apply an output adapter\n"
+         "  --vocab N                       Limit output rows (approximate)");
+    printf("  -c N  --context N               Context limit, Qwen4 up to %d (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
+    puts("\nFlash\n"
+         "  --think  --no-think             Toggle thinking where supported (default off)\n"
+         "  --image FILE --mmproj FILE      Image and GLM-4.6V F16 projector (CUDA)\n"
+         "  --memory-bytes N                Estimated memory limit (default 32000000000)\n"
+         "\nGPT-OSS\n"
+         "  --effort LEVEL                  low, medium, high, none or off\n"
+         "  --max-reasoning-tokens N        Limit reasoning before answering (0 skips it)\n"
+         "\nLearning with Gemma 4, Qwen3 NVFP4 and local servers\n"
+         "  --learn  --no-learn             Enable in-memory drafts or disable learning\n"
+         "                                 Also on Flash, GPT-OSS GPU and Qwen4 CUDA servers\n"
+         "                                 Qwen4 requires MTP and DFlash2 off\n"
+         "  --learn-from FILE               Seed verified drafts from reviewed chat JSONL\n"
+         "                                  Gemma 4, Qwen3 and Qwen4 accept tool calls\n"
+         "                                  Flash and GPT-OSS servers accept text only\n"
+         "  --learn=FILE                    Gemma, save private prompt and reply IDs\n"
+         "\nGemma 4, Qwen3 NVFP4 and Qwen4\n"
+         "  --mtp  --no-mtp                 Toggle Qwen4 MTP or the Gemma assistant\n"
+         "  --tensor-cores  --no-tensor-cores  Toggle lower-precision CUDA projections\n"
+         "\nQwen4\n"
+         "  --dflash  --no-dflash           Toggle DFlash2 instead of MTP\n"
+         "  --draft-vocab N                 Limit DFlash2 proposal rows (minimum 4096)\n"
+         "  --expert-mass P                 Keep 50 to 99% of top-eight mass (approximate)\n"
+         "  --no-expert-mass                Use all eight experts");
+}
+
+int cli_help(const char *topic) {
+    if (!topic) {
+        puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
+        for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
+        puts("  -p PORT  -j WORKERS  -n TOKENS  -c CONTEXT  -q  --cpu --cuda --hip --metal\n"
+             "Run without a command to start a server. See cfllm help COMMAND, options or all.\n"
+             "Environment variables (cfllm help env)");
+        environment(1);
+        return 0;
+    }
+    int all=!strcmp(topic,"all");
+    const Command *c=command(topic);
+    if (all) {
+        cli_help(NULL);
+        for (c=commands;c->name;c++) printf("\ncfllm %s\n",c->usage);
+    } else if (c) {
+        printf("cfllm %s\n",c->usage);
+        if (c->run==inference) puts("See cfllm help options for generation flags.");
+        return 0;
+    }
+    if (all || !strcmp(topic,"options")) options();
+    else if (strcmp(topic,"env")) {
+        fprintf(stderr,"Unknown help topic %s\n",topic);
+        return 1;
+    }
+    if (all || !strcmp(topic,"env")) environment(0);
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    if (argc>1) {
+        if (!strcmp(argv[1],"help")) return argc>3 ? 1 : cli_help(argc==3 ? argv[2] : NULL);
+        const Command *c=command(argv[1]);
+        if (c) {
+            if (argc==3 && (!strcmp(argv[2],"--help") || !strcmp(argv[2],"-h"))) return cli_help(c->name);
+            return c->run(argc,argv);
+        }
+    }
+    return inference(argc,argv);
+}

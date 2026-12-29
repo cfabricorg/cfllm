@@ -14,20 +14,28 @@ void g4_profile_free(G4Profile *p) {
 }
 
 G4Profile *g4_profile_read(const G4Model *m,const char *path,int create) {
-    if (!path || !*path || strlen(path)>4000 || m->size<4096 || writer.path) return NULL;
+    if (!path || !*path || strlen(path)>4000 || (m ? m->size<4096 : create) || writer.path) return NULL;
     G4Profile *p=calloc(1,sizeof(*p));
     if (!p) return NULL;
     if (create && g4_writer_open(&writer,path)) goto bad;
     unsigned char sample[32];
-    g4_checkpoint_sample(m,sample);
+    if (m) g4_checkpoint_sample(m,sample);
     FILE *f=fopen(path,"rb");
     if (f) {
         int ok=fread(p,sizeof(*p),1,f)==1 && fgetc(f)==EOF && !ferror(f);
         fclose(f);
-        if (!ok || memcmp(p->magic,"CF4STAT1",8) || p->bytes!=m->size ||
-            p->layers!=G4_LAYERS || p->width!=m->layers[0].gate.rows ||
-            p->rows<=0 || p->rows>LONG_MAX-G4_CONTEXT || memcmp(p->sample,sample,32)) goto bad;
-        for (int l=0;l<G4_LAYERS;l++) for (int j=0;j<p->width;j++) {
+        if (!ok || memcmp(p->magic,"CF4STAT1",8) || p->bytes<=0 ||
+            p->layers!=G4_LAYERS || !p->width || p->width>G4_FF || p->width%256 ||
+            p->rows<=0 || p->rows>LONG_MAX-G4_CONTEXT) goto bad;
+        if (m && (p->bytes!=m->size || p->width!=(unsigned)m->layers[0].gate.rows ||
+                  memcmp(p->sample,sample,32))) goto bad;
+        unsigned long left=p->rows;
+        for (int i=0;i<G4_VOCAB;i++) {
+            if (p->tokens[i]>left) goto bad;
+            left-=p->tokens[i];
+        }
+        if (left) goto bad;
+        for (int l=0;l<G4_LAYERS;l++) for (unsigned j=0;j<p->width;j++) {
             float v=p->energy[l][j];
             if (v<0 || !isfinite(v)) goto bad;
         }

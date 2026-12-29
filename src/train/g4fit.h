@@ -6,6 +6,7 @@ typedef struct {
     double energy[G4_D],cross[G4_D],loss;
 } G4Moment;
 
+int g4_fit_prompts(const G4Replay *r,int *validation);
 int g4_fit_split(const G4Replay *r,int *validation);
 int g4_fit_observe(G4Moment *m,const float *teacher,const float *student,int rows);
 // Return 1 for an accepted layer, 0 to keep the original and -1 on error.

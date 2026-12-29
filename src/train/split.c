@@ -1,6 +1,7 @@
 // Split complete conversations before rendering individual assistant turns.
 // Sort equivalence keys to join related rows, then order connected components
 // by the digest of their distinct keys. Input order is retained in each file.
+#include "../cli.h"
 #include "chat.h"
 #include "reader.h"
 #include "sha256.h"
@@ -270,6 +271,5 @@ int split_training(int argc,char **argv) {
     free(s.entries);
     return bad;
 usage:
-    fprintf(stderr,"cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n");
-    return 1;
+    return cli_usage("split");
 }

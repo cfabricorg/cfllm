@@ -1,4 +1,7 @@
 // Standalone, single-sequence decoder for SC117 Inkling 2 Mini SQ-15.
+#include "../cli.h"
+#include "../timing.h"
+#include "../pull.h"
 #include "inkling.h"
 #include "ink-layout.h"
 #include "qtoken.h"
@@ -13,7 +16,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 extern int pthread_detach(pthread_t);
 
 enum { D=INK_D,F=INK_F,K=1024,Q=3072,V=INK_V };
@@ -583,7 +585,6 @@ static void begin_lookup(Model *m,const QTokens *t) {
     if (m->lookup.width) memcpy(m->tokens,t->ids,t->count*sizeof(int));
 }
 
-static double now(void);
 
 static int advance(Model *m,int token,int remaining) {
     CfLookup *d=&m->lookup;
@@ -591,11 +592,11 @@ static int advance(Model *m,int token,int remaining) {
     int id=cf_lookup_take(d);
     if (id>=0) return id;
     int start=m->pos;
-    double before=now();
+    double before=seconds();
     m->tokens[start]=token;
     if (remaining<2 || cf_lookup_plan(d,m->tokens,start+1,2,199998,199999,200006)!=2) {
         int next=step(m,token,1);
-        cf_draft_delay(m->cost,1,1,(int)((now()-before)*1e6));
+        cf_draft_delay(m->cost,1,1,(int)((seconds()-before)*1e6));
         return next;
     }
     Model *peer=m->peer;
@@ -609,7 +610,7 @@ static int advance(Model *m,int token,int remaining) {
         m->tokens[m->pos++]=d->ids[1];
     }
     int used=cf_lookup_commit(d,2,199999,200006);
-    int wait=cf_draft_delay(m->cost,2,used,(int)((now()-before)*1e6));
+    int wait=cf_draft_delay(m->cost,2,used,(int)((seconds()-before)*1e6));
     if (wait>d->delay) d->delay=wait;
     if (d->trace) fprintf(stderr,"Inkling lookup position=%d proposed=1 matched=%d\n",start,used-1);
     return cf_lookup_take(d);
@@ -663,12 +664,6 @@ static int prepare(Model *m,int context,int threads) {
     return !m->head;
 }
 
-static double now(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC,&t);
-    return t.tv_sec+t.tv_nsec*1e-9;
-}
-
 static int message(QTokens *t,int role,const char *s) {
     if (t->count+3>t->capacity) return 1;
     t->ids[t->count++]=role;
@@ -708,11 +703,11 @@ int ink_main(int argc,char **argv) {
     }
     if (argc-i==(opts.port ? 1 : 2)) return ink_run(argv[i],opts.port ? NULL : argv[i+1],&opts);
 usage:
-    fprintf(stderr,"usage: cfllm inkling [--hip|--cuda|--cpu] [--raw] [--threads N] [-n N] [--tokenizer DIR] [--context N] [--port PORT] MODEL [PROMPT]\n");
-    return 1;
+    return cli_usage("inkling");
 }
 
 int ink_run(const char *path,const char *prompt,const InkOptions *options) {
+    if (!strcmp(path,"inkling:sq15")) path=INK_PATH;
     int device=options->device,port=options->port,context=options->context;
     int limit=options->limit,threads=options->threads,raw=options->raw;
     const char *dir=options->tokenizer;
@@ -759,16 +754,16 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
     int bad=raw ? q_text(&t,prompt) :
         message(&t,200002,"Thinking effort level: 0") || message(&t,200000,prompt) || text_channel(&t);
     if (bad || t.count<1 || t.count+limit>context) goto usage;
-    fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",device==DEVICE_CPU ? "CPU" : device==DEVICE_CUDA ? "CUDA" : "gfx1030",threads,t.count);
+    if (!quiet) fprintf(stderr,"Inkling SQ15 %s, %d threads, %d prompt tokens\n",device==DEVICE_CPU ? "CPU" : device==DEVICE_CUDA ? "CUDA" : "gfx1030",threads,t.count);
     if (prepare(m,t.count+limit,threads)) return 1;
-    double start=now();
+    double start=seconds();
     int next=0;
     for (int j=0;j<t.count;j++) {
         next=step(m,t.ids[j],j==t.count-1);
         if (next<0) return 1;
     }
     begin_lookup(m,&t);
-    double first=now();
+    double first=seconds();
     int generated=0;
     while (generated<limit && next!=200006 && next!=199999) {
         if (next<199998 || raw) fputs(q_piece(next),stdout);
@@ -778,8 +773,10 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         if (next<0) return 1;
     }
     putchar('\n');
+    bench_tokens(t.count,generated,start,first,seconds());
+    if (quiet) return 0;
     fprintf(stderr,"First token %.3f s, generated %d",first-start,generated);
-    if (m->pos>t.count) fprintf(stderr,", %.3f decode tok/s",(m->pos-t.count)/(now()-first));
+    if (m->pos>t.count) fprintf(stderr,", %.3f decode tok/s",(m->pos-t.count)/(seconds()-first));
     fputc('\n',stderr);
     return 0;
 usage:

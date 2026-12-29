@@ -292,10 +292,14 @@ can also borrow text from the current prompt or reply, even with `--no-mtp`.
 Sampled requests draw from the target model only through the first mismatch.
 Both paths support streaming and tool calls.
 
-Run `python3 tools/bench-gemma4.py` against the server in a second terminal.
-The script measures one request at a time and reports the median of three
-runs. Use `--port` for a different port. Decode speed excludes the first
-token. Total time includes prompt processing. Compare the message hashes
+Run the [benchmark](testing.md#benchmark-generation) in a second terminal.
+
+```sh
+./cfllm bench -p 8181 --repeat 3 --cases tests/data/bench-gemma4.jsonl
+```
+
+The command measures one request at a time for three rounds. Decode speed
+excludes the first token. Wall time includes prompt processing. Compare answer hashes
 across builds. Verbatim copying usually accepts longer drafts than original
 prose, so compare each workload separately.
 
@@ -340,8 +344,8 @@ use its model ID and port. The endpoint must support tool calls and
 report `usage.completion_tokens`.
 
 ```sh
-python3 tools/bench-gemma4.py --port 8080 --openai-model mlx-community/gemma-4-31b-it-4bit
-python3 tools/bench-gemma4.py --port 8181 --openai-model gemma4:31b
+./cfllm bench -p 8080 --repeat 3 --cases tests/data/bench-gemma4.jsonl mlx-community/gemma-4-31b-it-4bit
+./cfllm bench -p 8181 --repeat 3 --cases tests/data/bench-gemma4.jsonl gemma4:31b
 ```
 
 #### Use PMAI with tools

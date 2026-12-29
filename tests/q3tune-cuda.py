@@ -1,17 +1,15 @@
 """Optional head and Q/V parity and resume checks on a real Qwen3 NVFP4 model."""
 import json
 from pathlib import Path
-import subprocess
+from support import cli, root
 import sys
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
 model = Path(sys.argv[1]).resolve()
 
 
 def run(*args, ok=True):
-    p = subprocess.run([root/"cfllm", *args], cwd=root, text=True, capture_output=True, timeout=600)
-    assert (p.returncode == 0) == ok, (args, p.stdout, p.stderr)
+    p = cli(*args, ok=ok, cwd=root, timeout=600)
     return json.loads(p.stdout) if ok else p.stderr
 
 

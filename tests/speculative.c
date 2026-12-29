@@ -1,4 +1,5 @@
 #include "../src/speculative.h"
+#include "../src/timing.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -18,8 +19,12 @@ static int check_lookup(void) {
             d.ready[i]=14+i;
         }
         d.ready[1]=27;
+        BenchStats stats={0};
+        bench_stats=&stats;
         if (cf_lookup_commit(&d,rows,-1,-1)!=2 || cf_lookup_take(&d)!=14 ||
             cf_lookup_take(&d)!=27 || cf_lookup_take(&d)!=-1) return 1;
+        bench_stats=NULL;
+        if (stats.proposed!=rows-1 || stats.accepted!=1 || stats.widths[rows].useful!=2) return 1;
     }
     for (int i=0;i<8;i++) if (cf_lookup_plan(&d,history,4,8,32,-1,-1)!=1) return 1;
     if (cf_lookup_plan(&d,history,4,8,32,14,-1)!=1 ||

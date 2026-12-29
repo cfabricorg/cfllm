@@ -1,8 +1,11 @@
 #include "speculative.h"
+#include "timing.h"
 #include "train/continuation.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+BenchStats *bench_stats;
 
 static int enabled(const char *name) {
     const char *value=getenv(name);
@@ -262,6 +265,7 @@ int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int s
 int cf_lookup_commit(CfLookup *d,int rows,int stop,int alt) {
     d->cursor=0;
     d->available=cf_verified_rows(d->ids+1,d->ready,rows,stop,alt);
+    bench_verify(bench_stats,rows-1,rows,d->available,0);
     if (2*d->available<=rows) d->delay=8;
     return d->available;
 }

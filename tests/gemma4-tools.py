@@ -1,14 +1,10 @@
 """Optional end-to-end CUDA test. The client supplies a fixed local tool result."""
-import http.client
 import json
 import os
-from pathlib import Path
-import socket
 import subprocess
 import sys
-import time
+from support import chat, root, server as serve
 
-root = Path(__file__).resolve().parents[1]
 env = dict(os.environ, PATH="")
 body = json.loads((root / "tests/data/gemma4-weather.json").read_text())
 named = {"type": "function", "function": {"name": "weather"}}
@@ -46,38 +42,9 @@ def cli():
 
 
 def server():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    proc = subprocess.Popen(["./cfllm", "--cuda", "-p", str(port), "etc/gemma4.toml"], cwd=root, env=env)
-    try:
-        for _ in range(3000):
-            if proc.poll() is not None:
-                raise RuntimeError("Gemma server exited")
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=1):
-                    break
-            except ConnectionRefusedError:
-                time.sleep(.1)
-        else:
-            raise TimeoutError("Gemma server did not start")
-
+    with serve("--cuda", "etc/gemma4.toml", env=env) as port:
         def request(data, status=200):
-            client = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
-            try:
-                payload = dict(model="gemma4:31b", temperature=0)
-                payload.update(data)
-                client.request("POST", "/v1/chat/completions", json.dumps(payload),
-                               {"Content-Type": "application/json"})
-                response = client.getresponse()
-                raw = response.read().decode()
-                assert response.status == status, (response.status, raw)
-                if data.get("stream"):
-                    assert raw.endswith("data: [DONE]\n\n"), raw
-                    return [json.loads(s[6:])["choices"][0] for s in raw.splitlines() if s.startswith("data: {")]
-                return json.loads(raw)
-            finally:
-                client.close()
+            return chat(port, {"model": "gemma4:31b", "temperature": 0, **data}, status)
 
         request(dict(body, tool_choice={"type": "function", "function": {"name": "other"}}), 400)
         short = request(dict(body, tool_choice=named, max_tokens=1))["choices"][0]
@@ -100,9 +67,6 @@ def server():
         assert call["index"] == 0
         followup({"role": "assistant", "tool_calls": [call]}, True)
         print("Gemma 4 CUDA HTTP tool choice, argument JSON, results, streaming and rejection passed")
-    finally:
-        proc.terminate()
-        proc.wait(timeout=120)
 
 
 if __name__ == "__main__":
