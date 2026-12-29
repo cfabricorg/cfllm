@@ -396,32 +396,54 @@ static int run_layers(DFlash *d,int rows) {
     return cuda_draft_layers(rows,d->pos,layers,d->cosine[slot],d->sine[slot]);
 }
 
+// A slice outside the first 16 by peak already has 16 tokens ahead
+// of it. Visit the strongest slices first and stop as soon as the
+// remaining peaks cannot beat our last choice. Resolve ties by row ID
+// even when a stronger peak caused a later slice to be read first.
+static int draft_top16(const float *scores,int vocab,const float *maxima,int *ids,float *logits) {
+    int parts[16];
+    int count=maxima ? head_rank(maxima,(vocab+HEAD_SLICE-1)/HEAD_SLICE,parts,16) : 1;
+    for (int j=0; j<16; j++) { logits[j]=-1e30f; ids[j]=0; }
+    for (int p=0; p<count; p++) {
+        int begin=0,end=vocab;
+        if (maxima) {
+            begin=parts[p]*HEAD_SLICE;
+            float peak=maxima[parts[p]];
+            if (peak<logits[15] || (peak==logits[15] && begin>=ids[15])) break;
+            if (end>begin+HEAD_SLICE) end=begin+HEAD_SLICE;
+        }
+        for (int i=begin; i<end; i++) {
+            float v=scores[i];
+            // The CUDA peak reduction already rejects invalid scores.
+            if (!maxima && !(v>-1e20f && v<1e20f)) return -1;
+            if (v<logits[15]) continue;
+            if (v==logits[15] && i>=ids[15]) continue;
+            int j=15;
+            while (j && (v>logits[j-1] || (v==logits[j-1] && i<ids[j-1]))) {
+                ids[j]=ids[j-1];
+                logits[j]=logits[j-1];
+                j--;
+            }
+            ids[j]=i;
+            logits[j]=v;
+        }
+    }
+    return 0;
+}
+
+#ifdef CFLLM_TEST
+int dflash_test_top16(const float *scores,int vocab,const float *maxima,int *ids,float *logits) {
+    return draft_top16(scores,vocab,maxima,ids,logits);
+}
+#endif
+
 // Evaluate just the predecessor row selected by the greedy path through
 // the 16 candidates. Other rows of the 16 by 16 edge matrix are unused.
 static int select_id(const QVocab *selection,const float *scores,float *h,int previous,const float *maxima,float *corrected) {
     float pred[256];
-    int ids[16]={0};
+    int ids[16];
     float logits[16];
-    for (int j=0; j<16; j++) logits[j]=-1e30f;
-    int vocab=q_output_rows(selection);
-    for (int i=0; i<vocab; i++) {
-        // Later equal scores cannot displace an earlier candidate.
-        if (maxima && !(i%HEAD_SLICE) && maxima[i/HEAD_SLICE]<=logits[15]) {
-            i+=HEAD_SLICE-1;
-            continue;
-        }
-        float v=scores[i];
-        if (!(v>-1e20f && v<1e20f)) return -1;
-        if (v<=logits[15]) continue;
-        int j=15;
-        while (j && v>logits[j-1]) {
-            ids[j]=ids[j-1];
-            logits[j]=logits[j-1];
-            j--;
-        }
-        ids[j]=i;
-        logits[j]=v;
-    }
+    if (draft_top16(scores,q_output_rows(selection),maxima,ids,logits)) return -1;
     unpack(pred,model.predecessor.data+previous*512,256);
     for (int i=0; i<256; i++) h[i]*=pred[i];
     int best=-1;

@@ -2,12 +2,34 @@
 // windowed ring. Exercise a cached prefix, wraparound and a partial tile.
 #include "../src/models/dflash.h"
 #include "../src/kernels/draft.h"
+#include "../src/kernels/cuda/peaks.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 extern int dflash_host_filters;
 int dflash_same_block(const DFlash *a,const DFlash *b,int rows);
+
+int dflash_test_top16(const float *scores,int vocab,const float *maxima,int *ids,float *logits);
+
+static int candidates(void) {
+    float scores[32*HEAD_SLICE],peaks[32],a[16],b[16];
+    int first[16],second[16];
+    for (int r=0; r<128; r++) {
+        int n=r==0 ? 9 : r==1 ? HEAD_SLICE : 16+rand()%(32*HEAD_SLICE-15);
+        for (int i=0; i<n; i++) {
+            // Include all-equal slices and ties across out-of-order slices.
+            float v=r%3==0 ? 0 : rand()%(r%3==1 ? 17 : 100003);
+            scores[i]=v;
+            if (i%HEAD_SLICE==0 || v>peaks[i/HEAD_SLICE]) peaks[i/HEAD_SLICE]=v;
+        }
+        if (dflash_test_top16(scores,n,NULL,first,a) ||
+            dflash_test_top16(scores,n,peaks,second,b) ||
+            memcmp(first,second,sizeof first) || memcmp(a,b,sizeof a)) return 1;
+    }
+    scores[0]=1e30f;
+    return dflash_test_top16(scores,1,NULL,first,a)==0;
+}
 
 static int compare(DFlash *a,DFlash *b,float *x,float *y) {
     int first[DFLASH_STEPS],second[DFLASH_STEPS],wide_a,wide_b;
@@ -26,6 +48,7 @@ static int compare(DFlash *a,DFlash *b,float *x,float *y) {
 }
 
 int main(int argc,char **argv) {
+    if (candidates()) { fprintf(stderr,"DFlash top 16 mismatch\n"); return 1; }
     if (argc!=3 || q_load(argv[1]) || q_cuda() || dflash_load(argv[2])) return 1;
     DFlash *a=dflash_new(), *b=dflash_new();
     float *x=calloc(Q_TILE*q_vocab(),sizeof(float));

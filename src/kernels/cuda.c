@@ -459,17 +459,8 @@ static int enqueue_projection(int n,const float *x,const CudaOutput *op,unsigned
 // The GPU already returned the best ID in each 512-token slice. Reuse
 // these scores without another grid or a host scan of the full logits.
 static void head_hints(const float *scores,int count,int *hints) {
-    int rank[HEAD_HINTS], used=0;
-    for (int i=0; i<count; i++) {
-        int j=used;
-        if (j==HEAD_HINTS && scores[i]<=scores[rank[j-1]]) continue;
-        while (j && scores[i]>scores[rank[j-1]]) {
-            if (j<HEAD_HINTS) rank[j]=rank[j-1];
-            j--;
-        }
-        rank[j]=i;
-        if (used<HEAD_HINTS) used++;
-    }
+    int rank[HEAD_HINTS];
+    int used=head_rank(scores,count,rank,HEAD_HINTS);
     for (int i=0; i<HEAD_HINTS; i++)
         hints[i]=i<used ? (int)scores[HEAD_ROWS*HEAD_PARTS+rank[i]] : -1;
 }

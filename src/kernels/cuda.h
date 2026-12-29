@@ -21,6 +21,22 @@ typedef struct {
 } CudaPack;
 int cuda_pack(const CudaPack *ops,int count,void **allocation);
 void cuda_free_tiles(void *allocation);
+// Stable slice order. On equal peaks the earlier slice has the lower ID.
+static inline int head_rank(const float *scores,int count,int *rank,int limit) {
+    int used=0;
+    for (int i=0; i<count; i++) {
+        int j=used;
+        if (j==limit && scores[i]<=scores[rank[j-1]]) continue;
+        while (j && scores[i]>scores[rank[j-1]]) {
+            if (j<limit) rank[j]=rank[j-1];
+            j--;
+        }
+        rank[j]=i;
+        if (used<limit) used++;
+    }
+    return used;
+}
+
 // BF16 [vocab,2048] head on 1..8 rows. Return all logits and optional
 // greedy IDs and/or per-slice maxima at HEAD_PARTS stride. Pass NULL for
 // the full head or sorted 128-row pages with an optional short final page.
