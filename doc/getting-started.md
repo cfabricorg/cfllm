@@ -170,20 +170,44 @@ Gemma 4 31B Q4_K_M with embedded vision weights.
 
 CPU is the default and uses up to 16 threads. With `--cuda`, the NVIDIA
 driver JIT-compiles the embedded PTX on device 0. The CPU prepares the
-prompt, embeddings and rotary angles. CUDA runs all 60 layers and the
-vocabulary projection. Parallel FP32 reductions can change close token
-choices. A CUDA error stops generation.
+embeddings and rotary angles. Full CUDA runs all 60 decoder layers and
+the vocabulary projection on the GPU. On SM 80 and newer, prompt tiles
+of eight or more tokens use FP16 Tensor Core inputs and FP32 accumulation.
+Decode uses FP32. Close token choices can change with rounding. Use
+`--no-tensor-cores` for FP32 prompt processing.
 
 On Jetson AGX Thor the GPU reads the mapped Q4_K and Q6_K weights
 directly. On GPUs without coherent host page tables the packed file must
-fit in device memory for a one-time upload. Also allow up to 1.72 GiB for
-the KV cache plus workspace and driver memory. If either allocation is too
-large, [staged CUDA](gpu.md#memory-and-execution) uses GPU projections
+fit in device memory for a one-time upload. If the file or KV allocation
+is too large, [staged CUDA](gpu.md#memory-and-execution) uses GPU projections
 and host attention. Radeon uses this split with `make hip` and `--hip`.
 
-Generation is greedy with thinking disabled. The prompt,
-chat markers and previous output tokens must fit in 1,024 positions.
-The CLI accepts up to 8,192 bytes of user text. `-n` defaults to 64 new tokens.
+#### Choose a context size
+
+The default is 8,192 tokens. The model supports up to 262,144 tokens.
+Use `-c` or change `context` under `[gemma4]` in the TOML profile.
+Allow space for the system prompt, tool declarations, conversation and
+output. `GET /v1/models` reports the active limit as `max_model_len`.
+
+```sh
+./cfllm --cuda -c 32768 etc/gemma4.toml
+```
+
+Fifty layers attend to a sliding window of 1,024 positions. Their rolling
+buffers reserve 2,048 positions for tiled writes and prefix reuse. Ten global
+layers attend to the entire sequence. The server allocates the FP32 key and
+value cache at startup. Add the weights, workspace and driver memory to these
+cache sizes.
+
+| Context tokens | KV cache |
+|---:|---:|
+| 8,192 | 4.38 GiB |
+| 32,768 | 8.13 GiB |
+| 131,072 | 23.13 GiB |
+| 262,144 | 43.13 GiB |
+
+Plain CLI prompts use greedy decoding with thinking disabled and default
+to 64 new tokens. Use `-n` to change the output limit.
 
 ### Serve Gemma on CUDA
 
@@ -199,10 +223,28 @@ curl -sS http://127.0.0.1:8181/v1/chat/completions \
   -d '{"model":"gemma4:31b","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":16}'
 ```
 
-Include the conversation history in each request. Omit `temperature` or
-set it to zero. Set `stream` to `true` for [streaming replies](api.md#stream-a-reply).
+Include the conversation history in each request. The server defaults
+to greedy decoding and accepts `temperature` from 0 to 2, `top_p`, `top_k`
+and `seed`. Set `stream` to `true` for [streaming replies](api.md#stream-a-reply).
 The output limit defaults to 64 tokens. Use either `max_tokens` or
 `max_completion_tokens` to change it.
+
+#### Use PMAI with tools
+
+Start the server, then run this command in a second terminal from the
+repository root. Approve the read of `README.md` when PMAI prompts you.
+The local server ignores the placeholder API key.
+
+```sh
+pmai --base-url http://127.0.0.1:8181/v1 --model gemma4:31b --api-key local \
+  --tool-approval ask 'Use files_read to read README.md and reply with its first line.'
+```
+
+The first turn processes PMAI's system prompt and tool descriptions. On
+later turns the server reuses identical prompt tiles that still have their
+full attention window. The log reports new and cached prompt tokens and
+times decoding separately. For [tool calls over HTTP or the CLI](api.md#gemma-4-tool-calls),
+the caller runs the approved tool and sends its result back to Gemma.
 
 ## Model files
 

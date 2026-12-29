@@ -133,16 +133,19 @@ Try the [weather request](../tests/data/gemma4-weather.json) or use
 The CLI prints one assistant message with arguments as a JSON object,
 as in Qwen3. Use `--chat-stream -` to keep the checkpoint open, writing one
 full request per line and reading one assistant message per line. The CLI
-accepts up to 65,535 bytes per request and defaults to 128 new tokens in
-chat mode. Set the limit with `-n`. The chat template, tools, history and
-generation must fit the 1,024-position context. Include room for the stop
-token. The CLI rejects incomplete answers.
+accepts up to 4 MiB per request and defaults to 128 new tokens in chat
+mode. Set the limit with `-n`. The chat template, tools, history and
+generation must fit the [configured context](getting-started.md#choose-a-context-size).
+Include room for the stop token. The CLI rejects incomplete answers.
 
 Use text messages and up to 32 functions. Function names and property names
 accept ASCII letters, digits, underscores, dots and hyphens. Give properties
 explicit JSON types. The supported schema includes nested objects, arrays,
-required fields and enums. Unsupported schema constraints are rejected.
-Keep the same tool definitions when sending history. CFLLM never executes
+`minItems`, `maxItems`, required fields and enums. Unsupported constraints
+are rejected. Message content may be a string or a list of text parts.
+[PMAI](getting-started.md#use-pmai-with-tools) uses a list for file contents.
+Historical calls still need matching results if the client removes a tool.
+Only tools declared on the current turn can be called. CFLLM never executes
 a function on the caller's behalf.
 
 ### Reasoning with automatic tools
