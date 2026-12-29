@@ -72,7 +72,7 @@ static void adapters(Q3State *s,int index,const float *x,float *q,float *v,int n
     const float *w=l->weights+(index-l->first)*Q3_PAIR*rank;
     float z[Q3_MAX_RANK];
     for (int i=0;i<n;i++) {
-        cf_lora_project(x+i*Q3_D,w,z,q+i*Q3_D,Q3_D,Q3_D,rank,l->scale);
+        if (q) cf_lora_project(x+i*Q3_D,w,z,q+i*Q3_D,Q3_D,Q3_D,rank,l->scale);
         cf_lora_project(x+i*Q3_D,w+2*Q3_D*rank,z,v+i*Q3_KV,Q3_KV,Q3_D,rank,l->scale);
     }
 }
@@ -230,6 +230,21 @@ static int q3_project(Q3State *s,const Q3Linear *w,const float *x,float *out,int
 
 static LinearWeight q3_weight_view(const Q3Linear *w) {
     return (LinearWeight){LINEAR_NVFP4,w->packed,w->scales,w->factor};
+}
+
+// In the final block a fully masked prompt tile feeds later predictions
+// only through its keys and values. Keep their original position and
+// arithmetic, including the value adapter. No query or FFN result is read.
+static int final_prefix(Q3State *s,int n) {
+    int index=Q3_LAYERS-1;
+    const Q3Block *b=s->model->layers+index;
+    long span=(long)s->cap*Q3_KV;
+    float *k=s->cache+2*index*span+s->pos*Q3_KV;
+    norm(s->x,b->input,s->h,n);
+    if (q3_project(s,&b->k,s->h,k,n) || q3_project(s,&b->v,s->h,k+span,n)) return 1;
+    adapters(s,index,s->h,NULL,k+span,n);
+    rotate(s,k,b->knorm,8,n);
+    return 0;
 }
 
 // Supply the two raw rows only while replaying a block in reverse.
@@ -413,13 +428,11 @@ static int pullback(Q3State *s,const Q3Linear *w,const unsigned short *head,
 
 // For a tile at [pos,pos+n), all later queries have already added their
 // contributions to dk,dv. Earlier queries cannot see these positions.
-static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,float *dw) {
+static int reverse_queries(Q3State *s,Tape *t,int index,int n,const float *input) {
     const Q3Block *b=s->model->layers+index;
-    const Q3Lora *l=&s->lora;
     long span=(long)s->cap*Q3_KV;
     float *k=s->cache+2*index*span;
     float *dx=t->dx+s->pos*Q3_D;
-    float *dk=t->dk+s->pos*Q3_KV,*dv=t->dv+s->pos*Q3_KV;
     angles(s,n);
     memcpy(s->x,input,n*Q3_D*sizeof(float));
     if (block(s,index,n,t->raw_q,t->raw_k)) return 1;
@@ -437,27 +450,46 @@ static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,fl
     Reverse job={s,t,k,k+span,n};
     q_parallel(attention_back,&job);
     unrotate(s,t->raw_q,b->qnorm,t->dq,32,n);
-    unrotate(s,t->raw_k,b->knorm,dk,8,n);
+    return 0;
+}
 
+static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,float *dw,
+                        int keys_only) {
+    const Q3Block *b=s->model->layers+index;
+    const Q3Lora *l=&s->lora;
+    float *dx=t->dx+s->pos*Q3_D;
+    float *dk=t->dk+s->pos*Q3_KV,*dv=t->dv+s->pos*Q3_KV;
+    if (!keys_only && reverse_queries(s,t,index,n,input)) return 1;
     norm(input,b->input,s->x,n);
+    // Later queries have already added their contributions to dk and
+    // dv. Reconstruct the raw key only when propagating to another layer.
+    if (index>l->first) {
+        if (keys_only) {
+            angles(s,n);
+            if (q3_project(s,&b->k,s->x,t->raw_k,n)) return 1;
+        }
+        unrotate(s,t->raw_k,b->knorm,dk,8,n);
+    }
     memset(s->h,0,n*Q3_D*sizeof(float));
     int rank=l->rank;
     const float *w=l->weights+(index-l->first)*Q3_PAIR*rank;
     for (int i=0;i<n;i++) {
         const float *x=s->x+i*Q3_D;
         float *dh=s->h+i*Q3_D;
-        cf_lora_pullback(x,w,t->dq+i*Q3_D,dw,dh,Q3_D,Q3_D,rank,l->scale);
+        if (!keys_only)
+            cf_lora_pullback(x,w,t->dq+i*Q3_D,dw,dh,Q3_D,Q3_D,rank,l->scale);
         cf_lora_pullback(x,w+2*Q3_D*rank,dv+i*Q3_KV,dw+2*Q3_D*rank,dh,Q3_KV,Q3_D,rank,l->scale);
     }
     if (index>l->first) {
-        if (pullback(s,&b->q,NULL,t->dq,s->h,n) || pullback(s,&b->k,NULL,dk,s->h,n) ||
+        if ((!keys_only && pullback(s,&b->q,NULL,t->dq,s->h,n)) ||
+            pullback(s,&b->k,NULL,dk,s->h,n) ||
             pullback(s,&b->v,NULL,dv,s->h,n)) return 1;
         residual(input,b->input,s->h,dx,n);
     }
     return 0;
 }
 
-static int backward(Q3State *s,Tape *t,int length,float *grad) {
+static int backward(Q3State *s,Tape *t,int length,int start,float *grad) {
     int first=s->lora.first;
     for (int layer=Q3_LAYERS-1;layer>=first;layer--) {
         memset(t->dk,0,sizeof(float)*length*Q3_KV);
@@ -466,7 +498,8 @@ static int backward(Q3State *s,Tape *t,int length,float *grad) {
         const float *input=t->inputs+(long)(layer-first)*length*Q3_D;
         for (int end=length;end>0;end=s->pos) {
             s->pos=(end-1)/Q3_TILE*Q3_TILE;
-            if (reverse_tile(s,t,layer,end-s->pos,input+s->pos*Q3_D,dw)) return 1;
+            int keys_only=layer==Q3_LAYERS-1 && end<start;
+            if (reverse_tile(s,t,layer,end-s->pos,input+s->pos*Q3_D,dw,keys_only)) return 1;
         }
     }
     return 0;
@@ -525,7 +558,9 @@ static int objective_tile(Q3State *s,const int *ids,int length,int start,const f
             float *saved=t->inputs+((long)(j-first)*length+pos)*Q3_D;
             memcpy(saved,s->x,n*Q3_D*sizeof(float));
         }
-        if (layer(s,j,n)) return 1;
+        if (j==Q3_LAYERS-1 && pos+n<start) {
+            if (final_prefix(s,n)) return 1;
+        } else if (layer(s,j,n)) return 1;
     }
     s->pos+=n;
     int skip=start>pos+1 ? start-pos-1 : 0;
@@ -580,7 +615,7 @@ int q3_objective(const Q3Model *m,const Q3Lora *lora,const int *ids,int count,in
     *exact=1;
     while (s->pos<length)
         if (objective_tile(s,ids,length,start,prefix,t,first,logits,loss,exact)) goto done;
-    if (grad && backward(s,t,length,grad)) goto done;
+    if (grad && backward(s,t,length,start,grad)) goto done;
     bad=0;
 done:
     if (t) {
