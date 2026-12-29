@@ -133,7 +133,8 @@ static const Command commands[]={
         "  Qwen3 adds --threads N, --lora head|qv and --cuda [--tensor-cores].\n"
         "  Q/V accepts --layers N  --rank N  --alpha F  --lr F  --accum N",train},
     {"eval","Evaluate an adapter","eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]",q3_eval},
-    {"distill","Collect private teacher replies","distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT]\n"
+    {"distill","Collect private teacher replies","distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT] [--teacher-system FILE]\n"
+        "  Append FILE to the teacher system message only. Review answers for copied context.\n"
         "  Local teacher defaults to port 8181 and 256 tokens.",distill_chat},
     {"prepare","Check or tokenize training data","prepare stories INPUT.jsonl [--profile PROFILE]\n"
         "  cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]",prepare},

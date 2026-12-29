@@ -31,17 +31,28 @@ static int ambiguous(Json *j) {
     return bad;
 }
 
-// Copy only fields that the student's chat renderer will see. Never promote
-// client-provided assistant history into training labels.
-static int prompt(FILE *out,TrainChat *c,int close_array) {
-    fputs("{\"messages\":[",out);
-    for (int i=0;i<c->count;i++) {
-        if (i) fputc(',',out);
-        fprintf(out,"{\"role\":\"%s\",\"content\":",c->items[i].role==TrainSystem ? "system" : "user");
-        json_quote(out,c->items[i].content);
-        fputc('}',out);
+// Additional repository instructions go only to the teacher. Preserve
+// the original shorter system and user messages in the student data.
+static int prompt(FILE *out,TrainChat *c,int teacher,const char *extra) {
+    const char *system=c->items[0].role==TrainSystem ? c->items[0].content : NULL;
+    char *joined=NULL;
+    if (system && extra) {
+        size_t bytes=strlen(system)+strlen(extra)+3;
+        joined=malloc(bytes);
+        if (!joined) return 1;
+        snprintf(joined,bytes,"%s\n\n%s",system,extra);
     }
-    if (close_array) fputc(']',out);
+    fputs("{\"messages\":[",out);
+    if (system || extra) {
+        fputs("{\"role\":\"system\",\"content\":",out);
+        json_quote(out,joined ? joined : system ? system : extra);
+        fputs("},",out);
+    }
+    free(joined);
+    fputs("{\"role\":\"user\",\"content\":",out);
+    json_quote(out,c->items[c->count-1].content);
+    fputc('}',out);
+    if (teacher) fputc(']',out);
     return ferror(out);
 }
 
@@ -54,12 +65,12 @@ static int tools(FILE *out,TrainChat *c) {
     return ferror(out);
 }
 
-static char *request(TrainChat *c,const char *model,int limit) {
+static char *request(TrainChat *c,const char *model,int limit,const char *extra) {
     char *body=NULL;
     size_t bytes;
     FILE *f=open_memstream(&body,&bytes);
     if (!f) return NULL;
-    int bad=prompt(f,c,1) || tools(f,c);
+    int bad=prompt(f,c,1,extra) || tools(f,c);
     fprintf(f,",\"temperature\":0,\"stream\":false,\"max_tokens\":%d,\"model\":",limit);
     json_quote(f,model);
     fputc('}',f);
@@ -131,7 +142,7 @@ static int example(FILE *out,TrainChat *c,const char *reply) {
     char *row=NULL;
     size_t bytes;
     FILE *f=open_memstream(&row,&bytes);
-    int bad=!f || prompt(f,c,0) || answer(f,&j) ||
+    int bad=!f || prompt(f,c,0,NULL) || answer(f,&j) ||
             tools(f,c) || fputs(",\"stop_at_eos\":true}",f)<0;
     json_free(&j);
     if (f && fclose(f)) bad=1;
@@ -142,14 +153,14 @@ static int example(FILE *out,TrainChat *c,const char *reply) {
     return bad;
 }
 
-static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long *rows) {
+static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long *rows,const char *extra) {
     char line[65536];
     long number=0;
     int rc;
     while ((rc=training_line(in,line,sizeof(line),&number))>0) {
         TrainChat c={0};
         int bad=chat_prompt(&c,line) || c.turns || ambiguous(&c.j);
-        char *body=bad ? NULL : request(&c,model,limit);
+        char *body=bad ? NULL : request(&c,model,limit,extra);
         char *reply=body ? provider_local(port,body,0) : NULL;
         bad=!reply || example(out,&c,reply);
         if (bad) fprintf(stderr,"Line %ld: %s\n",number,!body ?
@@ -166,14 +177,36 @@ static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long 
     return rc<0 || !*rows;
 }
 
+static int instructions(const char *path,char *text,size_t cap) {
+    FILE *f=fopen(path,"rb");
+    if (!f) { perror(path); return 1; }
+    size_t n=fread(text,1,cap,f);
+    int bad=ferror(f) || n==cap || memchr(text,0,n)!=NULL;
+    if (fclose(f) || bad) return 1;
+    while (n && (text[n-1]=='\n' || text[n-1]=='\r')) n--;
+    text[n]=0;
+    return strspn(text," \t\n\r")==n;
+}
+
 int distill_chat(int argc,char **argv) {
+    const char *context=NULL;
+    char text[65536];
     int port=0,limit=0;
     if (argc<5 || !*argv[2] || !*argv[4] || !strcmp(argv[4],"-")) goto usage;
     for (int i=5;i<argc;i+=2) {
+        if (!strcmp(argv[i],"--teacher-system")) {
+            if (context || !argv[i+1] || !*argv[i+1] || !strcmp(argv[i+1],"-")) goto usage;
+            context=argv[i+1];
+            continue;
+        }
         int *dest=!strcmp(argv[i],"-p") ? &port : !strcmp(argv[i],"-n") ? &limit : NULL;
         const char *s=argv[i+1];
         if (!dest || *dest || !s || !*s || strlen(s)>6 || strspn(s,"0123456789")!=strlen(s) ||
             !(*dest=atoi(s)) || port>65535 || limit>262144) goto usage;
+    }
+    if (context && instructions(context,text,sizeof(text))) {
+        fprintf(stderr,"Expected a nonempty teacher system text file of at most 65535 bytes\n");
+        return 1;
     }
     if (providers_init()) { fprintf(stderr,"Cannot initialize libcurl for teacher requests\n"); return 1; }
     FILE *in=!strcmp(argv[3],"-") ? stdin : fopen(argv[3],"rb");
@@ -191,7 +224,7 @@ int distill_chat(int argc,char **argv) {
     int fd=mkstemp(tmp);
     FILE *out=fd<0 ? NULL : fdopen(fd,"wb");
     long rows=0;
-    int bad=!out || collect(in,out,argv[2],port ? port : 8181,limit ? limit : 256,&rows);
+    int bad=!out || collect(in,out,argv[2],port ? port : 8181,limit ? limit : 256,&rows,context ? text : NULL);
     if (in!=stdin) fclose(in);
     if (!out) {
         perror(path);
