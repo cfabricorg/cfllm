@@ -22,7 +22,7 @@ if args.repeat < 1 or "run" not in command:
 
 reference = None
 proposed = 0
-rates = {"off": [], "auto": []}
+measurements = {"off": [], "auto": []}
 for trial in range(args.repeat):
     modes = ("off", "auto") if trial % 2 == 0 else ("auto", "off")
     for mode in modes:
@@ -47,15 +47,21 @@ for trial in range(args.repeat):
             raise SystemExit("Drafts were submitted during the disabled run")
         proposed += offered
         row = dict(pair=trial + 1, mode=mode, wall_s=round(elapsed, 4), proposed=offered, accepted=accepted)
-        rate = re.search(r"\bdecode ([\d.]+) tok/s", log)
+        rate = re.search(r"\bdecode ([\d.]+) tok/s", log) or re.search(r"([\d.]+) decode tok/s", log)
         if rate:
             row["decode_tok_s"] = float(rate[1])
-            rates[mode].append(row["decode_tok_s"])
+        overall = re.search(r"including prompt: \d+ generated tokens in [\d.]+ s \(([\d.]+) tok/s\)", log)
+        if overall:
+            row["including_prompt_tok_s"] = float(overall[1])
+        measurements[mode].append(row)
         print(json.dumps(row), flush=True)
 
 if args.require_draft and not proposed:
     raise SystemExit("No draft proposals on this input and backend")
 summary = {"matching_output": True}
-if all(len(values) == args.repeat for values in rates.values()):
-    summary["median_decode_tok_s"] = {k: statistics.median(v) for k, v in rates.items()}
+for metric in ("wall_s", "decode_tok_s", "including_prompt_tok_s"):
+    if all(metric in row for runs in measurements.values() for row in runs):
+        summary["median_" + metric] = {
+            mode: statistics.median(row[metric] for row in runs) for mode, runs in measurements.items()
+        }
 print(json.dumps(summary))
