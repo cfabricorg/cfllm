@@ -41,6 +41,7 @@ void g4_chat_free(G4Chat *c) {
     for (int i=0;i<c->used;i++) free(c->history[i]);
     json_free(&c->j);
     free(c->body);
+    free(c->scratch);
     free(c->ids);
     free(c->call);
 }
@@ -81,15 +82,24 @@ static int functions(G4Chat *c) {
 // Merge BPE across adjacent pieces of template text, never across control IDs.
 typedef struct {
     G4Chat *c;
-    char text[8193];
-    size_t len;
+    size_t len,capacity;
     int bad;
 } Prompt;
 
 static void put(Prompt *p,const char *s) {
-    if (!s || strlen(s)>=sizeof(p->text)-p->len) { p->bad=1; return; }
+    if (!s || p->bad) { p->bad=1; return; }
     size_t n=strlen(s);
-    memcpy(p->text+p->len,s,n);
+    if (n>G4_BYTES-p->len) { p->bad=1; return; }
+    if (!n) return;
+    if (p->len+n>p->capacity) {
+        size_t cap=2*(p->len+n)+256;
+        if (cap>G4_BYTES) cap=G4_BYTES;
+        char *buf=realloc(p->c->scratch,cap);
+        if (!buf) { p->bad=1; return; }
+        p->c->scratch=buf;
+        p->capacity=cap;
+    }
+    memcpy(p->c->scratch+p->len,s,n);
     p->len+=n;
 }
 
@@ -97,7 +107,7 @@ static void mark(Prompt *p,int token) {
     G4Chat *c=p->c;
     if (p->bad) return;
     if (p->len) {
-        int n=g4_text(c->tokenizer,p->text,p->len,c->ids+c->n,c->cap-c->n);
+        int n=g4_text(c->tokenizer,c->scratch,p->len,c->ids+c->n,c->cap-c->n);
         if (n<0) { p->bad=1; return; }
         c->n+=n;
         p->len=0;

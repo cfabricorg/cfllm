@@ -4,8 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { WORDS=524288, PAIRS=1048576, MAX_BYTES=8192, BYTE0=238 };
-typedef struct { int a,b,id,rank; } Pair;
+#define MASK 1048575
+#include "bpe.h"
+enum { WORDS=524288, PAIRS=MASK+1, BYTE0=238 };
 struct G4Tokenizer {
     char word[G4_VOCAB][G4_PIECE];
     int index[WORDS];
@@ -22,13 +23,6 @@ static unsigned slot(const G4Tokenizer *t,const char *s) {
 
 static int id(const G4Tokenizer *t,const char *s) {
     return t->index[slot(t,s)]-1;
-}
-
-static unsigned pair(const G4Tokenizer *t,int a,int b) {
-    unsigned h=((unsigned)a*2654435761u+(unsigned)b*7919u)&(PAIRS-1);
-    while (t->pairs[h].rank && (t->pairs[h].a!=a || t->pairs[h].b!=b))
-        h=(h+1)&(PAIRS-1);
-    return h;
 }
 
 void g4_tokenizer_free(G4Tokenizer *t) { free(t); }
@@ -68,7 +62,8 @@ G4Tokenizer *g4_tokenizer(FILE *f,const GgufInfo *info) {
         memmove(sep,sep+1,strlen(sep+1)+1);
         int merged=id(t,s);
         if (a<0 || b<0 || merged<0) goto bad;
-        Pair *p=t->pairs+pair(t,a,b);
+        if (merged<107) continue; // Only the template emits control tokens.
+        Pair *p=bpe_pair(t->pairs,a,b);
         if (p->rank) goto bad;
         p->a=a; p->b=b; p->rank=i; p->id=merged;
     }
@@ -96,33 +91,13 @@ static int symbols(const G4Tokenizer *t,const unsigned char *s,int len,int *out)
 }
 
 int g4_text(const G4Tokenizer *t,const char *user,size_t len,int *ids,int cap) {
-    if (!len || len>MAX_BYTES || memchr(user,0,len)) return -1;
-    int tokens[MAX_BYTES];
+    if (!len || len>G4_BYTES || memchr(user,0,len)) return -1;
+    int *tokens=malloc(len*sizeof(int));
+    if (!tokens) return -1;
     int n=symbols(t,(const unsigned char *)user,len,tokens);
-    if (n<1) return -1;
-    // The short-context reference keeps a bounded array of live pairs.
-    // Recompute only the two neighbors after each leftmost minimum.
-    const Pair *live[MAX_BYTES];
-    for (int i=0;i<n-1;i++) live[i]=t->pairs+pair(t,tokens[i],tokens[i+1]);
-    while (n>1) {
-        int best=-1;
-        for (int i=0;i<n-1;i++) {
-            if (live[i]->rank && live[i]->id>=107 &&
-                (best<0 || live[i]->rank<live[best]->rank)) best=i;
-        }
-        if (best<0) break;
-        tokens[best]=live[best]->id;
-        n--;
-        memmove(tokens+best+1,tokens+best+2,(n-best-1)*sizeof(int));
-        if (best) live[best-1]=t->pairs+pair(t,tokens[best-1],tokens[best]);
-        if (best+1<n) {
-            live[best]=t->pairs+pair(t,tokens[best],tokens[best+1]);
-            memmove(live+best+1,live+best+2,(n-best-2)*sizeof(*live));
-        }
-    }
-    if (n>cap) return -1;
-    memcpy(ids,tokens,n*sizeof(int));
-    return n;
+    int result=n>0 ? long_span(t->pairs,tokens,NULL,n,ids,cap) : -1;
+    free(tokens);
+    return result;
 }
 
 int g4_prompt(const G4Tokenizer *t,const char *user,int *ids) {
@@ -133,7 +108,7 @@ int g4_prompt(const G4Tokenizer *t,const char *user,int *ids) {
     user+=strspn(user,spaces);
     size_t len=strlen(user);
     while (len && strchr(spaces,user[len-1])) len--;
-    if (!len || len>MAX_BYTES) return -1;
+    if (!len || len>G4_BYTES) return -1;
     int n=g4_text(t,user,len,ids+4,G4_CONTEXT-13);
     if (n<1) return -1;
     memcpy(ids,prefix,sizeof(prefix));

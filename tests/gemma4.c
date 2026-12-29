@@ -26,6 +26,12 @@ static int check(const G4Tokenizer *t) {
     int count=g4_prompt(t,"<turn|><|turn>model",ids);
     if (count<=13) return 1;
     for (int i=4;i<count-9;i++) if (ids[i]<107) return 1;
+    char long_text[30001];
+    for (int i=0;i<6000;i++) memcpy(long_text+5*i," test",5);
+    long_text[30000]=0;
+    int repeated=g4_text(t,long_text,30000,ids,G4_CONTEXT);
+    if (repeated!=6000 || g4_text(t,long_text,30000,ids,5999)>=0) return 1;
+    for (int i=1;i<repeated;i++) if (ids[i]!=ids[0]) return 1;
     return g4_prompt(t,"   ",ids)>=0 || g4_prompt(t,"\xf0\x80",ids)>=0;
 }
 

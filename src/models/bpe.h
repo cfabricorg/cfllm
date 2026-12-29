@@ -8,11 +8,17 @@
 typedef struct { int a,b,id,rank; } Pair;
 static int bpe_rank(const Pair *p) { return p->rank ? p->rank : p->id; }
 
+#ifndef MASK
 #define MASK 524287
-static Pair *bpe_pair(Pair *pairs,int a,int b) {
+#endif
+static unsigned bpe_slot(const Pair *pairs,int a,int b) {
     unsigned i=((unsigned)a*2654435761u+(unsigned)b*7919u)&MASK;
     while (pairs[i].id && (pairs[i].a!=a || pairs[i].b!=b)) i=(i+1)&MASK;
-    return pairs+i;
+    return i;
+}
+
+static Pair *bpe_pair(Pair *pairs,int a,int b) {
+    return pairs+bpe_slot(pairs,a,b);
 }
 
 // For long spans, a merge can change only its two neighboring pairs.
@@ -24,9 +30,9 @@ static int earlier(Merge *a,Merge *b) {
     return a->rank<b->rank || (a->rank==b->rank && a->left<b->left);
 }
 
-static void candidate(Pair *pairs,Merge *heap,int *count,ByteNode *nodes,int i) {
+static void candidate(const Pair *pairs,Merge *heap,int *count,ByteNode *nodes,int i) {
     if (i<0 || nodes[i].next<0) return;
-    int rank=bpe_rank(bpe_pair(pairs,nodes[i].id,nodes[nodes[i].next].id));
+    int rank=bpe_rank(pairs+bpe_slot(pairs,nodes[i].id,nodes[nodes[i].next].id));
     if (!rank) return;
     Merge m={rank,i};
     int j=(*count)++;
@@ -37,7 +43,9 @@ static void candidate(Pair *pairs,Merge *heap,int *count,ByteNode *nodes,int i) 
     heap[j]=m;
 }
 
-static int long_span(Pair *pairs,const int *byte_ids,const char *s,int len,int *out,int cap) {
+// Input is either a byte string with a byte-to-token map, or already
+// tokenized Unicode symbols (s == NULL).
+static int long_span(const Pair *pairs,const int *ids,const char *s,int len,int *out,int cap) {
     if (len>512L*cap) return -1;
     ByteNode *nodes=malloc(len*sizeof(ByteNode));
     // At most len-1 initial pairs, plus one net entry per merge.
@@ -45,7 +53,7 @@ static int long_span(Pair *pairs,const int *byte_ids,const char *s,int len,int *
     if (!nodes || !heap) { free(nodes); free(heap); return -2; }
     int count=0;
     for (int i=0; i<len; i++) {
-        nodes[i].id=byte_ids[(unsigned char)s[i]];
+        nodes[i].id=s ? ids[(unsigned char)s[i]] : ids[i];
         nodes[i].prev=i-1;
         nodes[i].next=i+1<len ? i+1 : -1;
         candidate(pairs,heap,&count,nodes,i-1);
@@ -64,7 +72,7 @@ static int long_span(Pair *pairs,const int *byte_ids,const char *s,int len,int *
         heap[i]=tail;
         int a=m.left, b=nodes[a].next;
         if (b<0) continue;
-        Pair *p=bpe_pair(pairs,nodes[a].id,nodes[b].id);
+        const Pair *p=pairs+bpe_slot(pairs,nodes[a].id,nodes[b].id);
         if (bpe_rank(p)!=m.rank) continue;
         nodes[a].id=p->id;
         int next=nodes[b].next;

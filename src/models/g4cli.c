@@ -59,17 +59,18 @@ int g4_chat_cli(const char *path,const char *input,int limit,int device,int stre
     if (limit<1 || limit>=cap) return 1;
     FILE *in=!strcmp(input,"-") ? stdin : fopen(input,"rb");
     if (!in) { perror(input); return 1; }
-    char line[65536];
+    char *line=malloc(G4_BYTES+1);
+    if (!line) { if (in!=stdin) fclose(in); return 1; }
     long number=0;
     int bad=0,started=0;
     for (;;) {
         if (stream) {
-            int rc=training_line(in,line,sizeof(line),&number);
+            int rc=training_line(in,line,(G4_BYTES+1),&number);
             if (!rc && started) break;
             if (rc!=1) { bad=1; break; }
         } else {
-            size_t n=fread(line,1,sizeof(line),in);
-            if (!n || n==sizeof(line) || ferror(in) || memchr(line,0,n)) { bad=1; break; }
+            size_t n=fread(line,1,(G4_BYTES+1),in);
+            if (!n || n==(G4_BYTES+1) || ferror(in) || memchr(line,0,n)) { bad=1; break; }
             line[n]=0;
         }
         if (!started && g4_start(path,device,cap)) { bad=1; break; }
@@ -78,6 +79,7 @@ int g4_chat_cli(const char *path,const char *input,int limit,int device,int stre
         if (bad || !stream) break;
     }
     if (bad) fprintf(stderr,"Gemma 4 chat request failed at line %ld\n",number ? number : 1);
+    free(line);
     if (in!=stdin) fclose(in);
     return bad;
 }
