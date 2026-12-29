@@ -8,8 +8,10 @@ export proc g4draft(x: c_ptrConst(real(32)), state: c_ptrConst(real(32)),
                     w: c_ptrConst(uint(16)), out: c_ptr(real(32)),
                     rows: int(32), cols: int(32)) {
     forall row in 0..<rows {
+        const embedding = row*2*cols;
+        const previous = embedding+cols;
         out[row] = + reduce [i in 0..<cols]
-            (x[i] * __builtin_cfabric_bf16(w[2*row*cols+i]) +
-             state[i] * __builtin_cfabric_bf16(w[(2*row+1)*cols+i]));
+            (x[i] * __builtin_cfabric_bf16(w[embedding+i]) +
+             state[i] * __builtin_cfabric_bf16(w[previous+i]));
     }
 }
