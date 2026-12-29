@@ -40,6 +40,9 @@ class Slot:
     crashes: int = 0
     starts: int = 0
     reload: bool = False
+    seeded: bool = False
+    seed_error: bool = False
+    evictions: int = 0
 
 
 class Workers:
@@ -71,17 +74,25 @@ class Workers:
         with self.changed:
             return {k: dict(active=s.active, queued=s.waiting, pid=s.proc.pid if s.proc else None,
                             loading=s.loading, starts=s.starts, crashes=s.crashes,
+                            evictions=s.evictions, seeded=s.seeded, seed_error=s.seed_error,
                             reload_pending=s.reload) for k, s in self.slots.items()}
+
+    def memory(self):
+        with self.changed:
+            return dict(max_loaded=self.limit, memory_mb=self.budget, min_free_mb=self.reserve,
+                        estimated_loaded_mb=sum(m.memory_mb for m in self._loaded()),
+                        last_free_mb=self.available)
 
     def _loaded(self):
         return [m for m in self.managed.values() if self.slots[m.name].proc]
 
     def _fits(self, model):
         loaded = self._loaded()
+        loading = sum(m.memory_mb for m in loaded if self.slots[m.name].loading)
         return (len(loaded) < self.limit and
                 (not self.budget or sum(m.memory_mb for m in loaded) + model.memory_mb <= self.budget)
                 and (not self.reserve or (self.available is not None and
-                     self.available >= self.reserve + model.memory_mb)))
+                     self.available >= self.reserve + model.memory_mb + loading)))
 
     def pressure(self, m):
         with self.changed:
@@ -103,7 +114,7 @@ class Workers:
                 proc.wait()
         s.proc = s.endpoint = None
         s.retry = 0
-        s.reload = False
+        s.reload = s.seeded = False
         self.changed.notify_all()
 
     def _failed(self, s):
@@ -119,7 +130,9 @@ class Workers:
                     if not self.slots[m.name].active and not self.slots[m.name].waiting]
             if not idle or background:
                 return False
-            self._stop(min(idle, key=lambda s: s.last))
+            victim = min(idle, key=lambda s: s.last)
+            victim.evictions += 1
+            self._stop(victim)
             if self.reserve:
                 self.available = free_mb()
         return True
@@ -130,7 +143,8 @@ class Workers:
             port = sock.getsockname()[1]
         args = [self.binary, "-p", str(port)]
         seed = self.seeds.get(m.name)
-        if seed and seed.exists() and seed.stat().st_size:
+        if seed and not s.seed_error and seed.exists() and seed.stat().st_size:
+            s.seeded = True
             if m.kind == "snapshot":
                 args.extend(["--no-dflash", "--no-mtp"])
             args.extend(["--learn-from", seed])
@@ -191,7 +205,17 @@ class Workers:
         try:
             if start:
                 try:
-                    self._ready(m, s)
+                    try:
+                        self._ready(m, s)
+                    except Busy:
+                        # An incompatible example must not permanently disable a student.
+                        with self.changed:
+                            if not s.seeded or self.closed.is_set():
+                                raise
+                            self._stop(s)
+                            s.seed_error = True
+                            self._start(m, s)
+                        self._ready(m, s)
                 except Exception:
                     with self.changed:
                         self._failed(s)
@@ -210,6 +234,7 @@ class Workers:
     def reseed(self, name):
         with self.changed:
             s = self.slots[name]
+            s.seed_error = False
             s.reload = s.proc is not None
             self.changed.notify_all()
 

@@ -81,10 +81,10 @@ class Lesson:
 
     def delegate(self, models, body, catalog):
         student = catalog.models[self.student]
-        unavailable, load, _ = self.pool.pressure(student)
+        unavailable, load, cold = self.pool.pressure(student)
         if (body.get("tools") or not plain(body.get("messages")) or
                 self.teacher not in (m.name for m in models) or
-                unavailable or load >= 1):
+                (unavailable and not cold) or load >= 1):
             return
         with self.history.lock:
             if self.history.retry.get(self.student, 0) > time.monotonic():

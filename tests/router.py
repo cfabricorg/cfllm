@@ -271,6 +271,8 @@ idle_seconds=2
         stream = request(port, CHAT, dict(AUTO, model="local::second", stream=True))[0]
         assert stream.endswith(b"data: [DONE]\n\n")
         assert not state("first")["pid"] and state("second")["pid"]
+        assert state("first")["evictions"] == 1
+        assert request(port, STATS)[0]["memory"]["estimated_loaded_mb"] == 4
         until(lambda: not state("second")["pid"])
         request(port, CHAT, dict(AUTO, model="local::first", stream=True))
         pid = state("first")["pid"]

@@ -172,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self.send({"gateway": "ready", "discovery_errors": r.catalog.errors()})
         elif self.path == "/v1/router/stats":
-            self.send(dict(data=r.history.snapshot(), workers=r.pool.snapshot(),
+            self.send(dict(data=r.history.snapshot(), workers=r.pool.snapshot(), memory=r.pool.memory(),
                            distill=[t.stats() for t in r.lessons.values()],
                            discovery_errors=r.catalog.errors(), history_error=r.history.error))
         elif self.path in ("/v1/models", "/api/tags"):
