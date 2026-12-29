@@ -7,6 +7,7 @@
 #include "../kernels/ggml.h"
 #include "../kernels/ggdot.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern float cf_dot(const float *,const float *,int);
@@ -17,6 +18,7 @@ typedef struct {
     float *out;
     const int *ids;
     int n,step,shared;
+    int nact;   // activations when shared (0 means the classic 4)
 } Rows;
 
 static void rows(void *arg,int lane,int lanes) {
@@ -29,12 +31,20 @@ static void rows(void *arg,int lane,int lanes) {
         const unsigned char *src=m->data+((long)slice*m->rows+i%m->rows)*m->stride;
         if (gg_dot_supported(m->type,m->cols)) {
             // Fused packed dot: no FP32 row materialization. The shared
-            // prefill tile dequantizes each packed block once for all
-            // four activations (gg_dot4).
+            // prefill tile dequantizes each packed block once per group
+            // of four activations (gg_dot4); the packed row stays in L1
+            // across groups, so weight traffic is once per row per tile
+            // regardless of tile width.
             if (r->shared) {
-                float dots[4];
-                gg_dot4(src,m->type,r->x,m->cols,dots);
-                for (int t=0;t<4;t++) r->out[t*m->rows+i]=dots[t];
+                int nact=r->nact>0 ? r->nact : 4;
+                for (int t0=0;t0<nact;t0+=4) {
+                    if (nact-t0>=4) {
+                        float dots[4];
+                        gg_dot4(src,m->type,r->x+(long)t0*m->cols,m->cols,dots);
+                        for (int t=0;t<4;t++) r->out[(t0+t)*m->rows+i]=dots[t];
+                    } else for (int t=t0;t<nact;t++)
+                        r->out[t*m->rows+i]=gg_dot(src,m->type,r->x+(long)t*m->cols,m->cols);
+                }
             } else r->out[i]=gg_dot(src,m->type,r->x+j*r->step,m->cols);
             continue;
         }
@@ -44,8 +54,9 @@ static void rows(void *arg,int lane,int lanes) {
             w=row;
         }
         if (r->shared) {
-            for (int t=0;t<4;t++)
-                r->out[t*m->rows+i]=cf_dot(w,r->x+t*m->cols,m->cols);
+            int nact=r->nact>0 ? r->nact : 4;
+            for (int t=0;t<nact;t++)
+                r->out[t*m->rows+i]=cf_dot(w,r->x+(long)t*m->cols,m->cols);
         } else r->out[i]=cf_dot(w,r->x+j*r->step,m->cols);
     }
 }
@@ -531,6 +542,19 @@ static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float
     }
 }
 
+// N-activation projection for CPU prefill chunks. Only the CPU
+// no-linear path is generalized (gg_dot groups over activations);
+// GPU/linear callers keep the classic four-wide four_project.
+static void project_n(FlashState *s,const FlashMatrix *m,const float *x,float *out,int nact) {
+    if (!s->gpu && !s->linear) {
+        Rows r={m,x,out,NULL,1,0,1,nact};
+        q_parallel(rows,&r);
+        return;
+    }
+    for (int t=0;t<nact;t++)
+        project(s,m,x+(long)t*m->cols,out+(long)t*m->rows,1,0,0);
+}
+
 static void four_attention(FlashState *s,FlashTile *w,const FlashLayer *b,unsigned short *cache) {
     norm(s,w->x,&b->norm,w->h,4,2048);
     four_project(s,&b->qa,w->h,w->latent,0);
@@ -738,6 +762,7 @@ static int text_position(const FlashState *s,int pos) {
     return s->image && pos>=s->image_start+FV_TOKENS ? pos-(FV_TOKENS-12) : pos;
 }
 
+
 static int dense_verify(FlashState *s,const int *tokens,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
@@ -831,7 +856,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
             s->pos+=4;
             return 0;
         }
-        for (int i=0;i<4;i++) {
+        if (!s->head_skip) for (int i=0;i<4;i++) {
             const FlashMatrix *head=&m->out;
             if (s->greedy) {
                 if (s->greedy(head->type,head->data,head->rows,d,w->h+i*d,best+i)) return 1;
@@ -848,6 +873,141 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
     int bad=fg_finish(s,best);
     s->tile=0;
     return bad;
+}
+
+// CPU prompt prefill in chunks of up to 16 positions: every weight
+// matrix is streamed once per chunk (activations grouped through
+// gg_dot4 inside project_n), instead of once per token. Restricted to
+// dense single-slice layouts whose tile forms are fully batched here;
+// everything else keeps the tile-4/single paths.
+int flash_can_prefill_chunk(const FlashState *s) {
+    if (s->gpu || s->linear || s->sampling || s->image || !s->w) return 0;
+    const Flash *m=s->model;
+    const FlashShape *p=m->shape;
+    if (p->family!=FLASH_Q3 && p->family!=FLASH_LLAMA3 && p->family!=FLASH_GEMMA3)
+        return 0;
+    for (int l=0;l<p->layers;l++) {
+        const FlashLayer *b=&m->layer[l];
+        if (b->router.data || !b->gate.data || !b->up.data || !b->down.data) return 0;
+        if (b->q.slices!=1 || b->k.slices!=1 || b->v.slices!=1 || b->o.slices!=1 ||
+            b->gate.slices!=1 || b->up.slices!=1 || b->down.slices!=1) return 0;
+    }
+    return 1;
+}
+
+typedef struct {
+    float *x,*h,*out,*q,*k,*v,*a,*gate,*up,*global,*local;
+} ChunkWs;
+
+static int chunk_ws(FlashState *s,ChunkWs *w,int nmax) {
+    const Flash *m=s->model;
+    const FlashShape *p=m->shape;
+    long d=p->width,h=(long)p->heads*p->head,k=(long)p->kv*p->head,f=0;
+    for (int l=0;l<p->layers;l++)
+        if (m->layer[l].gate.rows>f) f=m->layer[l].gate.rows;
+    long need=(long)nmax*(3*d+2*h+2*k+2*f)+2L*nmax*p->rot;
+    if (!s->tile_ws || s->tile_ws_floats<need) {
+        free(s->tile_ws);
+        s->tile_ws=malloc((size_t)need*sizeof(float));
+        s->tile_ws_floats=s->tile_ws ? need : 0;
+        if (!s->tile_ws) return 0;
+    }
+    float *c=s->tile_ws;
+    w->x=c; c+=nmax*d;
+    w->h=c; c+=nmax*d;
+    w->out=c; c+=nmax*d;
+    w->q=c; c+=nmax*h;
+    w->k=c; c+=nmax*k;
+    w->v=c; c+=nmax*k;
+    w->a=c; c+=nmax*h;
+    w->gate=c; c+=nmax*f;
+    w->up=c; c+=nmax*f;
+    w->global=c; c+=nmax*p->rot;
+    w->local=c;
+    return 1;
+}
+
+int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
+    const Flash *m=s->model;
+    const FlashShape *p=m->shape;
+    int d=p->width,h=p->heads*p->head,k=p->kv*p->head;
+    int gemma=p->family==FLASH_GEMMA3;
+    ChunkWs ws;
+    if (n<1 || n>16 || !chunk_ws(s,&ws,16)) return 1;
+    s->failed=0;
+    int start=s->pos;
+    for (int i=0;i<n;i++) {
+        if (tokens[i]<0 || tokens[i]>=p->vocab) return 1;
+        const unsigned char *src=m->embed.data+(long)tokens[i]*m->embed.stride;
+        if (m->embed.type==GG_F32) memcpy(ws.x+i*d,src,d*sizeof(float));
+        else if (gg_unpack(src,m->embed.type,ws.x+i*d,d)) return 1;
+        if (gemma) for (int j=0;j<d;j++) ws.x[i*d+j]*=sqrtf(d);
+        for (int j=0;j<p->rot/2;j++) {
+            double a=(start+i)*pow(p->base,-2.0*j/p->rot);
+            if (gemma) {
+                double b=(start+i)*pow(m->local_base,-2.0*j/p->rot);
+                ws.local[i*p->rot+j]=cos(b);
+                ws.local[i*p->rot+j+p->rot/2]=sin(b);
+                a/=m->rope_scale;
+            }
+            if (m->freqs.data) a/=((const float *)m->freqs.data)[j];
+            ws.global[i*p->rot+j]=cos(a);
+            ws.global[i*p->rot+j+p->rot/2]=sin(a);
+        }
+    }
+    long stride=2L*p->kv*p->head*s->cap;
+    FlashWork *sw=s->w;
+    for (int l=0;l<p->layers;l++) {
+        const FlashLayer *b=&m->layer[l];
+        unsigned short *cache=s->w->cache+l*stride;
+        norm(s,ws.x,&b->norm,ws.h,n,d);
+        s->window=gemma && (l+1)%m->period ? m->window : 0;
+        project_n(s,&b->q,ws.h,ws.q,n);
+        project_n(s,&b->k,ws.h,ws.k,n);
+        project_n(s,&b->v,ws.h,ws.v,n);
+        if (s->failed) return 1;
+        if (b->qb.data) for (int i=0;i<n;i++) {
+            add(s,ws.q+i*h,(const float *)b->qb.data,h);
+            add(s,ws.k+i*k,(const float *)b->kb.data,k);
+            add(s,ws.v+i*k,(const float *)b->vb.data,k);
+        }
+        if (b->qn.data) {
+            norm(s,ws.q,&b->qn,ws.q,n*p->heads,p->head);
+            norm(s,ws.k,&b->kn,ws.k,n*p->kv,p->head);
+        }
+        int adjacent=p->family==FLASH_LLAMA3;
+        for (int i=0;i<n;i++) {
+            memcpy(s->angle,(s->window ? ws.local : ws.global)+i*p->rot,p->rot*sizeof(float));
+            rotate(s,ws.q+i*h,p->heads,p->head,adjacent);
+            rotate(s,ws.k+i*k,p->kv,p->head,adjacent);
+        }
+        for (int i=0;i<n;i++) {
+            s->pos=start+i;
+            memcpy(sw->q,ws.q+i*h,h*sizeof(float));
+            memcpy(sw->k,ws.k+i*k,k*sizeof(float));
+            memcpy(sw->v,ws.v+i*k,k*sizeof(float));
+            attend(s,cache);
+            if (s->failed) { s->pos=start; return 1; }
+            memcpy(ws.a+i*h,sw->a,h*sizeof(float));
+        }
+        s->pos=start;
+        project_n(s,&b->o,ws.a,ws.out,n);
+        if (s->failed) return 1;
+        if (b->post.data) norm(s,ws.out,&b->post,ws.out,n,d);
+        add(s,ws.x,ws.out,n*d);
+        norm(s,ws.x,&b->ffn,ws.h,n,d);
+        project_n(s,&b->gate,ws.h,ws.gate,n);
+        project_n(s,&b->up,ws.h,ws.up,n);
+        if (s->failed) return 1;
+        if (gemma) cf_geglu(ws.gate,ws.up,n*(int)b->gate.rows);
+        else activate(s,ws.gate,ws.up,n*(int)b->gate.rows);
+        project_n(s,&b->down,ws.gate,ws.out,n);
+        if (s->failed) return 1;
+        if (b->postff.data) norm(s,ws.out,&b->postff,ws.out,n,d);
+        add(s,ws.x,ws.out,n*d);
+    }
+    s->pos=start+n;
+    return 0;
 }
 
 int flash_can_verify(const FlashState *s) {

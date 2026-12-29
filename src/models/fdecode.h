@@ -16,7 +16,7 @@ typedef struct {
 typedef struct {
     const Flash *model;
     FlashWork *w;
-    int pos,cap,sampling,tile,window;
+    int pos,cap,sampling,tile,window,head_skip;
     const float *image;
     int image_start;
     float angle[4*256];
@@ -27,6 +27,8 @@ typedef struct {
     // recurrent layers only, with no copies of attention keys or values.
     float *snapshots;
     int bank;
+    float *tile_ws;
+    long tile_ws_floats;
     int parts;
     struct FlashGpu *gpu;
     Linear linear;
@@ -38,6 +40,8 @@ typedef struct {
 int flash_can_tile(const FlashState *s);
 int flash_prompt4(FlashState *s,const int *tokens);
 int flash_can_verify(const FlashState *s);
+int flash_can_prefill_chunk(const FlashState *s);
+int flash_prefill_chunk(FlashState *s,const int *tokens,int n);
 int flash_verify4(FlashState *s,const int *tokens,int *best);
 void flash_commit4(FlashState *s,int used);
 int flash_step(FlashState *s,int token,int *best);

@@ -285,6 +285,9 @@ fail:
 }
 
 void fs_free(FlashSession *q) {
+    free(q->state.tile_ws);
+    q->state.tile_ws=NULL;
+    q->state.tile_ws_floats=0;
     if (q->state.gpu) fg_close(&q->state);
     else {
         free(q->state.partial);
@@ -401,15 +404,42 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     if (i<0) { s->pos=0; return 1; }
     s->pos=q->cached=i;
     int tile=n-i>4 && flash_can_tile(s);
+    // CPU prefill tiles: dense_verify() already implements the
+    // four-position path for CPU (used by speculative decode); prompt
+    // ingestion used single steps, re-reading every weight matrix per
+    // token. Tiles never cover the final token (n-i>4 guard), so the
+    // head projection is skipped for them. GLM/hybrid keep singles:
+    // their CPU tile forms are not yet batched.
+    int cpu_tile=!s->gpu && verify && !tile &&
+        s->model->shape->family!=FLASH_GLM && s->model->shape->family!=FLASH_HYBRID;
+    int chunk_ok=flash_can_prefill_chunk(s);
     while (i<n) {
         struct pollfd fd={client,0,0};
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return fg_drain(s) ? 1 : 2;
         // Preserve the last position for prediction. A tile never
         // crosses a CUDA attention schedule change, even on prefix hits.
-        if (tile && n-i>4 &&
+        if (chunk_ok && n-i>1) {
+            int cnt=n-i-1;
+            if (cnt>16) cnt=16;
+            if (fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+cnt)) {
+                memcpy(q->history+i,q->prompt+i,cnt*sizeof(int));
+                if (flash_prefill_chunk(s,q->prompt+i,cnt)) { fg_drain(s); s->pos=0; return 1; }
+                i+=cnt;
+                continue;
+            }
+        }
+        if ((tile || cpu_tile) && n-i>4 &&
             (!s->gpu || fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+4))) {
             memcpy(q->history+i,q->prompt+i,4*sizeof(int));
-            if (flash_prompt4(s,q->prompt+i)) { fg_drain(s); s->pos=0; return 1; }
+            if (tile) {
+                if (flash_prompt4(s,q->prompt+i)) { fg_drain(s); s->pos=0; return 1; }
+            } else {
+                int best[4];
+                s->head_skip=1;
+                int rc=flash_verify4(s,q->prompt+i,best);
+                s->head_skip=0;
+                if (rc) { fg_drain(s); s->pos=0; return 1; }
+            }
             i+=4;
         } else {
             if (advance(q,q->prompt[i],i==n-1)) { fg_drain(s); s->pos=0; return 1; }
