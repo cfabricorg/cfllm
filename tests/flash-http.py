@@ -62,6 +62,20 @@ try:
         assert repeat["timings"]["prompt_n"] == 0
         first_piece = repeat["choices"][0]["message"]["content"]
         assert first_piece and result["choices"][0]["message"]["content"].startswith(first_piece)
+        # A verified tile can have several predictions waiting to stream.
+        # A shorter repeat must honor the new budget and a fresh cursor.
+        prompt = "List the integers from 1 to 50, separated by commas. No other words."
+        listing = dict(body, max_tokens=26, messages=[dict(role="user", content=prompt)])
+        full = json.loads(request("POST", chat, listing))
+        assert full["usage"]["completion_tokens"] == 26
+        streamed = request("POST", chat, dict(listing, max_tokens=17, stream=True,
+                                              stream_options={"include_usage": True}))
+        events = [json.loads(line[6:]) for line in streamed.splitlines() if line.startswith("data: {")]
+        prefix = "".join(e["choices"][0]["delta"].get("content", "") for e in events if e["choices"])
+        assert events[-1]["usage"]["completion_tokens"] == 17
+        assert prefix and full["choices"][0]["message"]["content"].startswith(prefix)
+        again = json.loads(request("POST", chat, listing))
+        assert again["choices"] == full["choices"]
     schema = dict(type="object", required=["city"], additionalProperties=False,
                   properties={"city": {"type": "string", "enum": ["Paris"]}})
     task = dict(body, max_tokens=48, messages=[dict(role="user", content="Get weather for Paris.")])
