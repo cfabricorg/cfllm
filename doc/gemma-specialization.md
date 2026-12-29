@@ -317,10 +317,22 @@ are relative to the working directory.
 
 In the existing `[gemma4]` table, set `learn = true` or `learn = ":memory:"`
 for memory, `learn = "../build/personal/parent.replay"` for a file relative
-to the TOML file, or `learn = false` to disable replay. The CLI takes
+to the TOML file, or `learn = false` to disable live updates. The CLI takes
 precedence over TOML, followed by `CFLLM_G4_LEARN` (`:memory:` or a path).
 `--no-learn` disables replay even if both are set. Calibration and assistant
 adaptation use their own settings. Replay leaves the base weights intact.
+To start a full or compact Gemma checkpoint with [reviewed teacher
+examples](tune.md#start-with-reviewed-teacher-examples), use
+`--learn-from build/student/forecast.jsonl` or set
+`learn_from = "../build/student/forecast.jsonl"` in the same TOML table.
+The worker tokenizes each assistant turn with the current checkpoint.
+The examples stay read-only. By default the resulting draft history stays
+fixed. Set `learn = false` for this behavior even with `CFLLM_G4_LEARN` set.
+Use `--learn` to add new replies in memory. With `--learn=FILE`, existing
+live replies take precedence over seeds in the 64-turn window and only
+live data goes into that binary snapshot. Keep the two files separate.
+`--no-learn` skips the configured import and live updates.
+
 Run `python3 tests/gemma-replay.py` with the cached CUDA model to check
 precedence, repeated drafts, restart and failed writes.
 

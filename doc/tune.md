@@ -294,7 +294,7 @@ arguments. Keep learning off on a shared endpoint.
 
 | TOML table | Local learning support |
 |---|---|
-| `[gemma4]` | [Gemma 4](gemma-specialization.md#learn-draft-continuations-during-inference), with optional private replay file |
+| `[gemma4]` | [Gemma 4](gemma-specialization.md#learn-draft-continuations-during-inference), with optional read-only JSONL seeds and a private replay file |
 | `[qwen3]` | Qwen3 NVFP4, with optional read-only JSONL seeds and a LoRA adapter |
 | `[snapshot]` | Qwen4 CUDA server with MTP and DFlash2 off |
 | `[gptoss]` | Native GPT-OSS CUDA or HIP server |
@@ -333,13 +333,22 @@ to the city, duration and units in the forecast case.
 |---|---|---:|---:|---:|
 | Gemma 4 31B, three arguments | Off | 10.03 s | 55.78 s | 6.29 |
 | Gemma 4 31B, three arguments | Online | 7.84 s | 6.07 s | 57.83 |
+| Gemma 4 31B, three arguments | Two Gemma examples, read-only | 2.51 s | 6.07 s | 57.86 |
+| Compact Gemma 4, three arguments | Off | 8.66 s | 47.73 s | 7.35 |
+| Compact Gemma 4, three arguments | Two Gemma examples, read-only | 2.14 s | 5.20 s | 67.44 |
+| Qwen3 8B, three arguments | Off | 7.75 s | 36.07 s | 12.45 |
+| Qwen3 8B, three arguments | Two Gemma examples, read-only | 3.56 s | 5.58 s | 80.45 |
 | Qwen3 8B, one argument | Off | 4.92 s | 18.86 s | 12.78 |
 | Qwen3 8B, one argument | Online | 4.24 s | 2.81 s | 85.89 |
 | Qwen3 8B, one argument | Nine Gemma examples, read-only | 2.59 s | 2.83 s | 85.03 |
 
 The first pair includes cold inference after the server starts listening.
-The read-only run used `--learn-from` with nine other cities. Each model
-has a different tokenizer and tool format. Compare rows within a task.
+The three-argument runs used the forecast client without `--weather`.
+For the read-only runs we collected Paris and Osaka from the full
+Gemma teacher, stopped the teacher, then served each model with those
+two examples. The compact checkpoint used 16,128 feed-forward channels.
+The one-argument read-only run used nine other cities. Each model has a
+different tokenizer and tool format. Compare rows within a task.
 The speedup depends on a repeated template and correct guesses. For open
 text and new tools, measure cold requests and ordinary decode separately.
 
@@ -387,8 +396,8 @@ separate student that can run after shutting down the teacher.
 Run `python3 tests/q3learn.py "$QWEN3"` to compare five tool calls
 with and without learning. Add `--cuda` for NVIDIA. In one eight-thread
 CPU run on Thor, the four requests after the initial Paris example took
-60.5 seconds with learning off and 25.5 seconds with it on. The two
-requests for new cities took 32.5 and 15.7 seconds respectively. All five
+40.0 seconds with learning off and 14.3 seconds with it on. The two
+requests for new cities took 21.3 and 9.1 seconds respectively. All five
 outputs matched byte for byte. These are elapsed times on a shared host
 for a repetitive tool task. A new task may have no useful drafts.
 
@@ -405,13 +414,36 @@ the student.
 ./cfllm --learn-from build/student/train.jsonl --learn etc/gpu/qwen3.toml
 ```
 
+For a repeatable tool test, run the full Gemma teacher on port 8181
+and collect two forecast calls. Use a new output file for each run.
+
+```sh
+umask 077
+mkdir -p build/student
+python3 tests/tool-speed.py --prompts | ./cfllm distill gemma4:31b - build/student/forecast.jsonl -n 72
+```
+
+Review the two answers and stop the teacher. Pick one server below.
+Run `python3 tests/tool-speed.py -p PORT` in a second terminal, using
+8181 for the full model, 8182 for an existing [compact
+checkpoint](gemma-specialization.md) or 8183 for Qwen3.
+
+```sh
+./cfllm --cuda --no-mtp -c 2048 --learn-from build/student/forecast.jsonl etc/gemma4.toml
+./cfllm --cuda --no-mtp -c 2048 --learn-from build/student/forecast.jsonl etc/gemma4-code.toml
+./cfllm --cuda --tensor-cores --learn-from build/student/forecast.jsonl etc/gpu/qwen3.toml
+```
+
 Set `learn_from = "../../build/student/train.jsonl"` in the existing
 `[qwen3]` table of `etc/gpu/qwen3.toml` for the same import. Relative
 TOML paths start at the profile directory. A CLI filename takes priority.
 `--no-learn` skips both the configured import and live learning.
 
 The worker reads training JSONL once at startup and tokenizes each
-assistant turn with Qwen3's own chat template. It retains the last 64
+assistant turn with the student's chat template. For Qwen3 drafts,
+top-level arguments follow the tool's declared property order if each
+argument maps uniquely and there are at most 32. This leaves the labels
+used by the trainer intact. The worker retains the last 64
 turns in the same bounded memory described above. Import alone keeps this
 memory fixed. With `learn = true` or `--learn`, successful live replies
 gradually replace the imported examples. Neither mode writes the file.
