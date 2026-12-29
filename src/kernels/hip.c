@@ -142,6 +142,10 @@ int hip_expert_upload(const void *src,size_t bytes,void **device) {
 
 #define HIP_BIND(fn,name) if (!(fn=dlsym(lib,name))) { fprintf(stderr,"Missing %s\n",name); return NULL; }
 HipProject cfllm_hip_init(void) {
+    if (!hip_object) {
+        fprintf(stderr,"Native gfx1030 requires CFabric with indexed projection support. Rebuild CFLLM after updating CFabric.\n");
+        return NULL;
+    }
     void *lib=dlopen("libamdhip64.so",RTLD_NOW);
     if (!lib) lib=dlopen("libamdhip64.so.7",RTLD_NOW);
     if (!lib) lib=dlopen("libamdhip64.so.6",RTLD_NOW);
