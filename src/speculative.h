@@ -4,12 +4,14 @@
 
 // Each request owns its guesses and target predictions. Backends own KV
 // storage and must rewind to start + committed before another target call.
-enum { CF_LOOKUP_ROWS=8 };
+// Prompt-only matches can be weak. Allow a full tile only for
+// continuations supported by the learned history.
+enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32 };
 typedef struct CfMemory CfMemory;
 typedef struct {
     CfMemory *memory;
     int width,trace,delay,available,cursor,learned,sampled;
-    int ids[CF_LOOKUP_ROWS],ready[CF_LOOKUP_ROWS];
+    int ids[CF_LEARN_ROWS],ready[CF_LEARN_ROWS];
 } CfLookup;
 
 int cf_draft_enabled(void);

@@ -19,7 +19,7 @@ void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width) {
 void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width) {
     memset(d,0,sizeof(*d));
     if (width<2 || sampling->guide || !cf_draft_enabled()) return;
-    d->width=width>CF_LOOKUP_ROWS ? CF_LOOKUP_ROWS : width;
+    d->width=width>CF_LEARN_ROWS ? CF_LEARN_ROWS : width;
     d->sampled=sampling->temperature && sampling->top_k!=1;
     d->trace=cf_draft_trace();
 }
@@ -70,7 +70,7 @@ void cf_lookup_finish(CfLookup *d) {
 // Extend a private suffix. Never overwrite live history or expose an
 // observed token without first scoring the proposed row on the target.
 static int learned_draft(CfLookup *d,const int *history,int n,int room) {
-    int ids[CF_PREFIX+CF_LOOKUP_ROWS];
+    int ids[CF_PREFIX+CF_LEARN_ROWS];
     int prefix=n<CF_PREFIX ? n : CF_PREFIX;
     memcpy(ids,history+n-prefix,prefix*sizeof(int));
     int count=0;
@@ -94,8 +94,9 @@ int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int s
     else {
         // The proposer signals weak suffix matches by returning a single ID.
         // Ask at full width before trimming a confident run to the final slots.
-        guesses=gpt_draft(history,n,d->ids+1,d->width-1);
-        if (guesses==1 && d->width>2) return 1;
+        int width=d->width<CF_LOOKUP_ROWS ? d->width : CF_LOOKUP_ROWS;
+        guesses=gpt_draft(history,n,d->ids+1,width-1);
+        if (guesses==1 && width>2) return 1;
         if (guesses>=room) guesses=room-1;
     }
     for (int i=1;i<=guesses;i++) {

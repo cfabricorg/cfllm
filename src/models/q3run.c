@@ -138,7 +138,7 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
     }
     if (q3_open(m,dir)) return 1;
     q_threads(threads);
-    int rows=decoder.memory ? CF_LOOKUP_ROWS : 1;
+    int rows=decoder.memory ? Q3_TILE : 1;
     decoder.scores=malloc(sizeof(float)*Q3_VOCAB*rows);
     if (!decoder.scores) return 1;
     if (path) {

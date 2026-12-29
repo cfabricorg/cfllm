@@ -102,6 +102,18 @@ static int check_seed(void) {
         cf_lookup_emit(&d,11);
         cf_lookup_finish(&d);
     }
+    int longer[48];
+    for (int i=0;i<48;i++) longer[i]=i+100;
+    cf_memory_seed(m,longer,8,40);
+    for (int width=2;width<=40;width++) {
+        CfLookup d;
+        cf_lookup_init(&d,&s,width);
+        cf_lookup_begin(&d,m,longer,8);
+        int expected=width>32 ? 32 : width;
+        if (cf_lookup_plan(&d,longer,9,40,256,-1,-1)!=expected || !d.learned ||
+            d.ids[expected-1]!=longer[8+expected-1]) return 1;
+        if (cf_lookup_plan(&d,longer,9,2,256,-1,-1)!=2) return 1;
+    }
     cf_memory_close(m);
     return 0;
 }
