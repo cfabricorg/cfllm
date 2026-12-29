@@ -2,6 +2,13 @@ CFABRIC ?= ../cfabric/cfabric
 CF := $(abspath $(CFABRIC))
 BUILD := build
 
+# Host-tuned x86-64 codegen: CFabric probes the build host for AVX/FMA/BMI2
+# when CF_X64_CPU asks for it (baseline stays the default without this).
+# Override with CF_X64_CPU=baseline for a portable binary.
+ifeq ($(shell uname -m),x86_64)
+export CF_X64_CPU ?= native
+endif
+
 .PHONY: all check kernels
 all: cfllm
 
@@ -112,7 +119,7 @@ cfllm: src/providers.h src/router.h src/systemone.h src/environment.h
 SERVER += src/providers.c src/systemone.c
 SERVER += src/models/g4compact.c src/models/g4profile.c src/models/quantize.c src/kernels/requant.c
 cfllm: src/models/g4chat.h
-SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c
+SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c src/kernels/ggdot.c
 SERVER += src/speculative.c
 cfllm: src/models/fsession.h src/models/freply.inc
 cfllm: src/models/fdecode.h
@@ -123,6 +130,20 @@ cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/digest.h
 SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/bench.c src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
+
+# AVX2/FMA fused dot kernels (src/kernels/ggavx.c). On x86_64 the host
+# compiler builds the object (intrinsics + target attributes) and
+# CFabric's linker accepts it; elsewhere CFabric compiles the stub
+# translation unit from source and ggdot.c runs its scalar loops.
+HOSTCC ?= cc
+ifeq ($(shell uname -m),x86_64)
+GGAVX := $(BUILD)/ggavx.o
+$(BUILD)/ggavx.o: src/kernels/ggavx.c src/kernels/ggml.h | $(BUILD)
+	$(HOSTCC) -O3 -std=c99 -Wall -Wextra -c -o $@ src/kernels/ggavx.c
+else
+GGAVX := src/kernels/ggavx.c
+endif
+OBJECTS += $(GGAVX)
 cfllm: src/train/q3tune.h src/models/q3ops.h src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/models/inkling.h src/models/ink-layout.h src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: $(HIP_HEADERS) src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
@@ -770,7 +791,7 @@ $(BUILD)/flashcuda-test: tests/flashcuda.c $(BUILD)/device.h src/kernels/cuda.c 
 $(BUILD)/flash-token-test: tests/flash-token.c src/models/flash.c src/models/ftoken.c src/models/gguf.c src/models/formats.c src/kernels/ggml.c src/models/flash.h src/models/ftoken.h src/models/bpe.h | $(BUILD)
 	$(CF) --grow-buffers --link -o $@ $(filter %.c,$^)
 
-$(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
+$(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggdot.h $(GGAVX) src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
 	$(CF) -I$(LSP) -I$(BUILD) -DFLASH_OBSERVE --grow-buffers --link -o $@ $(filter-out %.h %.inc src/kernels/cuda.c,$^)
 
 .PHONY: check-flash-cpu

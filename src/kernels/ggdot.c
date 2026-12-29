@@ -1,0 +1,127 @@
+// Fused packed-row dot products. Semantics mirror gg_unpack() in
+// ggml.c exactly (same scale/dequantization arithmetic per element);
+// only the FP32 materialization and the separate dot pass are fused
+// away. Written in portable C99 so CFabric can compile it everywhere;
+// ggavx.c supplies wider kernels on hosts that support them.
+#include "ggdot.h"
+#include "ggml.h"
+
+// Implemented in ggavx.c (host-compiled AVX2/FMA on x86_64, stubs elsewhere).
+extern int gg_avx2_available(void);
+extern float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols);
+extern float gg_avx2_dot_q6k(const unsigned char *src, const float *x, int cols);
+extern float gg_avx2_dot_q8_0(const unsigned char *src, const float *x, int cols);
+extern float gg_avx2_dot_q4_01(const unsigned char *src, const float *x, int cols, int affine);
+extern void gg_avx2_dot4_q4k(const unsigned char *src, const float *x, int cols, float out[4]);
+extern void gg_avx2_dot4_q6k(const unsigned char *src, const float *x, int cols, float out[4]);
+
+static float half(const unsigned char *src) {
+    unsigned h=src[0]+256u*src[1],e=(h>>10)&31,m=h&1023;
+    if (!e) return (h&32768 ? -0x1p-24f : 0x1p-24f)*m;
+    union { unsigned u; float f; } v;
+    v.u=((h&32768)<<16) | ((e==31 ? 255 : e+112)<<23) | (m<<13);
+    return v.f;
+}
+
+static float dot_q45k(const unsigned char *p, const float *x, int cols, int high) {
+    float acc=0.0f;
+    for (int i=0;i<cols;i+=256,p+=high ? 176 : 144,x+=256) {
+        float scale=half(p),min=half(p+2);
+        const unsigned char *s=p+4;
+        for (int g=0;g<8;g++) {
+            int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
+            int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
+            float d=scale*a,offset=min*b;
+            const unsigned char *q=p+16+high*32+32*(g/2);
+            int shift=(g%2)*4;
+            const float *xg=x+g*32;
+            for (int j=0;j<32;j++) {
+                int v=(q[j]>>shift)&15;
+                if (high) v|=((p[16+j]>>g)&1)<<4;
+                acc+=xg[j]*(d*v-offset);
+            }
+        }
+    }
+    return acc;
+}
+
+static float dot_q6k(const unsigned char *p, const float *x, int cols) {
+    float acc=0.0f;
+    for (int i=0;i<cols;i+=256,p+=210,x+=256) {
+        float scale=half(p+208);
+        const signed char *s=(const signed char *)(p+192);
+        for (int g=0;g<16;g++) {
+            const unsigned char *lo=p+64*(g/8)+16*(g%4);
+            const unsigned char *hi=p+128+32*(g/8)+16*(g%2);
+            int low_shift=4*((g/4)%2),high_shift=2*((g/2)%4);
+            float d=scale*s[g];
+            const float *xg=x+g*16;
+            for (int j=0;j<16;j++) {
+                int v=((lo[j]>>low_shift)&15) | (((hi[j]>>high_shift)&3)<<4);
+                acc+=xg[j]*(d*(v-32));
+            }
+        }
+    }
+    return acc;
+}
+
+static float dot_q8_0(const unsigned char *p, const float *x, int cols) {
+    float acc=0.0f;
+    for (int i=0;i<cols;i+=32,p+=34,x+=32) {
+        float scale=half(p);
+        const signed char *q=(const signed char *)(p+2);
+        float sacc=0.0f;
+        for (int j=0;j<32;j++) sacc+=x[j]*q[j];
+        acc+=scale*sacc;
+    }
+    return acc;
+}
+
+static float dot_q4_q5(const unsigned char *p, const float *x, int cols, int type) {
+    int high=type==GG_Q5_0 || type==GG_Q5_1;
+    int affine=type==GG_Q4_1 || type==GG_Q5_1;
+    int stride=type==GG_Q4_0 ? 18 : type==GG_Q4_1 ? 20 : type==GG_Q5_0 ? 22 : 24;
+    float acc=0.0f;
+    for (int i=0;i<cols;i+=32,p+=stride,x+=32) {
+        float scale=half(p),min=affine ? half(p+2) : 0.0f;
+        const unsigned char *q=p+2+2*affine;
+        for (int j=0;j<32;j++) {
+            int v=(q[4*high+j%16]>>(j/16*4))&15;
+            if (high) v|=((q[j/8]>>(j%8))&1)<<4;
+            if (!affine) v-=high ? 16 : 8;
+            acc+=x[j]*(scale*v+min);
+        }
+    }
+    return acc;
+}
+
+int gg_dot_supported(int type, int cols) {
+    if (cols<=0) return 0;
+    if (type==GG_Q4_K || type==GG_Q5_K || type==GG_Q6_K) return cols%256==0;
+    if (type==GG_Q8_0 || type==GG_Q4_0 || type==GG_Q4_1 ||
+        type==GG_Q5_0 || type==GG_Q5_1) return cols%32==0;
+    return 0;
+}
+
+float gg_dot(const unsigned char *src, int type, const float *x, int cols) {
+    if (gg_avx2_available()) {
+        if (type==GG_Q4_K) return gg_avx2_dot_q4k(src,x,cols);
+        if (type==GG_Q6_K) return gg_avx2_dot_q6k(src,x,cols);
+        if (type==GG_Q8_0) return gg_avx2_dot_q8_0(src,x,cols);
+        if (type==GG_Q4_0) return gg_avx2_dot_q4_01(src,x,cols,0);
+        if (type==GG_Q4_1) return gg_avx2_dot_q4_01(src,x,cols,1);
+    }
+    if (type==GG_Q4_K) return dot_q45k(src,x,cols,0);
+    if (type==GG_Q5_K) return dot_q45k(src,x,cols,1);
+    if (type==GG_Q6_K) return dot_q6k(src,x,cols);
+    if (type==GG_Q8_0) return dot_q8_0(src,x,cols);
+    return dot_q4_q5(src,x,cols,type);
+}
+
+void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float out[4]) {
+    if (gg_avx2_available()) {
+        if (type==GG_Q4_K) { gg_avx2_dot4_q4k(src,x,cols,out); return; }
+        if (type==GG_Q6_K) { gg_avx2_dot4_q6k(src,x,cols,out); return; }
+    }
+    for (int t=0;t<4;t++) out[t]=gg_dot(src,type,x+(long)t*cols,cols);
+}

@@ -1,0 +1,273 @@
+// AVX2/FMA fused dequantize-and-dot kernels for packed GGML rows.
+//
+// This translation unit is compiled by the host C compiler on x86_64
+// (see the Makefile rule for build/ggavx.o) because it needs intrinsics
+// and per-function target attributes; CFabric's linker accepts the
+// resulting object. Everywhere else (and whenever CFabric compiles
+// this file from source, e.g. arm64 macOS) it falls back to stubs that
+// report AVX2 unavailable, and ggdot.c runs its portable scalar loops.
+//
+// The arithmetic mirrors gg_unpack() in ggml.c: per K-block group the
+// packed nibbles are expanded in registers, scaled by the group's
+// dequantization scale/min, and fused-multiply-added into the dot
+// product. No FP32 row is materialized.
+
+#include "ggml.h"
+
+#if defined(__x86_64__) && !defined(__CFABRIC__) && (defined(__GNUC__) || defined(__clang__))
+
+#include <immintrin.h>
+
+int gg_avx2_available(void) {
+    // Direct cpuid probe instead of __builtin_cpu_supports: the latter
+    // references libgcc's __cpu_model, which CFabric-linked binaries do
+    // not carry. AVX2 needs OSXSAVE + AVX + xgetbv XMM/YMM state; FMA is
+    // leaf 1 ECX bit 12.
+    static int cached=-1;
+    if (cached<0) {
+        unsigned eax,ebx,ecx,edx;
+        __asm__ volatile("cpuid" : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx)
+                         : "a"(1u),"c"(0u));
+        int ok=((ecx>>27)&1u) && ((ecx>>28)&1u) && ((ecx>>12)&1u);
+        if (ok) {
+            unsigned lo,hi;
+            __asm__ volatile("xgetbv" : "=a"(lo),"=d"(hi) : "c"(0u));
+            ok=(lo&6u)==6u;
+        }
+        if (ok) {
+            __asm__ volatile("cpuid" : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx)
+                             : "a"(7u),"c"(0u));
+            ok=(ebx>>5)&1u;  // AVX2
+        }
+        cached=ok ? 1 : 0;
+    }
+    return cached;
+}
+
+static float half(const unsigned char *src) {
+    unsigned h=src[0]+256u*src[1],e=(h>>10)&31,m=h&1023;
+    if (!e) return (h&32768 ? -0x1p-24f : 0x1p-24f)*m;
+    union { unsigned u; float f; } v;
+    v.u=((h&32768)<<16) | ((e==31 ? 255 : e+112)<<23) | (m<<13);
+    return v.f;
+}
+
+__attribute__((target("avx2,fma")))
+static float hsum256(__m256 v) {
+    __m128 lo=_mm256_castps256_ps128(v), hi=_mm256_extractf128_ps(v,1);
+    __m128 s=_mm_add_ps(lo,hi);
+    s=_mm_hadd_ps(s,s);
+    s=_mm_hadd_ps(s,s);
+    return _mm_cvtss_f32(s);
+}
+
+// 16 packed bytes -> two FP32 vectors of 8 (values still masked/shifted
+// by the caller in epi16 form before this conversion).
+__attribute__((target("avx2,fma")))
+static void cvt16ps(__m256i w, __m256 *lo, __m256 *hi) {
+    *lo=_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_castsi256_si128(w)));
+    *hi=_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_extracti128_si256(w,1)));
+}
+
+__attribute__((target("avx2,fma")))
+float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols) {
+    __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
+    const __m256i fmask=_mm256_set1_epi16(0xF);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=144,x+=256) {
+        float scale=half(p),min=half(p+2);
+        const unsigned char *s=p+4;
+        for (int g=0;g<8;g++) {
+            int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
+            int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
+            __m256 dv=_mm256_set1_ps(scale*a);
+            __m256 ov=_mm256_set1_ps(min*b);
+            const unsigned char *q=p+16+32*(g/2);
+            int shift=(g%2)*4;
+            const float *xg=x+g*32;
+            for (int h=0;h<2;h++) {
+                __m256i w=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q+h*16)));
+                if (shift) w=_mm256_srli_epi16(w,shift);
+                w=_mm256_and_si256(w,fmask);
+                __m256 vlo,vhi;
+                cvt16ps(w,&vlo,&vhi);
+                __m256 wlo=_mm256_sub_ps(_mm256_mul_ps(vlo,dv),ov);
+                __m256 whi=_mm256_sub_ps(_mm256_mul_ps(vhi,dv),ov);
+                acc0=_mm256_fmadd_ps(wlo,_mm256_loadu_ps(xg+h*16),acc0);
+                acc1=_mm256_fmadd_ps(whi,_mm256_loadu_ps(xg+h*16+8),acc1);
+            }
+        }
+    }
+    return hsum256(_mm256_add_ps(acc0,acc1));
+}
+
+__attribute__((target("avx2,fma")))
+float gg_avx2_dot_q6k(const unsigned char *src, const float *x, int cols) {
+    __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
+    const __m256i fmask=_mm256_set1_epi16(0xF), hmask=_mm256_set1_epi16(0x3);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=210,x+=256) {
+        float scale=half(p+208);
+        const signed char *s=(const signed char *)(p+192);
+        for (int g=0;g<16;g++) {
+            __m256 dv=_mm256_set1_ps(scale*s[g]);
+            __m256 off32=_mm256_set1_ps(scale*s[g]*32.0f);
+            const unsigned char *lo=p+64*(g/8)+16*(g%4);
+            const unsigned char *hi=p+128+32*(g/8)+16*(g%2);
+            int ls=4*((g/4)%2), hs=2*((g/2)%4);
+            __m256i wlo=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)lo));
+            __m256i whi=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)hi));
+            if (ls) wlo=_mm256_srli_epi16(wlo,ls);
+            if (hs) whi=_mm256_srli_epi16(whi,hs);
+            __m256i w=_mm256_or_si256(_mm256_and_si256(wlo,fmask),
+                                      _mm256_slli_epi16(_mm256_and_si256(whi,hmask),4));
+            __m256 vlo,vhi;
+            cvt16ps(w,&vlo,&vhi);
+            const float *xg=x+g*16;
+            acc0=_mm256_fmadd_ps(_mm256_sub_ps(_mm256_mul_ps(vlo,dv),off32),
+                                 _mm256_loadu_ps(xg),acc0);
+            acc1=_mm256_fmadd_ps(_mm256_sub_ps(_mm256_mul_ps(vhi,dv),off32),
+                                 _mm256_loadu_ps(xg+8),acc1);
+        }
+    }
+    return hsum256(_mm256_add_ps(acc0,acc1));
+}
+
+__attribute__((target("avx2,fma")))
+float gg_avx2_dot_q8_0(const unsigned char *src, const float *x, int cols) {
+    __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=32,p+=34,x+=32) {
+        __m256 sv=_mm256_set1_ps(half(p));
+        __m256 vlo,vhi;
+        cvt16ps(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p+2))),&vlo,&vhi);
+        acc0=_mm256_fmadd_ps(_mm256_mul_ps(vlo,sv),_mm256_loadu_ps(x),acc0);
+        acc1=_mm256_fmadd_ps(_mm256_mul_ps(vhi,sv),_mm256_loadu_ps(x+8),acc1);
+        cvt16ps(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p+18))),&vlo,&vhi);
+        acc0=_mm256_fmadd_ps(_mm256_mul_ps(vlo,sv),_mm256_loadu_ps(x+16),acc0);
+        acc1=_mm256_fmadd_ps(_mm256_mul_ps(vhi,sv),_mm256_loadu_ps(x+24),acc1);
+    }
+    return hsum256(_mm256_add_ps(acc0,acc1));
+}
+
+__attribute__((target("avx2,fma")))
+float gg_avx2_dot_q4_01(const unsigned char *src, const float *x, int cols, int affine) {
+    __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
+    const __m256i fmask=_mm256_set1_epi16(0xF);
+    int stride=affine ? 20 : 18;
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=32,p+=stride,x+=32) {
+        float sc=half(p);
+        __m256 sv=_mm256_set1_ps(sc);
+        // Non-affine Q4_0 stores nibbles biased by 8 (see gg_unpack).
+        __m256 mv=_mm256_set1_ps(affine ? half(p+2) : -8.0f*sc);
+        const unsigned char *q=p+2+2*affine;
+        __m256i w=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)q));
+        __m256i wlo=_mm256_and_si256(w,fmask);
+        __m256i whi=_mm256_and_si256(_mm256_srli_epi16(w,4),fmask);
+        __m256 vlo,vhi;
+        cvt16ps(wlo,&vlo,&vhi);
+        acc0=_mm256_fmadd_ps(_mm256_fmadd_ps(vlo,sv,mv),_mm256_loadu_ps(x),acc0);
+        acc1=_mm256_fmadd_ps(_mm256_fmadd_ps(vhi,sv,mv),_mm256_loadu_ps(x+8),acc1);
+        cvt16ps(whi,&vlo,&vhi);
+        acc0=_mm256_fmadd_ps(_mm256_fmadd_ps(vlo,sv,mv),_mm256_loadu_ps(x+16),acc0);
+        acc1=_mm256_fmadd_ps(_mm256_fmadd_ps(vhi,sv,mv),_mm256_loadu_ps(x+24),acc1);
+    }
+    return hsum256(_mm256_add_ps(acc0,acc1));
+}
+
+__attribute__((target("avx2,fma")))
+void gg_avx2_dot4_q4k(const unsigned char *src, const float *x, int cols, float out[4]) {
+    __m256 acc[4][2];
+    for (int t=0;t<4;t++) acc[t][0]=acc[t][1]=_mm256_setzero_ps();
+    const __m256i fmask=_mm256_set1_epi16(0xF);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=144,x+=256) {
+        float scale=half(p),min=half(p+2);
+        const unsigned char *s=p+4;
+        for (int g=0;g<8;g++) {
+            int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
+            int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
+            __m256 dv=_mm256_set1_ps(scale*a);
+            __m256 ov=_mm256_set1_ps(min*b);
+            const unsigned char *q=p+16+32*(g/2);
+            int shift=(g%2)*4;
+            for (int h=0;h<2;h++) {
+                __m256i w=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q+h*16)));
+                if (shift) w=_mm256_srli_epi16(w,shift);
+                w=_mm256_and_si256(w,fmask);
+                __m256 vlo,vhi;
+                cvt16ps(w,&vlo,&vhi);
+                __m256 wlo=_mm256_sub_ps(_mm256_mul_ps(vlo,dv),ov);
+                __m256 whi=_mm256_sub_ps(_mm256_mul_ps(vhi,dv),ov);
+                const float *xg=x+g*32+h*16;
+                for (int t=0;t<4;t++) {
+                    const float *xt=xg+(long)t*cols;
+                    acc[t][0]=_mm256_fmadd_ps(wlo,_mm256_loadu_ps(xt),acc[t][0]);
+                    acc[t][1]=_mm256_fmadd_ps(whi,_mm256_loadu_ps(xt+8),acc[t][1]);
+                }
+            }
+        }
+    }
+    for (int t=0;t<4;t++) out[t]=hsum256(_mm256_add_ps(acc[t][0],acc[t][1]));
+}
+
+__attribute__((target("avx2,fma")))
+void gg_avx2_dot4_q6k(const unsigned char *src, const float *x, int cols, float out[4]) {
+    __m256 acc[4][2];
+    for (int t=0;t<4;t++) acc[t][0]=acc[t][1]=_mm256_setzero_ps();
+    const __m256i fmask=_mm256_set1_epi16(0xF), hmask=_mm256_set1_epi16(0x3);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=210,x+=256) {
+        float scale=half(p+208);
+        const signed char *s=(const signed char *)(p+192);
+        for (int g=0;g<16;g++) {
+            __m256 dv=_mm256_set1_ps(scale*s[g]);
+            __m256 off32=_mm256_set1_ps(scale*s[g]*32.0f);
+            const unsigned char *lo=p+64*(g/8)+16*(g%4);
+            const unsigned char *hi=p+128+32*(g/8)+16*(g%2);
+            int ls=4*((g/4)%2), hs=2*((g/2)%4);
+            __m256i wlo=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)lo));
+            __m256i whi=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)hi));
+            if (ls) wlo=_mm256_srli_epi16(wlo,ls);
+            if (hs) whi=_mm256_srli_epi16(whi,hs);
+            __m256i w=_mm256_or_si256(_mm256_and_si256(wlo,fmask),
+                                      _mm256_slli_epi16(_mm256_and_si256(whi,hmask),4));
+            __m256 vlo,vhi;
+            cvt16ps(w,&vlo,&vhi);
+            __m256 wlo_ps=_mm256_sub_ps(_mm256_mul_ps(vlo,dv),off32);
+            __m256 whi_ps=_mm256_sub_ps(_mm256_mul_ps(vhi,dv),off32);
+            const float *xg=x+g*16;
+            for (int t=0;t<4;t++) {
+                const float *xt=xg+(long)t*cols;
+                acc[t][0]=_mm256_fmadd_ps(wlo_ps,_mm256_loadu_ps(xt),acc[t][0]);
+                acc[t][1]=_mm256_fmadd_ps(whi_ps,_mm256_loadu_ps(xt+8),acc[t][1]);
+            }
+        }
+    }
+    for (int t=0;t<4;t++) out[t]=hsum256(_mm256_add_ps(acc[t][0],acc[t][1]));
+}
+
+#else
+
+int gg_avx2_available(void) { return 0; }
+float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols) {
+    (void)src; (void)x; (void)cols; return 0.0f;
+}
+float gg_avx2_dot_q6k(const unsigned char *src, const float *x, int cols) {
+    (void)src; (void)x; (void)cols; return 0.0f;
+}
+float gg_avx2_dot_q8_0(const unsigned char *src, const float *x, int cols) {
+    (void)src; (void)x; (void)cols; return 0.0f;
+}
+float gg_avx2_dot_q4_01(const unsigned char *src, const float *x, int cols, int affine) {
+    (void)src; (void)x; (void)cols; (void)affine; return 0.0f;
+}
+void gg_avx2_dot4_q4k(const unsigned char *src, const float *x, int cols, float out[4]) {
+    (void)src; (void)x; (void)cols; (void)out;
+}
+void gg_avx2_dot4_q6k(const unsigned char *src, const float *x, int cols, float out[4]) {
+    (void)src; (void)x; (void)cols; (void)out;
+}
+
+#endif

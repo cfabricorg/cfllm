@@ -1,0 +1,17 @@
+#ifndef CFLLM_GGDOT_H
+#define CFLLM_GGDOT_H
+
+// Fused dequantize-and-dot for packed GGML rows: computes
+// sum(x[i] * dequantized_row[i]) reading the packed row once, without
+// materializing the FP32 row that gg_unpack() produces. The AVX2/FMA
+// implementations (ggavx.c, host-compiled on x86_64) are used when the
+// build host supports them; the scalar path in ggdot.c is the portable
+// fallback and correctness reference.
+int gg_dot_supported(int type, int cols);
+float gg_dot(const unsigned char *src, int type, const float *x, int cols);
+// Dot one packed row against four contiguous activations (the Flash
+// prefill tile layout: x holds four rows of cols floats). Dequantizes
+// each packed block once for all four products where supported.
+void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float out[4]);
+
+#endif

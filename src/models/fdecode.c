@@ -5,6 +5,7 @@
 #include "qwen4.h"
 #include "../kernels/dense.h"
 #include "../kernels/ggml.h"
+#include "../kernels/ggdot.h"
 #include <math.h>
 #include <string.h>
 
@@ -26,6 +27,17 @@ static void rows(void *arg,int lane,int lanes) {
     for (int i=count*lane/lanes;i<count*(lane+1)/lanes;i++) {
         int j=i/m->rows, slice=r->ids ? r->ids[j] : j;
         const unsigned char *src=m->data+((long)slice*m->rows+i%m->rows)*m->stride;
+        if (gg_dot_supported(m->type,m->cols)) {
+            // Fused packed dot: no FP32 row materialization. The shared
+            // prefill tile dequantizes each packed block once for all
+            // four activations (gg_dot4).
+            if (r->shared) {
+                float dots[4];
+                gg_dot4(src,m->type,r->x,m->cols,dots);
+                for (int t=0;t<4;t++) r->out[t*m->rows+i]=dots[t];
+            } else r->out[i]=gg_dot(src,m->type,r->x+j*r->step,m->cols);
+            continue;
+        }
         const float *w=(const float *)src;
         if (m->type!=GG_F32) {
             gg_unpack(src,m->type,row,m->cols);
