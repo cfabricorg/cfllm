@@ -3578,3 +3578,20 @@ how cheap the dpbusd is. A viable integer kernel must keep weights
 packed at 4 bits in memory and expand in registers — which is the
 cost the FP kernel already pays efficiently via widening converts.
 See [GEMM research](../gemm-research.md).
+
+## Sharing activation loads across rows loses to register pressure
+
+The last FP variant tried on the prefill-gemm branch processed two
+weight rows per activation load (dot8x2: 8 tokens × 2 rows, and
+dot4x2: 4 tokens × 2 rows), aiming to amortize activation loads the
+way dot8 amortizes dequantization. Both were correct and both lost
+badly on streaming weights: 210 and 266 GMAC/s vs dot8's 314-449
+(threaded, same bench). The 8x2 form needs 32 zmm accumulators and
+spills; the 4x2 form fits registers but still loses, because each
+activation vector is loaded once and used twice while each weight
+vector is loaded once and used 4-8 times in dot8 — the trade is
+unfavorable and the reduced token parallelism per row hurts latency
+hiding. With this, every measured formulation agrees: per-row
+register-blocked FP dot8 over packed weights is the best kernel
+found on this CPU, and the prefill gap to a GEMM-organized
+implementation is structural, not a tuning delta.
