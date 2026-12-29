@@ -3,6 +3,7 @@
 #include "g4fit.h"
 #include "../kernels/g4cuda.h"
 #include "../speculative.h"
+#include "../models/qwen4.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,14 +30,42 @@ static void plan(Fit *fit,const G4Replay *replay) {
     if (!fit->prefix) memset(fit->reuse,0,sizeof(fit->reuse));
 }
 
+// One lane owns all statistics and any prefix writes for a layer.
+// Both feature planes remain valid until the next GPU pass.
+typedef struct {
+    G4Moment *stats;
+    const float *teacher,*student;
+    int rows,stride;
+    float *copy;
+    int keep,plane;
+    int bad[G4_LAYERS];
+} Features;
+
+static void layers(void *arg,int lane,int lanes) {
+    Features *f=arg;
+    for (int l=lane;l<G4_LAYERS;l+=lanes) {
+        const float *t=f->teacher+l*f->stride,*y=f->student+l*f->stride;
+        if (f->copy) {
+            float *dst=f->copy+2*l*f->plane;
+            memcpy(dst,t,f->keep*G4_D*sizeof(float));
+            memcpy(dst+f->plane,y,f->keep*G4_D*sizeof(float));
+        }
+        f->bad[l]=g4_fit_observe(f->stats+l,t,y,f->rows);
+    }
+}
+
+static int accumulate(Features *f) {
+    q_parallel(layers,f);
+    for (int l=0;l<G4_LAYERS;l++) if (f->bad[l]) return 1;
+    return 0;
+}
+
 static int observe(Fit *fit,G4Cuda *teacher,G4Cuda *student,const G4Model *parent,
                    const G4Example *e,int split,int i) {
     int reuse=fit->reuse[i],keep=fit->reuse[i+1],stride=fit->capacity*G4_D;
     if (reuse) {
-        for (int l=0;l<G4_LAYERS;l++) {
-            const float *t=fit->prefix+2*l*stride;
-            if (g4_fit_observe(&fit->stats[split][l],t,t+stride,reuse)) return 1;
-        }
+        Features cached={fit->stats[split],fit->prefix,fit->prefix+stride,reuse,2*stride};
+        if (accumulate(&cached)) return 1;
         fit->tokens[split]+=reuse;
     }
     // Embeddings and rotary frequencies are copied verbatim by compact.
@@ -49,16 +78,13 @@ static int observe(Fit *fit,G4Cuda *teacher,G4Cuda *student,const G4Model *paren
         const float *t=cuda_g4_features(teacher,pos,n,fit->x,fit->local,fit->global);
         const float *y=cuda_g4_features(student,pos,n,fit->x,fit->local,fit->global);
         if (!t || !y) return 1;
-        for (int l=0;l<G4_LAYERS;l++) {
-            int offset=l*n*G4_D;
-            if (keep>pos) {
-                int rows=n<keep-pos ? n : keep-pos;
-                float *dst=fit->prefix+2*l*stride+pos*G4_D;
-                memcpy(dst,t+offset,rows*G4_D*sizeof(float));
-                memcpy(dst+stride,y+offset,rows*G4_D*sizeof(float));
-            }
-            if (g4_fit_observe(&fit->stats[split][l],t+offset,y+offset,n)) return 1;
+        Features fresh={fit->stats[split],t,y,n,n*G4_D};
+        if (keep>pos) {
+            fresh.copy=fit->prefix+pos*G4_D;
+            fresh.keep=n<keep-pos ? n : keep-pos;
+            fresh.plane=stride;
         }
+        if (accumulate(&fresh)) return 1;
         fit->tokens[split]+=n;
         pos+=n;
     }
