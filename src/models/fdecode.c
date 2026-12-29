@@ -116,21 +116,10 @@ typedef struct {
 
 static void ternary_matrix(TernaryRows *r,int lane,int lanes) {
     const FlashMatrix *m=r->m;
-    for (int i=m->rows*lane/lanes;i<m->rows*(lane+1)/lanes;i++) {
-        const unsigned char *w=m->data+(long)i*m->stride;
-        int sum[4]={0};
-        for (int j=0;j<m->cols;j+=128,w+=32) {
-            for (int k=0;k<32;k++) {
-                int bits=w[k];
-                int a=(bits>>6)-1,b=((bits>>4)&3)-1,c=((bits>>2)&3)-1,d=(bits&3)-1;
-#define DOT(t) { const signed char *p=r->q+t*m->cols+j+k; sum[t]+=a*p[0]+b*p[32]+c*p[64]+d*p[96]; }
-                DOT(0)
-                if (r->count==4) { DOT(1) DOT(2) DOT(3) }
-#undef DOT
-            }
-        }
-        for (int t=0;t<r->count;t++) r->out[t*m->rows+i]=sum[t]*r->scale[t];
-    }
+    int start=m->rows*lane/lanes,end=m->rows*(lane+1)/lanes;
+    if (start<end)
+        gg_ternary(m->data+(long)start*m->stride,r->q,r->out+start,r->scale,
+                   m->cols,m->rows,end-start,r->count);
 }
 
 static void ternary_rows(void *arg,int lane,int lanes) {

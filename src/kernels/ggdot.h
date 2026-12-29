@@ -32,4 +32,8 @@ void gg_fmadd_into(float *y, const float *x, float sy, float w, int n);
 // Software prefetch of a cache line (no-op where unavailable).
 void gg_prefetch(const void *p);
 
+// Ternary rows with cols divisible by 128, and one or four contiguous
+// activation vectors. Write nrows entries per vector with stride rows.
+void gg_ternary(const unsigned char *data,const signed char *q,float *out,const float *scale,
+                int cols,int rows,int nrows,int count);
 #endif

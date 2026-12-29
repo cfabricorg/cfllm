@@ -310,8 +310,37 @@ static int binary_dot(void) {
     return 0;
 }
 
+// Exercise unaligned packed rows, all two-bit codes and both tile sizes.
+// Keep sentinel values on either side of each worker's output slice.
+static int ternary_dot(void) {
+    enum { cols=2048, rows=7 };
+    unsigned char data[rows*cols/4+1];
+    signed char q[4*cols+1];
+    float out[4*rows],scale[]={0.125f,0.003f,-0.5f,1.f};
+    for (int i=0;i<rows*cols/4+1;i++) data[i]=(i*73+i/256*11)&255;
+    for (int i=0;i<4*cols+1;i++) q[i]=((i*97+i/163*31)&255)-128;
+    for (int n=1;n<=4;n+=3) {
+        for (int i=0;i<4*rows;i++) out[i]=-77.f;
+        gg_ternary(data+1+cols/4,q+1,out+1,scale,cols,rows,rows-2,n);
+        for (int t=0;t<4;t++) for (int i=0;i<rows;i++) {
+            float want=-77.f;
+            if (t<n && i && i<rows-1) {
+                int sum=0;
+                for (int j=0;j<cols;j++) {
+                    int bits=data[1+i*cols/4+(j/128)*32+j%32];
+                    int code=(bits>>(6-2*((j/32)%4)))&3;
+                    sum+=q[1+t*cols+j]*(code-1);
+                }
+                want=sum*scale[t];
+            }
+            if (out[t*rows+i]!=want) return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
-    if (binary_dot()) return 1;
+    if (binary_dot() || ternary_dot()) return 1;
     Flash m;
     int host=argc==3 && !strcmp(argv[1],"--cpu");
     if (host) { argc--; argv++; }
