@@ -488,6 +488,30 @@ int q3_prefix(Q3State *s,const int *ids,int length,int first,float *out) {
     return bad;
 }
 
+typedef struct {
+    float *logits;
+    const int *labels;
+    int n,check;
+    double loss[Q3_TILE];
+    int match[Q3_TILE];
+} Targets;
+
+// Each vocabulary row has its own softmax. Only the final scalar sum
+// crosses lanes and it must follow the original token order.
+static void score_targets(void *arg,int lane,int lanes) {
+    Targets *t=arg;
+    for (int i=lane;i<t->n;i+=lanes) {
+        float *row=t->logits+i*Q3_VOCAB;
+        int label=t->labels[i];
+        if (t->check) {
+            int best=0;
+            for (int j=1;j<Q3_VOCAB;j++) if (row[j]>row[best]) best=j;
+            t->match[i]=best==label;
+        }
+        t->loss[i]=cross_entropy(row,Q3_VOCAB,label);
+    }
+}
+
 static int objective_tile(Q3State *s,const int *ids,int length,int start,const float *prefix,
                           Tape *t,int first,float *logits,double *loss,int *exact) {
     int pos=s->pos,n=length-pos;
@@ -511,15 +535,12 @@ static int objective_tile(Q3State *s,const int *ids,int length,int start,const f
     const float *x=s->x+skip*Q3_D;
     norm(x,s->model->norm,s->h,n);
     if (q3_head(s->model,s->h,logits,n)) return 1;
+    Targets targets={logits,ids+pos+1,n,*exact};
+    if (n>1) q_parallel(score_targets,&targets);
+    else score_targets(&targets,0,1);
     for (int i=0;i<n;i++) {
-        int label=ids[pos+i+1];
-        float *row=logits+i*Q3_VOCAB;
-        if (*exact) {
-            int best=0;
-            for (int j=1;j<Q3_VOCAB;j++) if (row[j]>row[best]) best=j;
-            *exact=best==label;
-        }
-        *loss+=cross_entropy(row,Q3_VOCAB,label);
+        if (*exact && !targets.match[i]) *exact=0;
+        *loss+=targets.loss[i];
     }
     if (!isfinite(*loss)) return 1;
     if (t) {

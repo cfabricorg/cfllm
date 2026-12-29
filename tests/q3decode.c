@@ -193,13 +193,32 @@ done:
     return bad;
 }
 
+// A tied peak must select the first ID before softmax overwrites it.
+static int targets_check(void) {
+    static float batch[3*Q3_VOCAB],one[Q3_VOCAB];
+    int labels[]={3,4,Q3_VOCAB-1};
+    for (int i=0;i<2;i++) batch[i*Q3_VOCAB+3]=batch[i*Q3_VOCAB+4]=3;
+    batch[3*Q3_VOCAB-1]=5;
+    Targets t={batch,labels,3,1};
+    q_parallel(score_targets,&t);
+    for (int i=0;i<3;i++) {
+        memset(one,0,sizeof(one));
+        if (i<2) one[3]=one[4]=3;
+        else one[Q3_VOCAB-1]=5;
+        double ref=cross_entropy(one,Q3_VOCAB,labels[i]);
+        if (t.match[i]!=(i!=1) || t.loss[i]!=ref ||
+            memcmp(batch+i*Q3_VOCAB,one,sizeof(one))) return 1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     q_threads(12);
     int rc=derivatives();
     if (rc) { fprintf(stderr,"Qwen3 derivative check %d failed\n",rc); return 1; }
     puts("RMSNorm, rotary, SwiGLU, scaled row and causal attention gradients passed");
     if (projection(16) || projection(Q3_D) || projection(Q3_FF) || stripes() ||
-        attention_check() || adapter_check()) return 1;
+        attention_check() || adapter_check() || targets_check()) return 1;
     puts("Qwen3 packed rows, invalid scales and causal attention passed");
     if (argc>1) {
         if (snapshot(argv[1])) return 1;
