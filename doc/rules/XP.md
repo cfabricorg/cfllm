@@ -1,5 +1,44 @@
 # XP — lessons from inference experiments
 
+## Share FP32 loads at four tokens and measure each launch shape
+
+CFLLM `a882630` reuses each aligned FP32 input pair across two BF16
+output channels for four tokens. Keep the eight partial sums per dot
+and the serial projection's reduction order. Check every group boundary.
+An even total can hide an odd-sized matrix in the middle. Both paired
+grids use 64 threads per block on the same 64 to 12,288 output range.
+At four tokens a block covers four channels. At eight tokens the
+second half of each 128-channel strip revisits them for tokens 4..7.
+Keep single-channel launches for shifted inputs and larger vocabularies.
+
+On Thor with CFabric `464249bde`, the four-token grid uses 121 registers
+versus 96 for the offline NVCC adapter. At eight tokens the counts are
+128 and 96. All four sm_110 builds have zero spill stores and loads,
+64 FFMA and 40 shuffle instructions in the disassembly.
+
+For a 48-token greedy Exuo completion of `def fibonacci(n):`, alternate
+the original and paired launches in one server in ABBA BAAB order.
+Keep the full 142,742-row target and 32,662-row draft. A one-worker
+Nsight trace returned 46 matching responses. Compare 21 complete
+decodes per variant after discarding the first of each. Sum medians at
+corresponding positions between the prompt peak and the final replay.
+
+| GPU work | Calls per decode | Original ms | Paired ms |
+| --- | ---: | ---: | ---: |
+| Eligible four-token projections | 284 | 15.280 | 14.507 |
+| Eligible eight-token projections | 811 | 56.670 | 56.356 |
+| All kernels | 5,295 | 299.623 | 299.061 |
+
+Separate device savings from request variability. In the profiled run,
+median decode after eight warmups moved from 138.20 to 136.76 tokens/s.
+In a separate four-worker run without profiling, one client completed
+48 matching requests. Each accepted 40 of 45 proposals over seven tiles.
+After eight warmups the paired grids won 12 of 20 comparisons, with
+median decode moving from 136.67 to 138.37 tokens/s and median loopback
+output moving from 125.81 to 126.95. Other jobs shared the GPU during
+testing. These measurements support a small kernel saving. The server
+rates remain sensitive to load.
+
 ## Time the full projection before trading registers for shared memory
 
 On Thor, one warp in `split8` holds eight partial sums per dot for
