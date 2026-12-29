@@ -196,6 +196,34 @@ reported launch geometry and the profiled dimensions. The batched
 projection takes `--gpu-batch=N` and uses thread scheduling. See
 [the tuning test](../tests/chapel-tune.sh) for both commands.
 
+## Tuning Qwen4 packed tensor cores
+
+On the target CUDA host, use `make tune-qwen4 check-qwen4-tuned`.
+This optional target requires `jq` and CFabric's version 9 packed
+BF16 profiles. It builds `build/cfllm-tuned` separately. The regular
+`make` and `cfllm` paths never run the tuner or load these profiles.
+
+The [search](../tools/tune-qwen4.sh) checks batches 1 through 8 for
+the 8192 × 256 mixer, the 8192 × 2048 QKV projection, the 4096 × 2048 Z
+projection and their joined 12288 × 2048 projection. Each candidate
+uses the production packed weights and inline argument layout with
+synthetic inputs. CFabric checks every result against its CPU reference.
+The build verifies offline PTX replay, then embeds the selected thread
+counts and load variants. JSON profiles stay in `build/qwen4-profiles/`.
+
+Run the target on an idle GPU. Use `TILE_REPEATS=16` to increase the
+default eight launches per trial. CFabric caches measurements by device,
+driver, shape, repetition count and generated PTX. The tuned binary falls
+back to the default kernel on device or driver mismatch. For an A/B
+comparison with identical packed BF16 inputs, set
+`CFLLM_DISABLE_TILE_PROFILE=1` for the baseline process. The tensor-core
+option still controls whether the model rounds inputs to BF16.
+
+```sh
+CFLLM_DISABLE_TILE_PROFILE=1 build/cfllm-tuned --cuda --dflash -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+build/cfllm-tuned --cuda --dflash -n 48 run etc/qwen4-exuo.toml 'def fibonacci(n):'
+```
+
 ## Qwen4 value cache
 
 The [Chapel value scan](../src/kernels/qwen4.chpl) takes the logits, their

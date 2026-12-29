@@ -281,6 +281,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
+	rm -f $(BUILD)/qwen4-tuned.h $(BUILD)/qwen4-tuned-test $(BUILD)/cuda-tuned.o $(BUILD)/cfllm-tuned
 	rm -f $(BUILD)/ink-pack $(BUILD)/ink-token $(BUILD)/ink-wave $(BUILD)/ink-cuda-sim $(BUILD)/ink-cuda-test $(BUILD)/ink-cuda-host
 	rm -f $(BUILD)/ink-cpu.txt $(BUILD)/ink-gfx1030.txt $(BUILD)/ink-cuda.txt
 	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
@@ -420,6 +421,28 @@ $(BUILD)/device.h: $(BUILD)/embed-ptx $(PTX)
 
 $(BUILD)/cuda.o: src/kernels/cuda.c $(G4_CUDA_HEADERS) src/kernels/draft.h src/kernels/cuda.h src/kernels/cuda/replay.h $(BUILD)/device.h $(CF)
 	$(CF) --grow-buffers -I$(BUILD) -c -o $@ $<
+
+# Only explicit tuning targets execute candidate kernels. Keep the default
+# executable and the ordinary device object independent of local profiles.
+TILE_REPEATS ?= 8
+.PHONY: tune-qwen4 check-qwen4-tuned refresh-tile-profile
+tune-qwen4: $(BUILD)/cfllm-tuned
+
+$(BUILD)/qwen4-tuned.h: refresh-tile-profile tools/tune-qwen4.sh $(BUILD)/embed-ptx $(BUILD)/tiled.ptx
+	sh tools/tune-qwen4.sh "$(CF)" "$(BUILD)" "$(TILE_REPEATS)"
+
+$(BUILD)/cuda-tuned.o: src/kernels/cuda.c $(G4_CUDA_HEADERS) src/kernels/draft.h src/kernels/cuda.h src/kernels/cuda/replay.h $(BUILD)/device.h $(BUILD)/qwen4-tuned.h $(CF)
+	$(CF) --grow-buffers -DCFLLM_TUNED -I$(BUILD) -c -o $@ $<
+
+$(BUILD)/cfllm-tuned: $(SERVER) $(HIP_HEADERS) $(filter-out $(CUDA),$(OBJECTS)) $(BUILD)/cuda-tuned.o
+	$(CF) -I$(BUILD) -I$(CFPKG) -I$(LSP) $(LINK_FLAGS) --link -o $@.new $(SERVER) $(filter-out %.h $(CUDA),$(OBJECTS)) $(BUILD)/cuda-tuned.o
+	mv $@.new $@
+
+$(BUILD)/qwen4-tuned-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda-tuned.o $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+check-qwen4-tuned: $(BUILD)/qwen4-tuned-test
+	$<
 
 .PHONY: check-qwen4-cuda
 check-qwen4-cuda: $(BUILD)/qwen4-cuda-test $(BUILD)/attention-test

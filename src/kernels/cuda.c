@@ -77,6 +77,27 @@ static int kernel(void **fn,const char *name,const char *ptx) {
 
 #define LOAD_KERNEL(var,symbol) kernel(&var,"cf_" #symbol,ptx_##symbol)
 
+#ifdef CFLLM_TUNED
+typedef struct { int rows, cols, batch, threads, scalar; } TileChoice;
+#include "qwen4-tuned.h"
+static int use_tile_profile;
+static void *scalar_tile;
+
+// An offline profile is specific to the measured device and driver.
+static int matching_tiles(void *lib,int device) {
+    if (getenv("CFLLM_DISABLE_TILE_PROFILE")) return 0;
+    int (*uuid)(void *,int)=dlsym(lib,"cuDeviceGetUuid_v2");
+    if (!uuid) uuid=dlsym(lib,"cuDeviceGetUuid");
+    int (*version)(int *)=dlsym(lib,"cuDriverGetVersion");
+    unsigned char id[16];
+    int driver;
+    if (!uuid || !version || version(&driver) || driver!=TILE_DRIVER || uuid(id,device)) return 0;
+    char actual[33];
+    for (int i=0;i<16;i++) snprintf(actual+i*2,3,"%02x",id[i]);
+    return !strcmp(actual,TILE_UUID);
+}
+#endif
+
 static float fp8[256];
 
 static int grouped_kernels(void) {
@@ -118,6 +139,12 @@ static int open_device(int host_weights) {
     BIND(alloc_device,"cuMemAlloc_v2")
     BIND(free_device,"cuMemFree_v2")
     BIND(attribute,"cuDeviceGetAttribute")
+#ifdef CFLLM_TUNED
+    if (host_weights) {
+        use_tile_profile=matching_tiles(lib,device);
+        fprintf(stderr,"Qwen4 packed projection profile %s\n",use_tile_profile ? "matched" : "inactive");
+    }
+#endif
     if (host_weights) {
         int pageable, tables;
         if (check(attribute(&pageable,88,device),"pageable access") ||
@@ -363,7 +390,12 @@ int cuda_pack(const CudaPack *ops,int count,void **allocation) {
             words>0xffffffffUL) return 1;
         size+=words*2;
     }
-    if (!packer && (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(packer,pack))) return 1;
+    if (!packer) {
+        if (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(packer,pack)) return 1;
+#if defined(CFLLM_TUNED) && defined(CFLLM_PTX_tiled_scalar)
+        if (use_tile_profile && LOAD_KERNEL(scalar_tile,tiled_scalar)) use_tile_profile=0;
+#endif
+    }
     unsigned long dest;
     if (check(alloc_device(&dest,size),"allocate BF16 tiles")) return 1;
     // Keep every launch record live through a single stream wait. Publish
@@ -387,6 +419,17 @@ int cuda_pack(const CudaPack *ops,int count,void **allocation) {
 
 static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int rows,int cols) {
     unsigned long args[]={(unsigned long)x,(unsigned long)packed,(unsigned long)y,rows,cols,n};
+#ifdef CFLLM_TUNED
+    if (use_tile_profile) {
+        for (int i=0;i<sizeof(tile_choices)/sizeof(tile_choices[0]);i++) {
+            const TileChoice *t=tile_choices+i;
+            if (t->rows==rows && t->cols==cols && t->batch==n) {
+                unsigned blocks=(rows/16*32+t->threads-1)/t->threads;
+                return enqueue_values(t->scalar ? scalar_tile : tiled,args,blocks,t->threads,WORKER_STREAM);
+            }
+        }
+    }
+#endif
     return enqueue_values(tiled,args,rows/64,128,WORKER_STREAM);
 }
 
