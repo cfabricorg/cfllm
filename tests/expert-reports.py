@@ -44,6 +44,10 @@ assert sum(p["hits"] for p in edge["pairs"]) == 4*2*2
 assert any(p["a"] == p["b"] == 0 and p["hits"] == 3 for p in edge["pairs"])
 assert anchored["layers"][0]["matched"] == 2
 assert anchored["layers"][0]["pairs"][0]["a"] == 2
+combined = next(reports)
+for section, report in (("trace",full),("usage",usage),("pairs",pairs),("transitions",transitions)):
+    assert all(report[k] == v for k,v in combined[section].items())
+    assert combined["generated"] == report["generated"]
 decode = next(reports)
 assert decode["routes"] == full["routes"][4:]
 assert decode["generated_tokens"] == decode["prompt_tokens"] == 2

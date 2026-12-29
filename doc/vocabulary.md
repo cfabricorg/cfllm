@@ -202,6 +202,24 @@ Surviving experts receive contiguous IDs within each layer.
 another export. Generate a fresh exclusion list for the new checkpoint.
 Compare its output with the original on the same tasks before deploying it.
 
+## Export all routing views from one inference pass
+
+```sh
+./cfllm -j inspect --expert-report etc/qwen4.toml --prompt 'Hello world' -n 32 > routes.json
+./cfllm inspect --expert-report etc/qwen4.toml --file sample.txt --layer 1 --limit 5
+```
+
+The report contains `trace`, `usage`, `pairs` and `transitions` for the
+same forward pass. Check `usage.layers` for active and unobserved IDs.
+Look up a candidate in `trace.routes` to see its input and the other
+experts chosen with it. The generated pieces are in `generated`.
+
+Combined text output defaults to ten trace rows and ten ranked rows per
+layer or layer pair. JSON includes every match unless you give `--limit`.
+The limit applies to displayed rows. Statistics use the entire selected
+phase. Trace exports include token text from your input and the model's
+continuation.
+
 ## Trace individual routing decisions
 
 ```sh

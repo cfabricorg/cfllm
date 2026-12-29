@@ -93,11 +93,9 @@ static int matches(const ExpertRoute *r,const ExpertFilter *f) {
     return 0;
 }
 
-int expert_timeline(ExpertLog *log,const ExpertFilter *f) {
-    qsort(log->routes,log->count,sizeof(ExpertRoute),chronological);
+static int expert_timeline(const ExpertLog *log,const ExpertFilter *f) {
     int matched=0,shown=0;
     for (int i=0;i<log->count;i++) matched+=matches(log->routes+i,f);
-    expert_header(log);
     if (cli_json) printf("\"matched\":%d,\"routes\":[",matched);
     else puts("PHASE    POS VISIT LAYER   TOKEN  EXPERT (ROUTED %) IN RANK ORDER");
     for (int i=0;i<log->count && (!f->limit || shown<f->limit);i++) {
@@ -120,7 +118,7 @@ int expert_timeline(ExpertLog *log,const ExpertFilter *f) {
         else { fputs("  ",stdout); print_word(w); putchar('\n'); }
         shown++;
     }
-    if (cli_json) puts("]}");
+    if (cli_json) putchar(']');
     else printf("Showing %d of %d routes at %d input positions\n",shown,matched,log->positions);
     return ferror(stdout);
 }
@@ -195,7 +193,7 @@ static void usage_layer(const ExpertLog *log,const ExpertFilter *f,int layer,int
     if (cli_json) fputs("]}",stdout);
 }
 
-int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
+static int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
     int decisions[EXPERT_LAYERS]={0};
     Usage *stats=calloc(EXPERT_LAYERS*EXPERT_WIDTH,sizeof(Usage));
     if (!stats) return 1;
@@ -213,7 +211,6 @@ int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
             u->mass+=r->weights[j];
         }
     }
-    expert_header(log);
     if (cli_json) fputs("\"layers\":[",stdout);
     int shown=0;
     for (int l=0;l<EXPERT_LAYERS;l++) {
@@ -223,7 +220,7 @@ int expert_usage(const ExpertLog *log,const ExpertFilter *f) {
         shown++;
     }
     free(stats);
-    if (cli_json) puts("]}");
+    if (cli_json) putchar(']');
     return ferror(stdout);
 }
 
@@ -297,8 +294,7 @@ static void show_pairs(const ExpertFilter *f,const PairCounts *c,Pair *pairs,con
     if (cli_json) fputs("]}",stdout);
 }
 
-int expert_pairs(ExpertLog *log,const ExpertFilter *f,int transitions) {
-    if (transitions) qsort(log->routes,log->count,sizeof(ExpertRoute),chronological);
+static int expert_pairs(const ExpertLog *log,const ExpertFilter *f,int transitions) {
     // A recurrent layer can have different successors on different
     // visits. Give each ordered layer pair its own denominator.
     int stride=transitions ? EXPERT_LAYERS : 1;
@@ -320,7 +316,6 @@ int expert_pairs(ExpertLog *log,const ExpertFilter *f,int transitions) {
         prev[i]=heads[group];
         heads[group]=i+1;
     }
-    expert_header(log);
     if (cli_json) printf("\"kind\":\"%s\",\"min_hits\":%d,\"layers\":[",
                          transitions ? "next_layer" : "coactivation",f->minimum);
     int shown=0;
@@ -343,7 +338,29 @@ int expert_pairs(ExpertLog *log,const ExpertFilter *f,int transitions) {
     free(counts);
     free(pairs);
     free(prev);
-    if (cli_json) puts("]}");
+    if (cli_json) putchar(']');
     else if (!shown) puts("No successive routed layers in this selection.");
+    return ferror(stdout);
+}
+
+// A combined report uses the same positions and coefficients in every
+// section. Print the generated pieces once, even for long continuations.
+int expert_render(ExpertLog *log,const ExpertFilter *filter,int view) {
+    const char *names[]={NULL,"trace","usage","pairs","transitions"};
+    if (view==TIMELINE || view==TRANSITIONS || view==EXPERT_REPORT)
+        qsort(log->routes,log->count,sizeof(ExpertRoute),chronological);
+    expert_header(log);
+    for (int i=TIMELINE;i<=TRANSITIONS;i++) {
+        if (view!=EXPERT_REPORT && view!=i) continue;
+        if (view==EXPERT_REPORT) {
+            if (cli_json) printf("%s\"%s\":{",i==TIMELINE ? "" : ",",names[i]);
+            else printf("\n== %s ==\n",names[i]);
+        }
+        int bad=i==TIMELINE ? expert_timeline(log,filter) :
+                i==USAGE ? expert_usage(log,filter) : expert_pairs(log,filter,i==TRANSITIONS);
+        if (bad) return 1;
+        if (cli_json && view==EXPERT_REPORT) putchar('}');
+    }
+    if (cli_json) puts("}");
     return ferror(stdout);
 }

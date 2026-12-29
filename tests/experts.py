@@ -47,15 +47,27 @@ with tempfile.TemporaryDirectory() as tmp:
 
 if len(sys.argv)>1:
     prompt="The capital of Spain is"
-    trace = inspect(sys.argv[1], "--trace", "--cuda", "--prompt", prompt, "-n", "4")
+    trace = json.loads(cli("inspect", "-j", "--expert-report", sys.argv[1], "--cuda",
+                           "--prompt", prompt, "-n", "4", timeout=600).stdout)
     assert 0 < trace["generated_tokens"] <= 4
-    assert len(trace["routes"]) == trace["positions"]*40
+    routes = trace["trace"]["routes"]
+    assert len(routes) == trace["positions"]*40
     assert trace["positions"] == trace["prompt_tokens"]+len(trace["generated"])
-    for i, row in enumerate(trace["routes"]):
+    for i, row in enumerate(routes):
         assert row["position"] == i//40 and row["layer"] == row["visit"] == i%40
         assert abs(sum(e["weight"] for e in row["experts"])-1)<1e-6
         if row["phase"] == "decode":
             assert row["token"] == trace["generated"][i//40-trace["prompt_tokens"]]["id"]
+    for l, layer in enumerate(trace["usage"]["layers"]):
+        sizes = [len(row["experts"]) for row in routes[l::40]]
+        assert sum(e["hits"] for e in layer["experts"]) == sum(sizes)
+        pairs = trace["pairs"]["layers"][l]["pairs"]
+        assert sum(p["hits"] for p in pairs) == sum(n*(n-1)//2 for n in sizes)
+        if l<39:
+            following = [len(row["experts"]) for row in routes[l+1::40]]
+            edge = trace["transitions"]["layers"][l]
+            assert edge["next_layer"] == l+1
+            assert sum(p["hits"] for p in edge["pairs"]) == sum(a*b for a,b in zip(sizes,following))
     special = json.loads(cli("inspect", "-j", "--special", sys.argv[1]).stdout)["tokens"][0]["id"]
     probe = inspect(sys.argv[1], "--cuda", "--ids", f"{special},32-33,{special}", "--vocab", "id:35", "--layer", "0")
     assert sum(r["hits"] for r in probe["experts"]) == 4*probe["top_k"]

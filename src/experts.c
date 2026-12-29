@@ -427,8 +427,6 @@ static int number(const char *s,int min,int max,int *value) {
     return 0;
 }
 
-enum { VOCABULARY, TIMELINE, USAGE, PAIRS, TRANSITIONS };
-
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,view=VOCABULARY;
     int generate=-1,phase=-1,mass=-1,min_hits=-1,sort=-1;
@@ -438,6 +436,7 @@ int inspect_experts(int argc,char **argv) {
         const char *s=argv[i];
         if (!strcmp(s,"--experts")) continue;
         if (!strcmp(s,"--expert-vocab")) sample=1;
+        else if ((!strcmp(s,"--expert-report") || !strcmp(s,"--report")) && !view) view=EXPERT_REPORT;
         else if ((!strcmp(s,"--expert-trace") || !strcmp(s,"--trace")) && !view) view=TIMELINE;
         else if ((!strcmp(s,"--expert-usage") || !strcmp(s,"--usage")) && !view) view=USAGE;
         else if ((!strcmp(s,"--expert-pairs") || !strcmp(s,"--pairs") ||
@@ -484,7 +483,7 @@ int inspect_experts(int argc,char **argv) {
     }
     if (!source || (input && (prompt || file))) goto usage;
     if (phase==PHASE_DECODE && generate<1) goto usage;
-    if (view!=PAIRS && view!=TRANSITIONS && (min_hits>=0 || sort>=0)) goto usage;
+    if (view!=PAIRS && view!=TRANSITIONS && view!=EXPERT_REPORT && (min_hits>=0 || sort>=0)) goto usage;
     if (minimum>=0 && (!spec || (!file && !prompt && !input) || top || drop || view || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
@@ -518,9 +517,7 @@ int inspect_experts(int argc,char **argv) {
     if (limit<0) limit=cli_json || view==TIMELINE ? 0 : view==VOCABULARY ? 6 : 10;
     ExpertFilter filter={layer,expert,limit,min_hits<0 ? 1 : min_hits,sort<0 ? BY_HITS : sort};
     if (!bad) {
-        if (view==TIMELINE) bad=expert_timeline(&trace,&filter);
-        else if (view==USAGE) bad=expert_usage(&trace,&filter);
-        else if (view==PAIRS || view==TRANSITIONS) bad=expert_pairs(&trace,&filter,view==TRANSITIONS);
+        if (view) bad=expert_render(&trace,&filter,view);
         else if (minimum>0) bad=suggest(&model,layer,expert,minimum);
         else bad=report(&model,layer,expert,limit,1);
     }
