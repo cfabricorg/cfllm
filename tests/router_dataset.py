@@ -10,6 +10,7 @@ from support import root
 
 sys.path.insert(0, str(root/"tools/router"))
 from requests_data import Dataset
+from similarity import describe, estimate, Estimate
 
 
 def storage(folder):
@@ -54,7 +55,34 @@ def storage(folder):
     assert not data.rate(data.records()[-1]["id"], 0) and before == active.read_bytes()
 
 
+def neighbors():
+    a, b = "local::qwen4", "local::gemma4:31b"
+
+    def profile(text, **kw):
+        return describe("chat", dict(messages=[dict(role="user", content=text)], **kw))
+
+    cases = []
+    for language, preferred in [("Python", a), ("Rust", b)]:
+        pattern = profile(f"Fix a crash in my {language} code. PRIVATE_IDENTIFIER")
+        for model in (a, b):
+            cases.append(dict(task="chat", model=model, tags=sorted(pattern.tags), signature=pattern.signature,
+                              latency_ms=300 if model == preferred else 10, score=int(model == preferred)))
+    assert "private" not in json.dumps(cases).lower()
+    for language, preferred in [("Python", a), ("Rust", b)]:
+        query = profile(f"Debug this {language} exception")
+        scores = estimate(query, {a,b}, cases)
+        assert scores[preferred].quality == 1 and scores[preferred].matches == 1
+        assert min(scores, key=lambda m: scores[m].rank(0,0,1)) == preferred
+    assert not estimate(profile("Translate this into Spanish"), {a,b}, cases)
+    assert not estimate(profile("Fix my Python code", tools=[{}]), {a,b}, cases)
+    assert estimate(profile("custom phrase"), {a,b}, [dict(task="chat", model=b, tags=["size:short"],
+                                                          score=1)])[b].quality == 1
+    assert Estimate(3,0,5).rank(0,0,1) > Estimate().rank(0,0,1)
+    assert Estimate(2,1,5).rank(0,0,1) < Estimate(1,None,10).rank(0,0,1)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         storage(Path(d))
-    print("router dataset control passed")
+    neighbors()
+    print("router dataset control and request similarity passed")
