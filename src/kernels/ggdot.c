@@ -118,6 +118,19 @@ float gg_dot(const unsigned char *src, int type, const float *x, int cols) {
     return dot_q4_q5(src,x,cols,type);
 }
 
+extern int gg_avx512_available(void);
+extern void gg_avx512_dot8_q4k(const unsigned char *src, const float *x, int cols, float out[8]);
+extern void gg_avx512_dot8_q6k(const unsigned char *src, const float *x, int cols, float out[8]);
+
+void gg_dot8(const unsigned char *src, int type, const float *x, int cols, float out[8]) {
+    if (gg_avx512_available()) {
+        if (type==GG_Q4_K) { gg_avx512_dot8_q4k(src,x,cols,out); return; }
+        if (type==GG_Q6_K) { gg_avx512_dot8_q6k(src,x,cols,out); return; }
+    }
+    gg_dot4(src,type,x,cols,out);
+    gg_dot4(src,type,x+(long)4*cols,cols,out+4);
+}
+
 void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float out[4]) {
     if (gg_avx2_available()) {
         if (type==GG_Q4_K) { gg_avx2_dot4_q4k(src,x,cols,out); return; }

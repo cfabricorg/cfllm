@@ -342,9 +342,111 @@ void gg_prefetch(const void *p) {
     _mm_prefetch((const char *)p,_MM_HINT_T0);
 }
 
+int gg_avx512_available(void) {
+    static int cached=-1;
+    if (cached>=0) return cached;
+    unsigned eax,ebx,ecx,edx;
+    __asm__ volatile("cpuid" : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx) : "a"(1u),"c"(0u));
+    int ok=((ecx>>27)&1u) && ((ecx>>28)&1u);
+    if (ok) {
+        unsigned lo,hi;
+        __asm__ volatile("xgetbv" : "=a"(lo),"=d"(hi) : "c"(0u));
+        ok=(lo&0xe6u)==0xe6u;  // SSE+AVX+opmask+ZMM state
+    }
+    if (ok) {
+        __asm__ volatile("cpuid" : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx) : "a"(7u),"c"(0u));
+        ok=((ebx>>16)&1u) && ((ebx>>30)&1u) && ((ebx>>17)&1u);  // AVX512F + BW + DQ
+    }
+    cached=ok ? 1 : 0;
+    return cached;
+}
+
+__attribute__((target("avx512f,avx512bw,avx512dq")))
+static float hsum512_ps(__m512 v) {
+    __m256 s=_mm256_add_ps(_mm512_castps512_ps256(v),_mm512_extractf32x8_ps(v,1));
+    return hsum256(s);
+}
+
+// Eight activations per packed row. AVX2 spills its 16 registers
+// beyond four activations; AVX-512's 32 hold them comfortably:
+// sixteen zmm accumulators (lo/hi per activation) plus the two
+// dequantized weight vectors and widening temporaries.
+__attribute__((target("avx512f,avx512bw,avx512dq")))
+void gg_avx512_dot8_q4k(const unsigned char *src, const float *x, int cols, float out[8]) {
+    __m512 acc[8][2];
+    for (int t=0;t<8;t++) acc[t][0]=acc[t][1]=_mm512_setzero_ps();
+    const __m512i nmask=_mm512_set1_epi16(0x0F0F);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=144,x+=256) {
+        float scale=half(p),min=half(p+2);
+        const unsigned char *s=p+4;
+        for (int g=0;g<8;g++) {
+            int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
+            int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
+            __m512 dv=_mm512_set1_ps(scale*a);
+            __m512 ov=_mm512_set1_ps(min*b);
+            const unsigned char *q=p+16+32*(g/2);
+            int shift=(g%2)*4;
+            __m512i w=_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)q));
+            if (shift) w=_mm512_and_si512(_mm512_srli_epi16(w,4),nmask);
+            else w=_mm512_and_si512(w,nmask);
+            __m512 wlo=_mm512_sub_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(_mm512_castsi512_si256(w))),dv),ov);
+            __m512 whi=_mm512_sub_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(_mm512_extracti64x4_epi64(w,1))),dv),ov);
+            const float *xg=x+g*32;
+            #pragma GCC unroll 8
+            for (int t=0;t<8;t++) {
+                const float *xt=xg+(long)t*cols;
+                acc[t][0]=_mm512_fmadd_ps(wlo,_mm512_loadu_ps(xt),acc[t][0]);
+                acc[t][1]=_mm512_fmadd_ps(whi,_mm512_loadu_ps(xt+16),acc[t][1]);
+            }
+        }
+    }
+    for (int t=0;t<8;t++) out[t]=hsum512_ps(_mm512_add_ps(acc[t][0],acc[t][1]));
+}
+
+__attribute__((target("avx512f,avx512bw,avx512dq")))
+void gg_avx512_dot8_q6k(const unsigned char *src, const float *x, int cols, float out[8]) {
+    __m512 acc[8];
+    for (int t=0;t<8;t++) acc[t]=_mm512_setzero_ps();
+    const __m256i fmask=_mm256_set1_epi16(0xF), hmask=_mm256_set1_epi16(0x3);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=210,x+=256) {
+        float scale=half(p+208);
+        const signed char *s=(const signed char *)(p+192);
+        for (int g=0;g<16;g++) {
+            __m512 dv=_mm512_set1_ps(scale*s[g]);
+            __m512 off32=_mm512_set1_ps(scale*s[g]*32.0f);
+            const unsigned char *lo=p+64*(g/8)+16*(g%4);
+            const unsigned char *hi=p+128+32*(g/8)+16*(g%2);
+            int ls=4*((g/4)%2), hs=2*((g/2)%4);
+            __m256i wlo=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)lo));
+            __m256i whi=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)hi));
+            if (ls) wlo=_mm256_srli_epi16(wlo,ls);
+            if (hs) whi=_mm256_srli_epi16(whi,hs);
+            __m256i w=_mm256_or_si256(_mm256_and_si256(wlo,fmask),
+                                      _mm256_slli_epi16(_mm256_and_si256(whi,hmask),4));
+            __m512 wps=_mm512_sub_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(w)),dv),off32);
+            const float *xg=x+g*16;
+            #pragma GCC unroll 8
+            for (int t=0;t<8;t++) {
+                const float *xt=xg+(long)t*cols;
+                acc[t]=_mm512_fmadd_ps(wps,_mm512_loadu_ps(xt),acc[t]);
+            }
+        }
+    }
+    for (int t=0;t<8;t++) out[t]=hsum512_ps(acc[t]);
+}
+
 #else
 
 int gg_avx2_available(void) { return 0; }
+int gg_avx512_available(void) { return 0; }
+void gg_avx512_dot8_q4k(const unsigned char *src, const float *x, int cols, float out[8]) {
+    (void)src; (void)x; (void)cols; for (int t=0;t<8;t++) out[t]=0.0f;
+}
+void gg_avx512_dot8_q6k(const unsigned char *src, const float *x, int cols, float out[8]) {
+    (void)src; (void)x; (void)cols; for (int t=0;t<8;t++) out[t]=0.0f;
+}
 void gg_prefetch(const void *p) { (void)p; }
 int gg_f16_pack(const float *src, unsigned short *dst, int n) {
     (void)src; (void)dst; (void)n; return 0;

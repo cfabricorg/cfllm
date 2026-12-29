@@ -13,6 +13,9 @@ float gg_dot(const unsigned char *src, int type, const float *x, int cols);
 // prefill tile layout: x holds four rows of cols floats). Dequantizes
 // each packed block once for all four products where supported.
 void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float out[4]);
+// Eight contiguous activations (AVX-512 FP where available, else
+// two gg_dot4 groups). Dequantization is shared over all eight.
+void gg_dot8(const unsigned char *src, int type, const float *x, int cols, float out[8]);
 // Vectorized F16/BF16 row expansion (AVX2/F16C where available).
 // Returns 1 when handled, 0 when the caller should use gg_unpack().
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16);

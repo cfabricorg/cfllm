@@ -38,18 +38,26 @@ static void rows(void *arg,int lane,int lanes) {
         if (gg_dot_supported(m->type,m->cols)) {
             // Fused packed dot: no FP32 row materialization. The shared
             // prefill tile dequantizes each packed block once per group
-            // of four activations (gg_dot4); the packed row stays in L1
+            // of four activations (gg_dot4, or eight with AVX-512 gg_dot8); the packed row stays in L1
             // across groups, so weight traffic is once per row per tile
             // regardless of tile width.
             if (r->shared) {
                 int nact=r->nact>0 ? r->nact : 4;
-                for (int t0=0;t0<nact;t0+=4) {
-                    if (nact-t0>=4) {
+                for (int t0=0;t0<nact;) {
+                    if (nact-t0>=8) {
+                        float dots[8];
+                        gg_dot8(src,m->type,r->x+(long)t0*m->cols,m->cols,dots);
+                        for (int t=0;t<8;t++) r->out[(t0+t)*m->rows+i]=dots[t];
+                        t0+=8;
+                    } else if (nact-t0>=4) {
                         float dots[4];
                         gg_dot4(src,m->type,r->x+(long)t0*m->cols,m->cols,dots);
                         for (int t=0;t<4;t++) r->out[(t0+t)*m->rows+i]=dots[t];
-                    } else for (int t=t0;t<nact;t++)
-                        r->out[t*m->rows+i]=gg_dot(src,m->type,r->x+(long)t*m->cols,m->cols);
+                        t0+=4;
+                    } else {
+                        r->out[t0*m->rows+i]=gg_dot(src,m->type,r->x+(long)t0*m->cols,m->cols);
+                        t0++;
+                    }
                 }
             } else r->out[i]=gg_dot(src,m->type,r->x+j*r->step,m->cols);
             continue;
