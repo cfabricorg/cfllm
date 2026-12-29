@@ -689,6 +689,7 @@ done:
 }
 
 int inference(int argc,char **argv) {
+    int original_argc=argc;
     // Qwen3 has its own adapter and chat parser. Move options before
     // the command or model behind the directory, preserving the prompt.
     int first=1,command=0;
@@ -937,6 +938,10 @@ int inference(int argc,char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
+    if (cfg.profile==PROFILE_CATALOG) {
+        if (run || original_argc!=argc+(port ? 2 : 0)) return cli_usage("router");
+        return cli_catalog(argv[0],path,port,inspect);
+    }
     if (inspect && profile && !cfg.count && !cfg.snapshot && !cfg.flash && !cfg.gptoss &&
         !cfg.profile && gguf_magic(cfg.weights)) {
         gguf=1;
@@ -1482,7 +1487,15 @@ int inference(int argc,char **argv) {
             if (!quiet) fprintf(stderr,"Native GPT-OSS 20B on Metal, %d tokens\n",cfg.context);
         } else if (!quiet) fprintf(stderr,"GPT-OSS reference via Ollama on port %d\n",cfg.upstream[0]);
     }
-    if (inspect) return 1;
+    if (inspect && cfg.count) {
+        printf("port=%d workers=%d",cfg.port,cfg.workers);
+        for (int i=0;i<cfg.count;i++) {
+            if (cfg.strategy) printf(" backend=%s",cfg.providers[i].name);
+            else printf(" upstream_port=%d",cfg.upstream[i]);
+        }
+        puts("");
+        return 0;
+    }
     if (port) {
         for (int i=0; i<cfg.count; i++) {
             if (cfg.upstream[i]==port) { puts("Listener would route to itself"); return 1; }
@@ -1492,6 +1505,10 @@ int inference(int argc,char **argv) {
     if (!cfg.gptoss && !cfg.snapshot && !cfg.count && stories_load(cfg.weights,cfg.tokenizer)) {
         printf("Cannot load %s as FP32 stories260K. Run make fetch-stories for the sample\n",cfg.weights);
         return 1;
+    }
+    if (inspect) {
+        puts("model=stories260K weights=FP32 layers=5 vocab=512 context=512");
+        return 0;
     }
     if (adapter && load_story_adapter(adapter)) return 1;
     int local_story=!cfg.snapshot && !cfg.gptoss && !cfg.count;

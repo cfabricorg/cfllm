@@ -208,6 +208,13 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
 }
 
 static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
+    // The catalog has its own validator and supports supervised workers.
+    // The native [router] with [[router.backends]] stays in this process.
+    CfPkgTomlValue *catalog=cfpkg_toml_table_get(root,"provider");
+    if (catalog && catalog->kind==CFPKG_TOML_TABLE) {
+        cfg->profile=PROFILE_CATALOG;
+        return 0;
+    }
     CfPkgTomlValue *chat=cfpkg_toml_table_get(root,"chat");
     if (chat) {
         size_t n;

@@ -1,6 +1,8 @@
 # gemma-3-4b-it text GGUF. HTTP model ID is "flash".
 [flash]
-weights = "~/models/gemma-3-4b-it-Q4_K_M.gguf"
+# First use downloads 2.49 GB. To use a local file, replace the shortcut below.
+weights = "gemma3:4b"
+# weights = "~/models/gemma-3-4b-it-Q4_K_M.gguf"
 device = "auto"
 context = 8192
 memory_bytes = 32000000000

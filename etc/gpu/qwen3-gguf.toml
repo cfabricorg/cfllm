@@ -1,6 +1,8 @@
 # Local dense GGUF with embedded Qwen BPE. HTTP model ID is "flash".
 [flash]
-weights = "~/models/Qwen3-8B-Q4_K_M.gguf"
+# First use downloads 5.03 GB. To use a local file, replace the shortcut below.
+weights = "qwen3:8b"
+# weights = "~/models/Qwen3-8B-Q4_K_M.gguf"
 device = "cuda"
 context = 8192
 memory_bytes = 32000000000

@@ -4,6 +4,8 @@
 
 enum { FLASH_GLM, FLASH_V, FLASH_REKA, FLASH_SKY, FLASH_Q3, FLASH_VL,
        FLASH_MOE, FLASH_HYBRID, FLASH_LLAMA3, FLASH_GEMMA3, FLASH_BITNET, FLASH_FALCON };
+// Gemma 3 4B includes 64 additional rows in its tied embedding and head.
+enum { FLASH_MAX_VOCAB=262208 };
 // The BitNet fork reuses GGML type 36 (otherwise TQ1_0). The layout
 // is only meaningful for an identified BitNet or Falcon-E directory.
 enum { FLASH_I2_S=36 };

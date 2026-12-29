@@ -1,6 +1,8 @@
 # Llama-3.1-8B-Instruct text GGUF. HTTP model ID is "flash".
 [flash]
-weights = "~/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+# First use downloads 4.92 GB. To use a local file, replace the shortcut below.
+weights = "llama3.1:8b"
+# weights = "~/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 device = "auto"
 context = 8192
 memory_bytes = 32000000000

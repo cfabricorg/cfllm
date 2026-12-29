@@ -1,6 +1,6 @@
 """Loopback integration tests for the catalog, adaptive policy and worker lifecycle."""
 import http.client
-from support import Handler, binary, free_port, mock as mock_server, process, response, story_fixture
+from support import Handler, binary, cli, free_port, mock as mock_server, process, response, root, story_fixture
 import subprocess
 import json
 import os
@@ -96,9 +96,10 @@ class Provider(Handler):
         self.send(dict(model=model, choices=[choice]))
 
 
-def lowbit_profiles(tmp):
-    config = tmp/"lowbit.toml"
-    models = ["bitnet:2b", "bonsai:8b", "falcon-e:1b", "falcon-e:3b"]
+def flash_profiles(tmp):
+    config = tmp/"flash.toml"
+    models = ["bitnet:2b", "bonsai:8b", "falcon-e:1b", "falcon-e:3b",
+              "gemma3:4b", "llama3.1:8b", "qwen3:8b", "qwen3:30b"]
     config.write_text('[provider.local]\ntype="cfllm"\nmodels=' + json.dumps(models))
     result = subprocess.run([binary, "router", "--check", config], text=True,
                             capture_output=True, check=True, timeout=10)
@@ -342,6 +343,11 @@ memory_mb=6
 start_seconds=6
 idle_seconds=2
 ''')
+    # Catalog profiles support direct inspection and supervised startup.
+    result = cli("inspect", config)
+    assert "local::first" in result.stdout and "local::second" in result.stdout
+    with serve(config) as port:
+        assert request(port, CHAT, dict(AUTO, model="local::first", stream=True))[0].endswith(b"data: [DONE]\n\n")
     with serve("router", "--supervise", config) as port:
         def state(model):
             return request(port, STATS)[0]["workers"]["local::" + model]
@@ -382,7 +388,9 @@ idle_seconds=2
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        lowbit_profiles(tmp)
+        flash_profiles(tmp)
+        for sample in (root/"etc").glob("router*.toml"):
+            assert "Static models:" in cli("inspect", sample).stdout
         with mock_server(Provider) as mock:
             mock.calls, mock.names, mock.fail = [], ["coder", "tev1:0.8b", "bad::name"], False
             mock.release = threading.Event()

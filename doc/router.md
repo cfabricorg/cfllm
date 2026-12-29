@@ -10,9 +10,13 @@ library and needs no GPU. Run the commands below from the repository root.
 To let cfllm start workers on first use, run
 
 ```sh
-./cfllm router --supervise --check etc/router.toml
-./cfllm router --supervise etc/router.toml
+./cfllm inspect etc/router.toml
+./cfllm etc/router.toml
 ```
+
+For configs with `[provider.NAME]`, these commands are shortcuts for
+`router --supervise --check` and `router --supervise`. The same applies to
+the learning examples. Review their data collection settings before use.
 
 The [sample](../etc/router.toml) expects the Gemma 4 and Qwen4 Exuo
 checkpoints and optionally Ollama on port 11434. The offline check reads
@@ -28,8 +32,10 @@ To manage each process yourself, start these commands in separate terminals.
 ```
 
 `serve` accepts a profile path or a shortcut. `qwen4` uses Exuo,
-`inkling` uses native SQ15 and `stories260K` uses the CPU GGUF. You can
-still start a worker with `./cfllm etc/gemma4.toml`. Attach mode uses
+`inkling` uses native SQ15 and `stories260K` uses the CPU GGUF. The
+[Flash profiles](gpu.md#choose-a-profile) also accept `gemma3:4b`,
+`llama3.1:8b`, `qwen3:8b` and `qwen3:30b`. Use `qwen3-8b` for NVFP4.
+You can still start a worker with `./cfllm etc/gemma4.toml`. Attach mode uses
 each profile's port. Override it with an entry such as
 `{profile="qwen4-exuo.toml", port=8182}` if you started Qwen4 on 8182.
 Attached processes survive router shutdown. The existing

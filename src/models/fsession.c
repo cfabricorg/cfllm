@@ -360,9 +360,9 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
             // Optional host tile. Allocation failure keeps ordinary decoding.
             if (cap>=4 && (s->model->shape->family!=FLASH_HYBRID || e->snapshots)) {
                 int scores=4*s->model->shape->vocab;
-                s->partial=malloc((scores>262144 ? scores : 262144)*sizeof(float));
+                s->partial=malloc((scores>FLASH_MAX_VOCAB ? scores : FLASH_MAX_VOCAB)*sizeof(float));
                 if (s->partial) s->tile_scores=s->partial;
-                else s->partial=malloc(262144*sizeof(float));
+                else s->partial=malloc(FLASH_MAX_VOCAB*sizeof(float));
                 if (s->partial && e->snapshots) s->snapshots=malloc(e->snapshots);
             }
             return 0;

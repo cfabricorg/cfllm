@@ -37,11 +37,11 @@ Gemma profile uses port 8186 and the GPU Qwen4 profile uses one worker.
 | Profile | Listen port | Destination |
 |---|---:|---|
 | [etc/cfllm.toml](../etc/cfllm.toml) | 8181 | Port 8000. Set `upstream_ports` under `[qwen4]` to balance equivalent servers. |
-| [etc/gptoss-ollama.toml](../etc/gptoss-ollama.toml) | 8185 | Ollama on 11434. `./cfllm inspect etc/gptoss-ollama.toml` checks the linked weights. |
+| [etc/gptoss-ollama.toml](../etc/gptoss-ollama.toml) | 8185 | Ollama on 11434 with `ollama pull gpt-oss:20b`. `./cfllm inspect etc/gptoss-ollama.toml` checks the linked weights. |
 | [etc/inkling-sq15.toml](../etc/inkling-sq15.toml) | 8181 | A separate Strata server on 8102. |
 | [etc/systemone.toml](../etc/systemone.toml) | 8191 | [Decisions and model discovery](api.md#system-one-decisions) via Ollama on 11434. |
 | [etc/auto.toml](../etc/auto.toml) | 8180 | [Named backends](gemma-specialization.md#route-requests-with-the-auto-model) for chat and decisions. |
-| [etc/router.toml](../etc/router.toml) via [`./cfllm router`](#discover-or-supervise-providers) | 8180 | Local Gemma and Qwen4 profiles plus models discovered from Ollama on 11434. |
+| [etc/router.toml](../etc/router.toml) | 8180 | [Supervise or attach to](#discover-or-supervise-providers) local Gemma and Qwen4 profiles plus models discovered from Ollama on 11434. |
 
 For `etc/auto.toml`, start the `full` and `code` Gemma servers on 8181 and 8182.
 Automatic decisions use Tev1 on Ollama if configured. Select `full` or
@@ -54,11 +54,11 @@ and the same default port as `etc/auto.toml`. Choose one or change the
 port with `-p`. Validate the configuration offline, then choose one launch mode.
 
 ```sh
-./cfllm router --check etc/router.toml
+./cfllm inspect etc/router.toml
 # Attach to existing model servers
 ./cfllm router etc/router.toml
 # Or start and stop local model workers on demand
-./cfllm router --supervise etc/router.toml
+./cfllm etc/router.toml
 ```
 
 Use `GET /v1/models` for names such as `local::qwen4`. Choose `auto` for

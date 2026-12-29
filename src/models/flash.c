@@ -227,7 +227,7 @@ static const FlashShape *gemma3_shape(Flash *m,Directory *d) {
     int heads=dimension(field(d,a,"attention.head_count"),48);
     int kv=dimension(field(d,a,"attention.head_count_kv"),16);
     int head=dimension(field(d,a,"attention.key_length"),256);
-    int eos=dimension(field(d,"tokenizer.ggml","eos_token_id"),262143);
+    int eos=dimension(field(d,"tokenizer.ggml","eos_token_id"),FLASH_MAX_VOCAB-1);
     double base=field(d,a,"rope.freq_base"),eps=field(d,a,"attention.layer_norm_rms_epsilon");
     double local=field(d,a,"rope.freq_base_swa"),scale=field(d,a,"rope.scaling.factor");
     double period=field(d,a,"attention.sliding_window_pattern");
@@ -240,7 +240,7 @@ static const FlashShape *gemma3_shape(Flash *m,Directory *d) {
         !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) || !m->period ||
         !(m->local_base>=1 && m->local_base<=1e9) || !(m->rope_scale>=1 && m->rope_scale<=1024) ||
         field(d,a,"final_logit_softcapping")>0 || field(d,"tokenizer.ggml","bos_token_id")!=2 ||
-        !eos || eos>=m->info.vocab || m->info.vocab>262144 || !m->info.tokens ||
+        !eos || eos>=m->info.vocab || m->info.vocab>FLASH_MAX_VOCAB || !m->info.tokens ||
         d->ntypes!=m->info.vocab || d->types<=0) return NULL;
     if (!strcmp(d->model,"llama")) {
         if (d->nscores!=m->info.vocab || d->scores<=0) return NULL;
@@ -519,11 +519,12 @@ static long tensor_bytes(const Flash *m,const GgufTensor *t) {
 static int open_file(Flash *m,const char *path,FlashVision *vision) {
     memset(m,0,sizeof(*m));
     FILE *f=fopen(path,"rb");
+    if (!f) { perror(path); return 1; }
     Directory *d=calloc(1,sizeof(Directory));
     if (d) d->vision=vision;
     GgufInfo *g=&m->info;
     int bad=1;
-    if (!f || !d || gguf_header(f,g,meta,d) || g->alignment<4 ||
+    if (!d || gguf_header(f,g,meta,d) || g->alignment<4 ||
         g->tensors<1 || g->tensors>1536 || (!vision && identify(m,d))) goto done;
     for (int i=0;i<g->tensors;i++) {
         GgufTensor *t=d->t+i;
@@ -555,7 +556,7 @@ static int open_file(Flash *m,const char *path,FlashVision *vision) {
     m->map=map;
     bad=vision ? bind_vision(vision,d) : bind_model(m,d);
 done:
-    if (f) fclose(f);
+    fclose(f);
     free(d);
     if (bad) {
         fprintf(stderr,"Invalid or unsupported Flash GGUF layout in %s\n",path);

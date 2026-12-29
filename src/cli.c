@@ -22,6 +22,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+int cli_catalog(char *binary,const char *path,int port,int check) {
+    char listen[16];
+    char *args[7]={binary,"router","--supervise",(char *)path};
+    int n=4;
+    if (check) args[n++]="--check";
+    if (port) {
+        snprintf(listen,sizeof(listen),"%d",port);
+        args[n++]="-p";
+        args[n++]=listen;
+    }
+    return router_command(n,args);
+}
+
 // Inspection and export pass identical selections to the shard planner.
 // The inspection mode has no destination and cannot publish a checkpoint.
 static int qwen_prune(int argc,char **argv,int preview) {
@@ -144,6 +157,7 @@ static const Command commands[]={
         "  Uses Python 3.11+ to resolve shortcuts. See cfllm help options.",router_command},
     {"router","Route requests across local and remote models","router [--supervise] [--check] [-p PORT] CONFIG.toml\n"
         "  cfllm router --supervise etc/router.toml\n"
+        "  cfllm etc/router.toml   Start the same supervised router\n"
         "  cfllm router --dataset status|approve CONFIG.toml\n"
         "  See etc/router-requests.toml to learn from similar requests.\n"
         "  Attach to existing servers by default. --supervise manages local processes.\n"

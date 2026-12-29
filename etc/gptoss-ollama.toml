@@ -1,4 +1,5 @@
 # GPT-OSS 20B. Inspect the local GGUF, serve the Ollama reference.
+# Before serving, run ollama pull gpt-oss:20b on the Ollama host.
 [server]
 port = 8185
 workers = 4

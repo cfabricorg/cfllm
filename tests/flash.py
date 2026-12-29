@@ -1,4 +1,4 @@
-"""Sparse GLM and BitNet directory fixtures, no network, payloads or GPU."""
+"""Sparse GLM, Gemma and BitNet directory fixtures, no network, payloads or GPU."""
 from pathlib import Path
 import struct
 import tempfile
@@ -21,6 +21,38 @@ def fields_for(meta, vocab, pairs):
         fields += string("tokenizer.ggml." + name) + struct.pack("<IIQ", 9, 8, count)
         fields += bytes(8 * count)  # Deliberately unusable for generation
     return fields
+
+
+def gemma3(path, vocab):
+    """Gemma 3 4B has a 262208-row tied head and a SentencePiece tokenizer."""
+    attrs = {"embedding_length": 2560, "block_count": 34, "context_length": 131072,
+             "feed_forward_length": 10240, "attention.head_count": 8, "attention.head_count_kv": 4,
+             "attention.key_length": 256, "attention.value_length": 256, "attention.sliding_window": 1024,
+             "attention.layer_norm_rms_epsilon": 1e-6, "rope.freq_base": 1e6,
+             "rope.scaling.type": "linear", "rope.scaling.factor": 8.0}
+    meta = {"general.architecture": "gemma3", "tokenizer.ggml.model": "llama",
+            "tokenizer.ggml.bos_token_id": 2, "tokenizer.ggml.eos_token_id": 106}
+    meta.update({"gemma3." + k: v for k, v in attrs.items()})
+    tensors = [("token_embd.weight", (2560, vocab)), ("output_norm.weight", (2560,))]
+    block = {"attn_norm": (2560,), "ffn_norm": (2560,), "attn_q_norm": (256,), "attn_k_norm": (256,),
+             "post_attention_norm": (2560,), "post_ffw_norm": (2560,), "attn_q": (2560, 2048),
+             "attn_k": (2560, 1024), "attn_v": (2560, 1024), "attn_output": (2048, 2560),
+             "ffn_gate": (2560, 10240), "ffn_up": (2560, 10240), "ffn_down": (10240, 2560)}
+    for layer in range(34):
+        tensors.extend((f"blk.{layer}.{k}.weight", v) for k, v in block.items())
+    with path.open("wb") as file:
+        file.write(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(meta)+4))
+        file.write(fields_for(meta, vocab, 1))
+        for key, kind in (("scores", 6), ("token_type", 5)):
+            file.write(string("tokenizer.ggml."+key) + struct.pack("<IIQ", 9, kind, vocab))
+            file.seek(4*vocab, 1)
+        offset = 0
+        for name, dims in tensors:
+            file.write(string(name) + struct.pack("<I", len(dims)))
+            q = 0 if len(dims) == 1 else 12
+            file.write(struct.pack("<" + "Q"*len(dims) + "IQ", *dims, q, offset))
+            offset += dims[0]//256*144*dims[1] if q else dims[0]*4
+        file.truncate((file.tell()+31)//32*32 + offset)
 
 
 def bitnet(path, damage=""):
@@ -155,6 +187,10 @@ with tempfile.TemporaryDirectory() as tmp:
                      + string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 151936)
                      + bytes(8 * 151936))
     assert "architecture=qwen3" in run("inspect", path, ok=True)
+    gemma3(path, 262208)
+    assert "family=Gemma 3" in run("inspect", path, ok=True)
+    gemma3(path, 262209)
+    run("inspect", path)
     bitnet(path)
     text = run("inspect", path, ok=True)
     assert "cache[4096]=314572800" in text and "I2_S=210" in text

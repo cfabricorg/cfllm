@@ -272,6 +272,25 @@ static int wide_head(Linear project) {
     return 0;
 }
 
+// Gemma 3 spans more than one device peaks launch. An equal score
+// in the tail must lose to the earlier token.
+static int gemma3_head(void) {
+    enum { rows=262208,cols=32 };
+    static unsigned short weights[rows*cols];
+    static float input[cols];
+    weights[(rows-1)*cols]=weights[5*cols+1]=0x4000;
+    input[0]=1;
+    for (int tie=0;tie<2;tie++) {
+        int id=-1,expected=tie ? 5 : rows-1;
+        input[1]=tie;
+        if (linear_greedy(LINEAR_BF16,weights,rows,cols,input,&id) || id!=expected) {
+            fprintf(stderr,"Gemma 3 head expected token %d, got %d\n",expected,id);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Straddle a full 32-row output buffer. Alternate between a unique
 // final winner and an exact tie with an earlier slice of the first slab.
 static int greedy_rows(void) {
@@ -368,7 +387,7 @@ int main(int argc,char **argv) {
     if (attention_tile(device,1024,0) || attention_tile(device,512,0) ||
         (device==DEVICE_CUDA && attention_tile(device,1024,1))) return 1;
     Linear project=linear_open(device,0);
-    if (!project || test(project) || packed_tiles(project) || joined_qkv(project)) return 1;
+    if (!project || test(project) || packed_tiles(project) || joined_qkv(project) || gemma3_head()) return 1;
     if (!strcmp(argv[1],"--cuda")) {
         if (gradients() || wide_head(project) || greedy_rows() || tensor_tiles(project) ||
             wide_head(project) || greedy_rows() || joined_qkv(project)) return 1;

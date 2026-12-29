@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SHORTCUTS = {
     "bitnet:2b": "bitnet-2b.toml", "bonsai:8b": "bonsai-8b.toml",
     "falcon-e:1b": "falcon-e-1b.toml", "falcon-e:3b": "falcon-e-3b.toml",
+    "gemma3:4b": "gpu/gemma3.toml", "llama3.1:8b": "gpu/llama3.toml",
+    "qwen3:8b": "gpu/qwen3-gguf.toml", "qwen3:30b": "gpu/qwen3-moe.toml",
     "gemma4:31b": "gemma4.toml", "qwen4": "qwen4-exuo.toml",
     "inkling": "gpu/inkling-native.toml", "stories260K": "gguf.toml",
     "gpt-oss:20b": "gpu/gptoss.toml", "qwen3-8b": "gpu/qwen3.toml",

@@ -23,6 +23,10 @@ with tempfile.TemporaryDirectory() as tmp:
             f.seek(28+4*index)
             f.write(struct.pack("<f", 1.0))
     profile.write_text(settings + '[chat]\nsystem = "xx"\n')
+    assert "model=stories260K" in cli("inspect", profile).stdout
+    for name, port in (("cfllm", 8000), ("inkling-sq15", 8102), ("systemone", 11434)):
+        assert f"upstream_port={port}" in cli("inspect", root/"etc"/(name+".toml")).stdout
+    assert "backend=full" in cli("inspect", root/"etc/auto.toml").stdout
     assert chat(profile, text="\n \t\n/exit\nx").stdout == ""
     assert chat(profile, text="x\r\nx\n/bye\nx").stdout == "xxx\nxxx\n"
     assert chat("--vocab", "id:123", profile, text="x\nx\n").stdout == "xxx\nxxx\n"

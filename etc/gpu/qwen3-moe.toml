@@ -1,6 +1,8 @@
 # Qwen3-30B-A3B text GGUF. HTTP model ID is "flash".
 [flash]
-weights = "~/models/Qwen3-30B-A3B-Q4_K_M.gguf"
+# First use downloads 18.56 GB. To use a local file, replace the shortcut below.
+weights = "qwen3:30b"
+# weights = "~/models/Qwen3-30B-A3B-Q4_K_M.gguf"
 device = "auto"
 context = 8192
 memory_bytes = 48000000000

@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { SLAB=32*1024*1024, TILE=32, WIDTH=32768, ROWS=262144, SLOTS=16384 };
+enum { SLAB=32*1024*1024, TILE=32, WIDTH=32768, ROWS=262208, SLOTS=16384 };
 typedef struct {
     const void *host;
     const unsigned char *scales;
@@ -123,8 +123,8 @@ int linear_grad(const LinearWeight *w,int rows,int cols,const float *dy,float *d
     Entry *e=resident(w->data,w->scales,nv ? cells/2 : cells*2,nv ? cells/16 : 0);
     if (!e) goto done;
     if (!e->host) { result=0; goto done; }
-    // A resident matrix leaves the weight upload slab free. It fits a
-    // complete [TILE,ROWS] gradient, including all 32 vocabulary rows.
+    // A resident matrix leaves the weight upload slab free. Fall back
+    // when the complete gradient doesn't fit.
     // Keep independent groups of four positions in flight together.
     size_t size=(size_t)n*rows*sizeof(float);
     if (size>SLAB) { result=0; goto done; }
@@ -313,18 +313,26 @@ static int project_rows(int type,const void *weights,const unsigned char *sc,flo
     }
     if (best && n==1) {
         // The input is dead after the last slab. Reuse its allocation
-        // for the slice maxima, with the same layout as the Qwen4 head.
-        int parts=(rows+HEAD_SLICE-1)/HEAD_SLICE,ids=HEAD_ROWS*HEAD_PARTS;
-        if (state.driver.peaks(state.y,state.x,rows) ||
-            state.driver.get(state.tile,state.x,(ids+parts)*sizeof(float))) goto done;
-        int winner=0;
-        for (int i=0;i<parts;i++) {
-            float score=state.tile[i];
-            if (!isfinite(score) || score>=1e20f) goto done;
-            if (score>state.tile[winner]) winner=i;
+        // for the slice maxima. Gemma 3 has 64 rows beyond the fixed
+        // peaks layout. Process them separately, keeping earlier ties.
+        int span=HEAD_PARTS*HEAD_SLICE,ids=HEAD_ROWS*HEAD_PARTS;
+        float peak=0;
+        for (int start=0;start<rows;start+=span) {
+            int count=rows-start<span ? rows-start : span;
+            int parts=(count+HEAD_SLICE-1)/HEAD_SLICE;
+            if (state.driver.peaks(state.y+start*sizeof(float),state.x,count) ||
+                state.driver.get(state.tile,state.x,(ids+parts)*sizeof(float))) goto done;
+            for (int i=0;i<parts;i++) {
+                float score=state.tile[i];
+                if (!isfinite(score) || score>=1e20f) goto done;
+                if ((!start && !i) || score>peak) {
+                    int id=(int)state.tile[ids+i];
+                    if (id<0 || id>=count) goto done;
+                    *best=start+id;
+                    peak=score;
+                }
+            }
         }
-        *best=(int)state.tile[ids+winner];
-        if (*best<0 || *best>=rows) goto done;
     }
     bad=0;
 done:
@@ -343,7 +351,7 @@ static int project(int type,const void *weights,const unsigned char *sc,float fa
 }
 
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best) {
-    if (!best || !state.driver.peaks || rows>HEAD_PARTS*HEAD_SLICE) return 1;
+    if (!best || !state.driver.peaks) return 1;
     return project_rows(type,weights,NULL,1,rows,cols,x,NULL,1,best);
 }
 

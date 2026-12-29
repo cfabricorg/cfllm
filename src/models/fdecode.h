@@ -10,7 +10,7 @@ typedef struct {
     float tmp[12288],a[12288],heads[8192];
     float gate[32768],up[32768],experts[32768],scores[128],prob[8];
     int ids[8];
-    float logits[262144];
+    float logits[FLASH_MAX_VOCAB];
     unsigned short cache[];
 } FlashWork;
 typedef struct {

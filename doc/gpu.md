@@ -50,10 +50,11 @@ choose [native inference or a Strata engine](radeon.md).
 |---|---|---:|---|
 | [stories.toml](../etc/gpu/stories.toml) | `stories260K` | 8182 | TinyStories 260K FP32 GGUF. Decoder, KV, optional output adapter and greedy selection |
 | [qwen3.toml](../etc/gpu/qwen3.toml) | `qwen3-8b` | 8183 | Qwen3-8B ModelOpt NVFP4 directory. NVFP4 and BF16 projections |
-| [qwen3-gguf.toml](../etc/gpu/qwen3-gguf.toml) | `flash` | 8187 | Dense Qwen3 GGUF with guided tools. Full CUDA or staged CUDA and HIP |
-| [gemma3.toml](../etc/gpu/gemma3.toml) | `flash` | 8188 | Gemma 3 text GGUF, automatic device, staged GPU projections |
-| [llama3.toml](../etc/gpu/llama3.toml) | `flash` | 8189 | Llama 3 dense GGUF, automatic device |
-| [qwen3-moe.toml](../etc/gpu/qwen3-moe.toml) | `flash` | 8190 | Qwen3 MoE GGUF, automatic device, eight experts per token |
+| [qwen3-code.toml](../etc/gpu/qwen3-code.toml) | `qwen3-8b` | 8183 | Same NVFP4 directory with coding examples and in-memory learning for a single trusted client |
+| [qwen3-gguf.toml](../etc/gpu/qwen3-gguf.toml) | `flash` | 8187 | `qwen3:8b` (5.03 GB). Dense GGUF with guided tools. Full CUDA or staged CUDA and HIP |
+| [gemma3.toml](../etc/gpu/gemma3.toml) | `flash` | 8188 | `gemma3:4b` (2.49 GB). Text GGUF, automatic device, staged GPU projections |
+| [llama3.toml](../etc/gpu/llama3.toml) | `flash` | 8189 | `llama3.1:8b` (4.92 GB). Dense GGUF, automatic device |
+| [qwen3-moe.toml](../etc/gpu/qwen3-moe.toml) | `flash` | 8190 | `qwen3:30b` (18.56 GB). MoE GGUF, automatic device, eight experts per token |
 | [qwen4.toml](../etc/gpu/qwen4.toml) | `qwen4` | 9999 | Qwen4-35B-A3B NVFP4 directory. BF16 matrices and routed NVFP4 experts. Coherent CUDA devices also run recurrent and attention kernels |
 | [gemma4.toml](../etc/gpu/gemma4.toml) | `gemma4:31b` | 8186 | Gemma 4 31B Q4_K_M GGUF. Q4_K and Q6_K projections. Full CUDA runs all 60 decoder layers |
 | [gptoss.toml](../etc/gpu/gptoss.toml) | `gpt-oss:20b` | 8184 | GPT-OSS 20B MXFP4 GGUF. BF16 attention matrices, head and selected MXFP4 experts |
@@ -62,9 +63,21 @@ choose [native inference or a Strata engine](radeon.md).
 
 Replace `weights` or the Qwen4 snapshot paths with your files. Relative
 paths start at the TOML file's directory. A leading `~/` uses your home.
-The Gemma shortcut [downloads a pinned GGUF](getting-started.md#gemma-4-31b)
-on first use. You can substitute a local GGUF. The Qwen3 profile uses
-the user chat template by default. Set `raw = true` for completion.
+The four Flash profiles download pinned Q4_K_M weights into `build/models/`
+under the working directory on first use, including `inspect`. Allow 31 GB
+for all four, or set `weights` to an existing file. Run `./cfllm pull --list`
+to check download sizes or `./cfllm pull qwen3:8b` to fetch one in advance.
+To cache a Flash model on another disk, start from that disk with absolute
+paths to the binary and profile. Replace `/mnt/models` with a writable directory.
+
+```sh
+repo=$PWD
+(cd /mnt/models && "$repo/cfllm" "$repo/etc/gpu/qwen3-moe.toml")
+```
+
+Gemma 4 has its own [pinned GGUF](getting-started.md#gemma-4-31b).
+The Qwen3 NVFP4 profile uses the user chat template by default.
+Set `raw = true` for completion.
 The [Flash server](flash.md#server-and-images) also accepts a local GGUF
 directly. The default port is 8187. Direct Flash files and `[flash]`
 profiles with `device = "auto"` try CUDA, the HIP plugin and CPU in
