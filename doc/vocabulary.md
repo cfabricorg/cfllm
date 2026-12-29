@@ -64,3 +64,29 @@ accelerated projections.
 A token can take different routes in different contexts. An unobserved
 expert has no evidence in this sample. Compare multiple representative
 texts before excluding experts and check answer quality on held-out text.
+
+## Trim routing during inference
+
+```sh
+./cfllm --expert-top 4 --drop-experts 0:3,2:14-17 chat etc/qwen4.toml
+./cfllm inspect --experts --layer 2 --drop-experts 2:14-17 --prompt 'Hello' etc/qwen4.toml
+./cfllm bench --expert-top 4 --no-dflash --no-mtp etc/qwen4.toml 'Hello'
+```
+
+`--drop-experts` excludes IDs from the router. A prefix such as `2:`
+limits a term to one layer. Unqualified IDs apply in every routed layer.
+The next highest scoring available experts take their places. Keep at least
+the requested width in every layer. This can reduce the working set, but
+rerouting alone evaluates the same number of experts.
+
+`--expert-top N` caps the number actually evaluated at each position.
+Qwen4 supports 4, 6 or 8. Its mass threshold still applies before the cap.
+GPT-OSS, native Inkling and Flash support 1 through the model's top-k.
+Weights are renormalized for the survivors. The shared block and any
+separate draft model are unchanged. Flash uses staged projections for
+CUDA with these options. GPT-OSS requires CUDA or HIP.
+
+Both options are approximate. They apply to local run, chat, server,
+benchmark and probe commands, and leave the weights on disk unchanged.
+Use a full-width reference when measuring quality and speed. Fewer routed
+experts can change text or even slow down a backend that needs extra transfers.

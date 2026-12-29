@@ -210,7 +210,7 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     const char *staged=getenv("CFLLM_CUDA_STAGED");
     // The CUDA graph keeps router IDs in device scratch. Offline probes
     // use staged projections so IDs are available before the next layer.
-    e->cuda=!expert_probe && device==DEVICE_CUDA && m->shape->family!=FLASH_GEMMA3 && !(staged && !strcmp(staged,"1"));
+    e->cuda=!expert_probe && !expert_policy.active && device==DEVICE_CUDA && m->shape->family!=FLASH_GEMMA3 && !(staged && !strcmp(staged,"1"));
     e->backend=e->cuda ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" :
         device==DEVICE_HIP ? "HIP" : "CPU";
     e->workers=workers;

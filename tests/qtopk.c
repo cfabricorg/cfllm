@@ -14,6 +14,10 @@ static int router(void) {
         for (int j=0; j<n; j++)
             if (ids[j]!=j || weights[j]!=1.0f/n) return 1;
     }
+    x[0]=x[2]=-INFINITY;
+    if (select_experts(0,10,x,ids,weights)!=8 || normalize_route(weights,4)) return 1;
+    for (int j=0;j<4;j++) if (ids[j]!=(j ? j+2 : 1) || weights[j]!=0.25f) return 1;
+    x[0]=x[2]=0;
     x[9]=x[7]=x[6]=x[5]=12;
     if (select_experts(82,10,x,ids,weights)!=4 || ids[0]!=5 || ids[3]!=9) return 1;
     x[2]=x[3]=12;

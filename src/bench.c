@@ -299,6 +299,7 @@ int benchmark(int argc,char **argv) {
             if (ac>54) goto usage;
             args[ac++]=a;
             if (!strcmp(a,"-c") || !strcmp(a,"--context") || !strcmp(a,"--vocab") ||
+                !strcmp(a,"--drop-experts") || !strcmp(a,"--expert-top") ||
                 !strcmp(a,"--draft-vocab") || !strcmp(a,"--expert-mass") || !strcmp(a,"--adapter") ||
                 !strcmp(a,"--memory-bytes") || !strcmp(a,"--image") || !strcmp(a,"--mmproj") ||
                 !strcmp(a,"--learn-from") || !strcmp(a,"--effort") || !strcmp(a,"--max-reasoning-tokens")) {

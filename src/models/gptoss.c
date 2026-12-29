@@ -17,23 +17,31 @@ float gpt_dot(const unsigned char *row, const float *x) {
 }
 
 void gpt_route(const GptMoe *m, const float *x, float *norm, int *ids, float *scores) {
+    gpt_route_selected(m,x,norm,ids,scores,GPT_TOP,0);
+}
+
+void gpt_route_selected(const GptMoe *m,const float *x,float *norm,int *ids,float *scores,
+                        int top,const unsigned char *drop) {
     float sq=0;
     for (int i=0;i<GPT_WIDTH;i++) sq+=x[i]*x[i];
     float scale=1/sqrtf(sq/GPT_WIDTH+1e-5f);
     for (int i=0;i<GPT_WIDTH;i++) norm[i]=x[i]*scale*m->norm[i];
+    int seen=0;
     for (int e=0;e<GPT_EXPERTS;e++) {
+        if (drop && drop[e]) continue;
         float s=m->router_bias[e];
         for (int i=0;i<GPT_WIDTH;i++) s+=norm[i]*m->router[e*GPT_WIDTH+i];
-        int k=e<GPT_TOP ? e : GPT_TOP;
+        int k=seen<top ? seen : top;
+        seen++;
         while (k && s>scores[k-1]) {
-            if (k<GPT_TOP) { scores[k]=scores[k-1]; ids[k]=ids[k-1]; }
+            if (k<top) { scores[k]=scores[k-1]; ids[k]=ids[k-1]; }
             k--;
         }
-        if (k<GPT_TOP) { scores[k]=s; ids[k]=e; }
+        if (k<top) { scores[k]=s; ids[k]=e; }
     }
     float total=0, best=scores[0];
-    for (int k=0;k<GPT_TOP;k++) total+=(scores[k]=expf(scores[k]-best));
-    for (int k=0;k<GPT_TOP;k++) scores[k]/=total;
+    for (int k=0;k<top;k++) total+=(scores[k]=expf(scores[k]-best));
+    for (int k=0;k<top;k++) scores[k]/=total;
 }
 
 // One token, including pre-FFN RMSNorm and the residual connection.

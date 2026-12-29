@@ -735,6 +735,7 @@ static int packed_groups(Layer *f,int n,int count,const int *widths,const int *i
 
 int q_expert_mass;
 ExpertProbe expert_probe;
+ExpertPolicy expert_policy;
 
 static int gpu_routed(int n,Layer *f,float *x,float *out,const void *shared,
                       const int *ids,const int *widths,const float *weights,
@@ -768,7 +769,7 @@ static int gpu_routed(int n,Layer *f,float *x,float *out,const void *shared,
     return cuda_expert_launch(n,first,down,x,NULL,&mix,plan);
 }
 
-static int routed(int n,Layer *f,int count,const float *scores,float *x,float *out,
+static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
                   const void *shared,float *hidden,const float *up,const float *gate) {
     PackedBatch first,down;
     int widths[Q_TILE], ids[Q_TILE*8];
@@ -777,7 +778,16 @@ static int routed(int n,Layer *f,int count,const float *scores,float *x,float *o
     if (n>EXPERT_ROWS || n>Q_TILE) return 1;
     for (int t=0; t<n; t++) {
         int *top=ids+t*8;
-        int keep=select_experts(q_expert_mass,count,scores+t*count,top,weights+t*8);
+        float *row=scores+t*count;
+        if (expert_policy.masked[f->number]) {
+            for (int i=0;i<count;i++) if (expert_policy.drop[f->number][i]) row[i]=-INFINITY;
+        }
+        int keep=select_experts(q_expert_mass,count,row,top,weights+t*8);
+        if (expert_policy.top && keep>expert_policy.top) {
+            keep=expert_policy.top;
+            if (normalize_route(weights+t*8,keep)) return 1;
+        }
+        if (expert_policy.masked[f->number] && keep && !isfinite(row[top[keep-1]])) return 1;
         if (!keep) return 1;
         widths[t]=keep;
         if (expert_probe && f->tokens) expert_probe(f->number,f->tokens[t],top,keep);
@@ -872,6 +882,7 @@ static int warm_layers(int lane,int count) {
         if (expert_router(&f,&router)) return 1;
         reads.count=0;
         for (int id=0; id<router.shape[0]; id++) {
+            if (expert_policy.drop[i][id]) continue;
             if (bind_expert(&f,id,0,&first,&down,&reads)) return 1;
             if (reads.count==EXPERT_VIEWS) {
                 warm_experts(&reads,0,1);
@@ -908,10 +919,15 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
-    if (gpu && f->mixer && f->number!=MTP_LAYER && cuda_routing()) {
+    if (gpu && f->mixer && f->number!=MTP_LAYER && !expert_policy.masked[f->number] && cuda_routing()) {
         CudaRoutes r;
         if (cuda_route_project(n,f->mixer,x,router.data,router.shape[0],shared.data,
                                gate.data,up.data,q_expert_mass,&r)) return 1;
+        if (expert_policy.top) for (int t=0;t<n;t++) {
+            if (r.widths[t]<=expert_policy.top) continue;
+            r.widths[t]=expert_policy.top;
+            if (normalize_route(r.weights+8*t,r.widths[t])) return 1;
+        }
         if (expert_probe && f->tokens) for (int t=0;t<n;t++)
             expert_probe(f->number,f->tokens[t],r.ids+8*t,r.widths[t]);
         return gpu_routed(n,f,x,out,down.data,r.ids,r.widths,r.weights,r.hidden,NULL,r.gate);

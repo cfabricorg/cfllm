@@ -26,6 +26,8 @@ typedef struct {
 int gpt_open(const char *path, GptWeights *weights);
 void gpt_close(GptWeights *weights);
 void gpt_route(const GptMoe *m, const float *x, float *norm, int *ids, float *scores);
+void gpt_route_selected(const GptMoe *m,const float *x,float *norm,int *ids,float *scores,
+                        int top,const unsigned char *drop);
 void gpt_moe(const GptMoe *m, const float *x, float *out);
 float gpt_dot(const unsigned char *row, const float *x);
 #endif

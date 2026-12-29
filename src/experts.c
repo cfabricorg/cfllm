@@ -281,13 +281,77 @@ static char *corpus(const char *file) {
     return text;
 }
 
+// IDs without a layer apply to every routed layer. Validate the entire
+// selection before inference, including nonuniform compact checkpoints.
+static int policy(const Layout *m,const char *drop,const char *top) {
+    if (!drop && !top) return 0;
+    if (m->k<1 || (m->gpt && m->k!=4) || (m->snapshot && m->k!=8)) {
+        fprintf(stderr,"Unsupported expert count for this router\n");
+        return 1;
+    }
+    ExpertPolicy *p=&expert_policy;
+    int width=m->k;
+    if (top) {
+        char *end;
+        long n=strtol(top,&end,10);
+        if (!*top || *end || n<1 || n>width || (m->snapshot && n!=4 && n!=6 && n!=8)) {
+            fprintf(stderr,"Invalid --expert-top. Use 1 to %d (Qwen4 supports 4, 6 or 8).\n",width);
+            return 1;
+        }
+        p->top=width=n;
+    }
+    const char *s=drop;
+    while (s) {
+        if (*s<'0' || *s>'9') goto bad;
+        char *end;
+        long a=strtol(s,&end,10),layer=-1;
+        if (*end==':') {
+            layer=a;
+            if (layer>=LAYERS || !m->width[layer] || end[1]<'0' || end[1]>'9') goto bad;
+            a=strtol(end+1,&end,10);
+        }
+        long b=a;
+        if (*end=='-' && end[1]>='0' && end[1]<='9') b=strtol(end+1,&end,10);
+        if (b<a || b>=EXPERTS || (*end && *end!=',')) goto bad;
+        for (int l=0;l<LAYERS;l++) {
+            if (!m->width[l] || (layer>=0 && layer!=l)) continue;
+            if (b>=m->width[l]) goto bad;
+            for (int e=a;e<=b;e++) {
+                if (p->drop[l][e]) goto bad;
+                p->drop[l][e]=1;
+                if (++p->masked[l]>m->width[l]-width) goto bad;
+            }
+        }
+        s=*end ? end+1 : NULL;
+    }
+    p->active=1;
+    return 0;
+bad:
+    fprintf(stderr,"Invalid --drop-experts. Use [layer:]id[-id] separated by commas and leave at least %d per layer.\n",width);
+    return 1;
+}
+
+int expert_configure(const char *source,const char *drop,const char *top) {
+    Layout m={0};
+    if (layout(&m,source) || !m.k || (!m.snapshot && !m.gpt && !m.ink && m.k!=4 && m.k!=8)) {
+        fprintf(stderr,"Expert overrides require a supported local mixture-of-experts model\n");
+        return 1;
+    }
+    if (policy(&m,drop,top)) return 1;
+    if (!quiet) fprintf(stderr,"Experimental expert routing enabled. Answers can change.\n");
+    return 0;
+}
+
 int inspect_experts(int argc,char **argv) {
     int layer=-1,expert=-1,limit=-1,device=-1,sample=0;
+    const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL;
     for (int i=2;i<argc;i++) {
         const char *s=argv[i];
         if (!strcmp(s,"--experts")) continue;
         if (!strcmp(s,"--expert-vocab")) sample=1;
+        else if (!strcmp(s,"--drop-experts") && !drop && i+1<argc) drop=argv[++i];
+        else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
         else if (!strcmp(s,"--file") && !file && !prompt && i+1<argc) file=argv[++i];
         else if (!strcmp(s,"--vocab") && !spec && i+1<argc) spec=argv[++i];
@@ -312,7 +376,9 @@ int inspect_experts(int argc,char **argv) {
     if ((layer>=0 && !model.width[layer]) || (layer>=0 && expert>=model.width[layer])) {
         fprintf(stderr,"No such routed layer or expert\n"); return 1;
     }
-    if (!prompt && !file && (sample || expert>=0 || spec))
+    if (policy(&model,drop,top)) return 1;
+    if (expert_policy.top) model.k=expert_policy.top;
+    if (!prompt && !file && (sample || expert>=0 || spec || top || drop))
         prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
     if (!prompt && !file) return report(&model,layer,expert,0,0);
     char *text=file ? corpus(file) : NULL;

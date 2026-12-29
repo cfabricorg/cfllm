@@ -39,17 +39,21 @@ static struct {
 static int experts(const GptMoe *m,int n,const int *tokens) {
     int ids[TILE*GPT_TOP],slots[TILE],used[GPT_EXPERTS]={0};
     float scores[TILE*GPT_TOP];
+    int layer=m-weights.layers;
+    int top=expert_policy.top ? expert_policy.top : GPT_TOP;
+    if (top>GPT_TOP || GPT_EXPERTS-expert_policy.masked[layer]<top) return 1;
+    const unsigned char *drop=expert_policy.masked[layer] ? expert_policy.drop[layer] : NULL;
     for (int i=0;i<n;i++) {
-        gpt_route(m,seq.x+i*D,seq.norm+i*D,ids+i*GPT_TOP,scores+i*GPT_TOP);
-        if (expert_probe) expert_probe(m-weights.layers,tokens[i],ids+i*GPT_TOP,GPT_TOP);
-        for (int k=0;k<GPT_TOP;k++) used[ids[i*GPT_TOP+k]]=1;
+        gpt_route_selected(m,seq.x+i*D,seq.norm+i*D,ids+i*top,scores+i*top,top,drop);
+        if (expert_probe) expert_probe(m-weights.layers,tokens[i],ids+i*top,top);
+        for (int k=0;k<top;k++) used[ids[i*top+k]]=1;
     }
     for (int e=0;e<GPT_EXPERTS;e++) {
         if (!used[e]) continue;
         int count=0,base=e*D;
         long offset=(long)base*GPT_ROW;
-        for (int k=0;k<n*GPT_TOP;k++) if (ids[k]==e) {
-            if (n>1) memcpy(seq.batch+count*D,seq.norm+(k/GPT_TOP)*D,D*sizeof(float));
+        for (int k=0;k<n*top;k++) if (ids[k]==e) {
+            if (n>1) memcpy(seq.batch+count*D,seq.norm+(k/top)*D,D*sizeof(float));
             slots[count++]=k;
         }
         const float *input=n==1 ? seq.norm : seq.batch;
@@ -68,8 +72,8 @@ static int experts(const GptMoe *m,int n,const int *tokens) {
                 seq.routed[k*D+j]=scores[k]*(seq.out[i*D+j]+m->down_bias[base+j]);
         }
     }
-    for (int k=0;k<n*GPT_TOP;k++) for (int j=0;j<D;j++)
-        seq.x[(k/GPT_TOP)*D+j]+=seq.routed[k*D+j];
+    for (int k=0;k<n*top;k++) for (int j=0;j<D;j++)
+        seq.x[(k/top)*D+j]+=seq.routed[k*D+j];
     return 0;
 }
 

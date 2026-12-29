@@ -90,7 +90,7 @@ typedef struct Model {
     float states[5][D], bank[2][D], msg[4][D], in[3][D];
     float q[Q],gate[Q],k[K],v[K],rel[384],sink[24],attn[Q];
     float prob[128], partial[8][D], scratch[D], hidden[D], logits[V];
-    int top[8],depth,pos,layer,visit;
+    int top[8],routes,depth,pos,layer,visit;
 } Model;
 
 static const float *fp(Model *m,unsigned off) {
@@ -221,18 +221,22 @@ static void cache_kv(Model *m) {
 static void route(Model *m) {
     const InkLayer *w=ink_layers+m->layer;
     float scores[128],total=0;
+    m->routes=expert_policy.top ? expert_policy.top : 8;
+    int seen=0;
     for (int i=0;i<128;i++) {
+        if (expert_policy.drop[m->layer][i]) continue;
         m->prob[i]=sigmoid(cf_dot(m->in[0],fp(m,w->router)+D*i,D));
         scores[i]=m->prob[i]+fp(m,w->correction)[i];
-        int j=i<8 ? i : 8;
+        int j=seen<m->routes ? seen : m->routes;
+        seen++;
         while (j && scores[m->top[j-1]]<scores[i]) {
-            if (j<8) m->top[j]=m->top[j-1];
+            if (j<m->routes) m->top[j]=m->top[j-1];
             j--;
         }
-        if (j<8) m->top[j]=i;
+        if (j<m->routes) m->top[j]=i;
     }
-    for (int i=0;i<8;i++) total+=m->prob[m->top[i]];
-    for (int i=0;i<8;i++) m->prob[m->top[i]]*=8.f/(total+1e-20f);
+    for (int i=0;i<m->routes;i++) total+=m->prob[m->top[i]];
+    for (int i=0;i<m->routes;i++) m->prob[m->top[i]]*=8.f/(total+1e-20f);
 }
 
 static size_t packed_bytes(int fmt,int cols) {
@@ -247,7 +251,7 @@ static InkExpert *selected(Model *m,int k) {
 // Each routed ID appears once, so workers own disjoint cache entries.
 static void upload_experts(void *arg,int id,int workers) {
     Model *m=arg;
-    for (int k=id;k<8;k+=workers) {
+    for (int k=id;k<m->routes;k+=workers) {
         if (!(m->cold&(1<<k))) continue;
         InkExpert *w=selected(m,k);
         size_t split=packed_bytes(w->gate,D);
@@ -271,7 +275,7 @@ static float activate(float gate,float up,const Byte *scales,int i) {
 
 static int cache_experts(Model *m) {
     m->cold=0;
-    for (int k=0;k<8;k++) {
+    for (int k=0;k<m->routes;k++) {
         InkExpert *w=selected(m,k);
         if (w->device || w->gate==5 || w->down==5) continue;
         size_t bytes=packed_bytes(w->gate,D)+packed_bytes(w->down,F);
@@ -281,7 +285,7 @@ static int cache_experts(Model *m) {
     }
     if (m->cold) parallel(upload_experts,m);
     int count=0;
-    for (int k=0;k<8;k++) {
+    for (int k=0;k<m->routes;k++) {
         InkExpert *w=selected(m,k);
         if (w->device) count++;
         else if (m->cold&(1<<k)) m->available+=packed_bytes(w->gate,D)+packed_bytes(w->down,F);
@@ -301,7 +305,7 @@ static int gpu_experts(Model *m) {
     const Byte *scales[8];
     unsigned compact=0;
     int count=0;
-    for (int k=0;k<8;k++) {
+    for (int k=0;k<m->routes;k++) {
         InkExpert *w=selected(m,k);
         if (!w->device) continue;
         if (w->gate!=15) compact|=1u<<count;
@@ -324,7 +328,7 @@ static int gpu_experts(Model *m) {
 static void experts(void *arg,int id,int workers) {
     Model *m=arg;
     float row[D],act[F];
-    for (int k=id;k<8;k+=workers) {
+    for (int k=id;k<m->routes;k+=workers) {
         const InkExpert *w=selected(m,k);
         if (w->device) continue;
         const Byte *body=w->body,*dn=body+w->split;
@@ -362,7 +366,7 @@ static void mixed_experts(void *arg,int id,int workers) {
 
 static int run_experts(Model *m) {
     int resident=m->upload ? cache_experts(m) : 0;
-    if (resident==8) return gpu_experts(m);
+    if (resident==m->routes) return gpu_experts(m);
     if (!resident) {
         parallel(experts,m);
         return 0;
@@ -467,7 +471,7 @@ static int finish_visit(Model *m) {
     route(m);
     if (run_experts(m)) return 1;
     memset(m->scratch,0,D*sizeof(float));
-    for (int k=0;k<8;k++) {
+    for (int k=0;k<m->routes;k++) {
         float a=m->prob[m->top[k]];
         for (int i=0;i<D;i++) m->scratch[i]+=a*m->partial[k][i];
     }
@@ -570,7 +574,7 @@ static int forward(Model *m,int token,int predict_next,Model *peer,int guess) {
             fprintf(stderr,"Inkling failed at position %d visit %d\n",m->pos,v);
             return -1;
         }
-        if (expert_probe) expert_probe(m->layer,token,m->top,8);
+        if (expert_probe) expert_probe(m->layer,token,m->top,m->routes);
     }
     m->pos++;
     return predict_next ? predict(m) : 0;

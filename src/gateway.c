@@ -1,3 +1,4 @@
+#include "experts.h"
 // One bounded, synchronous relay per worker. No model or response buffering.
 #include "config.h"
 #include "cli.h"
@@ -599,6 +600,7 @@ int inference(int argc,char **argv) {
         return q3_run(argc,argv);
     }
     const char *adapter=NULL,*learn=NULL,*examples=NULL,*system=NULL;
+    const char *drop=NULL,*top=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
@@ -671,6 +673,11 @@ int inference(int argc,char **argv) {
             // Only an explicit filename opts in to storing prompt data on disk.
             learn=!strcmp(argv[i],"--no-learn") ? "" :
                   !strcmp(argv[i],"--learn") ? ":memory:" : argv[i]+8;
+        }
+        else if (!strcmp(argv[i],"--drop-experts") || !strcmp(argv[i],"--expert-top")) {
+            const char **dest=!strcmp(argv[i],"--expert-top") ? &top : &drop;
+            if (*dest || !argv[++i] || !*argv[i]) { fprintf(stderr,"Specify one expert selection per option\n"); return 1; }
+            *dest=argv[i];
         }
         else if (!strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--draft-vocab")) {
             const char *option=argv[i];
@@ -800,6 +807,14 @@ int inference(int argc,char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
+    if (drop || top) {
+        if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||
+            (inkling && dflash>0)) {
+            fprintf(stderr,"Expert selection requires native generation or inspect --experts\n");
+            return 1;
+        }
+        if (expert_configure(path,drop,top)) return 1;
+    }
     if (!system) system=cfg.system;
     Console session={.interactive=chat,.initial=argc==4 ? argv[3] : NULL,.system=system,.limit=limit};
     Console *console=run && !chat_mode && (chat || *system) ? &session : NULL;
@@ -1232,6 +1247,9 @@ int inference(int argc,char **argv) {
     }
     if (cfg.gptoss) {
         if (inspect) return inspect_gptoss(cfg.weights);
+        if (expert_policy.active && cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HIP) {
+            fprintf(stderr,"Expert selection on GPT-OSS requires CUDA or HIP\n"); return 1;
+        }
         if (!cfg.count && (cfg.device==DEVICE_HIP || cfg.device==DEVICE_CUDA)) {
             if ((!run && cfg.workers!=1) || (cfg.reasoning_effort[0] &&
                 strcmp(cfg.reasoning_effort,"none") && strcmp(cfg.reasoning_effort,"off")) ||

@@ -107,16 +107,17 @@ static void activate(FlashState *s,float *gate,const float *up,int n) {
 }
 
 // Bias affects selection only. Visit IDs in order to break equal scores.
-void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count) {
-    float high=scores[0];
-    for (int j=1;j<n;j++) if (scores[j]>high) high=scores[j];
+static void choose_route(float *scores,const float *bias,int *ids,float *prob,int n,int count,
+                         const unsigned char *drop) {
+    float high=-INFINITY;
+    for (int j=0;j<n;j++) if ((!drop || !drop[j]) && scores[j]>high) high=scores[j];
     for (int j=0;j<n;j++) scores[j]=bias ? 1/(1+expf(-scores[j])) : expf(scores[j]-high);
     float sum=0;
     for (int i=0;i<count;i++) {
         int best=-1;
         float top=0;
         for (int j=0;j<n;j++) {
-            if (scores[j]<0) continue;
+            if (scores[j]<0 || (drop && drop[j])) continue;
             float v=scores[j]+(bias ? bias[j] : 0);
             if (best<0 || v>top) { best=j; top=v; }
         }
@@ -128,6 +129,10 @@ void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int 
     for (int i=0;i<count;i++) prob[i]=prob[i]/sum*(bias ? 1.8f : 1);
 }
 
+void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count) {
+    choose_route(scores,bias,ids,prob,n,count,NULL);
+}
+
 static void route(FlashState *s,const FlashLayer *b,int n) {
     if (s->gpu) {
         FlashWork *w=s->w;
@@ -136,7 +141,9 @@ static void route(FlashState *s,const FlashLayer *b,int n) {
         return;
     }
     FlashWork *w=s->w;
-    flash_route(w->scores,(const float *)b->bias.data,w->ids,w->prob,b->router.rows,n);
+    int layer=b-s->model->layer;
+    choose_route(w->scores,(const float *)b->bias.data,w->ids,w->prob,b->router.rows,n,
+                 expert_policy.masked[layer] ? expert_policy.drop[layer] : NULL);
 }
 
 static void combine(FlashState *s,int n,int width,int shared) {
@@ -172,12 +179,12 @@ static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,in
     FlashWork *w=s->w;
     int gemma=s->model->shape->family==FLASH_GEMMA3;
     if (s->gpu || s->linear || gemma) {
-        project(s,gate,w->h,w->gate,n,0,n>1);
-        project(s,up,w->h,w->up,n,0,n>1);
+        project(s,gate,w->h,w->gate,n,0,gate->slices>1);
+        project(s,up,w->h,w->up,n,0,gate->slices>1);
         if (gemma) cf_geglu(w->gate,w->up,gate->rows*n);
         else activate(s,w->gate,w->up,gate->rows*n);
     } else {
-        const int *ids=n>1 ? w->ids : NULL;
+        const int *ids=gate->slices>1 ? w->ids : NULL;
         Rows pair[]={{gate,w->h,w->gate,ids,n,0},{up,w->h,w->up,ids,n,0}};
         q_parallel(gated_rows,pair);
     }
@@ -203,7 +210,11 @@ static void feed(FlashState *s,const FlashLayer *b) {
         project(s,&b->down,w->gate,w->out,1,0,0);
     }
     if (!b->router.data) return;
-    int count=b->bias.data ? 4 : 8;
+    int count=expert_policy.top ? expert_policy.top : b->bias.data ? 4 : 8;
+    if (count>8 || b->router.rows-expert_policy.masked[b-s->model->layer]<count) {
+        s->failed=1;
+        return;
+    }
     project(s,&b->router,w->h,w->scores,1,0,0);
     if (s->failed) return;
     route(s,b,count);
@@ -963,7 +974,7 @@ int flash_step(FlashState *s,int token,int *best) {
             norm(s,w->x,&b->ffn,w->h,1,0);
             feed(s,b);
             if (expert_probe && b->router.data && !s->failed && !s->gpu)
-                expert_probe(l,token,w->ids,b->bias.data ? 4 : 8);
+                expert_probe(l,token,w->ids,expert_policy.top ? expert_policy.top : b->bias.data ? 4 : 8);
         }
         if (s->failed) return 1;
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,1,0);

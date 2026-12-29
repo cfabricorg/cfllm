@@ -10,6 +10,14 @@ static inline void insert_expert(const float *scores,int *top,int i,int j) {
     top[j]=i;
 }
 
+static inline int normalize_route(float *weights,int count) {
+    double sum=0;
+    for (int j=0;j<count;j++) sum+=weights[j];
+    if (!(sum>0) || !isfinite(sum)) return 1;
+    for (int j=0;j<count;j++) weights[j]/=sum;
+    return 0;
+}
+
 // Caller validates 8..256 scores. Ties favor lower IDs. Zero percent
 // preserves the full top eight. Otherwise keep the smallest even prefix
 // of at least four covering the requested fraction of their softmax mass.

@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert inspect("--layer", "3", path)["layers"] == expected[1:]
     for flags in (("--layer", "0"), ("--layer", "1", "--expert", "4"), ("--limit", "-1")):
         cli("inspect", path, "--experts", *flags, ok=False)
+    for spec in ("1:0-3", "1:2-1", "3:6", "0:1", "1:1,1:1", "1:1,", "-1", "2x"):
+        assert "Invalid --drop-experts" in cli("inspect", "--experts", "--drop-experts", spec, path, ok=False).stderr
     path.write_bytes(data[:-1])
     cli("inspect", "--experts", path, ok=False)
     cfg = dict(num_hidden_layers=2, num_experts=8, num_experts_per_tok=2, exuo_experts_per_layer=[4,6])
@@ -42,5 +44,9 @@ if len(sys.argv)>1:
         assert row["selected"] == sum(t["hits"] for t in row["tokens"] if t["group"] in ("latin","special"))
         hits[row["layer"]] = hits.get(row["layer"],0)+row["hits"]
     assert len(hits)==40 and hits[0]>0 and len(set(hits.values()))==1
+    pruned = inspect(sys.argv[1], "--cuda", "--prompt", "Hello 汉字 мир नमस्ते", "--expert-top", "4",
+                     "--drop-experts", "0:0-127", "--layer", "0")
+    assert pruned["top_k"]==4 and sum(t["hits"] for t in pruned["experts"])==hits[0]//2
+    assert not any(t["hits"] for t in pruned["experts"][:128])
     assert hits[0]%report["top_k"]==0 and any(row["selected"]<row["hits"] for row in report["experts"])
 print("Expert inventory and layer selection passed")
