@@ -83,7 +83,7 @@ static struct {
     Q3Adapter *adapter;
     Q3Lora view;
     float *qv,*scores;
-    int ids[Q3_CONTEXT],count,previous,cached;
+    int ids[Q3_CONTEXT],count,previous,cached,verified;
     CfLookup lookup;
     CfMemory *memory;
     const char *examples;
@@ -149,46 +149,6 @@ int q3_start(const char *dir,int device,int threads,const char *path) {
     return device>DEVICE_CPU && q3_enable_gpu(m,device);
 }
 
-static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling) {
-    if (!decoder.state) {
-        decoder.state=q3_state(&decoder.model,capacity);
-        if (!decoder.state || (decoder.qv && q3_attach(decoder.state,&decoder.view))) return -2;
-    }
-    // Always run the last prompt position to recover its hidden row.
-    int pos=0;
-    while (pos<decoder.count && pos<t->count-1 && t->ids[pos]==decoder.ids[pos]) pos++;
-    if (q3_rewind(decoder.state,pos)) return -2;
-    decoder.cached=decoder.count=pos;
-    while (pos<t->count) {
-        int n=t->count-pos;
-        if (n>Q3_TILE) n=Q3_TILE;
-        const float *batch=q3_forward(decoder.state,t->ids+pos,n);
-        if (!batch) return -2;
-        decoder.hidden=batch+(n-1)*Q3_D;
-        memcpy(decoder.ids+pos,t->ids+pos,n*sizeof(int));
-        pos+=n;
-        decoder.count=pos;
-    }
-    decoder.previous=-1;
-    decoder.remaining=limit;
-    cf_lookup_init_scored(&decoder.lookup,sampling,Q3_TILE);
-    cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
-    decoder.sampling=*sampling;
-    decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
-    return t->count;
-}
-
-int q3_cached(void) { return decoder.cached; }
-
-int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling) {
-    QTokens t={0};
-    if (q_tokens(&t,Q3_CONTEXT)) return -2;
-    int bad=q3_history(&t,chat,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
-    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,limit,sampling);
-    q_tokens_free(&t);
-    return prompt;
-}
-
 static const char *q3_piece(void *unused,int row,size_t *len) {
     if (row>=151643) return NULL;
     const char *s=q_piece(row);
@@ -213,19 +173,9 @@ static int q3_predict(const float *hidden) {
     return best;
 }
 
-static int q3_advance(void) {
+static int verify_rows(int start,const float *hidden,int rows) {
     CfLookup *d=&decoder.lookup;
-    int start=decoder.count,room=decoder.remaining;
-    if (decoder.model.attend) room=linear_verify_room(start,room);
-    decoder.ids[start]=decoder.previous;
-    int rows=cf_lookup_plan(d,decoder.ids,start+1,room,Q3_VOCAB,151643,151645);
-    const int *ids=rows>1 ? d->ids : &decoder.previous;
-    const float *hidden=q3_forward(decoder.state,ids,rows);
-    if (!hidden) return -1;
-    if (rows==1) {
-        decoder.count++;
-        return q3_predict(hidden);
-    }
+    const int *ids=d->ids;
     // Amortize the 1.24 GB BF16 projection over a strong learned run.
     // Keep early exit for short or prompt-only guesses. In either case
     // use only the scores through the first target correction.
@@ -244,6 +194,82 @@ static int q3_advance(void) {
     decoder.count=start+used;
     if (d->trace) fprintf(stderr,"Qwen3 lookup position=%d proposed=%d matched=%d source=%s\n",
                           start,rows-1,used-1,d->learned ? "learned" : "prompt");
+    return used;
+}
+
+static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampling) {
+    if (!decoder.state) {
+        decoder.state=q3_state(&decoder.model,capacity);
+        if (!decoder.state || (decoder.qv && q3_attach(decoder.state,&decoder.view))) return -2;
+    }
+    // Always run the last prompt position to recover its hidden row.
+    int pos=0;
+    while (pos<decoder.count && pos<t->count-1 && t->ids[pos]==decoder.ids[pos]) pos++;
+    if (q3_rewind(decoder.state,pos)) return -2;
+    decoder.cached=decoder.count=pos;
+    decoder.previous=-1;
+    decoder.remaining=limit;
+    cf_lookup_init_scored(&decoder.lookup,sampling,Q3_TILE);
+    cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
+    decoder.sampling=*sampling;
+    decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
+    decoder.verified=0;
+    while (pos<t->count) {
+        int n=t->count-pos,rows=1;
+        if (n>Q3_TILE) n=Q3_TILE;
+        memcpy(decoder.ids+pos,t->ids+pos,n*sizeof(int));
+        // Use the last prompt token as the anchor. Extra rows must fit
+        // in this tile and use the same attention backend as decoding.
+        CfLookup *d=&decoder.lookup;
+        if (d->memory && n<=Q3_TILE-3 && limit>=4) {
+            int room=Q3_TILE-n+1;
+            if (room>limit) room=limit;
+            if (decoder.model.attend) room=linear_verify_room(t->count-1,room);
+            int plan=cf_lookup_plan(d,t->ids,t->count,room,Q3_VOCAB,151643,151645);
+            if (d->learned && plan>=4) {
+                rows=plan;
+                memcpy(decoder.ids+t->count,d->ids+1,(rows-1)*sizeof(int));
+            }
+        }
+        const float *batch=q3_forward(decoder.state,decoder.ids+pos,n+rows-1);
+        if (!batch) return -2;
+        decoder.hidden=batch+(n-1)*Q3_D;
+        pos+=n;
+        decoder.count=pos;
+        if (rows>1) {
+            decoder.verified=verify_rows(pos-1,decoder.hidden,rows);
+            if (decoder.verified<0) return -2;
+        }
+    }
+    return t->count;
+}
+
+int q3_cached(void) { return decoder.cached; }
+int q3_verified(void) { return decoder.verified; }
+
+int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling) {
+    QTokens t={0};
+    if (q_tokens(&t,Q3_CONTEXT)) return -2;
+    int bad=q3_history(&t,chat,json) || limit<1 || t.count>Q3_CONTEXT-limit+1;
+    int prompt=bad ? -1 : prefill(&t,Q3_CONTEXT,limit,sampling);
+    q_tokens_free(&t);
+    return prompt;
+}
+
+static int q3_advance(void) {
+    CfLookup *d=&decoder.lookup;
+    int start=decoder.count,room=decoder.remaining;
+    if (decoder.model.attend) room=linear_verify_room(start,room);
+    decoder.ids[start]=decoder.previous;
+    int rows=cf_lookup_plan(d,decoder.ids,start+1,room,Q3_VOCAB,151643,151645);
+    const int *ids=rows>1 ? d->ids : &decoder.previous;
+    const float *hidden=q3_forward(decoder.state,ids,rows);
+    if (!hidden) return -1;
+    if (rows==1) {
+        decoder.count++;
+        return q3_predict(hidden);
+    }
+    if (verify_rows(start,hidden,rows)<0) return -1;
     return cf_lookup_take(d);
 }
 

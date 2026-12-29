@@ -38,6 +38,7 @@ int q3_start(const char *dir,int device,int threads,const char *path);
 int q3_learn(const char *setting,const char *examples);
 void q3_learn_finish(void);
 int q3_cached(void);
+int q3_verified(void);
 int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling);
 int q3_next(const char **piece);
 int q3_generate(const char *dir,const char *input,int device,int limit,int threads,

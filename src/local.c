@@ -300,7 +300,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     else if (!gemma) report_rate(label,start,generated);
     GenerationTiming timing;
     generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : gpt ? gpt_cached() : gemma ? gc->cached : 0,
-                      generated,gemma ? gc->verified : 0,start,
+                      generated,gemma ? gc->verified : qwen3 ? q3_verified() : 0,start,
                       qwen ? g->first : first,qwen ? g->last : last);
     if (gemma && !quiet)
         fprintf(stderr,"Gemma 4 prompt: %d new, %d cached in %.3f s; decode: %d tokens in %.3f s (%.2f tok/s)\n",
