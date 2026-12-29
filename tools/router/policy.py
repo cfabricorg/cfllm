@@ -99,6 +99,11 @@ def qualified(name, catalog):
     return name
 
 
+def needs_tools(body):
+    return body.get("tools") or any(isinstance(m, dict) and (m.get("tool_calls") or m.get("role") == "tool")
+                                    for m in body.get("messages", []))
+
+
 def last_user(body):
     for message in reversed(body.get("messages", [])):
         if isinstance(message, dict) and message.get("role") == "user":
@@ -155,7 +160,7 @@ class Policy:
             selected = choices.get(classify(judge, payload))
             if selected:
                 return selected
-        return "tools" if body.get("tools") else "chat"
+        return "tools" if needs_tools(body) else "chat"
 
     def routes(self, route, body, private, classify):
         models = self.catalog.models
@@ -170,7 +175,9 @@ class Policy:
                 raise Refused(403, "this request is local only")
             if not decision and model.decision_only:
                 raise Refused(400, "use /v1/systemone for a decision model")
-            task = "decision" if decision else "tools" if body.get("tools") else "chat"
+            task = "decision" if decision else route
+            if route == "chat/completions":
+                task = "tools" if needs_tools(body) else "chat"
             return task, [model], True
         if decision:
             task = "decision"
@@ -181,20 +188,19 @@ class Policy:
         preferred = self.decision if decision else self.default
         names = self.tasks.get(task, {}).get("models", [preferred, *models])
         pool = []
+        tools = route == "chat/completions" and needs_tools(body)
         for name in dict.fromkeys(names):
             m = models.get(name)
             if not m or not self.allowed(m, private) or (not m.endpoint.local and not self.auto_remote):
                 continue
             if decision:
-                if name != preferred and (not m.auto or not m.decision_only):
+                if name != preferred and (not m.auto or m.name in self.students):
                     continue
-            elif m.name in self.students or not m.auto or m.decision_only or (body.get("tools") and not m.tools):
+            elif m.name in self.students or not m.auto or m.decision_only or (tools and not m.tools):
                 continue
             pool.append(m)
         if not pool:
             raise Refused(503, "no eligible model available")
-        if decision and pool[0].name == preferred:
-            return task, pool, False
         pressure = {m.name: self.pool.pressure(m) for m in pool}
         with self.history.lock:
             turn = self.turn[task]
@@ -207,14 +213,15 @@ class Policy:
             def rank(m):
                 unavailable, load, cold = pressure[m.name]
                 failed = self.history.retry.get(m.name, 0) > now
+                priority = (0 if m.name == preferred else 1 if m.decision_only else 2) if decision else 0
                 if self.strategy != "adaptive":
-                    return failed, load >= 1
+                    return failed, priority, load >= 1
                 r = self.history.records.get((m.name, task), Record())
                 # Try unseen routes, then trade latency and queue length against
                 # explicit quality. Do not unload a healthy worker just to probe.
                 delay = r.latency_ms or 1
                 penalty = 1 + (1 - r.quality) * 4 if r.ratings else 1
-                return (failed, unavailable, load >= 1, r.ratings > 0 and r.quality < .5,
+                return (failed, priority, unavailable, load >= 1, r.ratings > 0 and r.quality < .5,
                         cold, delay * (1 + load) * penalty)
             pool.sort(key=rank)
         return task, pool, False

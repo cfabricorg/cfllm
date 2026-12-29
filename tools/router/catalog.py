@@ -70,18 +70,23 @@ def profile_path(name, base):
 class Endpoint:
     url: str
     key_env: str = ""
+    remote: bool = False
 
     def __post_init__(self):
         p = urlsplit(self.url)
         require(p.hostname and not p.username and p.password is None and "@" not in p.netloc
                 and not p.query and not p.fragment and (p.port is None or p.port > 0)
-                and (p.scheme == "https" or (p.scheme == "http" and self.local)),
+                and (p.scheme == "https" or (p.scheme == "http" and self.loopback)),
                 "expected an HTTPS or loopback HTTP provider base URL without credentials")
         require(not self.key_env or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.key_env),
                 "invalid key_env")
 
     @property
     def local(self):
+        return self.loopback and not self.remote
+
+    @property
+    def loopback(self):
         return urlsplit(self.url).hostname in ("127.0.0.1", "::1", "localhost")
 
     @contextmanager
@@ -138,7 +143,7 @@ class Provider:
     def __init__(self, name, config, base, port, supervise):
         require(re.fullmatch(r"[a-zA-Z0-9_.-]+", name), "invalid provider name")
         self.name = name
-        self.config = table(config, "type models url key_env discover auto tools capacity autoload")
+        self.config = table(config, "type models url key_env discover auto tools capacity autoload remote")
         self.fixed = {}
         self.found = {}
         self.error = None
@@ -147,11 +152,11 @@ class Provider:
         require(config.get("type", "openai") in ("ollama", "openai", "cfllm"),
                 "expected provider type openai, ollama or cfllm")
         if profile:
-            require(not self.discover and "key_env" not in config, "local profiles use models only")
+            require(not self.discover and "key_env" not in config and "remote" not in config, "local profiles use models only")
         else:
-            self.endpoint = Endpoint(config["url"], config.get("key_env", ""))
+            self.endpoint = Endpoint(config["url"], config.get("key_env", ""), flag(config, "remote"))
             p = urlsplit(self.endpoint.url)
-            require(not self.endpoint.local or p.port != port, "provider points to this router")
+            require(not self.endpoint.loopback or p.port != port, "provider points to this router")
         entries = config.get("models", [])
         require(isinstance(entries, list) and (entries or self.discover), "set models or discover")
         for entry in entries:
@@ -173,6 +178,8 @@ class Provider:
                 worker_port = number(entry.get("port", listen.get("port", default_port)), 1, 65535)
                 require(supervise or worker_port != port, "worker points to this router")
                 endpoint = Endpoint(f"http://127.0.0.1:{worker_port}/v1")
+                if "capacity" not in entry and "capacity" not in config:
+                    entry = dict(entry, capacity=listen.get("workers", 1))
                 options = dict(profile=path, kind=kind, memory_mb=number(entry.get("memory_mb", 0), 0),
                                autoload=flag(entry, "autoload", flag(config, "autoload")))
             else:

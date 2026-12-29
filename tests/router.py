@@ -1,46 +1,27 @@
 """Loopback integration tests for the catalog, adaptive policy and worker lifecycle."""
-from contextlib import contextmanager
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from support import Handler, binary, free_port, mock as mock_server, process, response, story_fixture
 import json
 import os
 from pathlib import Path
 import signal
-import socket
-import struct
-import subprocess
 import tempfile
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "cfllm"
 CHAT = "/v1/chat/completions"
 STATS = "/v1/router/stats"
 DECIDE = "/v1/systemone"
 AUTO = dict(model="auto", messages=[dict(role="user", content="write code")], max_tokens=6)
 
 
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def request(port, path, body=None, status=200, **headers):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
-    try:
-        if body is not None and not isinstance(body, str):
-            body = json.dumps(body)
-        c.request("POST" if body is not None else "GET", path, body,
-                  {"Authorization": "Bearer client-only", **headers})
-        with c.getresponse() as r:
-            data = r.read()
-            assert r.status == status, (path, status, r.status, data[:256])
-            stream = r.headers.get_content_type() == "text/event-stream"
-            return (data if stream else json.loads(data)), r.headers
-    finally:
-        c.close()
+    with response(port, path, body, timeout=8,
+                  headers={"Authorization": "Bearer client-only", **headers}) as r:
+        data = r.read()
+        assert r.status == status, (path, status, r.status, data[:256])
+        stream = r.headers.get_content_type() == "text/event-stream"
+        return (data if stream else json.loads(data)), r.headers
 
 
 def until(check):
@@ -52,34 +33,13 @@ def until(check):
     raise AssertionError("timed out waiting for worker state")
 
 
-@contextmanager
 def serve(*args):
     port = free_port()
-    proc = subprocess.Popen([BIN, *args, "-p", str(port)], cwd=ROOT,
-                            env=dict(os.environ, ROUTER_TEST_KEY="provider-only"))
-    try:
-        def ready():
-            assert proc.poll() is None, (args, proc.returncode)
-            try:
-                return request(port, "/health")
-            except ConnectionRefusedError:
-                return False
-        until(ready)
-        yield port
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            raise
+    return process([binary, *args, "-p", str(port)], port, timeout=8,
+                   env=dict(os.environ, ROUTER_TEST_KEY="provider-only"))
 
 
-class Provider(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
+class Provider(Handler):
     def send(self, data, status=200):
         self.send_response(status)
         self.end_headers()
@@ -92,7 +52,7 @@ class Provider(BaseHTTPRequestHandler):
         self.send(dict(data=[dict(id=name) for name in self.server.names]))
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.loads(self.read())
         model = body["model"]
         self.server.calls.append((self.path, body, self.headers.get("Authorization")))
         if self.path == DECIDE:
@@ -182,11 +142,41 @@ models=["test::broken", "test::qwen4"]
         mock.names = ["new"]
         assert not request(port, "/v1/router/refresh", {})[0]["discovery_errors"]
         assert "test::new" in ids() and "test::tev1:0.8b" not in ids()
+        assert request(port, DECIDE, dict(req, model="auto"))[0]["scoring"] == "top_logprobs"
     with serve("router", config) as port:
         data = request(port, STATS)[0]["data"]
         assert any(r["task"] == "coding" and r["quality"] == .95 for r in data)
         assert any(r["model"] == "test::broken" and r["failures"] for r in data)
         assert b"write code" not in (tmp/"stats.db").read_bytes()
+
+
+def privacy(tmp, mock):
+    config = tmp/"privacy.toml"
+    config.write_text(f'''[provider.cloud]
+url="http://127.0.0.1:{mock.server_port}/v1"
+remote=true
+auto=true
+models=["tev1:0.8b","cloud"]
+[provider.here]
+url="http://127.0.0.1:{mock.server_port}/v1"
+models=["here"]
+[router]
+strategy="priority"
+decision="cloud::tev1:0.8b"
+default="cloud::cloud"
+auto_remote=true
+[[router.tasks]]
+name="coding"
+description="Coding tasks"
+models=["cloud::cloud","here::here"]
+''')
+    with serve("router", config) as port:
+        mock.calls.clear()
+        assert request(port, CHAT, dict(AUTO, local_only=True))[0]["model"] == "here"
+        assert [x[1]["model"] for x in mock.calls] == ["here"]
+        assert "local_only" not in mock.calls[0][1]
+        assert request(port, CHAT, AUTO)[0]["model"] == "cloud"
+        assert [x[1]["model"] for x in mock.calls[1:]] == ["tev1:0.8b", "cloud"]
 
 
 def balancing(tmp, mock):
@@ -250,18 +240,13 @@ max_rows=4
 
 
 def workers(tmp):
-    weights, tokenizer = tmp/"model.bin", tmp/"vocab.bin"
-    weights.write_bytes(struct.pack("<7i", 64, 172, 5, 8, 4, 512, 512) + bytes(1056540 - 28))
-    tokenizer.write_bytes(struct.pack("<i", 7) + struct.pack("<fi1s", 0, 1, b" ") * 512)
     profile = tmp/"story.toml"
     profile.write_text(f'''[server]
 port=8182
 workers=1
 max_body_bytes=65536
 idle_seconds=30
-[local]
-weights="{weights}"
-tokenizer="{tokenizer}"
+{story_fixture(tmp)}
 ''')
     config = tmp/"local.toml"
     config.write_text('''[provider.local]
@@ -291,8 +276,7 @@ idle_seconds=2
         pid = state("first")["pid"]
     assert not Path(f"/proc/{pid}").exists()
     with serve("serve", profile) as worker:
-        profile.write_text(profile.read_text().replace("port=8182", f"port={worker}"))
-        config.write_text('[provider.local]\ntype="cfllm"\nmodels=["story.toml"]\n')
+        config.write_text(f'[provider.local]\ntype="cfllm"\nmodels=[{{profile="story.toml",port={worker}}}]\n')
         with serve("router", config) as port:
             assert request(port, CHAT, dict(AUTO, stream=True))[1]["X-CFLLM-Backend"] == "local::stories260K"
         assert request(worker, "/health")[0]["gateway"] == "ready"
@@ -301,15 +285,12 @@ idle_seconds=2
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as mock:
+        with mock_server(Provider) as mock:
             mock.calls, mock.names, mock.fail = [], ["coder", "tev1:0.8b", "bad::name"], False
             mock.release = threading.Event()
-            threading.Thread(target=mock.serve_forever, daemon=True).start()
-            try:
-                discovery(tmp, mock)
-                balancing(tmp, mock)
-                distill(tmp, mock)
-            finally:
-                mock.shutdown()
+            discovery(tmp, mock)
+            privacy(tmp, mock)
+            balancing(tmp, mock)
+            distill(tmp, mock)
         workers(tmp)
     print("router discovery, selection, decisions, streaming, learning and worker lifecycle passed")
