@@ -131,11 +131,21 @@ static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     if (project(s,&b->o,s->a,s->h,n)) return 1;
     normalize(s->h,b->post,s->h,n);
     for (int i=0;i<n*G4_D;i++) s->x[i]+=s->h[i];
-    normalize(s->x,b->ffn,s->h,n);
-    if (project(s,&b->gate,s->h,s->gate,n)) return 1;
-    if (project(s,&b->up,s->h,s->up,n)) return 1;
-    cf_geglu(s->gate,s->up,n*G4_FF);
-    if (project(s,&b->down,s->gate,s->h,n)) return 1;
+    int fused=0;
+    if (s->linear) {
+        LinearWeight weights[]={{b->gate.type,b->gate.data,NULL,1},
+                                {b->up.type,b->up.data,NULL,1},
+                                {b->down.type,b->down.data,NULL,1}};
+        fused=linear_ffn(weights,G4_D,G4_FF,n,s->x,b->ffn,0,1e-6f,1,s->h);
+        if (fused<0) return 1;
+    }
+    if (!fused) {
+        normalize(s->x,b->ffn,s->h,n);
+        if (project(s,&b->gate,s->h,s->gate,n)) return 1;
+        if (project(s,&b->up,s->h,s->up,n)) return 1;
+        cf_geglu(s->gate,s->up,n*G4_FF);
+        if (project(s,&b->down,s->gate,s->h,n)) return 1;
+    }
     normalize(s->h,b->out,s->h,n);
     for (int i=0;i<n*G4_D;i++) s->x[i]=(s->x[i]+s->h[i])*b->scale[0];
     return 0;

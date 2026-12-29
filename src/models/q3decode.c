@@ -236,11 +236,24 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     }
     if (q3_project(s,&b->o,s->a,s->h,n)) return 1;
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
-    norm(s->x,b->post,s->h,n);
-    if (q3_project(s,&b->gate,s->h,s->gate,n) || q3_project(s,&b->up,s->h,s->up,n)) return 1;
-    if (raw_q) return 0;
-    cf_swiglu(s->gate,s->up,n*Q3_FF);
-    if (q3_project(s,&b->down,s->gate,s->h,n)) return 1;
+    int fused=0;
+    if (s->model->ffn && !raw_q) {
+        const Q3Linear *matrix[]={&b->gate,&b->up,&b->down};
+        LinearWeight weights[3];
+        for (int i=0;i<3;i++) {
+            const Q3Linear *w=matrix[i];
+            weights[i]=(LinearWeight){LINEAR_NVFP4,w->packed,w->scales,w->factor};
+        }
+        fused=s->model->ffn(weights,Q3_D,Q3_FF,n,s->x,b->post,1,1e-6f,0,s->h);
+        if (fused<0) return 1;
+    }
+    if (!fused) {
+        norm(s->x,b->post,s->h,n);
+        if (q3_project(s,&b->gate,s->h,s->gate,n) || q3_project(s,&b->up,s->h,s->up,n)) return 1;
+        if (raw_q) return 0;
+        cf_swiglu(s->gate,s->up,n*Q3_FF);
+        if (q3_project(s,&b->down,s->gate,s->h,n)) return 1;
+    }
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     return 0;
 }

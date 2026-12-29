@@ -26,6 +26,7 @@ typedef struct {
     Q3Block layers[Q3_LAYERS];
     Linear linear; // Inference only. CPU by default.
     LinearAttention attend;
+    LinearFfn ffn;
 } Q3Model;
 
 int q3_open(Q3Model *m,const char *dir);

@@ -572,8 +572,19 @@ int flash_step(FlashState *s,int token,int *best) {
         if (s->failed) return 1;
         if (b->post.data) norm(s,w->out,&b->post,w->out,1,0);
         add(s,w->x,w->out,p->width);
-        norm(s,w->x,&b->ffn,w->h,1,0);
-        feed(s,b);
+        int fused=0;
+        if (s->ffn && b->gate.data && !b->router.data) {
+            LinearWeight weights[]={{b->gate.type,b->gate.data,NULL,1},
+                                    {b->up.type,b->up.data,NULL,1},
+                                    {b->down.type,b->down.data,NULL,1}};
+            fused=s->ffn(weights,p->width,b->gate.rows,1,w->x,b->ffn.data,0,p->eps,
+                         p->family==FLASH_GEMMA3,w->out);
+            if (fused<0) return 1;
+        }
+        if (!fused) {
+            norm(s,w->x,&b->ffn,w->h,1,0);
+            feed(s,b);
+        }
         if (s->failed) return 1;
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,1,0);
         add(s,w->x,w->out,p->width);
