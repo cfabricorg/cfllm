@@ -13,7 +13,7 @@ name = "code"
 url = "http://127.0.0.1:8182/v1"
 model = "gemma4:31b"
 drop_effort = true
-match = "function"
+match = "verbatim"
 max_bytes = 4096
 
 [[router.backends]]

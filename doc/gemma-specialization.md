@@ -126,11 +126,11 @@ per-backend counters at `GET /v1/router/stats`.
 ```sh
 curl -sSi http://127.0.0.1:8180/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"auto","messages":[{"role":"user","content":"Write a Python function that adds two numbers."}],"max_tokens":64}'
+  -d '{"model":"auto","messages":[{"role":"user","content":"Copy the following verbatim. The sum is 42."}],"max_tokens":64}'
 ```
 
 In [the example](../etc/auto.toml), only short text requests containing
-`function` in the last user message are eligible for the compact model.
+`verbatim` in the last user message are eligible for the compact model.
 Tools, longer inputs and other requests go to `full`. This is an example
 policy. Choose rules from your own held-out evaluation. To balance two
 replicas, give both the same eligibility rules and leave `fallback` off.
@@ -219,3 +219,51 @@ GGUF revisions remain on disk for review and rollback. Budget roughly
 15 GB per candidate at width 16,128 and RAM for the evaluation workers.
 The worker defers new builds when free space falls below the parent size
 plus 1 GiB. Keep a separate output directory per deployment.
+
+## Thor experiment, December 29, 2026
+
+The pinned Q4_K_M baseline occupied 18,323,733,440 bytes. Re-encoding
+its Q6_K tensors as Q4_K produced 17,287,670,720 bytes. Three alternating
+short requests gave medians of 7.01 and 6.95 decode tokens/s respectively
+without the assistant. The pure Q4_K copy passed the two-turn CUDA weather
+test. There was no clear speed gain from conversion alone.
+
+The calibration set below produced 210 evaluated rows on the parent without
+the assistant. Start from an unused activity filename to repeat the run.
+
+```sh
+export CFLLM_G4_PROFILE=build/coding.stats
+./cfllm --cuda --no-mtp -n 16 run gemma4:31b 'Write a C function to reverse an array of integers in place. Include a short example.'
+./cfllm --cuda --no-mtp -n 28 run gemma4:31b 'Give an example Python function for computing a running mean.'
+./cfllm --cuda --no-mtp -n 28 run gemma4:31b 'Describe how to compile and run a test in a simple C makefile.'
+./cfllm --cuda --no-mtp -n 28 run gemma4:31b 'Give the first 10 primes as a JSON array with no explanation.'
+unset CFLLM_G4_PROFILE
+```
+
+At 16,128 channels, individual selection retained 99.81% of squared
+activation energy averaged over layers, with 98.70% in the worst layer.
+Whole-block selection retained 97.49% and 85.90%. Both GGUFs occupied
+15,173,935,040 bytes. With the local assistant, each model ran the four
+held-out smoke cases twice against the parent. The channel candidate
+passed eight of eight and had a 1.19× median paired end-to-end speedup.
+The block candidate twice missed the required JSON format for the Python
+slice. That candidate failed the acceptance gate.
+
+For a separate workload comparison, both servers used a 4,096-token
+context, CUDA and the local Gemma assistant. Run
+`python3 tools/bench-gemma4.py --port PORT --repeat 1` in parent, candidate,
+candidate, parent order. The table shows both observed decode rates in
+tokens per second. It excludes the first token and prompt processing.
+
+| Request | Decode tokens | Parent | Channel candidate | Same message digest |
+|---|---:|---:|---:|---|
+| Insertion sort | 47 | 26.09, 26.07 | 19.51, 19.46 | Yes |
+| Weather tool | 11 | 12.07, 12.23 | 14.57, 14.55 | Yes |
+| Rain explanation | 31 | 11.51, 11.44 | 9.93, 9.90 | No |
+| Verbatim checklist | 157 | 69.08, 68.72 | 78.14, 78.63 | Yes |
+
+The compact copy won on verbatim copying and the weather call. The full
+model won on code and prose. The example routes only short verbatim
+requests to the specialist and leaves broader tool handling to the parent.
+These are small, machine-specific trials on a shared host. Recheck both
+speed and quality before expanding eligibility.
