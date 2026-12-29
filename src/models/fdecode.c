@@ -9,6 +9,8 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <time.h>
 
 extern float cf_dot(const float *,const float *,int);
 
@@ -1484,7 +1486,7 @@ int flash_prompt4(FlashState *s,const int *tokens) {
 
 // A prompt tile can end exactly at the prediction boundary. Only its
 // last activation needs the expensive vocabulary projection.
-int flash_metal_prefill(FlashState *s,const int *tokens,int count,int *best,int history_row) {
+static int prefill_impl(FlashState *s,const int *tokens,int count,int *best,int history_row) {
     // The 4B and 9B layouts fit eight rows in the four-row workspace:
     // width <= 4096, Q <= 8192, KV <= 1024, rotary width 64.
     if (!s->metal || count<1 || count>8 || s->pos>s->cap-count ||
@@ -1500,7 +1502,7 @@ int flash_metal_prefill(FlashState *s,const int *tokens,int count,int *best,int 
 
 // The caller checks flash_can_verify once per request. Never capture
 // a mixed attention schedule in a graph for a uniform four-row tile.
-int flash_verify4(FlashState *s,const int *tokens,int *best) {
+static int verify_impl(FlashState *s,const int *tokens,int *best) {
     const FlashShape *p=s->model->shape;
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         (s->image && s->pos<s->image_start+FV_TOKENS) ||
@@ -1517,7 +1519,7 @@ static int choose(FlashState *s,const float *scores,int *best) {
     return 0;
 }
 
-int flash_step(FlashState *s,int token,int *best) {
+static int step_impl(FlashState *s,int token,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     FlashWork *w=s->w;
@@ -1598,4 +1600,61 @@ int flash_step(FlashState *s,int token,int *best) {
     project(s,&m->out,w->h,w->logits,1,0,0);
     if (s->failed) return 1;
     return s->gpu ? fg_finish(s,best) : choose(s,w->logits,best);
+}
+
+typedef struct {
+    FlashMetalStats gpu;
+    QPoolStats pool;
+    struct timespec start;
+} FlashProfile;
+
+static void profile_begin(FlashState *s,FlashProfile *p) {
+    memset(p,0,sizeof(*p));
+    q_pool_profile(&p->pool);
+    s->metal->profile(&p->gpu);
+    clock_gettime(CLOCK_MONOTONIC,&p->start);
+}
+
+static void profile_end(FlashState *s,FlashProfile *p,const char *op,int rows) {
+    struct timespec end;
+    clock_gettime(CLOCK_MONOTONIC,&end);
+    s->metal->profile(NULL);
+    q_pool_profile(NULL);
+    double wall=(end.tv_sec-p->start.tv_sec)*1e3+(end.tv_nsec-p->start.tv_nsec)*1e-6;
+    FlashMetalStats *g=&p->gpu;
+    QPoolStats *q=&p->pool;
+    fprintf(stderr,"Flash Metal %s rows=%d pos=%d wall_ms=%.3f commands=%d dispatches=%d "
+        "waits=%d wait_ms=%.3f commit_ms=%.3f timestamps=%d gpu_ms=%.3f gap_ms=%.3f "
+        "view_locks=%d view_lock_ms=%.3f pool_jobs=%d pool_locks=%d pool_lock_ms=%.3f "
+        "pool_waits=%d pool_wait_ms=%.3f\n",
+        op,rows,s->pos,wall,g->commands,g->dispatches,g->waits,g->wait_s*1000,
+        g->commit_s*1000,g->timestamps,g->gpu_s*1000,g->gap_s*1000,g->view_locks,
+        g->view_s*1000,q->jobs,q->locks,q->lock_s*1000,q->waits,q->wait_s*1000);
+}
+
+int flash_step(FlashState *s,int token,int *best) {
+    if (!s->metal || !s->metal->profile) return step_impl(s,token,best);
+    FlashProfile p;
+    profile_begin(s,&p);
+    int rc=step_impl(s,token,best);
+    profile_end(s,&p,"step",1);
+    return rc;
+}
+
+int flash_verify4(FlashState *s,const int *tokens,int *best) {
+    if (!s->metal || !s->metal->profile) return verify_impl(s,tokens,best);
+    FlashProfile p;
+    profile_begin(s,&p);
+    int rc=verify_impl(s,tokens,best);
+    profile_end(s,&p,"verify",4);
+    return rc;
+}
+
+int flash_metal_prefill(FlashState *s,const int *tokens,int count,int *best,int history_row) {
+    if (!s->metal || !s->metal->profile) return prefill_impl(s,tokens,count,best,history_row);
+    FlashProfile p;
+    profile_begin(s,&p);
+    int rc=prefill_impl(s,tokens,count,best,history_row);
+    profile_end(s,&p,"prefill",count);
+    return rc;
 }

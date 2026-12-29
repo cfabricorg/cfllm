@@ -3,6 +3,11 @@
 #include "linear.h"
 #include "../models/flash.h"
 
+typedef struct {
+    int commands,dispatches,waits,view_locks,timestamps;
+    double commit_s,wait_s,gpu_s,gap_s,last_end,view_s;
+} FlashMetalStats;
+
 // One mapped Qwen3.5 checkpoint per process. Workers own separate scratch.
 typedef struct {
     Linear project;
@@ -12,6 +17,8 @@ typedef struct {
     void *(*workspace)(long,void **);
     void (*release)(void *);
     void (*close)(void);
+    // Optional per-thread counters. NULL detaches the current sample.
+    void (*profile)(FlashMetalStats *);
 } FlashMetal;
-const FlashMetal *flash_metal_open_v2(const Flash *model);
+const FlashMetal *flash_metal_open_v3(const Flash *model);
 #endif

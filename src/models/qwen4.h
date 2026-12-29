@@ -16,6 +16,12 @@ typedef void (*ParallelFn)(void *,int,int);
 // Synchronous CPU pool shared by the Qwen decoders, up to 16 lanes.
 void q_parallel(ParallelFn fn,void *data);
 void q_threads(int count);
+// Caller-side synchronization only. Idle helper threads are excluded.
+typedef struct {
+    int jobs,locks,waits;
+    double lock_s,wait_s;
+} QPoolStats;
+void q_pool_profile(QPoolStats *stats);
 // Prepare immutable views once, then bind private scratch on each decoder.
 int q_prepare_workers(void);
 // Optional CUDA server warmup. Complete before starting any decoder threads.

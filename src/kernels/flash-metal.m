@@ -2,6 +2,11 @@
 #include "flash-metal.h"
 #include "ggml.h"
 #include <unistd.h>
+#include <time.h>
+
+static _Thread_local FlashMetalStats *stats;
+static void profile(FlashMetalStats *sample) { stats=sample; }
+static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9; }
 
 typedef id<MTLBuffer> Buffer;
 typedef id<MTLComputePipelineState> Pipeline;
@@ -23,7 +28,12 @@ static Buffer weights(const void *p,size_t bytes,NSUInteger *offset) {
     }
     *offset=addr&mask;
     NSValue *key=[NSValue valueWithPointer:p];
+    double startLock=stats ? now() : 0;
     @synchronized(views) {
+        if (stats) {
+            stats->view_locks++;
+            stats->view_s+=now()-startLock;
+        }
         Buffer b=views[key];
         if (!b) {
             b=[gpu newBufferWithBytesNoCopy:(void *)(addr-*offset)
@@ -45,6 +55,7 @@ static Buffer scratch(NSString *key,size_t bytes) {
 }
 
 static void launch(id<MTLComputeCommandEncoder> enc,Pipeline pipe,int threads) {
+    if (stats) stats->dispatches++;
     [enc setComputePipelineState:pipe];
     [enc dispatchThreadgroups:MTLSizeMake((threads+127)/128,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
 }
@@ -52,8 +63,23 @@ static void launch(id<MTLComputeCommandEncoder> enc,Pipeline pipe,int threads) {
 static int finish(id<MTLCommandBuffer> cmd,id<MTLComputeCommandEncoder> enc) {
     if (!enc) return 1;
     [enc endEncoding];
+    double begin=stats ? now() : 0;
     [cmd commit];
+    double submitted=stats ? now() : 0;
     [cmd waitUntilCompleted];
+    if (stats) {
+        stats->waits++;
+        stats->commands++;
+        stats->commit_s+=submitted-begin;
+        stats->wait_s+=now()-submitted;
+        double start=cmd.GPUStartTime,end=cmd.GPUEndTime;
+        if (start>0 && end>=start) {
+            stats->timestamps++;
+            stats->gpu_s+=end-start;
+            if (stats->last_end && start>stats->last_end) stats->gap_s+=start-stats->last_end;
+            stats->last_end=end;
+        }
+    }
     if (cmd.status==MTLCommandBufferStatusCompleted) return 0;
     NSLog(@"Flash Metal failed: %@",cmd.error);
     return 1;
@@ -240,7 +266,7 @@ static void close_model(void) {
     size=0;
 }
 
-const FlashMetal *flash_metal_open_v2(const Flash *model) {
+const FlashMetal *flash_metal_open_v3(const Flash *model) {
     // The checked 32-layer layouts have six FP32 tensors per recurrent
     // layer, four per attention layer and one final norm. Every other
     // tensor is a matrix with whole superblocks.
@@ -251,7 +277,9 @@ const FlashMetal *flash_metal_open_v2(const Flash *model) {
             model->info.tensors-(24*6+8*4+1)) return NULL;
     void *map=model->map;
     long bytes=model->size;
-    static const FlashMetal api={project,qkv,feed,recurrent,workspace,release_workspace,close_model};
+    static FlashMetal api={project,qkv,feed,recurrent,workspace,release_workspace,close_model,NULL};
+    const char *trace=getenv("CFLLM_METAL_TRACE");
+    api.profile=trace ? profile : NULL;
     @autoreleasepool {
         gpu=MTLCreateSystemDefaultDevice();
         queue=[gpu newCommandQueue];

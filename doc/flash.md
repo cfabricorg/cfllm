@@ -836,3 +836,22 @@ The expected result is a visible `4` followed by a clean stop.
 [clef]: https://huggingface.co/ggml-org/Clef-Flash-GGUF/blob/c3d925454595d792d5333da8b35f3c09911f7568/Clef-Flash-Q4_K_M.gguf
 [vflash]: https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/blob/c78a0727cb5ee489db2f218a212f613943023ee8/GLM-4.6V-Flash-Q4_K_M.gguf
 [glm]: https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/blob/0d32489ecb9db6d2a4fc93bd27ef01519f95474d/GLM-4.7-Flash-Q4_K_M.gguf
+
+### Measuring Metal synchronization
+
+Run a single worker with `CFLLM_METAL_TRACE=1` to print one stderr
+line per prompt batch, single step or speculative verification. For example,
+
+```sh
+CFLLM_METAL_TRACE=1 ./cfllm --metal -n 8 chat --json --timings etc/tev1.toml
+```
+
+Compare warm turns separately from the first weight load. `wall_ms` covers
+the decoder call. `wait_ms` includes the GPU work that completes while the
+CPU is blocked. Do not add it to `gpu_ms`. Metal command start and end
+timestamps give `gpu_ms` and the gaps between consecutive commands in
+that call (`gap_ms`). Check that `timestamps` equals `commands` before
+using them. Other activity can run in these gaps. These timings do not
+measure GPU core occupancy or memory bandwidth. The pool counters cover
+only the submitting thread's lock acquisitions and condition waits.
+View locks protect fallback GGUF mappings. Profiling adds overhead.

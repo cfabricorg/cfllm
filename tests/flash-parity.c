@@ -367,7 +367,7 @@ static int expand_half(void) {
 // boundary, then exercise the Metal rollback banks against serial Metal.
 static int metal_parity(Flash *m) {
     void *lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v2") : NULL;
+    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v3") : NULL;
     if (!open_metal || m->shape->family!=FLASH_HYBRID || m->shape->heads!=16) return 1;
     const FlashMetal *api=open_metal(m);
     if (!api) return 1;

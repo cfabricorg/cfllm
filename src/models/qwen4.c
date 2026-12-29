@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 extern void cf_gemma_group(const float *, const float *, float *, int, float);
 extern void cf_hc_silu_row(const float *, float *, int, int);
@@ -44,6 +45,15 @@ struct Pool {
     Lane lane[16];
 };
 static _Thread_local Pool pool;
+static _Thread_local QPoolStats *pool_stats;
+
+void q_pool_profile(QPoolStats *stats) { pool_stats=stats; }
+
+static double pool_time(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (double)t.tv_sec+(double)t.tv_nsec*1e-9;
+}
 
 static void *compute(void *arg) {
     Lane *lane=arg;
@@ -86,7 +96,14 @@ void q_parallel(ParallelFn fn, void *data) {
     Pool *p=&pool;
     if (!p->lanes && p->requested>1) start_lanes(p);
     if (p->lanes<2) { fn(data,0,1); return; }
+    QPoolStats *stats=pool_stats;
+    double start=stats ? pool_time() : 0;
     pthread_mutex_lock(&p->lock);
+    if (stats) {
+        stats->jobs++;
+        stats->locks++;
+        stats->lock_s+=pool_time()-start;
+    }
     p->task=fn;
     p->data=data;
     p->pending=p->lanes-1;
@@ -94,8 +111,20 @@ void q_parallel(ParallelFn fn, void *data) {
     pthread_cond_broadcast(&p->ready);
     pthread_mutex_unlock(&p->lock);
     fn(data,0,p->lanes);
+    if (stats) start=pool_time();
     pthread_mutex_lock(&p->lock);
-    while (p->pending) pthread_cond_wait(&p->done,&p->lock);
+    if (stats) {
+        stats->locks++;
+        stats->lock_s+=pool_time()-start;
+    }
+    while (p->pending) {
+        if (stats) start=pool_time();
+        pthread_cond_wait(&p->done,&p->lock);
+        if (stats) {
+            stats->waits++;
+            stats->wait_s+=pool_time()-start;
+        }
+    }
     pthread_mutex_unlock(&p->lock);
 }
 
