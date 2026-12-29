@@ -42,6 +42,11 @@ int main(int argc,char **argv) {
             if (ft_prompt(t,question,think,ids,15)!=15 || memcmp(ids,expected,sizeof(expected)) ||
                 ft_prompt(t,question,think,ids,14)>=0) bad=1;
         }
+        // Isolate control IDs from BPE merges, including the reasoning
+        // delimiters on a preceding assistant turn.
+        FlashMessage chat[]={{"system",""},{"user",""},{"assistant",""},{"user",""}};
+        int roles[]={154822,154824,154826,154827,154828,154841,154842,154827,154828,154842};
+        if (ft_messages(t,chat,4,0,ids,16)!=10 || memcmp(ids,roles,sizeof(roles))) bad=1;
         if (ft_raw(t,mixed,ids,16)!=12 || memcmp(ids,raw,sizeof(raw))) bad=1;
         if (!ft_stop(t,154820) || !ft_stop(t,154827) || !ft_stop(t,154829) || ft_stop(t,154828)) bad=1;
     }

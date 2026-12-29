@@ -388,7 +388,9 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
             ID(128006); TEXT(system ? "system" : assistant ? "assistant" : "user");
             ID(128007); TEXT("\n\n"); TEXT(body); ID(128009);
         } else if (f<=FLASH_V) {
-            ID(b+(system ? 6 : assistant ? 8 : 7));
+            if (system) ID(b+6);
+            else if (assistant) ID(b+8);
+            else ID(b+7);
             if (f==FLASH_V) TEXT("\n");
             if (assistant) { ID(b+21); ID(b+22); }
             TEXT(body);
