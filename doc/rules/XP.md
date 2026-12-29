@@ -27,6 +27,25 @@ change on the four-position loop of a three-width prototype. ARM64
 `fcmp` feeds `fcsel` directly, removing a `cset` and an integer compare.
 Time fell from 521 to 433 ns. These savings overlap.
 
+## Check the remaining budget on the full Exuo server
+
+The [four-worker replay](../thor-draft-server.csv) uses the selection
+and width changes above, one HTTP client, `etc/qwen4-exuo.toml`, and
+20 greedy 48-token completions of `def fibonacci(n):` per run. All 60
+matched, with 40 of 45 proposals accepted in seven tiles. Discard eight
+warmups per run. Run 1 overlapped Gemma work and included a 16.3 s
+verification. Keep that run separate when estimating throughput.
+
+In runs 2 and 3, sample processes with more than 3,000,000 KiB resident
+every 200 ms. The other model process disappeared before the measured
+window each time. This check can miss short or small jobs. Median decode
+rates were 133.15 and 132.65 tok/s, with 122.88 and 122.34 tok/s over
+HTTP. The pooled median was 320.95 ms for verification and 33.65 ms
+for drafting. The CPU changes alone cannot explain differences between
+runs. For 47 decode tokens at 150 tok/s the whole budget is 313.33 ms.
+Even a free draft would leave verification over budget. Target about
+40 ms of savings across the seven passes.
+
 ## Count the extra passes after a short verification tile
 
 The [cloned-state test](../thor-verify-widths.csv) checks two, three
