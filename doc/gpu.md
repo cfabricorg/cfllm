@@ -114,14 +114,16 @@ and sampling profile. Omit `--require-draft` for prompts where lookup
 may find nothing. Wall time includes startup, loading and prefill.
 When available, the decode rate starts after the first token.
 
-On shared Jetson Thor hardware at `8bc5e0a`, three pairs of 40-token
-CUDA runs produced the following medians. Output bytes matched within
+On shared Jetson Thor hardware, three pairs of 40-token CUDA runs
+produced the following medians. GLM used the working build at `2ababd5`
+and the other runs used `8bc5e0a`. Output bytes matched within
 each comparison. Other GPU processes were present, so small changes
 can reflect load. The sky question asked why the sky appears blue in
 daylight and red at sunset.
 
 | Model and task | Disabled tok/s | Automatic tok/s | Accepted per automatic run |
 |---|---:|---:|---:|
+| GLM-4.7-Flash counting | 41.16 | 48.53 | 12 of 12 |
 | Sophon-4B counting | 27.26 | 36.06 | 14 of 15 |
 | Llama 3.2 3B counting | 33.24 | 34.55 | 8 of 9 |
 | Sophon-4B sky explanation | 25.63 | 26.33 | No proposals |
