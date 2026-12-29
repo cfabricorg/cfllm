@@ -186,8 +186,14 @@ the draft cache is live, two or three remaining tokens can share one
 verification pass. MTP uses two rows. CPU verification is serial.
 
 The target decides every token. Sampled requests with multiple candidates
-and short requests skip speculation. Packed DFlash2 switches to target-only
-generation if a window of eight CUDA tiles commits at most 13 tokens.
+skip DFlash2 and MTP. CUDA can still [verify prompt matches](gpu.md#automatic-speculative-decoding)
+when at least two more positions fit. The verifier applies the target
+sampler to each live row and restores the cache and recurrent state at
+the first miss. Explicit `--no-dflash` or `--no-mtp` disables the lookup
+fallback.
+
+Packed DFlash2 switches to target-only generation if a window of eight
+CUDA tiles commits at most 11 tokens.
 With FP32 inputs DFlash2 checks every four tiles and stops at ten or fewer
 tokens. MTP checks every four tiles and stops at five or fewer. These
 counts include corrections and bonuses. The next request starts fresh.

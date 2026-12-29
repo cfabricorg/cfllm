@@ -547,10 +547,12 @@ together, then uses a separate causal bound for each query. Four routing
 warps select experts independently and the grouped expert grid retains
 the 16 selections in token order. Two tiles fit in one stream interval.
 The final prompt position and any short tail use the decode schedule.
-For greedy GLM lookup, `gpt_draft` supplies up to three candidate tokens
+For GLM lookup, `gpt_draft` supplies up to three candidate tokens
 from this request. A complete proposal shares one four-position graph
 with the committed anchor. The four vocabulary rows reuse the attention
-scratch, and `peaks` returns the four predictions together. After
+scratch. Greedy verification reduces them with `peaks`. Sampled verification
+uses a separate graph to copy four score rows, then draws from the
+target up to and including the first correction. After
 `cf_verified_rows` finds the first mismatch, the worker keeps only the
 verified KV prefix and emits the target correction. A new request
 discards pending predictions before attempting prefix reuse.
@@ -573,6 +575,10 @@ queues the logits copy to a private pinned row on its own stream. One
 stream wait makes the row available to the CPU sampler.
 For Qwen3.5, `fconv` owns the history of one channel per lane and
 `fdelta` updates one row of recurrent state per warp in sequence order.
+A four-position verification pass rotates both outputs through four
+state buffers. Select the buffer after the last committed input before
+the next projection. Test every rejection point on separate and fused
+projections, including the next token after a correction.
 
 The Flash `fsq4`, `fsq5`, `fsq6` and `fq8` projections select an expert or
 head per warp. `froute` distributes the router scores over 32 lanes,

@@ -229,15 +229,19 @@ With a compatible GLM-4.7 GGUF, full CUDA can verify up to three
 proposals alongside the last confirmed token. It uses only token
 history from the current request. The model scores each position with
 its own causal limit. A mismatch keeps the target's correction and
-discards later KV positions. After a tile with fewer than two matched
-proposals, the decoder takes eight ordinary steps before trying again.
+discards later KV positions. With fewer than two matched proposals,
+the decoder takes at least eight ordinary steps before trying again.
+It also compares the cost per committed token with recent ordinary
+steps. A slow tile can pause lookup for 8, 16 or 48 steps within the
+request. The first costly full match gets another chance to allow for
+CUDA graph setup.
 For temperature sampling, the verifier applies the same target sampler
 and seed as ordinary decoding. It stops drawing after the correction
 so a rejected suffix leaves the random sequence intact. Constrained
 output uses ordinary decoding.
 
-To see proposal matches and the time each target pass takes in
-`verify_ms`, run
+To see matches, elapsed time including sampling in `verify_ms` and
+the number of ordinary steps in `backoff`, run
 
 ```sh
 CFLLM_FLASH_TRACE=1 ./cfllm --cuda --no-think -n 40 run glm-4.7-flash \
