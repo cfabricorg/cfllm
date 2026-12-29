@@ -420,17 +420,17 @@ int main(void) {
     if (cf_g4_window(8,8,8)!=12 || cf_g4_window(16,16,16)!=16 ||
         cf_g4_window(8,3,3)!=8 || cf_g4_window(16,16,6)!=12 ||
         cf_g4_window(8,8,1)!=4 || cf_g4_window(4,4,1)!=0) return 7;
-    int tile[32];
-    for (int i=0;i<32;i++) tile[i]=200+i;
-    for (int n=1;n<=32;n++) {
-        if (cf_g4_rows(tile,n-1,32,256)!=n || cf_g4_rows(tile,31,n,256)!=n) return 6;
-        if (n<32) {
+    int tile[64];
+    for (int i=0;i<64;i++) tile[i]=128+i;
+    for (int n=1;n<=64;n++) {
+        if (cf_g4_rows(tile,n-1,64,256)!=n || cf_g4_rows(tile,63,n,256)!=n) return 6;
+        if (n<64) {
             int stop[]={-1,0,1,50,106,256};
             for (int j=0;j<6;j++) {
                 tile[n]=stop[j];
-                if (cf_g4_rows(tile,31,32,256)!=n) return 6;
+                if (cf_g4_rows(tile,63,64,256)!=n) return 6;
             }
-            tile[n]=200+n;
+            tile[n]=128+n;
         }
     }
     int cost[9]={0};

@@ -531,23 +531,29 @@ static int next_token(const G4Model *m,State *s) {
         if (sample && room>G4_SAMPLE_ROWS) room=G4_SAMPLE_ROWS;
         // The history ends at the committed token, even after a partial
         // match. Sampling draws from the target for either proposal source.
-        if (s->backoff) s->backoff--;
-        else if (room>1 && s->lookup && !s->sampling.guide) {
+        int delayed=s->backoff>0;
+        if (delayed) s->backoff--;
+        if (room>1 && s->lookup && !s->sampling.guide) {
             if (!cuda_g4_uses_mma(s->gpu) && room>4) room=4;
-            if (s->learn_delay) s->learn_delay--;
-            else if (s->learn) {
+            if (!delayed && s->learn_delay) s->learn_delay--;
+            else if (!delayed && s->learn) {
                 int n=learned_draft(s,start+1,room-1);
                 if (n>=3 || n==room-1) { rows=n+1; learned=1; }
             }
             if (!learned) {
-                if (room>G4_TILE) room=G4_TILE;
+                // A verified edit can rejoin the source during backoff.
+                // Keep the full batch only for a consistent continuation.
                 int guesses=s->learn && !sample ?
                     cf_source_draft(s->prompt,s->count,start+1,ids+1,room-1) : 0;
-                if (!guesses) guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
+                if (!guesses && !delayed) {
+                    if (room>G4_TILE) room=G4_TILE;
+                    guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
+                }
                 if (guesses==1 && room>2 && !cuda_g4_uses_mma(s->gpu)) guesses=0;
                 rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
             }
-            if (!learned && s->assistant && rows<4) {
+            if (!delayed && !learned && s->assistant && rows<4) {
+                if (room>G4_TILE) room=G4_TILE;
                 rows=propose(m,s,ids,room,sample ? NULL : s->adapter);
                 if (rows<0) { s->count=0; return -1; }
                 mtp=1;
