@@ -5,7 +5,9 @@
 // Each A tile occupies 16*cols half values packed two per word.
 #define CODE(x) (cf_cuda_uint_as_float(0x4b000000u|(x))-8388608.0f)
 #define PAIR(a,b) ((unsigned long)(a)|((unsigned long)(b)<<32))
-#define FRAG(p,i) PAIR((p)[(i)*128],(p)[(i)*128+32]), PAIR((p)[(i)*128+64],(p)[(i)*128+96])
+// Read two packed FP16 pairs as 64 raw bits.
+#define LOAD(p,i) cf_cuda_load_f32x2((const float *)((p)+(i)))
+#define FRAG(p,i) LOAD(p,(i)*128), LOAD(p,(i)*128+64)
 #define MMA(i,lo,hi) do { \
     unsigned long bpair=PAIR(lo,hi); \
     cf_cuda_mma_accum_f16(FRAG(x,i),bpair); \
@@ -16,7 +18,7 @@
 void g4mma(const unsigned char *w,const unsigned *x,float *out,unsigned rows,unsigned cols,unsigned n) {
     unsigned warp=__cf_tid()/32,lane=cf_cuda_lane();
     unsigned base=warp*8, row=base+lane/4, i=lane%4*2;
-    x+=lane;
+    x+=2*lane;
     float acc[4];
     acc[0]=0; acc[1]=0; acc[2]=0; acc[3]=0;
     cf_cuda_mma_zero();
