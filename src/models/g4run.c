@@ -4,6 +4,7 @@
 #include "g4chat.h"
 #include "g4profile.h"
 #include "../train/g4learn.h"
+#include "../train/g4adapt.h"
 #include "g4assistant.h"
 #include "qwen4.h"
 #include "../config.h"
@@ -31,6 +32,7 @@ typedef struct {
     G4Cuda *gpu;
     G4Profile *profile;
     G4Learn *learn;
+    G4Adapter *adapter;
     int emitted,learn_delay;
     Linear linear;
     unsigned long mirror[G4_LAYERS];
@@ -293,6 +295,13 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (!s->cache || !s->scores) return 1;
         for (int i=0;i<512;i++) s->ones[i]=1;
     }
+    const char *adapt=getenv("CFLLM_G4_ADAPT");
+    if (adapt && !strcmp(adapt,"1")) {
+        if (s->assistant) {
+            s->adapter=calloc(1,sizeof(*s->adapter));
+            if (!s->adapter) return 1;
+        } else if (!quiet) fprintf(stderr,"Skipping online adapter without Gemma CUDA assistant\n");
+    }
     const char *learn=getenv("CFLLM_G4_LEARN");
     if (learn && *learn) {
         s->learn=g4_learn_open(m,learn);
@@ -313,6 +322,7 @@ static void release(State *s) {
     if (s->linear) linear_close();
     g4_profile_free(s->profile);
     g4_learn_close(s->learn);
+    free(s->adapter);
     cuda_g4_close(s->gpu);
     free(s->prompt);
     free(s->scores);
@@ -353,18 +363,37 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
 // Keep the target position and KV fixed. The first guess starts from
 // the last accepted target row. Later guesses use the assistant's
 // recurrent state in row one until Gemma verifies the whole tile.
-static int propose(const G4Model *m,State *s,int *ids,int room) {
+static int propose(const G4Model *m,State *s,int *ids,int room,G4Adapter *adapter) {
     int width=room<s->draft_width ? room : s->draft_width;
     int hidden=s->available ? s->available-1 : 0;
     angles(s->local,256,s->pos,10000,NULL);
     angles(s->global,512,s->pos,1000000,m->freq);
     for (int i=1;i<width;i++) {
+        G4Prediction *p=adapter ? &adapter->pending[i-1] : NULL;
         if (embedding(&m->embed,ids[i-1],s->x) ||
-            cuda_g4_guess(s->gpu,s->pos,hidden,s->x,s->local,s->global,ids+i)) return -1;
+            cuda_g4_guess(s->gpu,s->pos,hidden,s->x,s->local,s->global,ids+i,p)) return -1;
+        if (p && (ids[i]=g4_adapt_predict(adapter,p))<0) return -1;
         if (ids[i]<=1 || ids[i]==50 || ids[i]==106) return i;
         hidden=1;
     }
     return width;
+}
+
+static void adapt(State *s,const int *ids,int rows) {
+    // Only the first miss has a valid teacher label. All later
+    // proposals used a prefix that the teacher rejected.
+    int last=s->available-1,updated=0;
+    if (s->available<rows)
+        updated=g4_adapt_update(s->adapter,s->adapter->pending+last,ids[last+1],s->ready[last]);
+    if (s->trace) {
+        int gained=0,lost=0;
+        for (int i=0;i<s->available && i<rows-1;i++) {
+            int base=s->adapter->pending[i].base;
+            gained+=base!=s->ready[i] && ids[i+1]==s->ready[i];
+            lost+=base==s->ready[i] && ids[i+1]!=s->ready[i];
+        }
+        fprintf(stderr,"Gemma adapter updated=%d gained=%d lost=%d\n",updated,gained,lost);
+    }
 }
 
 static int next_token(const G4Model *m,State *s) {
@@ -396,7 +425,7 @@ static int next_token(const G4Model *m,State *s) {
                 rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
             }
             if (!learned && s->assistant && rows<4) {
-                rows=propose(m,s,ids,room);
+                rows=propose(m,s,ids,room,sample ? NULL : s->adapter);
                 if (rows<0) { s->count=0; return -1; }
                 mtp=1;
             }
@@ -418,6 +447,7 @@ static int next_token(const G4Model *m,State *s) {
         if (learned) {
             if (s->available<=2) s->learn_delay=4;
         } else if (mtp) {
+            if (s->adapter && !sample) adapt(s,ids,rows);
             s->draft_width=cf_g4_window(s->draft_width,rows,s->available);
             if (!s->draft_width) { s->backoff=4; s->draft_width=8; }
         } else if (rows>1 && s->available==1) s->backoff=4;

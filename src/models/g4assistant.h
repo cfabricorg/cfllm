@@ -1,6 +1,7 @@
 #ifndef CFLLM_G4ASSISTANT_H
 #define CFLLM_G4ASSISTANT_H
 #include "../kernels/g4cuda.h"
+#include "../kernels/cuda/peaks.h"
 
 // Gemma 4 31B multi-token prediction assistant. Three local layers
 // followed by one global layer share the target's most recent KV banks.
@@ -19,6 +20,12 @@ typedef struct {
 
 int g4_load_assistant(G4Cuda *g,const char *path);
 int cuda_g4_assistant(G4Cuda *g,const G4Assistant *weights);
+// Optional per-proposal observation for the online assistant adapter.
+// Keep one candidate per existing GPU reduction slice.
+typedef struct {
+    float x[G4A_D],score[HEAD_PARTS];
+    int id[HEAD_PARTS],base;
+} G4Prediction;
 int cuda_g4_guess(G4Cuda *g,int pos,int hidden,const float *embedding,
-                  const float *local,const float *global,int *id);
+                  const float *local,const float *global,int *id,G4Prediction *prediction);
 #endif

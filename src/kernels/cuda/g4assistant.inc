@@ -52,7 +52,7 @@ static int g4a_layer(G4Cuda *g,int i,int pos) {
 }
 
 int cuda_g4_guess(G4Cuda *g,int pos,int hidden,const float *embedding,
-                  const float *local,const float *global,int *id) {
+                  const float *local,const float *global,int *id,G4Prediction *p) {
     if (!g || !g->assistant || pos<1 || pos>g->pos || hidden<0 || hidden>=G4_TILE) return 1;
     const G4Assistant *a=g->assistant;
     G4Work *s=g->work;
@@ -71,5 +71,15 @@ int cuda_g4_guess(G4Cuda *g,int pos,int hidden,const float *embedding,
             g4_peaks(g,s->logits,1) ||
             g4a_linear(g,a->post,s->h,s->h+G4_D,G4_D,G4A_D);
     if (check(sync_stream(WORKER_STREAM),"synchronize Gemma assistant") || bad) return 1;
-    return g4_winners(g->host,id,1);
+    if (g4_winners(g->host,id,1)) return 1;
+    if (p) {
+        // The recurrent projection reads s->h and writes a disjoint row.
+        if (check(g4_download(p->x,(unsigned long)s->h,sizeof(p->x)),"read draft feature")) return 1;
+        p->base=*id;
+        for (int i=0;i<HEAD_PARTS;i++) {
+            p->score[i]=g->host->winners[i];
+            p->id[i]=(int)g->host->winners[HEAD_ROWS*HEAD_PARTS+i];
+        }
+    }
+    return 0;
 }

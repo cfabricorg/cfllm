@@ -103,6 +103,8 @@ SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g
 cfllm: src/models/g4profile.h src/models/g4snapshot.h
 SERVER += src/models/g4snapshot.c
 SERVER += src/train/g4learn.c
+SERVER += src/train/g4adapt.c
+cfllm: src/train/g4adapt.h
 SERVER += src/train/g4distill.c src/train/g4fit.c
 cfllm: src/train/g4fit.h
 cfllm: src/train/g4learn.h
@@ -114,7 +116,7 @@ SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models
 cfllm: src/models/fsession.h src/models/freply.inc
 cfllm: src/models/fdecode.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
-G4_CUDA_HEADERS := src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
+G4_CUDA_HEADERS := src/kernels/cuda/peaks.h src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
 SERVER += src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
@@ -757,4 +759,12 @@ $(BUILD)/g4fit-test: tests/g4fit.c src/train/g4fit.c src/train/g4fit.h src/train
 .PHONY: check-g4fit
 check: check-g4fit
 check-g4fit: $(BUILD)/g4fit-test
+	./$<
+
+$(BUILD)/g4adapt-test: tests/g4adapt.c src/train/g4adapt.c src/train/g4adapt.h $(G4_CUDA_HEADERS) $(QWEN4) | $(BUILD)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h %.inc,$^)
+
+.PHONY: check-g4adapt
+check: check-g4adapt
+check-g4adapt: $(BUILD)/g4adapt-test
 	./$<

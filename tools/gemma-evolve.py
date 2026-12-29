@@ -90,6 +90,8 @@ weights={json.dumps(weights)}
         env = dict(os.environ)
         env.pop("CFLLM_G4_PROFILE", None)
         env.pop("CFLLM_G4_LEARN", None)
+        if not fixed_port:
+            env.pop("CFLLM_G4_ADAPT", None)
         if collect:
             env["CFLLM_G4_PROFILE"] = str(args.profile.resolve())
             if args.distill:
