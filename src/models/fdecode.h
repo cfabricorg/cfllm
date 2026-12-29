@@ -21,6 +21,8 @@ typedef struct {
     int image_start;
     float angle[4*256];
     float *angles,*partial;
+    // Optional four host logits rows. Borrows pinned scores or partial.
+    float *tile_scores;
     // Bank zero lives in the normal cache. The three other banks hold
     // recurrent layers only, with no copies of attention keys or values.
     float *snapshots;

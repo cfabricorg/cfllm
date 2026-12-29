@@ -218,7 +218,7 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     long cache=flash_cache(m->shape,e->cap);
     // The four GB reserve includes one row workspace, tokenizer, driver,
     // thread stacks and the OS. Charge each additional worker separately.
-    long extra=sizeof(FlashWork)+8L*e->cap+4L*m->shape->vocab+33554432L;
+    long extra=sizeof(FlashWork)+8L*e->cap+16L*m->shape->vocab+33554432L;
     e->estimate=m->size+cache*workers+4000000000L+(workers-1)*extra;
     if (!budget) budget=32000000000L;
     if (e->estimate>budget) {
@@ -319,7 +319,10 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
         } else if ((s->w=calloc(1,bytes))) {
             // Optional host tile. Allocation failure keeps ordinary decoding.
             if (cap>=4 && (s->model->shape->family!=FLASH_HYBRID || e->snapshots)) {
-                s->partial=malloc(262144*sizeof(float));
+                int scores=4*s->model->shape->vocab;
+                s->partial=malloc((scores>262144 ? scores : 262144)*sizeof(float));
+                if (s->partial) s->tile_scores=s->partial;
+                else s->partial=malloc(262144*sizeof(float));
                 if (s->partial && e->snapshots) s->snapshots=malloc(e->snapshots);
             }
             return 0;
@@ -345,6 +348,14 @@ static const char *piece(void *t,int id,size_t *len) {
     return p;
 }
 
+static int sample_target(FlashSession *q,const float *scores) {
+    FlashState *s=&q->state;
+    int vocab=s->model->shape->vocab;
+    if (s->gpu) for (int i=0;i<vocab;i++)
+        if (!isfinite(scores[i])) return -1;
+    return sample_row(&q->sampling,&q->seed,scores,vocab,piece,q->engine->tokens);
+}
+
 static int advance(FlashSession *q,int token,int predict) {
     FlashState *s=&q->state;
     if (s->pos>=s->cap) return 1;
@@ -352,9 +363,7 @@ static int advance(FlashSession *q,int token,int predict) {
     if (flash_step(s,token,predict ? &q->token : NULL)) return 1;
     if (!predict || !s->sampling) return 0;
     float *scores=s->gpu ? fg_scores(s) : s->w->logits;
-    if (s->gpu) for (int i=0;i<s->model->shape->vocab;i++)
-        if (!isfinite(scores[i])) return 1;
-    q->token=sample_row(&q->sampling,&q->seed,scores,s->model->shape->vocab,piece,q->engine->tokens);
+    q->token=sample_target(q,scores);
     return q->token<0;
 }
 
@@ -371,7 +380,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
     int verify=!(disable && !strcmp(disable,"1")) && flash_can_verify(s) &&
                (!s->image || n>=s->image_start+FV_TOKENS);
-    cf_lookup_init(&q->lookup,sampling,verify ? 4 : 0);
+    cf_lookup_init_scored(&q->lookup,sampling,verify ? 4 : 0);
     const char *trace=getenv("CFLLM_FLASH_TRACE");
     if (trace && !strcmp(trace,"1")) q->lookup.trace=1;
     if (reusable && n==q->greedy_length && n<=s->pos &&
@@ -420,7 +429,7 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
 // Include the committed token in the lookup history. The draft uses
 // only this request's tokens. None of its guesses can reach the caller
 // before the target verifies the corresponding causal prefix.
-static int next_greedy(FlashSession *q,int remaining) {
+static int next_verified(FlashSession *q,int remaining) {
     FlashState *s=&q->state;
     CfLookup *d=&q->lookup;
     int id=cf_lookup_take(d);
@@ -439,6 +448,14 @@ static int next_greedy(FlashSession *q,int remaining) {
         if (ft_stop(q->engine->tokens,d->ids[i])) return advance(q,q->token,1);
     double begin=d->trace ? seconds() : 0;
     if (flash_verify4(s,d->ids,d->ready)) return 1;
+    // Sample exactly the same rows as single-token decoding. The first
+    // correction is live, but all subsequent rows have the wrong prefix.
+    if (s->sampling) for (int i=0;i<4;i++) {
+        int token=sample_target(q,s->tile_scores+i*p->vocab);
+        if (token<0) return 1;
+        d->ready[i]=token;
+        if (i==3 || token!=d->ids[i+1]) break;
+    }
     int used=cf_lookup_commit(d,4,p->eos,-1);
     memcpy(q->history+start,d->ids,used*sizeof(int));
     flash_commit4(s,used);
@@ -451,7 +468,7 @@ static int next_greedy(FlashSession *q,int remaining) {
 
 int fs_next(FlashSession *q,int remaining) {
     active(q,1);
-    int rc=q->lookup.width ? next_greedy(q,remaining) : advance(q,q->token,1);
+    int rc=q->lookup.width ? next_verified(q,remaining) : advance(q,q->token,1);
     active(q,-1);
     if (!rc) return 0;
     q->state.pos=0;

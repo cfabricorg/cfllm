@@ -763,6 +763,12 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
     }
     norm(s,w->x,&m->final,w->h,4,d);
     if (!s->gpu) {
+        if (s->sampling) {
+            four_project(s,&m->out,w->h,s->tile_scores,0);
+            if (s->failed) return 1;
+            s->pos+=4;
+            return 0;
+        }
         for (int i=0;i<4;i++) {
             const FlashMatrix *head=&m->out;
             if (s->greedy) {
@@ -783,7 +789,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
 }
 
 int flash_can_verify(const FlashState *s) {
-    return s->partial && !s->sampling && s->cap>=4 &&
+    return s->partial && (!s->sampling || s->tile_scores) && s->cap>=4 &&
            (s->model->shape->family!=FLASH_HYBRID || s->snapshots);
 }
 

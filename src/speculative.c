@@ -12,9 +12,13 @@ int cf_draft_enabled(void) { return !enabled("CFLLM_NO_DRAFT"); }
 int cf_draft_trace(void) { return enabled("CFLLM_DRAFT_TRACE"); }
 
 void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width) {
+    if (sampling->temperature && sampling->top_k!=1) width=0;
+    cf_lookup_init_scored(d,sampling,width);
+}
+
+void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width) {
     memset(d,0,sizeof(*d));
-    if (width<2 || sampling->guide || (sampling->temperature && sampling->top_k!=1) ||
-        !cf_draft_enabled()) return;
+    if (width<2 || sampling->guide || !cf_draft_enabled()) return;
     d->width=width>CF_LOOKUP_ROWS ? CF_LOOKUP_ROWS : width;
     d->trace=cf_draft_trace();
 }

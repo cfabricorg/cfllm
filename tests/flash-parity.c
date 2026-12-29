@@ -152,16 +152,18 @@ static int dense_parity(Flash *m) {
         int used=hybrid && tile<4 ? prefix[tile] : 4;
         tile++;
         int input[]={20+i,51+i,18+i,7+i},prediction[4];
+        batch.sampling=tile%2;
         if (flash_verify4(&batch,input,prediction)) goto done;
         for (int j=0;j<used;j++) {
-            if (flash_step(&serial,input[j],&a) || a!=prediction[j] ||
+            if (flash_step(&serial,input[j],&a) || (!batch.sampling && a!=prediction[j]) ||
                 serial.gpu->read(x,(FAddr)serial.w->logits,row) ||
                 batch.gpu->read(y,(FAddr)(batch.partial+j*m->shape->vocab),row) ||
-                memcmp(x,y,row)) {
+                memcmp(x,y,row) || (batch.sampling && memcmp(x,batch.tile_scores+j*m->shape->vocab,row))) {
                 fprintf(stderr,"Verification mismatch at %d\n",i+j);
                 goto done;
             }
         }
+        batch.sampling=0;
         flash_commit4(&batch,used);
         if (serial.pos!=batch.pos) goto done;
     }

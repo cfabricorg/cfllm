@@ -31,11 +31,15 @@ static int check_lookup(void) {
     s.temperature=0.7;
     cf_lookup_init(&d,&s,4);
     if (d.width || cf_lookup_take(&d)!=-1) return 1;
+    cf_lookup_init_scored(&d,&s,4);
+    if (d.width!=4) return 1;
     s.top_k=1;
     cf_lookup_init(&d,&s,4);
     if (d.width!=4) return 1;
     s.guide=(struct Guide *)&d;
     cf_lookup_init(&d,&s,4);
+    if (d.width) return 1;
+    cf_lookup_init_scored(&d,&s,4);
     if (d.width) return 1;
     s.guide=NULL;
     setenv("CFLLM_NO_DRAFT","1",1);

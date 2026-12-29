@@ -76,6 +76,13 @@ try:
         assert prefix and full["choices"][0]["message"]["content"].startswith(prefix)
         again = json.loads(request("POST", chat, listing))
         assert again["choices"] == full["choices"]
+        # A shorter tail falls back to single-token draws. Its prefix must
+        # match the longer call, even when the verifier rejected a guess.
+        random_list = dict(listing, temperature=1.15, top_p=.97, top_k=64, seed=6)
+        longer = json.loads(request("POST", chat, random_list))
+        shorter = json.loads(request("POST", chat, dict(random_list, max_tokens=17)))
+        text = shorter["choices"][0]["message"]["content"]
+        assert text and longer["choices"][0]["message"]["content"].startswith(text)
     schema = dict(type="object", required=["city"], additionalProperties=False,
                   properties={"city": {"type": "string", "enum": ["Paris"]}})
     task = dict(body, max_tokens=48, messages=[dict(role="user", content="Get weather for Paris.")])

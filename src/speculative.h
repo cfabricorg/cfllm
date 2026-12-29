@@ -15,6 +15,9 @@ typedef struct {
 int cf_draft_enabled(void);
 int cf_draft_trace(void);
 void cf_lookup_init(CfLookup *d,const Sampling *sampling,int width);
+// For verifiers that can sample each target row in order and stop at
+// the first mismatch without consuming RNG draws for discarded rows.
+void cf_lookup_init_scored(CfLookup *d,const Sampling *sampling,int width);
 // One private memory per sequential decoder. Staged output is discarded
 // on the next begin unless the caller confirms successful delivery.
 CfMemory *cf_memory_open(void);

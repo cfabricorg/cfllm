@@ -4,7 +4,7 @@
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
-enum { FLASH_QUEUE=8, FLASH_PLANS=15, FLASH_LAUNCHES=96*44+8, FLASH_INPUT=4*8192 };
+enum { FLASH_QUEUE=8, FLASH_MODES=6, FLASH_PLANS=3*FLASH_MODES, FLASH_LAUNCHES=96*44+8, FLASH_INPUT=4*8192 };
 typedef struct {
     float winners[2*HEAD_ROWS*HEAD_PARTS],input[FLASH_INPUT],angle[4*256];
     FAddr args[FLASH_LAUNCHES][12];
@@ -52,6 +52,7 @@ void fg_close(FlashState *s) {
     s->gpu=NULL;
     s->w=NULL;
     s->snapshots=NULL;
+    s->tile_scores=NULL;
 }
 
 // Optional, after loading the target. An allocation miss leaves ordinary
@@ -63,8 +64,8 @@ void fg_snapshots(FlashState *s,long bytes) {
 
 int fg_bind(void) { return check(current(ctx),"activate Flash worker"); }
 
-// One pinned output row follows the control ring. Only the final
-// prompt position and generated positions can request these scores.
+// Pinned output rows follow the control ring. Only the final prompt
+// position and generated positions can request these scores.
 float *fg_scores(FlashState *s) {
     return (float *)(s->gpu->host+FLASH_QUEUE);
 }
@@ -164,7 +165,10 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
     void *host;
     FAddr a;
     size_t scores=s->model->shape ? s->model->shape->vocab*sizeof(float) : 0;
-    if (check(alloc_host(&host,FLASH_QUEUE*sizeof(FlashControl)+scores,CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
+    size_t controls=FLASH_QUEUE*sizeof(FlashControl);
+    if (scores && s->cap>=4 && !alloc_host(&host,controls+4*scores,CU_MEMHOSTALLOC_DEVICEMAP))
+        s->tile_scores=(float *)((FlashControl *)host+FLASH_QUEUE);
+    else if (check(alloc_host(&host,controls+scores,CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
     g->host=host;
     if (check(map_host(&a,host,0),"map Flash controls")) return 1;
     g->device=(FlashControl *)a;
@@ -291,10 +295,11 @@ int fg_finish(FlashState *s,int *best) {
     size_t bytes=(char *)(h->args+g->used)-(char *)(h->input+first);
     if (g->bad || check(g->put((FAddr)(d->input+first),h->input+first,bytes,WORKER_STREAM),"Flash arguments")) return 1;
     // Separate short, split and paired attention graphs for each request mode.
-    int mode=s->tile ? (best ? 4 : 3) : sample ? 2 : best ? 1 : 0;
-    g->bad=fg_submit(g,d,&g->plan[mode+5*fg_schedule(s->model->shape,s->pos)]);
+    int mode=(s->tile ? 3 : 0)+(sample ? 2 : best ? 1 : 0);
+    g->bad=fg_submit(g,d,&g->plan[mode+FLASH_MODES*fg_schedule(s->model->shape,s->pos)]);
     if (sample && !g->bad)
-        g->bad=check(g->get(fg_scores(s),(FAddr)s->w->logits,vocab*sizeof(float),WORKER_STREAM),"Flash sampling");
+        g->bad=check(g->get(fg_scores(s),(FAddr)(s->tile ? s->partial : s->w->logits),
+                            rows*vocab*sizeof(float),WORKER_STREAM),"Flash sampling");
     g->used=0;
     g->pending++;
     // Retain a bounded cancellation interval even when each launch
