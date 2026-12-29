@@ -11,7 +11,7 @@ static inline int fg_window(const FlashShape *p) {
 int fg_vision(const FlashVision *v,const float *pixels,const float *angles,float *out);
 int fg_open(FlashState *s,long bytes,FlashState *peer);
 int fg_bind(void);
-int fg_scores(FlashState *s,float *out);
+float *fg_scores(FlashState *s);
 void fg_close(FlashState *s);
 FAddr fg_weight(FlashState *s,const void *ptr);
 void fg_launch(FlashState *s,int op,int blocks,int threads,const FAddr *args,int bytes);

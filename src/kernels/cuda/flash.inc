@@ -2,7 +2,7 @@
 
 // One device argument table, updated in stream order. The pinned ring
 // keeps up to eight prompt positions in flight without a host fence.
-enum { FLASH_QUEUE=8 };
+enum { FLASH_QUEUE=8, FLASH_PLANS=6 };
 typedef struct {
     float winners[2*HEAD_ROWS*HEAD_PARTS],angle[256],input[6144];
     FAddr args[2048][12];
@@ -19,8 +19,9 @@ struct FlashGpu {
     FlashControl *host,*device;
     FAddr weights,params;
     int (*put)(FAddr,const void *,size_t,void *);
+    int (*get)(void *,FAddr,size_t,void *);
     FlashGrid grid[2048];
-    FlashPlan plan[4];
+    FlashPlan plan[FLASH_PLANS];
     struct {
         int (*begin)(void *,int);
         int (*end)(void *,void **);
@@ -38,7 +39,7 @@ void fg_close(FlashState *s) {
     struct FlashGpu *g=s->gpu;
     if (!g) return;
     if (g->used || g->pending) check(sync_stream(WORKER_STREAM),"drain Flash");
-    for (int i=0;i<4;i++) if (g->plan[i].exec)
+    for (int i=0;i<FLASH_PLANS;i++) if (g->plan[i].exec)
         check(g->graph.release(g->plan[i].exec),"release Flash graph");
     if (s->w) check(free_device((FAddr)s->w),"free Flash workspace");
     if (g->weights && !g->borrowed) check(free_device(g->weights),"free Flash weights");
@@ -51,8 +52,10 @@ void fg_close(FlashState *s) {
 
 int fg_bind(void) { return check(current(ctx),"activate Flash worker"); }
 
-int fg_scores(FlashState *s,float *out) {
-    return check(s->gpu->read(out,(FAddr)s->w->logits,4L*s->model->shape->vocab),"Flash sampling");
+// One pinned output row follows the control ring. Only the final
+// prompt position and generated positions can request these scores.
+float *fg_scores(FlashState *s) {
+    return (float *)(s->gpu->host+FLASH_QUEUE);
 }
 
 int fg_open(FlashState *s,long bytes,FlashState *peer) {
@@ -66,11 +69,13 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
         g->borrowed=1;
         g->read=peer->gpu->read;
         g->put=peer->gpu->put;
+        g->get=peer->gpu->get;
         g->graph=peer->gpu->graph;
     } else {
         void *lib=dlopen("libcuda.so.1",RTLD_NOW);
         if (!lib) return 1;
         g->put=dlsym(lib,"cuMemcpyHtoDAsync_v2");
+        g->get=dlsym(lib,"cuMemcpyDtoHAsync_v2");
         g->read=dlsym(lib,"cuMemcpyDtoH_v2");
         g->graph.begin=dlsym(lib,"cuStreamBeginCapture_v2");
         g->graph.end=dlsym(lib,"cuStreamEndCapture");
@@ -81,7 +86,7 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
         if (!g->graph.end || !g->graph.instantiate || !g->graph.run ||
             !g->graph.destroy || !g->graph.release) g->graph.begin=NULL;
         dlclose(lib);
-        if (!g->read || !g->put) return 1;
+        if (!g->read || !g->put || !g->get) return 1;
         if (!s->model->shape) {
             if (LOAD_KERNEL(g->fn[FNORM],fnorm) || LOAD_KERNEL(g->fn[FVEC],fvec) ||
                 LOAD_KERNEL(g->fn[VLINEAR],vlinear) || LOAD_KERNEL(g->fn[VPATCH],vpatch) ||
@@ -100,7 +105,8 @@ int fg_open(FlashState *s,long bytes,FlashState *peer) {
     }
     void *host;
     FAddr a;
-    if (check(alloc_host(&host,FLASH_QUEUE*sizeof(FlashControl),CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
+    size_t scores=s->model->shape ? s->model->shape->vocab*sizeof(float) : 0;
+    if (check(alloc_host(&host,FLASH_QUEUE*sizeof(FlashControl)+scores,CU_MEMHOSTALLOC_DEVICEMAP),"Flash controls")) return 1;
     g->host=host;
     if (check(map_host(&a,host,0),"map Flash controls")) return 1;
     g->device=(FlashControl *)a;
@@ -201,7 +207,8 @@ static int fg_submit(struct FlashGpu *g,FlashControl *d,FlashPlan *plan) {
 int fg_finish(FlashState *s,int *best) {
     struct FlashGpu *g=s->gpu;
     int vocab=best ? s->model->shape->vocab : 0;
-    if (best) {
+    int sample=best && s->sampling;
+    if (best && !sample) {
         FAddr args[]={(FAddr)s->w->logits,(FAddr)g->device->winners,vocab};
         fg_launch(s,FPEAKS,HEAD_PARTS/4,128,args,sizeof(args));
     }
@@ -209,12 +216,16 @@ int fg_finish(FlashState *s,int *best) {
     FlashControl *h=&g->host[g->pending];
     size_t bytes=(char *)(h->args+g->used)-(char *)h->angle;
     if (g->bad || check(g->put((FAddr)d->angle,h->angle,bytes,WORKER_STREAM),"Flash arguments")) return 1;
-    g->bad=fg_submit(g,d,&g->plan[(best!=NULL)+2*(s->pos>fg_window(s->model->shape))]);
+    // Prefill, greedy and sampling each have short and split attention graphs.
+    int mode=sample ? 2 : best ? 1 : 0;
+    g->bad=fg_submit(g,d,&g->plan[mode+3*(s->pos>fg_window(s->model->shape))]);
+    if (sample && !g->bad)
+        g->bad=check(g->get(fg_scores(s),(FAddr)s->w->logits,vocab*sizeof(float),WORKER_STREAM),"Flash sampling");
     g->used=0;
     g->pending++;
     if (!best && !g->bad && g->pending<FLASH_QUEUE) return 0;
     if (fg_drain(s) || g->bad) return 1;
-    if (best) {
+    if (best && !sample) {
         float *scores=g->host->winners;
         int win=0;
         for (int i=0;i*HEAD_SLICE<vocab;i++) {

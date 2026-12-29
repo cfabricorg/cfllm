@@ -48,7 +48,6 @@ void fs_free(FlashSession *q) {
     else free(q->state.w);
     free(q->prompt);
     free(q->history);
-    free(q->scores);
     memset(q,0,sizeof(*q));
 }
 
@@ -62,8 +61,7 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
     q->prompt=malloc(cap*sizeof(int));
     q->history=malloc(cap*sizeof(int));
-    q->scores=malloc(e->model.shape->vocab*sizeof(float));
-    if (q->prompt && q->history && q->scores) {
+    if (q->prompt && q->history) {
         if (e->cuda) {
             if (!fg_open(s,bytes,peer ? &peer->state : NULL)) return 0;
         } else if ((s->w=calloc(1,bytes))) return 0;
@@ -92,9 +90,10 @@ static int advance(FlashSession *q,int token,int predict) {
     if (s->pos>=s->cap) return 1;
     q->history[s->pos]=token;
     if (flash_step(s,token,predict ? &q->token : NULL)) return 1;
-    if (!predict || (!q->sampling.guide && (!q->sampling.temperature || q->sampling.top_k==1))) return 0;
-    float *scores=s->gpu ? q->scores : s->w->logits;
-    if (s->gpu && fg_scores(s,scores)) return 1;
+    if (!predict || !s->sampling) return 0;
+    float *scores=s->gpu ? fg_scores(s) : s->w->logits;
+    if (s->gpu) for (int i=0;i<s->model->shape->vocab;i++)
+        if (!isfinite(scores[i])) return 1;
     q->token=sample_row(&q->sampling,&q->seed,scores,s->model->shape->vocab,piece,q->engine->tokens);
     return q->token<0;
 }
@@ -105,6 +104,7 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     FlashState *s=&q->state;
     if (n<1 || n>s->cap) return 1;
     q->sampling=*sampling;
+    s->sampling=sampling->guide || (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int i=0;
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;

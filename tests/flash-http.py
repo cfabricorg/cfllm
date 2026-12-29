@@ -73,15 +73,18 @@ try:
     cancel.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     cancel.close()
 
-    def verify(addend):
+    def verify(case):
+        addend, sample = case
         prompt = f"What is 2+{addend}? Answer with one digit."
         payload = dict(body, messages=[dict(role="user", content=prompt)])
+        if sample:
+            payload.update(temperature=.01, top_k=2, seed=7)
         answer = json.loads(request("POST", chat, payload))
         text = answer["choices"][0]["message"]["content"].strip()
         assert text == str(2 + addend), answer
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(verify, [2, 3, 3, 2]))
+        list(pool.map(verify, [(2, True), (3, True), (3, False), (2, False)]))
     print("Flash chat, streaming, sampling, schemas, tool calls and cancellation passed")
 finally:
     proc.terminate()

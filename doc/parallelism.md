@@ -504,7 +504,10 @@ partial softmax sums before gating. CUDA graphs
 are private to each worker and keyed by the launch sequence and sizes.
 `froute` uses one warp for deterministic selection across 64 or 128
 experts. `fvec` assigns one lane to each residual, activation or mixture
-channel. Vocabulary slices use `peaks` and a host reduction.
+channel. Greedy generation uses `peaks` and a host reduction. For
+sampling and constrained decoding, the worker skips that reduction and
+queues the logits copy to a private pinned row on its own stream. One
+stream wait makes the row available to the CPU sampler.
 For Qwen3.5, `fconv` owns the history of one channel per lane and
 `fdelta` updates one row of recurrent state per warp in sequence order.
 

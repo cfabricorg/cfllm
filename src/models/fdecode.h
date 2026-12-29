@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     const Flash *model;
     FlashWork *w;
-    int pos,cap;
+    int pos,cap,sampling;
     const float *image;
     int image_start;
     float angle[256];

@@ -18,7 +18,6 @@ typedef struct {
     int token,cached;
     unsigned seed;
     Sampling sampling;
-    float *scores;
 } FlashSession;
 
 int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
