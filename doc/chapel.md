@@ -211,6 +211,15 @@ synthetic inputs. CFabric checks every result against its CPU reference.
 The build verifies offline PTX replay, then embeds the selected thread
 counts and load variants. JSON profiles stay in `build/qwen4-profiles/`.
 
+Before publishing the profile, [the mixer trial](../tools/tune-mixer.c)
+compares the tuned 8192 × 256 projection plus its four-stream reduction
+with the fused packed mixer. The two paths must write byte-identical
+outputs for each batch width. The trial alternates launch order for ten
+pairs of 16 iterations. It selects two grids only if they finish at least
+5% faster in eight or more pairs. Otherwise the profile retains the
+one-grid mixer, avoiding an extra launch and 8192 temporary FP32 values
+per token. This final comparison reruns on each explicit tuning build.
+
 Run the target on an idle GPU. Use `TILE_REPEATS=16` to increase the
 default eight launches per trial. CFabric caches measurements by device,
 driver, shape, repetition count and generated PTX. The tuned binary falls

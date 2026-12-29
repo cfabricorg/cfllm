@@ -432,7 +432,7 @@ TILE_REPEATS ?= 8
 .PHONY: tune-qwen4 check-qwen4-tuned refresh-tile-profile
 tune-qwen4: $(BUILD)/cfllm-tuned
 
-$(BUILD)/qwen4-tuned.h: refresh-tile-profile tools/tune-qwen4.sh $(BUILD)/embed-ptx $(BUILD)/tiled.ptx
+$(BUILD)/qwen4-tuned.h: refresh-tile-profile tools/tune-qwen4.sh tools/tune-mixer.c $(BUILD)/device.h
 	sh tools/tune-qwen4.sh "$(CF)" "$(BUILD)" "$(TILE_REPEATS)"
 
 $(BUILD)/cuda-tuned.o: src/kernels/cuda.c $(G4_CUDA_HEADERS) src/kernels/draft.h src/kernels/cuda.h src/kernels/cuda/replay.h $(BUILD)/device.h $(BUILD)/qwen4-tuned.h $(CF)

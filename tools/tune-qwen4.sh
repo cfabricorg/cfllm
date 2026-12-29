@@ -55,4 +55,12 @@ fi
 echo 'static const TileChoice tile_choices[] = {' >>"$tmp/header"
 cat "$tmp/shapes" >>"$tmp/header"
 echo '};' >>"$tmp/header"
-mv "$tmp/header" "$build/qwen4-tuned.h"
+# Use the provisional projection choices to measure the complete mixer.
+# Publish the header only after both paths agree at every token width.
+mv "$tmp/header" "$tmp/qwen4-tuned.h"
+"$cf" --grow-buffers -DCFLLM_TUNED -DCFLLM_MEASURE_MIXER -I"$tmp" -I"$build" \
+    --link -o "$tmp/tune-mixer" tools/tune-mixer.c src/kernels/cuda.c
+unset CFLLM_DISABLE_TILE_PROFILE CFLLM_CUDA_ROUTE
+"$tmp/tune-mixer" >"$tmp/mixer"
+cat "$tmp/mixer" >>"$tmp/qwen4-tuned.h"
+mv "$tmp/qwen4-tuned.h" "$build/qwen4-tuned.h"
