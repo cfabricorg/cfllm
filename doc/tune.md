@@ -349,14 +349,24 @@ to the city, duration and units in the forecast case.
 | Gemma 4 31B, three arguments | Two Gemma examples, read-only | 2.51 s | 6.07 s | 57.86 |
 | Compact Gemma 4, three arguments | Off | 8.66 s | 47.73 s | 7.35 |
 | Compact Gemma 4, three arguments | Two Gemma examples, read-only | 2.14 s | 5.20 s | 67.44 |
-| Qwen3 8B, three arguments | Off | 7.75 s | 36.07 s | 12.45 |
-| Qwen3 8B, three arguments | Two Gemma examples, read-only | 3.56 s | 5.58 s | 80.45 |
+| Qwen3 8B, three arguments | Off | 6.83 s | 29.93 s | 15.00 |
+| Qwen3 8B, three arguments | Online | 5.21 s | 5.33 s | 84.31 |
+| Qwen3 8B, three arguments | Two Gemma examples, read-only | 2.66 s | 5.29 s | 84.84 |
+| Qwen3 8B, three arguments | Same examples and a Q/V adapter | 2.10 s | 5.36 s | 83.79 |
+| Qwen4 35B-A3B, three arguments | Off | 5.89 s | 25.52 s | 27.43 |
+| Qwen4 35B-A3B, three arguments | Online | 4.80 s | 11.74 s | 59.62 |
+| Qwen4 35B-A3B, three arguments | Two Gemma examples, read-only | 5.41 s | 10.68 s | 65.57 |
 | Qwen3 8B, one argument | Off | 4.92 s | 18.86 s | 12.78 |
 | Qwen3 8B, one argument | Online | 4.24 s | 2.81 s | 85.89 |
 | Qwen3 8B, one argument | Nine Gemma examples, read-only | 2.59 s | 2.83 s | 85.03 |
 
 The first pair includes cold inference after the server starts listening.
 The three-argument runs used the forecast client without `--weather`.
+The Qwen runs used CUDA Tensor Cores. The Q/V adapter used two layers
+and rank four, trained for one epoch on the same pair. Adapter loading
+precedes the timer. All 17 calls already had the right arguments on
+the base models. The adapter run checks that verification still works
+with changed weights.
 For the read-only runs we collected Paris and Osaka from the full
 Gemma teacher, stopped the teacher, then served each model with those
 two examples. The compact checkpoint used 16,128 feed-forward channels.
