@@ -84,7 +84,7 @@ static int dense(void) {
     return 0;
 }
 
-// Compare the two four-token halves of each 256-output strip with
+// Compare paired channels for four and eight tokens against
 // serial projections. A shifted input must use the general kernel.
 static int split_projection(void) {
     static float storage[8*10240+2], result[8*2048+1], ref[8*2048];
@@ -103,12 +103,12 @@ static int split_projection(void) {
             int row=t*256+255;
             if (different(ref[t*2048+row],cf_bf16_dot(x+t*cols,w+row*cols,cols))) goto done;
         }
-        for (int shift=0; shift<2; shift++) {
-            if (shift) memmove(x+1,x,8*cols*sizeof(float));
+        for (int shift=0; shift<2; shift++) for (int n=4; n<=8; n+=4) {
+            for (int i=0; i<n*cols; i++) x[i+shift]=(i%53-26)*0.03125f;
             memset(result,0,sizeof(result));
-            result[8*2048]=37;
-            if (cuda_project_group(8,x+shift,&projection,1) || result[8*2048]!=37 ||
-                memcmp(result,ref,sizeof(ref))) goto done;
+            result[n*2048]=37;
+            if (cuda_project_group(n,x+shift,&projection,1) || result[n*2048]!=37 ||
+                memcmp(result,ref,n*2048*sizeof(float))) goto done;
             // Straddle a strip and finish inside the next one. An even
             // total can still hide an odd matrix boundary in the middle.
             int sizes[][4]={{130,0,0,0},{62,68,2,128},{62,67,3,128},{64,65,0,0}};
@@ -118,18 +118,18 @@ static int split_projection(void) {
                 int count=0, start=0;
                 while (count<4 && sizes[g][count]) {
                     int rows=sizes[g][count];
-                    float *out=result+8*start+count;
+                    float *out=result+n*start+count;
                     ops[count]=(CudaOutput){w+start*cols,out,rows,cols};
-                    out[8*rows]=-123;
+                    out[n*rows]=-123;
                     start+=rows;
                     count++;
                 }
-                if (cuda_project_group(8,x+shift,ops,count)) goto done;
+                if (cuda_project_group(n,x+shift,ops,count)) goto done;
                 start=0;
                 for (int i=0; i<count; i++) {
                     int rows=ops[i].rows;
-                    if (ops[i].out[8*rows]!=-123) goto done;
-                    for (int t=0; t<8; t++)
+                    if (ops[i].out[n*rows]!=-123) goto done;
+                    for (int t=0; t<n; t++)
                         if (memcmp(ops[i].out+t*rows,ref+t*2048+start,rows*sizeof(float))) goto done;
                     start+=rows;
                 }

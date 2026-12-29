@@ -21,6 +21,15 @@ rows = [
     (101, 102, "cf_attention", 16), (103, 105, "cf_prefill", 2336),
 ]
 assert list(tools["attention_intervals"](rows)) == [(15, 0), (10, 5), (20, 11), (1, 0)]
+# Paired four-token grids keep four channels per block. Eight-token
+# grids cover the same channels twice, once per group of four tokens.
+for kernel, grid, small in (("cf_split4", 2336, 16), ("cf_split8", 4672, 64)):
+    trace = [(0, 2, kernel, grid), (3, 5, "cf_qrope", 72), (6, 8, "cf_attention", 16),
+             (8, 9, "cf_hctiled", 128), (9, 10, kernel, small), (11, 12, "cf_tiled", 192)]
+    assert list(tools["attention_intervals"](trace)) == [(4, 2)]
+    with redirect_stdout(StringIO()) as output:
+        tools["report"](trace, 10)
+    assert "cf_tiled[qkvz]" in output.getvalue()
 # The mixer up projection and QKV can both use a 128-block packed grid.
 for producer in ("cf_hcdown", "cf_hcdown8"):
     trace = [(0, 1, producer, 260), (2, 3, "cf_tiled", 128),

@@ -51,12 +51,13 @@ def relaunch_gaps(rows, waits, launches):
 
 def attention_intervals(rows):
     """Include any rotary and index kernels between target QKV and attention."""
-    # Four outputs per block. The indexer can add just its pooled keys
-    # (128 rows) or both the queries and keys (640 rows).
-    grids = {(8192 + 512 + 512 + extra) // 4 for extra in (0, 128, 640)}
+    # Include the old four-output grids and the two-warp split8 grids.
+    # The indexer adds pooled keys alone or both queries and keys.
+    grids = {(8192 + 512 + 512 + extra) // width
+             for extra in (0, 128, 640) for width in (2, 4)}
     start = None
     for a, b, name, grid in rows:
-        if (name in ("cf_bf16", "cf_split8") or name.startswith("cf_prefill")) and grid in grids:
+        if (name in ("cf_bf16", "cf_split4", "cf_split8") or name.startswith("cf_prefill")) and grid in grids:
             start, busy = b, 0
         elif start is not None:
             if name in ("cf_qrope", "cf_qscore", "cf_qscore16", "cf_qscoretile"):
@@ -87,13 +88,14 @@ def report(rows, limit, waits=None, launches=None):
             tag = grid
             if grid == 128 and last in ("cf_hcdown", "cf_hcdown8"):
                 tag = "mixer-up"
-            elif last in ("cf_hcmix", "cf_hctiled", "cf_bf16[16]", "cf_split8[32]") or (
+            elif last in ("cf_hcmix", "cf_hctiled", "cf_bf16[16]", "cf_split4[16]",
+                          "cf_split8[32]", "cf_split8[64]") or (
                     last and last.startswith("cf_prefill") and last.endswith("[16]")):
                 tag = {128: "qkv", 192: "qkvz"}.get(grid, grid)
             elif grid == 64 and last == "cf_tiled[qkv]":
                 tag = "z"
             name += f"[{tag}]"
-        elif name == "cf_split8":
+        elif name in ("cf_split4", "cf_split8"):
             # Use the producer to distinguish equal-sized output grids.
             tag = {"cf_gate": "delta-out", "cf_attention": "attn-out",
                    "cf_attnmerge": "attn-out", "cf_swiglu": "draft-down",

@@ -29,8 +29,12 @@
 void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned cols) {
     unsigned lane=cf_cuda_lane();
     unsigned warp=__cf_tid()/32;
+#ifdef SPLIT_FOUR
+    unsigned token=0, row=warp*2;
+#else
     unsigned token=(warp/64%2)*4;
     unsigned row=warp/128*128+warp%64*2;
+#endif
     if (row>=rows) return;
     SELECT_PROJECTION();
     x+=token*cols;

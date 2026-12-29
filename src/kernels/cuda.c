@@ -42,7 +42,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *qroute;
-static void *packer, *tiled, *hctiled, *split8, *qrope;
+static void *packer, *tiled, *hctiled, *split4, *split8, *qrope;
 static void *tiles[9], *hcres, *hcdown, *hcdown8, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
@@ -275,6 +275,7 @@ int cuda_start(void) {
            LOAD_KERNEL(tiles[6],prefill6) ||
            LOAD_KERNEL(tiles[7],prefill7) ||
            LOAD_KERNEL(tiles[8],prefill8) ||
+           LOAD_KERNEL(split4,split4) ||
            LOAD_KERNEL(split8,split8) ||
            LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
@@ -509,12 +510,15 @@ static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,i
 }
 
 // The two-channel grid must never straddle a matrix boundary. Each
-// 128-output strip uses 16 blocks for tokens 0..3, then 16 for 4..7.
+// 128-output strip uses 64 warps for tokens 0..3 and 64 more for 4..7.
 // Large vocabulary projections favor reading each weight only once.
 static int enqueue_dense(int n,unsigned long *args,unsigned long boundaries) {
     unsigned rows=args[3];
-    if (n==8 && rows>=64 && rows<=12288 && !(boundaries&1) && !(args[1]&7))
-        return enqueue_values(split8,args,((rows+127)/128)*32,128,WORKER_STREAM);
+    if ((n==4 || n==8) && rows>=64 && rows<=12288 && !(boundaries&1) && !(args[1]&7)) {
+        // Each of the two warps projects two channels for four tokens.
+        if (n==4) return enqueue_values(split4,args,(rows+3)/4,64,WORKER_STREAM);
+        return enqueue_values(split8,args,((rows+127)/128)*64,64,WORKER_STREAM);
+    }
     return enqueue(tiles[n],args,(rows+3)/4,128,WORKER_STREAM);
 }
 
