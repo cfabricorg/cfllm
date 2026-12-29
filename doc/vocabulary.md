@@ -1,5 +1,8 @@
 # Vocabulary and experts
 
+To build a smaller checkpoint, follow [Prune routed experts](expert-pruning.md)
+from collecting prompts through testing a mask and checking the export.
+
 ## Inspect tokens
 
 ```sh

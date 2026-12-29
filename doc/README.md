@@ -21,6 +21,7 @@ a gateway that expects a separate server on port 8000.
 | Code with a local model | [Coding tools, edits and project-specific training](coding.md) |
 | Speed up generation | [Draft verification](gpu.md#automatic-speculative-decoding) · [Learn from replies](tune.md#learn-from-completed-server-replies) · [Measure the difference](testing.md#benchmark-generation) |
 | Change a model | [Distill chat examples](tune.md#distill-a-chat-teacher-into-a-smaller-model) · [Train a LoRA adapter](tune.md) · [Build and grade a smaller Gemma](gemma-specialization.md) |
+| Prune routed experts | [Inspect tokens and routing](vocabulary.md) · [Choose experts and export a smaller Qwen4](expert-pruning.md) |
 
 Use `./cfllm -h` for commands, `./cfllm help run` for one command, and
 `./cfllm help options` or `./cfllm help env` for overrides. Run examples

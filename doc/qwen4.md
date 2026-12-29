@@ -135,6 +135,9 @@ minimize latency. Blocking lets the worker sleep, which can reduce throughput.
 
 ## Expert routing and precision
 
+See [Prune routed experts](expert-pruning.md) to measure which experts your
+workload uses and export a smaller NVFP4 target.
+
 With `expert_mass = 82` under `[snapshot]`, the router keeps the
 shortest prefix of four, six or eight experts covering
 at least 82% of the top-eight probability mass, then renormalizes their
