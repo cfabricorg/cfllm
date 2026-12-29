@@ -107,10 +107,28 @@ static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out
     q_parallel(rows,&r);
 }
 
+typedef struct {
+    const float *x,*weight;
+    float *y;
+    int count,stride,cols;
+    float eps;
+} NormJob;
+
+static void norm_rows(void *arg,int lane,int lanes) {
+    NormJob *j=arg;
+    for (int i=j->count*lane/lanes;i<j->count*(lane+1)/lanes;i++)
+        cf_rms_row(j->x+i*j->stride,j->weight,j->y+i*j->stride,j->cols,j->eps);
+}
+
 static void norm(FlashState *s,const float *x,const FlashMatrix *m,float *y,int count,int stride) {
     if (s->gpu) {
         FAddr a[]={(FAddr)x,fg_weight(s,m->data),(FAddr)y,m->cols,stride,fg_float(s->model->shape->eps)};
         fg_launch(s,FNORM,count,256,a,sizeof(a));
+        return;
+    }
+    if (count>=8) {
+        NormJob j={x,(const float *)m->data,y,count,stride,m->cols,s->model->shape->eps};
+        q_parallel(norm_rows,&j);
         return;
     }
     for (int i=0;i<count;i++)
@@ -126,10 +144,26 @@ static void add(FlashState *s,float *x,const float *y,int n) {
     for (int i=0;i<n;i++) x[i]+=y[i];
 }
 
+typedef struct {
+    float *gate,*up;
+    int n;
+} ActJob;
+
+static void act_rows(void *arg,int lane,int lanes) {
+    ActJob *j=arg;
+    for (int i=j->n*lane/lanes;i<j->n*(lane+1)/lanes;i++)
+        j->gate[i]=j->gate[i]/(1+expf(-j->gate[i]))*j->up[i];
+}
+
 static void activate(FlashState *s,float *gate,const float *up,int n) {
     if (s->gpu) {
         FAddr a[]={(FAddr)gate,(FAddr)up,n,1,0,0,0};
         fg_launch(s,FVEC,(n+255)/256,256,a,sizeof(a));
+        return;
+    }
+    if (n>=4096) {
+        ActJob j={gate,(float *)up,n};
+        q_parallel(act_rows,&j);
         return;
     }
     for (int i=0;i<n;i++) gate[i]=gate[i]/(1+expf(-gate[i]))*up[i];
@@ -300,6 +334,36 @@ static void rotate(FlashState *s,float *x,int count,int step,int adjacent) {
             x[2*i+1]=c*b+d*a;
         }
     }
+}
+
+// Batched CPU rotary across tile positions: angles holds one rot
+// row per position, so no per-position s->angle staging is needed.
+typedef struct {
+    float *x;
+    const float *angles;
+    int rot,heads,step,adjacent,npos;
+} RotMulti;
+
+static void rot_multi_rows(void *arg,int lane,int lanes) {
+    RotMulti *j=arg;
+    int half=j->rot/2,total=j->npos*j->heads;
+    for (int idx=total*lane/lanes;idx<total*(lane+1)/lanes;idx++) {
+        int i=idx/j->heads,h=idx%j->heads;
+        float *x=j->x+((long)i*j->heads+h)*j->step;
+        const float *ang=j->angles+(long)i*j->rot;
+        if (!j->adjacent) cf_rotate_halves(x,ang,half);
+        else for (int t=0;t<half;t++) {
+            float a=x[2*t],b=x[2*t+1],c=ang[t],d=ang[half+t];
+            x[2*t]=c*a-d*b;
+            x[2*t+1]=c*b+d*a;
+        }
+    }
+}
+
+static void rotate_positions(FlashState *s,float *x,const float *angles,int npos,
+                             int heads,int step,int adjacent) {
+    RotMulti j={x,angles,s->model->shape->rot,heads,step,adjacent,npos};
+    q_parallel(rot_multi_rows,&j);
 }
 
 typedef struct {
@@ -777,6 +841,7 @@ static int text_position(const FlashState *s,int pos) {
 }
 
 
+
 static int dense_verify(FlashState *s,const int *tokens,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
@@ -990,11 +1055,8 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
             norm(s,ws.k,&b->kn,ws.k,n*p->kv,p->head);
         }
         int adjacent=p->family==FLASH_LLAMA3;
-        for (int i=0;i<n;i++) {
-            memcpy(s->angle,(s->window ? ws.local : ws.global)+i*p->rot,p->rot*sizeof(float));
-            rotate(s,ws.q+i*h,p->heads,p->head,adjacent);
-            rotate(s,ws.k+i*k,p->kv,p->head,adjacent);
-        }
+        rotate_positions(s,ws.q,s->window ? ws.local : ws.global,n,p->heads,p->head,adjacent);
+        rotate_positions(s,ws.k,s->window ? ws.local : ws.global,n,p->kv,p->head,adjacent);
         for (int i=0;i<n;i++) {
             s->pos=start+i;
             memcpy(sw->q,ws.q+i*h,h*sizeof(float));
