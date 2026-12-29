@@ -15,10 +15,14 @@ for option in '--rank 0' '--rank 129' '--alpha NaN' '--lr 0' '--layers 37' '--ac
     reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --lora qv $option
 done
 reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --lora head --rank 3
+reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --lora head --prefix-cache "$tmp/cache"
+reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --lora qv --prefix-cache "$tmp/bad"
 test ! -f "$tmp/bad"
 # Unequal target counts, a partial batch and a non-unit low-rank scale.
 set -- --lora qv --layers 2 --rank 3 --alpha 6 --lr 1e-3 --accum 3 --threads 12
-PATH="" ./cfllm tune qwen3 "$model" - "$tmp/one" "$@" <"$tmp/train" >"$tmp/first"
+PATH="" ./cfllm tune qwen3 "$model" - "$tmp/one" "$@" --prefix-cache "$tmp/cache" <"$tmp/train" >"$tmp/first" 2>"$tmp/log"
+grep -q 'Saved Qwen3 prefix cache' "$tmp/log"
+test -s "$tmp/cache"
 grep -q '"module":"qv","rank":3,"layers":2,"parameters":79872,"alpha":6,' "$tmp/first"
 grep -q '"accum":3,"rows":2,"turns":2,' "$tmp/first"
 grep -q '"epochs":1,"steps":1,' "$tmp/first"
@@ -26,7 +30,20 @@ reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/one" "$@"
 reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --resume "$tmp/one" --rank 4
 reject ./cfllm tune qwen3 "$model" "$tmp/pair" "$tmp/bad" --resume "$tmp/one"
 test ! -f "$tmp/bad"
-./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/two" --resume "$tmp/one" --threads 8 >"$tmp/resumed"
+./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/two" --resume "$tmp/one" --threads 8 --prefix-cache "$tmp/cache" >"$tmp/resumed" 2>"$tmp/log"
+grep -q 'Reused Qwen3 prefix cache' "$tmp/log"
+# Neither a changed dataset, an added eval set nor damaged bytes may be
+# silently reused or overwrite the user's file.
+cp "$tmp/cache" "$tmp/original"
+reject ./cfllm tune qwen3 "$model" "$tmp/pair" "$tmp/bad" "$@" --prefix-cache "$tmp/cache"
+reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" "$@" --prefix-cache "$tmp/cache" --eval "$tmp/pair"
+reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" --lora qv --layers 1 --prefix-cache "$tmp/cache"
+cmp "$tmp/cache" "$tmp/original"
+printf x >>"$tmp/cache"
+reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" "$@" --prefix-cache "$tmp/cache"
+head -c 100 "$tmp/original" >"$tmp/cache"
+reject ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/bad" "$@" --prefix-cache "$tmp/cache"
+test ! -f "$tmp/bad"
 ./cfllm tune qwen3 "$model" "$tmp/train" "$tmp/full" "$@" --epochs 2 --eval "$tmp/pair" >"$tmp/report"
 cmp "$tmp/two" "$tmp/full"
 grep -q '"epochs":2,"steps":2,' "$tmp/report"

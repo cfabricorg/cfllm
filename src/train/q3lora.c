@@ -5,6 +5,10 @@
 #include "lora.h"
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+extern int link(const char *,const char *);
 
 enum { MaxEpochs=10000, MaxAccum=65536, PrefixBytes=512*1024*1024 };
 static const Q3Id seed=14695981039346656037ULL;
@@ -215,13 +219,7 @@ static void reserve_prefix(Dataset *d,int *longest) {
     }
 }
 
-static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d,Dataset *held) {
-    int first=Q3_LAYERS-a->h.opt.layers;
-    if (!first) return 0;
-    int longest=0;
-    reserve_prefix(d,&longest);
-    if (held) reserve_prefix(held,&longest);
-    if (!longest) return 0;
+static int build_prefix(const Q3Model *m,int first,int longest,Dataset *d,Dataset *held) {
     Q3State *s=q3_state(m,longest);
     if (!s) return 1;
     Turn *prev=NULL;
@@ -249,6 +247,91 @@ static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d,Dataset *he
     }
     q3_free(s);
     return bad;
+}
+
+// Derived FP32 inputs only. The dataset fingerprints include token IDs,
+// target boundaries and projection mode. Rank and AdamW settings have no
+// effect until the first trainable layer.
+typedef struct {
+    char format[8];
+    Q3Id base,train,eval;
+    int first,kv;
+} PrefixKey;
+
+static int prefix_io(FILE *f,int write_cache,const PrefixKey *key,Dataset *train,Dataset *held) {
+    PrefixKey header;
+    if (write_cache) {
+        if (fwrite(key,sizeof(*key),1,f)!=1) return 1;
+    } else if (fread(&header,sizeof(header),1,f)!=1 || memcmp(&header,key,sizeof(header))) return 1;
+    Q3Id sum=q3_hash(seed,key,sizeof(*key));
+    Dataset *sets[]={train,held};
+    for (int i=0;i<2 && sets[i];i++) {
+        for (Turn *t=sets[i]->first;t;t=t->next) {
+            // Derive every size from the current dataset and cache budget.
+            // Include skipped turns so a different allocation plan fails.
+            int n=t->prefix ? t->count-1 : 0;
+            sum=q3_hash(sum,&n,sizeof(n));
+            if (!n) continue;
+            size_t bytes=sizeof(float)*n*Q3_D;
+            if (write_cache) {
+                if (fwrite(t->prefix,bytes,1,f)!=1) return 1;
+            } else if (fread(t->prefix,bytes,1,f)!=1) return 1;
+            sum=q3_hash(sum,t->prefix,bytes);
+        }
+    }
+    if (write_cache) return fwrite(&sum,sizeof(sum),1,f)!=1;
+    Q3Id stored;
+    return fread(&stored,sizeof(stored),1,f)!=1 || stored!=sum || fgetc(f)!=EOF || ferror(f);
+}
+
+// Publish private activations only after a complete write. Never replace
+// an existing file, including another training process's completed cache.
+static int save_prefix(const char *path,const PrefixKey *key,Dataset *train,Dataset *held) {
+    char tmp[4096];
+    int n=snprintf(tmp,sizeof(tmp),"%s.XXXXXX",path);
+    if (n<0 || (size_t)n>=sizeof(tmp)) return 1;
+    int fd=mkstemp(tmp);
+    if (fd<0) return 1;
+    FILE *f=fdopen(fd,"wb");
+    int bad=!f || prefix_io(f,1,key,train,held);
+    if (!f) close(fd);
+    else if (fclose(f)) bad=1;
+    if (!bad && link(tmp,path)) bad=1;
+    unlink(tmp);
+    return bad;
+}
+
+static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d,Dataset *held,const char *path) {
+    int first=Q3_LAYERS-a->h.opt.layers;
+    int longest=0;
+    if (first) {
+        reserve_prefix(d,&longest);
+        if (held) reserve_prefix(held,&longest);
+    }
+    if (!path) return longest && build_prefix(m,first,longest,d,held);
+    if (!longest) {
+        fprintf(stderr,"--prefix-cache needs frozen layers and at least one cacheable turn\n");
+        return 1;
+    }
+    int kv=m->attend ? linear_attention_capacity() : 0;
+    PrefixKey key={"CFQ3PF01",a->h.base,d->data,held ? held->data : 0,first,kv<longest ? kv : longest};
+    struct stat st;
+    if (!lstat(path,&st)) {
+        FILE *f=S_ISREG(st.st_mode) ? fopen(path,"rb") : NULL;
+        int bad=!f || prefix_io(f,0,&key,d,held);
+        if (f && fclose(f)) bad=1;
+        if (bad) fprintf(stderr,"Invalid or incompatible Qwen3 prefix cache: %s\n",path);
+        else fprintf(stderr,"Reused Qwen3 prefix cache: %s\n",path);
+        return bad;
+    }
+    if (errno!=ENOENT) { perror(path); return 1; }
+    if (build_prefix(m,first,longest,d,held)) return 1;
+    if (save_prefix(path,&key,d,held)) {
+        fprintf(stderr,"Cannot save Qwen3 prefix cache: %s\n",path);
+        return 1;
+    }
+    fprintf(stderr,"Saved Qwen3 prefix cache: %s\n",path);
+    return 0;
 }
 
 static int update(Adapter *a,float *grad,long labels) {
@@ -310,7 +393,8 @@ static void counts(const Dataset *d) {
 }
 
 int q3_fit_qv(const Q3Model *m,const char *dir,const char *data,const char *output,
-              const char *eval,const char *resume,int epochs,const Q3Options *options) {
+              const char *eval,const char *resume,const char *cache,
+              int epochs,const Q3Options *options) {
     Adapter a={0};
     Dataset d={0},held={0};
     Score before={0},after={0},baseline={0},test={0};
@@ -326,7 +410,7 @@ int q3_fit_qv(const Q3Model *m,const char *dir,const char *data,const char *outp
     }
     a.h.data=d.data;
     grad=calloc(a.h.count,sizeof(float));
-    if (!grad || cache_prefix(m,&a,&d,&held) ||
+    if (!grad || cache_prefix(m,&a,&d,&held,cache) ||
         pass(m,&a,&held,NULL,0,&baseline)) goto done;
     // With only one update per epoch the first backward pass observes
     // every turn at the initial weights. Avoid a redundant forward pass.
@@ -362,7 +446,7 @@ int q3_eval_qv(const Q3Model *m,const char *dir,const char *data,const char *pat
     Dataset d={0};
     Score base={0},adapted={0};
     int bad=1;
-    if (restore(&a,path,m,dir) || dataset(&d,m,data) || cache_prefix(m,&a,&d,NULL) ||
+    if (restore(&a,path,m,dir) || dataset(&d,m,data) || cache_prefix(m,&a,&d,NULL,NULL) ||
         pass(m,&a,&d,NULL,1,&base) ||
         pass(m,&a,&d,NULL,0,&adapted)) goto done;
     putchar('{');

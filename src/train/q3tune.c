@@ -348,7 +348,7 @@ static int fit(Q3Adapter *a,const Q3Model *m,Samples *d,Samples *eval,int epochs
 }
 
 int q3_tune(int argc,char **argv) {
-    const char *resume=NULL,*eval=NULL,*module=NULL;
+    const char *resume=NULL,*eval=NULL,*module=NULL,*cache=NULL;
     Q3Options options={0};
     int threads=0,epochs=0,cuda=0,tensor_cores=0;
     if (argc<6) goto usage;
@@ -360,6 +360,7 @@ int q3_tune(int argc,char **argv) {
         const char *v=argv[i++];
         if (!strcmp(key,"--resume") && !resume) resume=v;
         else if (!strcmp(key,"--eval") && !eval) eval=v;
+        else if (!strcmp(key,"--prefix-cache") && !cache) cache=v;
         else if (!strcmp(key,"--lora") && !module && (!strcmp(v,"qv") || !strcmp(v,"head"))) module=v;
         else if (!strcmp(key,"--lr") || !strcmp(key,"--alpha")) {
             float *out=!strcmp(key,"--lr") ? &options.lr : &options.alpha;
@@ -381,6 +382,7 @@ int q3_tune(int argc,char **argv) {
     if (threads>16 || epochs>MaxEpochs || (eval && !strcmp(eval,"-") && !strcmp(argv[4],"-"))) goto usage;
     if (tensor_cores && !cuda) goto usage;
     int qv=module ? !strcmp(module,"qv") : q3_is_qv(resume);
+    if (cache && (!qv || !*cache || !strcmp(cache,"-") || !strcmp(cache,argv[5]))) goto usage;
     if (!qv && (options.rank || options.layers || options.lr || options.alpha || options.accum)) goto usage;
     if (!access(argv[5],F_OK)) { fprintf(stderr,"Use a new Qwen3 adapter path\n"); return 1; }
     if (!epochs) epochs=1;
@@ -389,7 +391,7 @@ int q3_tune(int argc,char **argv) {
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
     if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     if (qv) {
-        int rc=q3_fit_qv(&m,argv[3],argv[4],argv[5],eval,resume,epochs,&options);
+        int rc=q3_fit_qv(&m,argv[3],argv[4],argv[5],eval,resume,cache,epochs,&options);
         if (cuda) linear_close();
         q3_close(&m);
         return rc;

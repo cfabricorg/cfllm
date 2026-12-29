@@ -57,6 +57,7 @@ typedef int (*LinearAttention)(int layer,int pos,int n,const float *q,const floa
                                const float *values,float *out,const float *sinks,int window);
 LinearAttention linear_attention(int layers,int stride,int context);
 int linear_verify_room(int pos,int room);
+int linear_attention_capacity(void);
 // Single-token tied or BF16 head without a logit adapter or schema mask.
 typedef int (*LinearGreedy)(int type,const void *weights,int rows,int cols,const float *x,int *best);
 int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,int *best);

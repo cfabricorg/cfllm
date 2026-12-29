@@ -17,6 +17,7 @@ int q3_is_qv(const char *path);
 // Returns storage owned by the caller. The view borrows its factors.
 float *q3_load_qv(const char *path,const Q3Model *m,const char *dir,Q3Lora *view);
 int q3_fit_qv(const Q3Model *m,const char *dir,const char *data,const char *output,
-              const char *eval,const char *resume,int epochs,const Q3Options *options);
+              const char *eval,const char *resume,const char *cache,
+              int epochs,const Q3Options *options);
 int q3_eval_qv(const Q3Model *m,const char *dir,const char *data,const char *path);
 #endif

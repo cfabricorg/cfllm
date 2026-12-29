@@ -64,9 +64,13 @@ with tempfile.TemporaryDirectory() as tmp:
     options = ("--lora", "qv", "--rank", "3", "--layers", "2", "--accum", "2")
     for mode, flags in (("cuda", ("--cuda",)), ("mma", tc)):
         one, two, full = [work/f"{mode}-{name}" for name in ("one", "two", "full")]
-        first = run(*tune, one, *options, *flags)
+        cache = work/f"{mode}.cache"
+        first = run(*tune, one, *options, *flags, "--eval", dev, "--prefix-cache", cache)
+        assert cache.stat().st_mode & 0o077 == 0
         assert first["module"] == "qv" and first["train_loss"] < first["initial_loss"], first
-        run(*tune, two, "--resume", one, *flags)
+        run(*tune, two, "--resume", one, *flags, "--eval", dev, "--prefix-cache", cache)
+        other = tc if mode == "cuda" else ("--cuda",)
+        run(*tune, work/"bad", *options, *other, "--eval", dev, "--prefix-cache", cache, ok=False)
         direct = run(*tune, full, *options, *flags, "--epochs", "2", "--eval", dev)
         assert two.read_bytes() == full.read_bytes()
         scores = run(*evaluate, "--adapter", full, *flags)

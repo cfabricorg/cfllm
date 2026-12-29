@@ -145,7 +145,8 @@ static const Command commands[]={
         "  cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [options]\n"
         "  --epochs N  --eval FILE  --resume FILE\n"
         "  Qwen3 adds --threads N, --lora head|qv and --cuda [--tensor-cores].\n"
-        "  Q/V accepts --layers N  --rank N  --alpha F  --lr F  --accum N",train},
+        "  Q/V accepts --layers N  --rank N  --alpha F  --lr F  --accum N\n"
+        "  --prefix-cache FILE reuses frozen Q/V inputs between runs.",train},
     {"eval","Evaluate an adapter","eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]",q3_eval},
     {"distill","Collect private teacher replies","distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT] [--teacher-system FILE]\n"
         "  Append FILE to the teacher system message only. Review answers for copied context.\n"

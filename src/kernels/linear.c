@@ -353,6 +353,10 @@ int linear_greedy_rows(int type,const void *weights,int rows,int cols,const floa
     return project_rows(type,weights,NULL,1,rows,cols,x,NULL,n,best);
 }
 
+// The host and device attention paths can round differently. Persistent
+// feature caches need to identify the boundary for the loaded model.
+int linear_attention_capacity(void) { return state.cap; }
+
 // A verification tile must choose the same attention arithmetic as each
 // individual decode position on either side of the device mirror.
 int linear_verify_room(int pos,int room) {
