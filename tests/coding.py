@@ -1,5 +1,6 @@
 """Check read, search and edit calls against a local coding server. Never execute them."""
 import argparse
+import ast
 import json
 from pathlib import Path
 import statistics
@@ -138,10 +139,103 @@ def benchmark(port, model):
     return all(ok for _, _, ok in seeds + new)
 
 
+# Fixed source excerpts keep timing and exact comparisons stable as the project changes.
+REWRITES = [
+    ("4096", "8192", """    param maxMatches = 5;
+    var offsets: [1..maxMatches] int(32);
+    var matches = 0;
+    var best = 1;
+    const last = history[size-1];
+    const bound = min(4096,size-1);
+    var distance = 1;
+    while distance <= bound && distance + best <= size && best < 32 {
+        if history[size-1-distance] == last {
+            var length = 1;
+            while length < 32 && length+distance < size &&
+                  history[size-1-distance-length] == history[size-1-length] {
+                length += 1;
+            }
+            if length > best { best = length; matches = 0; }
+            if length == best && length >= 2 && matches < maxMatches {
+                matches += 1;
+                offsets[matches] = distance:int(32);
+            }
+        }
+        distance += 1;
+    }"""),
+    ("project", "project_rows", """static int project(const Q3Linear *w,const float *x,float *y,int n) {
+    Job p={w,NULL,x,y,n};
+    levels(&p);
+    q_parallel(packed_rows,&p);
+    for (int i=0;i<16;i++) if (p.bad[i]) return 1;
+    return 0;
+}"""),
+    ("1e-6", "1e-5", """export proc cf_q3_rms(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
+                      y: c_ptr(real(32)), n: int(32)) {
+    const ss = + reduce [i in 0..<n] x[i] * x[i];
+    const scale = 1.0:real(32) / sqrt(ss / n:real(32) + 1e-6:real(32));
+    foreach i in 0..<n {
+        const z = x[i] * scale;
+        y[i] = z * __builtin_cfabric_bf16(w[i]);
+    }
+}"""),
+]
+FRESH = [
+    ("Write a Python function clamp(x, low, high) to clamp x to the inclusive interval using only min and max.",
+     "clamp(x, low, high)", ["max(low, min(x, high))", "min(high, max(x, low))",
+                             "max(low, min(high, x))", "min(high, max(low, x))",
+                             "max(min(x, high), low)", "min(max(x, low), high)",
+                             "max(min(high, x), low)", "min(max(low, x), high)"]),
+    ("Write a Python function ceil_div(a, b) to return the ceiling of a divided by b. "
+     "Use integer arithmetic for any integer a and strictly positive b.",
+     "ceil_div(a, b)", ["(a + b - 1) // b", "-(-a // b)", "(a - 1) // b + 1", "(a + (b - 1)) // b"]),
+]
+
+
+def syntax(source):
+    try:
+        return ast.dump(ast.parse(source))
+    except (SyntaxError, ValueError):
+        return None
+
+
+def code(port, model):
+    edits, fresh = [], []
+
+    def answer(text):
+        prompt = dict(messages=[dict(role="user", content=text)])
+        choice, elapsed, tokens = complete(port, model, prompt, 384)
+        reply = choice["message"]
+        content = (reply.get("content") or "").strip()
+        if choice["finish_reason"] != "stop" or reply.get("tool_calls"):
+            content = ""
+        return content, elapsed, tokens
+
+    for old, new, source in REWRITES:
+        text = (f"Change {old} to {new} in this code. Preserve all other text, indentation and comments. "
+                "Output just the updated code, no markdown or explanation.\n\n" + source)
+        content, seconds, tokens = answer(text)
+        exact = content == source.replace(old, new).strip()
+        if not exact:
+            print("Rewrite mismatch for", old, repr(content))
+        edits.append((seconds, tokens, exact))
+    report("Exact rewrites", edits)
+    for question, signature, expressions in FRESH:
+        content, seconds, tokens = answer(question + " Use one return statement. No comments, prose or markdown.")
+        # Recognize a small set of reference syntax trees. Never import or execute the generated code.
+        known = syntax(content) in {syntax(f"def {signature}: return {expr}") for expr in expressions}
+        if not known:
+            print("Unrecognized answer for", signature, repr(content))
+        fresh.append((seconds, tokens, known))
+    report("Fresh functions", fresh)
+    return all(ok for _, _, ok in edits + fresh)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-p", "--port", type=int, default=8183)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--code", action="store_true", help="check code rewrites and fresh functions separately")
     mode.add_argument("--prompts", action="store_true", help="print six requests for cfllm distill")
     mode.add_argument("--validate", type=Path, help="check the six labels before importing them")
     args = parser.parse_args()
@@ -154,7 +248,8 @@ def main():
     else:
         model = json.loads(request(args.port, "/v1/models"))["data"][0]["id"]
         print(model, flush=True)
-        if not benchmark(args.port, model):
+        run = code if args.code else benchmark
+        if not run(args.port, model):
             raise SystemExit(1)
 
 
