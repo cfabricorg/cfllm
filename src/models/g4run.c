@@ -12,6 +12,7 @@
 #include "../kernels/g4cuda.h"
 #include "../kernels/linear.h"
 #include "../kernels/ggml.h"
+#include "../kernels/ggdot.h"
 #include "../timing.h"
 #include "../prediction.h"
 #include <math.h>
@@ -58,12 +59,34 @@ static void rows(void *arg,int lane,int lanes) {
     float row[G4_FF];
     for (int i=w->rows*lane/lanes;i<w->rows*(lane+1)/lanes;i++) {
         const unsigned char *src=w->data+(long)i*w->stride;
+        if (gg_dot_supported(w->type,w->cols)) {
+            // Fused dequantize-and-dot: each packed row is read once
+            // for the whole tile (grouped by eight activations where
+            // AVX-512 is available), instead of scalar unpack + dot.
+            for (int r0=0;r0<p->n;) {
+                if (p->n-r0>=8) {
+                    float dots[8];
+                    gg_dot8(src,w->type,p->x+r0*w->cols,w->cols,dots);
+                    for (int t=0;t<8;t++) p->y[(r0+t)*w->rows+i]=dots[t];
+                    r0+=8;
+                } else if (p->n-r0>=4) {
+                    float dots[4];
+                    gg_dot4(src,w->type,p->x+r0*w->cols,w->cols,dots);
+                    for (int t=0;t<4;t++) p->y[(r0+t)*w->rows+i]=dots[t];
+                    r0+=4;
+                } else {
+                    p->y[r0*w->rows+i]=gg_dot(src,w->type,p->x+r0*w->cols,w->cols);
+                    r0++;
+                }
+            }
+            continue;
+        }
         const float *weights=(const float *)src;
         if (w->type!=GG_F32) {
             gg_unpack(src,w->type,row,w->cols);
             weights=row;
         }
-        for (int r=0;r<p->n;r++) p->y[r*w->rows+i]=cf_dot(p->x+r*w->cols,weights,w->cols);
+        for (int r=0;r<p->n;r++) p->y[r*w->rows+i]=gg_f32_dot(p->x+r*w->cols,weights,w->cols);
     }
 }
 
@@ -74,7 +97,24 @@ static int project(State *s,const G4Matrix *w,const float *x,float *y,int n) {
     return 0;
 }
 
+typedef struct {
+    const float *x,*w;
+    float *out;
+    int n;
+} NormRows;
+
+static void norm_rows_g4(void *arg,int lane,int lanes) {
+    NormRows *j=arg;
+    for (int i=j->n*lane/lanes;i<j->n*(lane+1)/lanes;i++)
+        cf_rms_row(j->x+i*G4_D,j->w,j->out+i*G4_D,G4_D,1e-6f);
+}
+
 static void normalize(const float *x,const float *w,float *out,int n) {
+    if (n>=8) {
+        NormRows j={x,w,out,n};
+        q_parallel(norm_rows_g4,&j);
+        return;
+    }
     for (int i=0;i<n;i++) cf_rms_row(x+i*G4_D,w,out+i*G4_D,G4_D,1e-6f);
 }
 
