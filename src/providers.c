@@ -10,7 +10,7 @@
 #include <string.h>
 #include <strings.h>
 
-// Load libcurl only for the multi-provider profile. Use the stable easy
+// Load libcurl only for chat providers or distillation. Use the stable easy
 // API option numbers so other builds need neither curl headers nor a link.
 enum {
     WRITE_DATA=10001,URL=10002,WRITER=20011,TIMEOUT=13,POST_FIELDS=10015,
@@ -186,6 +186,20 @@ static int post(const Provider *p,const char *body,Response *r) {
     easy_cleanup(e);
     free_list(list);
     return bad;
+}
+
+// A distillation batch uses one named teacher on the local chat API.
+// Reuse the bounded non-streaming transport without forwarding any credentials.
+char *provider_completion(int port,const char *body) {
+    Provider p={.timeout=600};
+    snprintf(p.url,sizeof(p.url),"http://127.0.0.1:%d/v1",port);
+    Response r={0};
+    if (post(&p,body,&r) || r.status!=200 || !r.used || memchr(r.data,0,r.used)) {
+        fprintf(stderr,"Teacher on port %d failed (HTTP %ld)\n",port,r.status);
+        free(r.data);
+        return NULL;
+    }
+    return r.data;
 }
 
 static int usable(Response *r) {

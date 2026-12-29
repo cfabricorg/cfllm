@@ -93,7 +93,7 @@ SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
 cfllm: src/train/q3lora.h
-SERVER += src/train/split.c
+SERVER += src/train/split.c src/train/distill.c
 SERVER += src/kernels/linear.c src/models/strata.c src/models/gptoss.c src/models/gptrun.c
 cfllm: src/kernels/linear.h src/models/gptrun.h
 $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
@@ -152,6 +152,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/pull.py
 	python3 tests/quantize.py
 	python3 tests/providers.py
+	python3 tests/distill.py
 	python3 -B tests/gemma-evolve.py
 	python3 tests/flash.py
 	./$(BUILD)/flash-token-test
