@@ -111,11 +111,13 @@ static const QMetal *metal;
 static HipProject hip;
 static Linear offload;
 static LinearFfn expert_ffn;
-int q_offload(HipProject api,Linear packed,LinearFfn ffn) {
+static LinearWide wide_attention;
+int q_offload(HipProject api,Linear packed,LinearFfn ffn,LinearWide wide) {
     if (packed && !ffn) return 1;
     if ((!api && !packed) || hip || offload || gpu || metal) return 1;
     offload=packed;
     expert_ffn=ffn;
+    wide_attention=packed ? wide : NULL;
     hip=api;
     return 0;
 }
@@ -1022,6 +1024,7 @@ int q_context=Q_CONTEXT;
 typedef struct {
     float *keys, *values, *index;
     void *metal_index;
+    unsigned long mirror;
     // Keep the last incomplete group intact even during a speculative tile.
     float raw[Q_GROUP+Q_TILE][128];
     int capacity;
@@ -1420,36 +1423,38 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
             for (int h=0; h<512; h+=256)
                 rope_norm(kv->keys+now*512+h,keys+h,knorm,now,256);
             if (!out) continue;
-            int *list=selected+r*ATTENTION_STRIDE;
-            int *rows=list+1;
-            int count=search ? list[0] : now+1;
-            int sparse=count<now+1;
-            for (int h=0; h<16; h++) {
-                int base=h/8*256;
-                float query[256], scores[Q_VISIBLE];
-                float *gate=query_gate+h*512+256;
+            for (int h=0;h<16;h++) {
+                float query[256];
                 rope_norm(query,query_gate+h*512,qnorm,now,256);
-                if (gpu) {
-                    memcpy(query_gate+h*512,query,sizeof(query));
-                    continue;
-                }
-                float high=-1e30f;
-                for (int t=0; t<count; t++) {
-                    int row=sparse ? rows[t] : t;
-                    scores[t]=cf_dot(query,kv->keys+row*512+base,256)/16;
-                    if (scores[t]>high) high=scores[t];
-                }
-                float *dst=y+r*4096+h*256;
-                if (sparse) cf_sparse_values(scores,kv->values+base,gate,dst,rows,count,high);
-                else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
+                memcpy(query_gate+h*512,query,sizeof(query));
             }
         }
     }
-    if (!out) return 0;
+    if (!out) { kv->mirror=0; return 0; }
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
         return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,
                               NULL,&projection,l->attention ? &work->launch : NULL);
+    }
+    int handled=wide_attention ? wide_attention(&kv->mirror,l->number/4,q_context,512,
+                    pos,n,queries,kv->keys,kv->values,search ? selected : NULL,y) : 0;
+    if (handled<0) return 1;
+    if (!handled) for (int r=0;r<n;r++) {
+        int now=pos+r,*list=selected+r*ATTENTION_STRIDE,*rows=list+1;
+        int count=search ? list[0] : now+1,sparse=count<now+1;
+        for (int h=0;h<16;h++) {
+            int base=h/8*256;
+            float scores[Q_VISIBLE],high=-1e30f;
+            float *query=queries+r*8192+h*512,*gate=query+256;
+            for (int t=0;t<count;t++) {
+                int row=sparse ? rows[t] : t;
+                scores[t]=cf_dot(query,kv->keys+row*512+base,256)/16;
+                if (scores[t]>high) high=scores[t];
+            }
+            float *dst=y+r*4096+h*256;
+            if (sparse) cf_sparse_values(scores,kv->values+base,gate,dst,rows,count,high);
+            else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
+        }
     }
     return project_tile(n,y,&o,out);
 }
