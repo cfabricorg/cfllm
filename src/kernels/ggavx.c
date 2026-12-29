@@ -338,9 +338,14 @@ void gg_fmadd_into(float *y, const float *x, float sy, float w, int n) {
     for (;i<n;i++) y[i]=y[i]*sy+w*x[i];
 }
 
+void gg_prefetch(const void *p) {
+    _mm_prefetch((const char *)p,_MM_HINT_T0);
+}
+
 #else
 
 int gg_avx2_available(void) { return 0; }
+void gg_prefetch(const void *p) { (void)p; }
 int gg_f16_pack(const float *src, unsigned short *dst, int n) {
     (void)src; (void)dst; (void)n; return 0;
 }

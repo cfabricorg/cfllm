@@ -29,6 +29,12 @@ static void rows(void *arg,int lane,int lanes) {
     for (int i=count*lane/lanes;i<count*(lane+1)/lanes;i++) {
         int j=i/m->rows, slice=r->ids ? r->ids[j] : j;
         const unsigned char *src=m->data+((long)slice*m->rows+i%m->rows)*m->stride;
+        // Stream ahead: weight rows are read once per tile, so DRAM
+        // latency must be hidden by prefetching upcoming rows.
+        if (i%m->rows+48<m->rows) {
+            gg_prefetch(src+48L*m->stride);
+            gg_prefetch(src+48L*m->stride+64);
+        }
         if (gg_dot_supported(m->type,m->cols)) {
             // Fused packed dot: no FP32 row materialization. The shared
             // prefill tile dequantizes each packed block once per group

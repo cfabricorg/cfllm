@@ -23,5 +23,7 @@ int gg_f16_pack(const float *src, unsigned short *dst, int n);
 float gg_f32_dot(const float *a, const float *b, int n);
 // y[i] = y[i]*sy + w*x[i], vectorized where available.
 void gg_fmadd_into(float *y, const float *x, float sy, float w, int n);
+// Software prefetch of a cache line (no-op where unavailable).
+void gg_prefetch(const void *p);
 
 #endif
