@@ -201,11 +201,8 @@ static int dataset(Dataset *d,const Q3Model *m,const char *path) {
 
 // Cache only inputs to the first trainable block. Consecutive turns can
 // share most of their history, but the formatter may change earlier calls.
-// Retain KV rows only while constructing this dataset's immutable inputs.
-static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d) {
-    int first=Q3_LAYERS-a->h.opt.layers;
-    if (!first) return 0;
-    int longest=0;
+// Give each dataset its own cache budget.
+static void reserve_prefix(Dataset *d,int *longest) {
     size_t cached=0;
     for (Turn *t=d->first;t;t=t->next) {
         int length=t->count-1;
@@ -214,20 +211,41 @@ static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d) {
         t->prefix=malloc(bytes);
         if (!t->prefix) continue;
         cached+=bytes;
-        if (length>longest) longest=length;
+        if (length>*longest) *longest=length;
     }
+}
+
+static int cache_prefix(const Q3Model *m,const Adapter *a,Dataset *d,Dataset *held) {
+    int first=Q3_LAYERS-a->h.opt.layers;
+    if (!first) return 0;
+    int longest=0;
+    reserve_prefix(d,&longest);
+    if (held) reserve_prefix(held,&longest);
     if (!longest) return 0;
     Q3State *s=q3_state(m,longest);
     if (!s) return 1;
     Turn *prev=NULL;
-    int bad=0;
-    for (Turn *t=d->first;t && !bad;t=t->next) {
-        if (!t->prefix) continue;
-        int n=0;
-        while (prev && n<t->count-1 && n<prev->count-1 && t->ids[n]==prev->ids[n]) n++;
-        if (n) memcpy(t->prefix,prev->prefix,sizeof(float)*n*Q3_D);
-        bad=q3_rewind(s,n) || q3_prefix(s,t->ids,t->count-1,first,t->prefix);
-        prev=t;
+    int bad=0,intact=0;
+    Dataset *sets[]={d,held};
+    for (int i=0;i<2 && sets[i] && !bad;i++) {
+        int boundary=i==1;
+        for (Turn *t=sets[i]->first;t && !bad;t=t->next) {
+            if (!t->prefix) continue;
+            int n=0;
+            while (prev && n<t->count-1 && n<prev->count-1 && t->ids[n]==prev->ids[n]) n++;
+            // Standalone evaluation starts with full tiles at position zero.
+            // Reuse only matching complete tiles from the first sequence
+            // that survived every rewind, preserving its projection batches.
+            if (!prev) intact=t->count-1;
+            else if (n<intact) intact=n;
+            if (boundary) {
+                n=intact/Q3_TILE*Q3_TILE;
+                boundary=0;
+            }
+            if (n) memcpy(t->prefix,prev->prefix,sizeof(float)*n*Q3_D);
+            bad=q3_rewind(s,n) || q3_prefix(s,t->ids,t->count-1,first,t->prefix);
+            prev=t;
+        }
     }
     q3_free(s);
     return bad;
@@ -308,7 +326,7 @@ int q3_fit_qv(const Q3Model *m,const char *dir,const char *data,const char *outp
     }
     a.h.data=d.data;
     grad=calloc(a.h.count,sizeof(float));
-    if (!grad || cache_prefix(m,&a,&d) || cache_prefix(m,&a,&held) ||
+    if (!grad || cache_prefix(m,&a,&d,&held) ||
         pass(m,&a,&held,NULL,0,&baseline)) goto done;
     // With only one update per epoch the first backward pass observes
     // every turn at the initial weights. Avoid a redundant forward pass.
@@ -344,7 +362,7 @@ int q3_eval_qv(const Q3Model *m,const char *dir,const char *data,const char *pat
     Dataset d={0};
     Score base={0},adapted={0};
     int bad=1;
-    if (restore(&a,path,m,dir) || dataset(&d,m,data) || cache_prefix(m,&a,&d) ||
+    if (restore(&a,path,m,dir) || dataset(&d,m,data) || cache_prefix(m,&a,&d,NULL) ||
         pass(m,&a,&d,NULL,1,&base) ||
         pass(m,&a,&d,NULL,0,&adapted)) goto done;
     putchar('{');

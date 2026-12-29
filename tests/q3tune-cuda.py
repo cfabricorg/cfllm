@@ -59,6 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Check GPU projections on both passes of a two-layer adapter. Keep
     # a shared prefix long enough to cross the KV mirror threshold.
     data.write_text(pair(prefix+"Two plus two?", "5") + pair(prefix+"Five plus two?", "8"))
+    # Training and standalone evaluation must agree across the shared tiles.
+    dev.write_text(pair(prefix+"Two plus one? One digit.", "3"))
     options = ("--lora", "qv", "--rank", "3", "--layers", "2", "--accum", "2")
     for mode, flags in (("cuda", ("--cuda",)), ("mma", tc)):
         one, two, full = [work/f"{mode}-{name}" for name in ("one", "two", "full")]
