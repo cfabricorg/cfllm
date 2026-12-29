@@ -122,9 +122,11 @@ def complete(port, model, prompt, limit):
     return choice, elapsed, tokens
 
 
-def benchmark(port, model):
+def benchmark(port, model, instructions):
     seeds, other = [], {}
     for seed, prompt, expected in examples():
+        if instructions:
+            prompt["messages"].insert(0, dict(role="system", content=instructions))
         choice, elapsed, tokens = complete(port, model, prompt, 80)
         ok = choice["finish_reason"] == "tool_calls" and matches(choice["message"], expected)
         if not ok:
@@ -235,6 +237,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-p", "--port", type=int, default=8183)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--instructions", action="store_true", help="send the coding client's tool selection rules")
     mode.add_argument("--code", action="store_true", help="check code rewrites and fresh functions separately")
     mode.add_argument("--prompts", action="store_true", help="print six requests for cfllm distill")
     mode.add_argument("--validate", type=Path, help="check the six labels before importing them")
@@ -248,8 +251,12 @@ def main():
     else:
         model = json.loads(request(args.port, "/v1/models"))["data"][0]["id"]
         print(model, flush=True)
-        run = code if args.code else benchmark
-        if not run(args.port, model):
+        instructions = ""
+        if args.instructions:
+            instructions = (Path(__file__).parent / "data/code-instructions.txt").read_text().rstrip("\r\n")
+            print("Sending code-instructions.txt as the system message", flush=True)
+        passed = code(args.port, model) if args.code else benchmark(args.port, model, instructions)
+        if not passed:
             raise SystemExit(1)
 
 
