@@ -14,11 +14,17 @@ void fmerge(const float *partial,const float *q,float *y,unsigned parts,
     }
     peak=cf_cuda_warp_max(peak);
     float mass=0,sum=0;
-    for (unsigned i=0;i<parts;i++,p+=d+2) {
-        float weight=cf_cuda_exp2((p[d]-peak)*1.44269504f);
-        mass+=p[d+1]*weight;
-        sum+=p[j]*weight;
+    // Expose eight independent span loads, retaining the FP32 reduction order.
+#define MERGE_AT(offset) { const float *row=p+(offset)*(d+2); \
+        float weight=cf_cuda_exp2((row[d]-peak)*1.44269504f); \
+        mass+=row[d+1]*weight; sum+=row[j]*weight; }
+    for (;parts>=8;parts-=8) {
+        MERGE_AT(0) MERGE_AT(1) MERGE_AT(2) MERGE_AT(3)
+        MERGE_AT(4) MERGE_AT(5) MERGE_AT(6) MERGE_AT(7)
+        p+=8*(d+2);
     }
+    for (;parts;parts--) { MERGE_AT(0) p+=d+2; }
+#undef MERGE_AT
     float v=sum/mass;
     if (step>d) v/=1+cf_cuda_exp2(-1.44269504f*q[h*step+d+j]);
     y[id]=v;
