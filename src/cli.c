@@ -20,6 +20,17 @@
 #include <string.h>
 
 static int compact(int argc,char **argv) {
+    if (argc>2 && !strcmp(argv[2],"--drop-experts")) {
+        if (argc!=6) return cli_usage("compact");
+        if (expert_configure(argv[4],argv[3],NULL)) return 1;
+        // Pass the same validated exclusions used by the live router.
+        char mask[40*256+1];
+        for (int l=0;l<40;l++) for (int e=0;e<256;e++)
+            mask[l*256+e]=expert_policy.drop[l][e] ? '1' : '0';
+        mask[40*256]=0;
+        char *args[]={argv[0],argv[4],argv[5],mask};
+        return python_tool("tools/compact-qwen4.py",4,args);
+    }
     const char *replay=NULL;
     if (argc>=8 && !strcmp(argv[argc-2],"--distill")) {
         replay=argv[argc-1];
@@ -127,7 +138,8 @@ static const Command commands[]={
         "  cfllm inkling [options] --port PORT MODEL\n"
         "  --hip | --cuda | --cpu   --raw   --threads N   -n N   --context N   --tokenizer DIR",ink_main},
     {"quantize","Convert GGUF weights","quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]",quantize},
-    {"compact","Reduce Gemma feed-forward width","compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]",compact},
+    {"compact","Reduce Gemma width or remove Qwen4 experts","compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n"
+        "  cfllm compact --drop-experts LIST|@FILE QWEN4.toml NEW_DIR   (Python 3.11+)",compact},
     {"tune","Train an adapter","tune PROFILE TRAIN.jsonl NEW_ADAPTER [options]\n"
         "  cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [options]\n"
         "  --epochs N  --eval FILE  --resume FILE\n"

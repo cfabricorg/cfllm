@@ -31,8 +31,7 @@ static int router_score(int argc,char **argv) {
     return 0;
 }
 
-static int router_command(int argc,char **argv) {
-    if (argc>2 && !strcmp(argv[2],"--score-chat")) return router_score(argc,argv);
+static int python_tool(const char *tool,int argc,char **argv) {
     char script[4096],binary[4096];
     long n=readlink("/proc/self/exe",binary,sizeof(binary)-1);
     if (n<0) {
@@ -41,9 +40,9 @@ static int router_command(int argc,char **argv) {
     } else binary[n]=0;
     char *slash=strrchr(binary,'/');
     int prefix=slash ? slash-binary+1 : 0;
-    if (prefix+sizeof("tools/router/main.py")>sizeof(script)) return 1;
+    if (prefix+strlen(tool)>=sizeof(script)) return 1;
     memcpy(script,binary,prefix);
-    strcpy(script+prefix,"tools/router/main.py");
+    strcpy(script+prefix,tool);
     char **args=calloc(argc+3,sizeof(char *));
     if (!args) return 1;
     args[0]="python3";
@@ -51,8 +50,13 @@ static int router_command(int argc,char **argv) {
     args[2]=binary;
     for (int i=1;i<argc;i++) args[i+2]=argv[i];
     execvp(args[0],args);
-    perror("Cannot launch tools/router/main.py");
+    perror(tool);
     free(args);
     return 1;
+}
+
+static int router_command(int argc,char **argv) {
+    if (argc>2 && !strcmp(argv[2],"--score-chat")) return router_score(argc,argv);
+    return python_tool("tools/router/main.py",argc,argv);
 }
 #endif

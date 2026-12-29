@@ -128,3 +128,23 @@ Both options are approximate. They apply to local run, chat, server,
 benchmark and probe commands, and leave the weights on disk unchanged.
 Use a full-width reference when measuring quality and speed. Fewer routed
 experts can change text or even slow down a backend that needs extra transfers.
+
+## Export a smaller Qwen4 target
+
+```sh
+./cfllm compact --drop-experts @drops.txt etc/qwen4.toml ./smaller
+./cfllm inspect --experts ./smaller/profile.toml
+./cfllm -n 16 run ./smaller/profile.toml 'Hello'
+```
+
+For Qwen4 NVFP4 snapshot profiles, `compact` writes a new directory using
+Python 3.11+ and its standard library. The source remains untouched. Allow
+space for all surviving weights, including unchanged embeddings. The exporter
+removes the specified experts and their router rows, retaining at least eight
+per layer. It copies the tokenizer, vocabulary maps and any embedded MTP
+weights unchanged. The new profile references the original external draft.
+
+Surviving experts receive contiguous IDs within each layer.
+`experts.json` maps each new ID back to its original one, including after
+another export. Generate a fresh exclusion list for the new checkpoint.
+Compare its output with the original on the same tasks before deploying it.

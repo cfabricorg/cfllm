@@ -152,6 +152,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/chat.py
 	python3 tests/vocabulary.py
 	python3 tests/experts.py
+	python3 tests/compact_experts.py
 	python3 tests/bench.py
 	python3 tests/bench-gpt-decode.py
 	python3 tests/strata.py
