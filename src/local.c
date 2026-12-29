@@ -199,7 +199,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         char buffer[G4_PIECE];
         const char *piece=buffer;
         int marker=-1;
-        int token=ink ? ink_next(&piece,&marker,&req->sampling) : gemma ? g4_next_id() : gpt ? gpt_next(&piece) :
+        int token=ink ? ink_next(&piece,&marker,&req->sampling,limit-generated) : gemma ? g4_next_id() : gpt ? gpt_next(&piece) :
                   qwen3 ? q3_next(&piece) : s ? stories_next(s,buffer) : q_next(g,&piece);
         if (gemma) {
             char *call=NULL;
@@ -420,7 +420,7 @@ static int decision_chat(LocalScorer *s,const char *body,const Sampling *samplin
     if (s->model==LOCAL_INK) {
         n=ink_begin(body,1);
         int marker=-1;
-        if (n>0 && ink_next(&piece,&marker,sampling)<0) n=-2;
+        if (n>0 && ink_next(&piece,&marker,sampling,1)<0) n=-2;
     } else if (s->model==LOCAL_QWEN3) {
         n=q3_begin(NULL,body,1,sampling);
         if (n>0 && q3_next(&piece)<0) n=-2;

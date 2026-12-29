@@ -1,7 +1,25 @@
 #include "../src/models/inkling.h"
 #include <stdio.h>
 #include <string.h>
+
+static int rejected_tail(void) {
+    int kv[1025];
+    int slots=ink_slots(0,4096,1);
+    if (slots!=1025 || ink_slots(5,4096,1)!=4096 || ink_slots(0,4096,0)!=1024 ||
+        ink_slots(0,128,1)!=128 || ink_first(5,4096,2048)) return 1;
+    for (int pos=0;pos<4095;pos++) {
+        kv[pos%slots]=pos;
+        // Force rejection at every offset, including ring wrap.
+        kv[(pos+1)%slots]=-1;
+        int first=ink_first(0,slots,pos);
+        if (first!=(pos<1024 ? 0 : pos-1023)) return 1;
+        for (int t=first;t<=pos;t++) if (kv[t%slots]!=t) return 1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
+    if (rejected_tail()) return 1;
     float out[256];
     for (int bits=3;bits<=6;bits++) {
         unsigned char buf[198]={0,60,255,255,255,255};

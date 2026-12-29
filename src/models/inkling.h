@@ -3,6 +3,15 @@
 #include <stdint.h>
 #include "../sampling.h"
 enum { INK_D=2304, INK_F=1152, INK_V=200058 };
+// In a local layer a rejected second write must not overwrite the
+// oldest visible key of the first row. Global layers never wrap.
+static inline int ink_slots(int layer,int context,int paired) {
+    return layer%6==5 || context<=1024 ? context : 1024+paired;
+}
+static inline int ink_first(int layer,int slots,int pos) {
+    int window=layer%6==5 || slots<1024 ? slots : 1024;
+    return pos<window ? 0 : pos+1-window;
+}
 typedef struct {
     uint32_t mix, mlp_mix, norm[3], q,k,v,gate,rel,sink,out, qclip,rclip,bias;
     uint32_t conv[4], taps[2], mlp_norm, router, correction;
@@ -24,7 +33,7 @@ float ink_half(unsigned h);
 #define INK_NAME "inkling-2-mini-sq-15-abliterated"
 int ink_listen(int port,int context);
 int ink_begin(const char *text,int chat);
-int ink_next(const char **piece,int *marker,const Sampling *sampling);
+int ink_next(const char **piece,int *marker,const Sampling *sampling,int remaining);
 typedef struct {
     int device,port,context,limit,threads,raw,inspect;
     const char *tokenizer;

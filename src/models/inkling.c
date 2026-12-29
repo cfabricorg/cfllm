@@ -4,6 +4,7 @@
 #include "qtoken.h"
 #include "json.h"
 #include "../guide.h"
+#include "../speculative.h"
 #include "../config.h"
 #include "../kernels/hip.h"
 #include "../kernels/qwen4.h"
@@ -66,8 +67,13 @@ typedef struct {
     float history[6*K+6*D];
 } Cache;
 
-typedef struct {
+typedef struct Model {
     InkPack pack;
+    InkExpert (*experts)[128];
+    struct Model *peer;
+    CfLookup lookup;
+    int cost[3];
+    int *tokens;
     HipProject hip;
     int cuda;
     int (*upload)(const void *,size_t,void **);
@@ -167,7 +173,7 @@ static void attention(void *arg,int id,int workers) {
     Model *m=arg;
     Cache *c=m->cache+m->visit;
     const InkLayer *w=ink_layers+m->layer;
-    int start=m->pos<c->capacity ? 0 : m->pos+1-c->capacity;
+    int start=ink_first(m->layer,c->capacity,m->pos);
     const float *bias=fp(m,w->bias);
     float tau=m->layer%6==5 && m->pos>=8192 ? 1+.1f*logf((m->pos+1)/8192.f) : 1;
     for (int h=id;h<24;h+=workers) {
@@ -230,7 +236,7 @@ static size_t packed_bytes(int fmt,int cols) {
 }
 
 static InkExpert *selected(Model *m,int k) {
-    return &m->pack.experts[m->layer][m->top[k]];
+    return &m->experts[m->layer][m->top[k]];
 }
 
 // Reserve the whole expert before either projection becomes visible.
@@ -418,30 +424,30 @@ static int project(Model *m,const float *x,CudaOutput *ops,int count) {
     return 0;
 }
 
-static int visit(Model *m) {
+static void input_group(Model *m,CudaOutput *ops) {
     int l=m->layer,loop=m->visit>=18 && m->visit<42;
-    const InkLayer *w=ink_layers+l;
     const BF **b=m->weights[l];
-    float *hist=m->cache[m->visit].history+6*K;
     norm(m->states[m->depth],m->hidden,NULL,D);
     if (loop || l%6==5) parallel(inputs,m);
     else inputs(m,0,1);
-    CudaOutput ops[]={{b[0],m->q,Q,D},{b[1],m->gate,Q,D},{b[2],m->rel,384,D},
-                      {b[3],m->k,K,D},{b[4],m->v,K,D}};
-    if (loop || l%6==5) {
-        static const Byte inputs_by_matrix[]={0,0,0,1,2};
-        if (m->cuda) {
-            if (cuda_ink_project(m->in[0],3,ops,5,inputs_by_matrix,0,0)) return 1;
-        } else if (m->hip) {
-            if (hip_project_rows(m->in[0],3,ops,5,inputs_by_matrix)) return 1;
-        } else if (project(m,m->in[0],ops,3) || project(m,m->in[1],ops+3,1) ||
-                   project(m,m->in[2],ops+4,1)) return 1;
-    } else if (project(m,m->in[0],ops,5)) return 1;
+    ops[0]=(CudaOutput){b[0],m->q,Q,D};
+    ops[1]=(CudaOutput){b[1],m->gate,Q,D};
+    ops[2]=(CudaOutput){b[2],m->rel,384,D};
+    ops[3]=(CudaOutput){b[3],m->k,K,D};
+    ops[4]=(CudaOutput){b[4],m->v,K,D};
+}
+
+static void attend_row(Model *m) {
+    const InkLayer *w=ink_layers+m->layer;
     for (int h=0;h<24;h++) m->sink[h]=cf_dot(m->in[0],fp(m,w->sink)+h*D,D);
     cache_kv(m);
     parallel(attention,m);
-    CudaOutput out={b[5],m->scratch,D,Q};
-    if (project(m,m->attn,&out,1)) return 1;
+}
+
+static int finish_visit(Model *m) {
+    int l=m->layer,loop=m->visit>=18 && m->visit<42;
+    const InkLayer *w=ink_layers+l;
+    float *hist=m->cache[m->visit].history+6*K;
     conv(m->scratch,hist,D,fp(m,w->conv[2]),NULL);
     if (l%6==0) {
         m->depth++;
@@ -466,30 +472,72 @@ static int visit(Model *m) {
     return 0;
 }
 
+// Two adjacent token positions share both dense projection launches.
+// Attention and the four convolution histories still advance in order.
+static int visit(Model *m,Model *peer) {
+    int l=m->layer,v=m->visit;
+    int separate=(v>=18 && v<42) || l%6==5;
+    CudaOutput ops[10];
+    input_group(m,ops);
+    static const Byte indices[]={0,0,0,1,2,3,3,3,4,5};
+    if (peer) {
+        input_group(peer,ops+5);
+        static const Byte common[]={0,0,0,0,0,1,1,1,1,1};
+        int count=separate ? 3 : 1;
+        float rows[6*D];
+        memcpy(rows,m->in,count*D*sizeof(float));
+        memcpy(rows+count*D,peer->in,count*D*sizeof(float));
+        if (cuda_ink_project(rows,2*count,ops,10,separate ? indices : common,0,0)) return 1;
+    } else if (separate) {
+        if (m->cuda) {
+            if (cuda_ink_project(m->in[0],3,ops,5,indices,0,0)) return 1;
+        } else if (m->hip) {
+            if (hip_project_rows(m->in[0],3,ops,5,indices)) return 1;
+        } else if (project(m,m->in[0],ops,3) || project(m,m->in[1],ops+3,1) ||
+                   project(m,m->in[2],ops+4,1)) return 1;
+    } else if (project(m,m->in[0],ops,5)) return 1;
+    attend_row(m);
+    CudaOutput out[2]={{m->weights[l][5],m->scratch,D,Q}};
+    if (!peer) return project(m,m->attn,out,1) || finish_visit(m);
+
+    float *first=m->cache[v].history,*second=peer->cache[v].history;
+    memcpy(second,first,6*K*sizeof(float));
+    attend_row(peer);
+    float rows[2*Q];
+    memcpy(rows,m->attn,Q*sizeof(float));
+    memcpy(rows+Q,peer->attn,Q*sizeof(float));
+    out[1]=(CudaOutput){m->weights[l][5],peer->scratch,D,Q};
+    const Byte pair[]={0,1};
+    if (cuda_ink_project(rows,2,out,2,pair,0,0) || finish_visit(m)) return 1;
+    memcpy(second+6*K,first+6*K,6*D*sizeof(float));
+    // Both positions use the same immutable weights and expert cache.
+    peer->available=m->available;
+    int bad=finish_visit(peer);
+    m->available=peer->available;
+    return bad;
+}
+
 static int physical(int v) { return v<18 ? v : v<42 ? 6+(v-6)%12 : v-24; }
 
-static int step(Model *m,int token,int predict) {
-    float prelude[D];
+static void embed(Model *m,int token) {
     q8(m->hidden,m->pack.trunk+INK_EMBED,201024,D,token);
     norm(m->hidden,m->hidden,fp(m,INK_EMBED_NORM),D);
     m->depth=0;
-    for (int v=0;v<48;v++) {
-        if (v==6) memcpy(prelude,m->hidden,sizeof(prelude));
-        if (v==18 || v==30) {
-            memcpy(m->bank[0],m->states[2],sizeof(prelude));
-            norm(m->bank[1],m->hidden,NULL,D);
-            m->depth=1;
-            memcpy(m->hidden,prelude,sizeof(prelude));
-        }
-        m->visit=v;
-        m->layer=physical(v);
-        if (visit(m) || !isfinite(m->hidden[0])) {
-            fprintf(stderr,"Inkling failed at position %d visit %d\n",m->pos,v);
-            return -1;
-        }
+}
+
+static void enter_visit(Model *m,int v,float *prelude) {
+    if (v==6) memcpy(prelude,m->hidden,D*sizeof(float));
+    if (v==18 || v==30) {
+        memcpy(m->bank[0],m->states[2],D*sizeof(float));
+        norm(m->bank[1],m->hidden,NULL,D);
+        m->depth=1;
+        memcpy(m->hidden,prelude,D*sizeof(float));
     }
-    m->pos++;
-    if (!predict) return 0;
+    m->visit=v;
+    m->layer=physical(v);
+}
+
+static int predict(Model *m) {
     norm(m->states[4],m->hidden,NULL,D);
     mix(m->scratch,m->states,5,fp(m,INK_MIX));
     norm(m->scratch,m->scratch,fp(m,INK_NORM),D);
@@ -504,6 +552,69 @@ static int step(Model *m,int token,int predict) {
     return best;
 }
 
+static int forward(Model *m,int token,int predict_next,Model *peer,int guess) {
+    float prelude[D],second[D];
+    embed(m,token);
+    if (peer) {
+        peer->pos=m->pos+1;
+        embed(peer,guess);
+    }
+    for (int v=0;v<48;v++) {
+        enter_visit(m,v,prelude);
+        if (peer) enter_visit(peer,v,second);
+        if (visit(m,peer) || !isfinite(m->hidden[0]) || (peer && !isfinite(peer->hidden[0]))) {
+            fprintf(stderr,"Inkling failed at position %d visit %d\n",m->pos,v);
+            return -1;
+        }
+    }
+    m->pos++;
+    return predict_next ? predict(m) : 0;
+}
+
+static int step(Model *m,int token,int predict_next) {
+    return forward(m,token,predict_next,NULL,0);
+}
+
+static void begin_lookup(Model *m,const QTokens *t) {
+    Sampling greedy={0};
+    memset(m->cost,0,sizeof(m->cost));
+    // Plan at width three to filter weak one-token suffix matches.
+    cf_lookup_init(&m->lookup,&greedy,m->peer ? 3 : 0);
+    if (m->lookup.width) memcpy(m->tokens,t->ids,t->count*sizeof(int));
+}
+
+static double now(void);
+
+static int advance(Model *m,int token,int remaining) {
+    CfLookup *d=&m->lookup;
+    if (!d->width) return step(m,token,1);
+    int id=cf_lookup_take(d);
+    if (id>=0) return id;
+    int start=m->pos;
+    double before=now();
+    m->tokens[start]=token;
+    if (remaining<2 || cf_lookup_plan(d,m->tokens,start+1,2,199998,199999,200006)!=2) {
+        int next=step(m,token,1);
+        cf_draft_delay(m->cost,1,1,(int)((now()-before)*1e6));
+        return next;
+    }
+    Model *peer=m->peer;
+    d->ready[0]=forward(m,token,1,peer,d->ids[1]);
+    if (d->ready[0]<0) return -1;
+    if (d->ready[0]==d->ids[1]) {
+        d->ready[1]=predict(peer);
+        if (d->ready[1]<0) return -1;
+        for (int v=0;v<48;v++)
+            memcpy(m->cache[v].history,peer->cache[v].history,sizeof(m->cache[v].history));
+        m->tokens[m->pos++]=d->ids[1];
+    }
+    int used=cf_lookup_commit(d,2,199999,200006);
+    int wait=cf_draft_delay(m->cost,2,used,(int)((now()-before)*1e6));
+    if (wait>d->delay) d->delay=wait;
+    if (d->trace) fprintf(stderr,"Inkling lookup position=%d proposed=1 matched=%d\n",start,used-1);
+    return cf_lookup_take(d);
+}
+
 // Upload each dense matrix once. Converted host buffers can be released
 // immediately on CUDA. HIP keeps host addresses as immutable cache keys.
 static const BF *dense_weight(Model *m,unsigned off,int rows,int cols,int expand_row) {
@@ -516,6 +627,7 @@ static const BF *dense_weight(Model *m,unsigned off,int rows,int cols,int expand
 }
 
 static int prepare(Model *m,int context,int threads) {
+    m->experts=m->pack.experts;
     if (m->hip) m->available=hip_expert_capacity();
     pool.workers=1;
     for (int i=1;i<threads;i++) {
@@ -524,8 +636,13 @@ static int prepare(Model *m,int context,int threads) {
         pthread_detach(thread);
         pool.workers++;
     }
+    if (m->cuda && cf_draft_enabled()) {
+        m->tokens=malloc(context*sizeof(int));
+        if (m->tokens) m->peer=malloc(sizeof(Model));
+        if (!m->peer) { free(m->tokens); m->tokens=NULL; }
+    }
     for (int v=0;v<48;v++) {
-        int n=physical(v)%6==5 || context<1024 ? context : 1024;
+        int n=ink_slots(physical(v),context,m->peer!=NULL);
         m->cache[v].capacity=n;
         m->cache[v].kv=malloc(n*2*K*sizeof(float));
         if (!m->cache[v].kv) return 1;
@@ -542,6 +659,7 @@ static int prepare(Model *m,int context,int threads) {
     }
     m->head=dense_weight(m,INK_HEAD,V,D,1);
     if (m->cuda) m->available=cuda_ink_capacity();
+    if (m->peer) memcpy(m->peer,m,sizeof(Model));
     return !m->head;
 }
 
@@ -649,13 +767,14 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
         next=step(m,t.ids[j],j==t.count-1);
         if (next<0) return 1;
     }
+    begin_lookup(m,&t);
     double first=now();
     int generated=0;
     while (generated<limit && next!=200006 && next!=199999) {
         if (next<199998 || raw) fputs(q_piece(next),stdout);
         fflush(stdout);
         if (++generated==limit) break;
-        next=step(m,next,1);
+        next=advance(m,next,limit-generated);
         if (next<0) return 1;
     }
     putchar('\n');
@@ -722,6 +841,7 @@ int ink_begin(const char *text,int chat) {
     int bad=chat ? chat_tokens(&t,text) : q_text(&t,text);
     int n=t.count;
     if (bad || !n) { q_tokens_free(&t); return -1; }
+    begin_lookup(server,&t);
     server->pos=0;
     for (int v=0;v<48;v++) memset(server->cache[v].history,0,sizeof(server->cache[v].history));
     for (int i=0;i<n;i++) {
@@ -740,8 +860,8 @@ static const char *ink_piece(void *model,int row,size_t *len) {
     return p;
 }
 
-int ink_next(const char **piece,int *marker,const Sampling *sampling) {
-    if (previous>=0) predicted=step(server,previous,1);
+int ink_next(const char **piece,int *marker,const Sampling *sampling,int remaining) {
+    if (previous>=0) predicted=sampling->guide ? step(server,previous,1) : advance(server,previous,remaining);
     if (predicted<0) return -1;
     if (sampling->guide) {
         // Only ordinary BPE pieces can contribute to the guided JSON.
