@@ -262,14 +262,9 @@ static int record(void *ctx,const QTokens *t,int start,long line,int turn) {
 // When emit is NULL, all assistant turns are history and the final
 // observation needs a generation prefix. Never render a reference answer.
 static int conversation(Q3Turn emit,void *ctx,QTokens *t,TrainChat *c,long line,int drafts) {
-    size_t props=0;
-    if (drafts && c->tool) {
-        size_t fn=json_get(&c->j,c->tool,"function");
-        props=json_get(&c->j,json_get(&c->j,fn,"parameters"),"properties");
-    }
     t->count=0;
     int system=c->items[0].role==TrainSystem,turn=0;
-    if (system_turn(t,&c->j,system ? c->items[0].content : NULL,c->tool)) return 1;
+    if (system_turn(t,&c->j,system ? c->items[0].content : NULL,c->tools)) return 1;
     for (int i=system;i<c->count;i++) {
         TrainMessage *m=c->items+i;
         if (m->role!=TrainAssistant) {
@@ -278,6 +273,7 @@ static int conversation(Q3Turn emit,void *ctx,QTokens *t,TrainChat *c,long line,
         }
         if (emit) {
             int prefix=t->count,start=0;
+            size_t props=drafts && m->definition ? m->definition->props : 0;
             if (assistant(t,&c->j,m->content,m->fn,&start,props) || emit(ctx,t,start,line,++turn)) return 1;
             t->count=prefix;
         }

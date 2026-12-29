@@ -30,7 +30,7 @@ static int message(FILE *out,TrainChat *chat,char *text) {
     }
     char *body=start+strlen("<tool_call>");
     char *end=strstr(body,"</tool_call>");
-    if (!chat->name || !end) return 1;
+    if (!chat->tools || !end) return 1;
     char *tail=end+strlen("</tool_call>");
     if (tail[strspn(tail," \r\n\t")]) return 1;
     *end=0;
@@ -40,7 +40,7 @@ static int message(FILE *out,TrainChat *chat,char *text) {
     if (!json_parse(&j,body)) return 1;
     char *name=json_string(&j,json_get(&j,1,"name"));
     size_t args=json_get(&j,1,"arguments");
-    int bad=!name || strcmp(name,chat->name) || !json_is(&j,args,'{');
+    int bad=!train_function(chat,name) || !json_is(&j,args,'{');
     if (!bad) {
         char id[48];
         int seq=0,used;

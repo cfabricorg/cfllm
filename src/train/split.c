@@ -110,14 +110,14 @@ static int collect(Split *s,TrainChat *c) {
             if (fclose(out) || bad || !text) { free(text); bad=1; break; }
             if (calls++) fputs(", ",seq);
             fputc('[',seq);
-            json_quote(seq,c->name);
+            json_quote(seq,m->definition->name);
             fputs(", ",seq);
             json_quote(seq,text);
             fputc(']',seq);
             free(text);
         } else {
             // A standalone tool selection and its text twin share a target.
-            fprintf(seq,"%s:",c->name);
+            fprintf(seq,"%s:",m->definition->name);
             bad=!json_sorted(seq,j,args);
             char *cmd=json_string(j,json_get(j,args,"command"));
             if (cmd && !bad) bad=add(s,"target:",cmd,0);

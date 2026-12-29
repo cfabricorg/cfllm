@@ -68,20 +68,48 @@ void train_chat_free(TrainChat *c) {
         free(c->items[i].id);
     }
     free(c->items);
-    free(c->name);
+    for (int i=0;i<c->nfunctions;i++) free(c->functions[i].name);
+    free(c->functions);
     json_free(&c->j);
+}
+
+const TrainFunction *train_function(const TrainChat *c,const char *name) {
+    if (!name) return NULL;
+    for (int i=0;i<c->nfunctions;i++)
+        if (!strcmp(c->functions[i].name,name)) return c->functions+i;
+    return NULL;
+}
+
+// Keep the declaration order used by the live chat template. Validate
+// each call against its own schema, including calls later in a trace.
+static int declarations(TrainChat *c) {
+    Json *j=&c->j;
+    size_t tools=json_get(j,1,"tools");
+    if (tools && !json_is(j,tools,'[')) return 1;
+    int count=0;
+    for (size_t i=json_first(j,tools);i;i=json_next(j,tools,i)) count++;
+    if (!count) return 0;
+    c->tools=tools;
+    c->functions=calloc(count,sizeof(TrainFunction));
+    if (!c->functions) return 1;
+    for (size_t i=json_first(j,tools);i;i=json_next(j,tools,i)) {
+        size_t fn=json_get(j,i,"function");
+        char *name=json_string(j,json_get(j,fn,"name"));
+        if (blank(name) || !equal(j,json_get(j,i,"type"),"function") || train_function(c,name)) {
+            free(name);
+            return 1;
+        }
+        size_t props=json_get(j,json_get(j,fn,"parameters"),"properties");
+        c->functions[c->nfunctions++]=(TrainFunction){name,i,props};
+    }
+    return 0;
 }
 
 static int parse_chat(TrainChat *c,const char *line,int prompt) {
     Json *j=&c->j;
-    if (!json_parse(j,line) || single(j,1,"tools",&c->tool)) return 1;
+    if (!json_parse(j,line) || declarations(c)) return 1;
     size_t stop=json_get(j,1,"stop_at_eos");
     if (stop && !json_is(j,stop,'t') && !json_is(j,stop,'f')) return 1;
-    if (c->tool) {
-        size_t fn=json_get(j,c->tool,"function");
-        c->name=json_string(j,json_get(j,fn,"name"));
-        if (blank(c->name) || !equal(j,json_get(j,c->tool,"type"),"function")) return 1;
-    }
     size_t msgs=json_get(j,1,"messages");
     int n=0;
     for (size_t i=json_first(j,msgs);i;i=json_next(j,msgs,i)) n++;
@@ -112,9 +140,11 @@ static int parse_chat(TrainChat *c,const char *line,int prompt) {
         if (!call) continue;
         m->fn=json_get(j,call,"function");
         m->id=json_string(j,json_get(j,call,"id"));
-        if (blank(m->id) || !c->name || !equal(j,json_get(j,call,"type"),"function") ||
-            !equal(j,json_get(j,m->fn,"name"),c->name) ||
-            arguments(j,c->tool,json_get(j,m->fn,"arguments"))) return 1;
+        char *name=json_string(j,json_get(j,m->fn,"name"));
+        m->definition=train_function(c,name);
+        free(name);
+        if (blank(m->id) || !m->definition || !equal(j,json_get(j,call,"type"),"function") ||
+            arguments(j,m->definition->declaration,json_get(j,m->fn,"arguments"))) return 1;
         for (int k=0;k<c->count-1;k++)
             if (c->items[k].id && !strcmp(m->id,c->items[k].id)) return 1;
         c->calls++;

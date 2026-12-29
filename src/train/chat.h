@@ -4,7 +4,13 @@
 
 enum { TrainSystem, TrainUser, TrainAssistant, TrainTool };
 typedef struct {
+    char *name;
+    size_t declaration,props;
+} TrainFunction;
+
+typedef struct {
     int role;
+    const TrainFunction *definition;
     size_t index,fn;
     char *content,*id;
 } TrainMessage;
@@ -14,8 +20,9 @@ typedef struct {
     Json j;
     TrainMessage *items;
     int count,turns,calls,results;
-    size_t tool;
-    char *name;
+    size_t tools;
+    TrainFunction *functions;
+    int nfunctions;
 } TrainChat;
 
 // Value-token indices in declaration order, 0 to keep the original
@@ -23,6 +30,7 @@ typedef struct {
 enum { TrainFields=32 };
 int train_argument_order(Json *j,size_t args,size_t props,size_t *fields);
 int chat_prompt(TrainChat *chat,const char *line);
+const TrainFunction *train_function(const TrainChat *chat,const char *name);
 int train_chat(TrainChat *chat,const char *line);
 void train_chat_free(TrainChat *chat);
 // The callback borrows the parsed training row and assistant index.

@@ -45,12 +45,11 @@ static int prompt(FILE *out,TrainChat *c,int close_array) {
 }
 
 static int tools(FILE *out,TrainChat *c) {
-    if (!c->tool) return 0;
-    fputs(",\"tools\":[",out);
+    if (!c->tools) return 0;
+    fputs(",\"tools\":",out);
     // The input has passed ambiguous(). Preserve declaration order in
     // both the teacher request and the student's tokenized prompt.
-    json_raw(out,&c->j,c->tool);
-    fputc(']',out);
+    json_raw(out,&c->j,c->tools);
     return ferror(out);
 }
 
@@ -114,10 +113,9 @@ static int answer(FILE *f,Json *j) {
 // have already been checked and nested values remain byte-for-byte intact.
 static int emit_label(FILE *out,TrainChat *c,const char *row) {
     Json *j=&c->j;
-    size_t fn=c->items[c->count-1].fn;
-    size_t args=json_get(j,fn,"arguments");
-    size_t tool=json_get(j,c->tool,"function");
-    size_t props=json_get(j,json_get(j,tool,"parameters"),"properties");
+    const TrainMessage *m=c->items+c->count-1;
+    size_t args=json_get(j,m->fn,"arguments");
+    size_t props=m->definition ? m->definition->props : 0;
     size_t fields[TrainFields];
     int n=train_argument_order(j,args,props,fields);
     if (n<0) return 1;
@@ -163,7 +161,7 @@ static int collect(FILE *in,FILE *out,const char *model,int port,int limit,long 
         char *reply=body ? provider_completion(port,body) : NULL;
         bad=!reply || example(out,&c,reply);
         if (bad) fprintf(stderr,"Line %ld: %s\n",number,!body ?
-            "expected one user prompt, optional system message and at most one function" :
+            "expected one user prompt, optional system message and distinct function names" :
             "need one complete assistant reply or valid tool call (check -n and the teacher)");
         free(reply);
         free(body);

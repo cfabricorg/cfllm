@@ -119,14 +119,14 @@ static int append_turn(Dataset *d,Story *s,const char *prompt,const char *target
 }
 
 static int render(Dataset *d,Story *s,TrainChat *c) {
-    if (c->count==2 && !c->tool)
+    if (c->count==2 && !c->tools)
         return append_turn(d,s,c->items[0].content,c->items[1].content,AnswerEnd);
     char *text=NULL;
     size_t len=0;
     FILE *f=open_memstream(&text,&len);
     if (!f) return 1;
     int bad=0;
-    if (c->name) fprintf(f,"F:%s\n",c->name);
+    for (int i=0;i<c->nfunctions;i++) fprintf(f,"F:%s\n",c->functions[i].name);
     for (int i=0;i<c->count && !bad;i++) {
         TrainMessage *m=c->items+i;
         fputc("SUAT"[m->role],f);
@@ -141,7 +141,7 @@ static int render(Dataset *d,Story *s,TrainChat *c) {
         if (m->fn) {
             if (*m->content) fputc('\n',f);
             fputs("{\"name\":",f);
-            json_quote(f,c->name);
+            json_quote(f,m->definition->name);
             fputs(",\"arguments\":",f);
             if (!json_sorted(f,&c->j,json_get(&c->j,m->fn,"arguments"))) { bad=1; break; }
             fputc('}',f);

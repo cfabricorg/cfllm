@@ -51,7 +51,7 @@ static int seed_reply(void *ctx,TrainChat *row,int turn) {
     }
     // These workers receive tool requests after gateway rewriting.
     // Plain text uses their own templates and never a teacher token ID.
-    if (row->tool || row->calls || row->results) {
+    if (row->tools || row->calls || row->results) {
         fprintf(stderr,"Flash and GPT-OSS imports require text-only conversations\n");
         return 1;
     }
