@@ -136,6 +136,14 @@ static int latent(void *fn) {
         for (int j=0;j<10240;j++)
             if (close_value(cpu->y[j],1+1/(1+exp(-(j/512+1)/16.0)))) return 1;
     }
+    // A one-position sum reproduces the latent at every head. Give
+    // every lane a different value so a transposed cache cannot pass.
+    void *store;
+    if (LOAD_KERNEL(store,fstore)) return 1;
+    for (int i=0;i<2*576;i++) cpu->packed[i]=i-600;
+    GRID(store,3,256,ADDR(cache),ADDR(packed),0,1152,1152);
+    GRID(mla,5,128,ADDR(x),ADDR(x+10240),ADDR(cache+576),ADDR(y),1,20,1,512,512,fg_float(0.0625f),1);
+    for (int i=0;i<10240;i++) if (cpu->y[i]!=cpu->packed[576+i%512]) return 1;
     return 0;
 }
 

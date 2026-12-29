@@ -42,10 +42,18 @@ void fattend(const float *q,const float *rotary,const unsigned short *cache,floa
         const unsigned short *k=cache+(unsigned long)t*stride;
         float z=0;
 #ifdef FLASH_MLA
-#define KEY(i) val##i=cf_cuda_from_f16(k[i*32+lane]); z+=query##i*val##i;
-        CHANNELS(KEY)
-        z+=r0*cf_cuda_from_f16(k[512+lane]);
-        z+=r1*cf_cuda_from_f16(k[544+lane]);
+        // fstore lays each lane's next four channels side by side.
+        // Keep the original accumulation order and 16 FP32 registers.
+        const unsigned long long *groups=(const unsigned long long *)k+lane;
+#define LOAD_FOUR(i,j,k,l,n) { unsigned long long v=groups[32*n]; \
+        val##i=cf_cuda_from_f16(v); val##j=cf_cuda_from_f16(v>>16); \
+        val##k=cf_cuda_from_f16(v>>32); val##l=cf_cuda_from_f16(v>>48); \
+        z+=query##i*val##i; z+=query##j*val##j; z+=query##k*val##k; z+=query##l*val##l; }
+        LOAD_FOUR(0,1,2,3,0) LOAD_FOUR(4,5,6,7,1)
+        LOAD_FOUR(8,9,10,11,2) LOAD_FOUR(12,13,14,15,3)
+        unsigned r=((const unsigned *)k)[256+lane];
+        z+=r0*cf_cuda_from_f16(r);
+        z+=r1*cf_cuda_from_f16(r>>16);
 #else
 #define KEY(i) if (d>i*32) { \
             unsigned j=i*32+lane; \

@@ -505,10 +505,11 @@ warps select experts independently and the grouped expert grid retains
 the 16 selections in token order. Two tiles fit in one stream interval.
 The final position and any short tail use the decode schedule.
 `fnorm` uses one block per row, `frope` one lane per rotary pair,
-`fstore` one lane per cache channel and `fattend` one warp per head
+`fstore` one lane per GLM cache pair or ordinary cache channel and `fattend` one warp per head
 for the first 32 positions. Longer contexts split each head over 32–128
 warps. GLM uses `fmla` to group all 20 heads reading the same latent
-keys, splitting into 16 spans after eight positions. `fmerge` rescales
+keys, splitting into 16 spans after eight positions. Four FP16 channels
+for the same lane share one aligned load. The rotary tail uses two. `fmerge` rescales
 partial softmax sums before gating. CUDA graphs
 are private to each worker and keyed by the launch sequence and sizes.
 `froute` uses one warp for deterministic selection across 64 or 128
