@@ -33,6 +33,7 @@ directory containing that TOML file.
 Check [which optimizations can change an answer](decisions.md#which-optimizations-change-the-answer).
 The original runs include hardware, revisions, commands and raw data.
 
+- [Refresh the README speed table](ai-benchmark.md) on your hardware.
 - [Run tests and benchmarks](testing.md), compare [Chapel references](testing.md#chapel-and-numerical-references)
   or measure [conversation latency](testing.md#measure-a-conversation).
 - [Jetson AGX Thor](qwen4-thor.md) — Qwen4 [speculation](speculation-thor.md),

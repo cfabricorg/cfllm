@@ -195,6 +195,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/router_learning.py
 	python3 tests/router_dataset.py
 	python3 tests/distill.py
+	python3 tests/ai-benchmark.py
 	python3 -B tests/gemma-evolve.py
 	python3 tests/flash.py
 	./$(BUILD)/flash-token-test
@@ -220,6 +221,10 @@ $(BUILD)/bench-chapel: tests/bench-chapel.c $(DENSE) $(QWEN3_OPS) $(QWEN4) $(LOR
 .PHONY: bench-chapel
 bench-chapel: $(BUILD)/bench-chapel
 	$<
+
+.PHONY: ai-benchmark
+ai-benchmark: cfllm
+	python3 tools/ai-benchmark.py $(AI_BENCH_ARGS)
 
 .PHONY: bench
 bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar

@@ -69,6 +69,45 @@ precedence. For the Radeon plugin, build with `make hip`.
 ./cfllm --cuda -n 64 run gemma4:31b 'Explain why integer division can round down.'
 ```
 
+## Measured generation speed
+
+Each row shows the median decode rate over three matching runs after a
+warmup, with a 48-token limit and drafting disabled. The timer excludes
+model loading, prompt processing and the first token. Tokenizers differ,
+and a fast response can still be wrong. [See the three samples per row](doc/benchmarks).
+
+<!-- ai-benchmark:start -->
+Every model received this prompt from [`doc/ai-benchmark.txt`](doc/ai-benchmark.txt).
+
+> Write a Python function that merges two sorted lists. Include a docstring and two tests. Return code only.
+
+To update the table, follow the reusable prompt in [`doc/ai-benchmark.md`](doc/ai-benchmark.md)
+or run `make ai-benchmark AI_BENCH_ARGS='--backend cuda'` for NVIDIA.
+
+| Model | Hardware | Backend | Decode tokens | Median tok/s |
+|---|---|---|---:|---:|
+| TinyStories 260K | NVIDIA Jetson AGX Thor | CPU | 47 | 8,451.81 |
+| BitNet 2B | NVIDIA Jetson AGX Thor | CUDA | 47 | 48.99 |
+| Bonsai 8B | NVIDIA Jetson AGX Thor | CUDA | 47 | 25.66 |
+| CoPaw Flash 9B | NVIDIA Jetson AGX Thor | CUDA | 47 | 18.33 |
+| Falcon-E 1B | NVIDIA Jetson AGX Thor | CUDA | 47 | 82.57 |
+| Falcon-E 3B | NVIDIA Jetson AGX Thor | CUDA | 47 | 48.16 |
+| Gemma 4 compact, FFN 16128 | NVIDIA Jetson AGX Thor | CUDA | 47 | 6.47 |
+| Gemma 4 31B Q4_K | NVIDIA Jetson AGX Thor | CUDA | 47 | 3.48 |
+| Gemma 4 31B Q4_K_M | NVIDIA Jetson AGX Thor | CUDA | 47 | 7.15 |
+| GLM-4.6V Flash | NVIDIA Jetson AGX Thor | CUDA | 47 | 10.48 |
+| GLM-4.7 Flash | NVIDIA Jetson AGX Thor | CUDA | 47 | 23.77 |
+| GPT-OSS 20B | NVIDIA Jetson AGX Thor | CUDA | 47 | 4.08 |
+| Qwen3 8B NVFP4 | NVIDIA Jetson AGX Thor | CUDA | 47 | 18.47 |
+| Qwen4 35B A3B NVFP4 | NVIDIA Jetson AGX Thor | CUDA | 47 | 20.00 |
+| Sophon 4B | NVIDIA Jetson AGX Thor | CUDA | 47 | 31.75 |
+<!-- ai-benchmark:end -->
+
+Other workloads have separate results. [Verified edits](doc/coding.md#check-correctness-and-elapsed-time)
+reached 52.37 tok/s on Gemma 4 31B and 65.39 on Qwen3 8B on Thor.
+[GPT-OSS 20B on an M1 Max](doc/rules/XP.md#time-a-twelve-turn-coding-conversation)
+measured 39.47 tok/s median decode over 11 PMAI follow-up turns with drafts.
+
 ## Serve an OpenAI-compatible API
 
 In one terminal, pull Gemma 4 and start the [CUDA profile](etc/gemma4.toml).
