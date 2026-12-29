@@ -89,7 +89,7 @@ copy, bounded prompt tiles and no draft model.
 | [Sky-T1-32B-Flash][sky] | 19.85 | 26.00 | `sky-t1-flash:32b`, CUDA text test |
 | [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | `copaw-flash:9b`, CUDA text test |
 | [Micius Flash][micius] | 17.14 | 21.83 | `micius-flash`, CUDA fused Qwen3.5 test |
-| [Sophon Realtime 32B Flash][s32] | 19.76 | 25.91 | Qwen3-VL text, directory checked |
+| [Sophon Realtime 32B Flash][s32] | 19.76 | 25.91 | `sophon:32b`, CUDA Qwen3-VL text test |
 | [Salience 1.5 Flash][salience] | 18.70 | 23.51 | `salience-flash`, CUDA Qwen3-VL MoE test |
 
 The secondary targets use Q4_K_M. For conventional grouped-query
