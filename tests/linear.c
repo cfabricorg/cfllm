@@ -73,6 +73,30 @@ static int test(Linear project) {
     return 0;
 }
 
+// Append zero columns to force the general path on the same weights.
+// A draft must see the same FP32 logits as the individual decode rows.
+static int nv_tiles(Linear project) {
+    enum { stride=C+16 };
+    static unsigned char w[R*stride/2], sc[R*stride/16];
+    static float input[TILE*C], padded[TILE*stride], expected[R*TILE], got[R*TILE];
+    for (int i=0;i<R;i++) {
+        memcpy(w+i*stride/2,packed[0]+i*C/2,C/2);
+        memcpy(sc+i*stride/16,scales+i*C/16,C/16);
+    }
+    for (int i=0;i<TILE;i++) for (int j=0;j<C;j++)
+        padded[i*stride+j]=input[i*C+j]=((i*311+j*77)%73-36)/87.0f;
+    float factor=0.010344f;
+    if (project(LINEAR_NVFP4,w,sc,factor,R,stride,padded,expected,TILE)) return 1;
+    for (int n=1;n<=TILE;n++) {
+        if (project(LINEAR_NVFP4,packed[0],scales,factor,R,C,input,got,n) ||
+            memcmp(got,expected,n*R*sizeof(float))) {
+            fprintf(stderr,"NVFP4 decode and reference differ at tile width %d\n",n);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // The final three rows have a different scale offset in the staging
 // buffer. A multi-token output must retain its full row stride across it.
 static int stream_rows(Linear multiply) {
@@ -104,7 +128,7 @@ static int stream_rows(Linear multiply) {
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
     Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
-    if (!project || test(project) || stream_rows(project)) return 1;
+    if (!project || test(project) || nv_tiles(project) || stream_rows(project)) return 1;
     linear_close();
     printf("BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
     return 0;
