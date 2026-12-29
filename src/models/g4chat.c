@@ -196,9 +196,28 @@ static void declaration(Prompt *p,G4Function *tool) {
     mark(p,G4_END_TOOL);
 }
 
+// PMAI sends file contents and end-of-file notices as separate text parts.
+static char *message_text(Json *j,size_t i) {
+    if (!json_is(j,i,'[')) return json_string(j,i);
+    char *text=NULL;
+    size_t size=0;
+    FILE *f=open_memstream(&text,&size);
+    if (!f) return NULL;
+    int bad=0;
+    for (size_t k=json_first(j,i);k;k=json_next(j,i,k)) {
+        char *part=json_string(j,json_get(j,k,"text"));
+        if (!part || !equal(j,json_get(j,k,"type"),"text")) { free(part); bad=1; break; }
+        if (k!=i+1) fputc('\n',f);
+        fputs(part,f);
+        free(part);
+    }
+    if (fclose(f) || bad) { free(text); return NULL; }
+    return text;
+}
+
 static void content(Prompt *p,Json *j,size_t i,int optional) {
     if (optional && (!i || json_is(j,i,'n'))) return;
-    char *text=json_string(j,i);
+    char *text=message_text(j,i);
     if (!text) { p->bad=1; return; }
     const char *spaces=" \t\n\r";
     char *s=text+strspn(text,spaces);
@@ -271,7 +290,9 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
         put(p,name);
         free(name);
         put(p,"{value:");
-        string_field(p,j,json_get(j,item,"content"),0);
+        char *result=message_text(j,json_get(j,item,"content"));
+        quoted(p,result);
+        free(result);
         put(p,"}");
         mark(p,G4_END_RESPONSE);
         pending[k]=0;
