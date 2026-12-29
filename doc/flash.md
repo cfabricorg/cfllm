@@ -212,7 +212,8 @@ discards later KV positions. After a tile with fewer than two matched
 proposals, the decoder takes eight ordinary steps before trying again.
 Sampling and constrained output use the ordinary path.
 
-To see proposal matches, run
+To see proposal matches and the time each target pass takes in
+`verify_ms`, run
 
 ```sh
 CFLLM_FLASH_TRACE=1 ./cfllm --cuda --no-think -n 40 run glm-4.7-flash \
@@ -286,6 +287,45 @@ Use this prompt to check the ordinary generation path
 ./cfllm --cuda --no-think -n 40 run glm-4.7-flash \
     'Explain in simple terms why the sky appears blue during the day and red at sunset.'
 ```
+
+#### Why Qwen4 decodes predictable text faster
+
+On Thor at `e2ffc4a`, one CUDA worker served each profile in turn at
+temperature zero. The two chat requests used the list and sky questions
+above with 40 output tokens. The four-token raw completion prompt
+`def fibonacci(n):` used 48 output tokens. The table shows median
+server decode tokens/s over three runs after warmup, excluding runs
+with detected GPU overlap. Prefill and HTTP delivery are excluded.
+
+| Model and prompt | Target only | With drafting | Accepted guesses | Verification passes |
+|---|---:|---:|---:|---:|
+| GLM list | 43.51 | 49.82 | 12 / 12 | 4 |
+| Qwen4 list | 34.50 | 149.07 | 34 / 34 | 5 |
+| GLM sky | 43.44 | 42.56 | None proposed | 0 |
+| Qwen4 sky | 34.66 | 52.79 | 22 / 101 | 16 |
+| Qwen4 Fibonacci | 34.50 | 134.23 | 40 / 45 | 7 |
+
+Within each model, switching drafting on or off produced identical
+text for these requests. GLM used `CFLLM_FLASH_NO_DRAFT=1` for the
+target alone. [Qwen4 Exuo](../etc/qwen4-exuo.toml) used `--no-dflash`
+or `--dflash`, retaining BF16 Tensor Core projections and approximate
+82% expert routing in both runs. These can affect output. The models
+have different tokenizers and chat templates. For example, the list
+took 23 input tokens on GLM and 42 on Qwen4. The Exuo target and
+draft payloads together exceed 43 GB, outside the GLM memory budget.
+
+On the list, GLM verified 16 predictions in four passes and computed
+the other 23 one at a time. Qwen4's trained DFlash2 model proposed
+enough tokens for its eight-row verifier to deliver all 39 in five
+passes. In the median Qwen4 trial, drafting took 24.5 ms and
+verification took 237.1 ms in total.
+
+With the timing trace in `3eee130`, 12 GLM four-row passes across
+three fresh CLI list runs took a median 57.73 ms per pass. Even if
+every pass produced four tokens, that cost implies about 69 tok/s
+before drafting overhead. At 120 tok/s the complete budget would be
+33.33 ms per four tokens. Improving proposal coverage alone would
+still leave substantial work in target verification.
 
 ### Earlier four-position CUDA prefill and faster decode
 
