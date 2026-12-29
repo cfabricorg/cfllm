@@ -614,14 +614,21 @@ path, which turned a 2.5x kernel win into an end-to-end regression.
 See [XP](rules/XP.md).
 
 Measured on this machine, 764-token prompt, alternating medians against
-the previous build, greedy output byte-identical on the counting, code
-and long-prompt oracles:
+the same base without this change, greedy output byte-identical on the
+counting, code and long-prompt oracles:
 
 | Model | Before | After | Speedup |
 |---|---:|---:|---:|
-| Sophon-4B Q4_K_M | 46.7 | 59.1 | 1.27x |
-| Qwen3-Coder-30B-A3B Q4_K_M | 22.4 | 43.8 | 1.96x |
-| Gemma4-31B Q4_K_M | 8.5 | 11.2 | 1.32x |
+| Sophon-4B Q4_K_M | 48.1 | 59.3 | 1.23x |
+| Qwen3-Coder-30B-A3B Q4_K_M | 22.2 | 43.7 | 1.97x |
+| Gemma4-31B Q4_K_M | 8.5 | 11.3 | 1.32x |
+
+The same ratios held when re-measured after this work was rebased onto a
+master that had rewritten `fdecode.c` and `g4run.c` (1.23x, 1.97x and
+1.32x again, from 48.05, 22.23 and 8.54 to 59.26, 43.70 and 11.30
+tok/s). The gap that remains is arithmetic rather than structural: the
+projection kernel reaches roughly a quarter of this core's FMA peak, and
+attention is still a scalar loop over positions.
 
 `make build/ggemm-test && ./build/ggemm-test` compares the batched
 projection against the per-row kernels on the shapes the decoders
