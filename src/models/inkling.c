@@ -71,7 +71,16 @@ typedef struct {
     float history[6*K+6*D];
 } Cache;
 
+// One server owns the checkpoint. Global KV rows never wrap. Save local
+// rows only as the continuation is about to overwrite them in the ring.
+typedef struct {
+    int ids[32768],count;
+    float history[48][6*K+6*D];
+    float *saved[1025];
+} InkPrefix;
+
 typedef struct Model {
+    InkPrefix *prefix;
     InkPack pack;
     InkExpert (*experts)[128];
     struct Model *peer;
@@ -527,6 +536,42 @@ static int visit(Model *m,Model *peer) {
 
 static int physical(int v) { return v<18 ? v : v<42 ? 6+(v-6)%12 : v-24; }
 
+static void prefix_rows(Model *m,int restore) {
+    InkPrefix *p=m->prefix;
+    for (int i=0;i<1025;i++) {
+        float *row=p->saved[i];
+        if (!row) continue;
+        if (restore) for (int v=0;v<48;v++) {
+            if (physical(v)%6==5) continue;
+            memcpy(m->cache[v].kv+i*2*K,row,2*K*sizeof(float));
+            row+=2*K;
+        }
+        free(p->saved[i]);
+        p->saved[i]=NULL;
+    }
+}
+
+static void preserve_row(Model *m,int pos) {
+    InkPrefix *p=m->prefix;
+    int slots=m->cache[0].capacity;
+    // The local query at count needs the preceding 1023 rows. A paired
+    // proposal can overwrite a row even if the second token is rejected.
+    int i=ink_preserve_slot(slots,p->count,pos);
+    if (i<0 || p->saved[i]) return;
+    float *row=malloc(40*2*K*sizeof(float));
+    if (!row) {
+        prefix_rows(m,0);
+        p->count=0;
+        return;
+    }
+    p->saved[i]=row;
+    for (int v=0;v<48;v++) {
+        if (physical(v)%6==5) continue;
+        memcpy(row,m->cache[v].kv+i*2*K,2*K*sizeof(float));
+        row+=2*K;
+    }
+}
+
 static void embed(Model *m,int token) {
     q8(m->hidden,m->pack.trunk+INK_EMBED,201024,D,token);
     norm(m->hidden,m->hidden,fp(m,INK_EMBED_NORM),D);
@@ -562,6 +607,10 @@ static int predict(Model *m) {
 }
 
 static int forward(Model *m,int token,int predict_next,Model *peer,int guess) {
+    if (m->prefix && m->prefix->count) {
+        preserve_row(m,m->pos);
+        if (peer) preserve_row(m,m->pos+1);
+    }
     float prelude[D],second[D];
     embed(m,token);
     if (peer) {
@@ -686,7 +735,9 @@ static int message(QTokens *t,int role,const char *s) {
 }
 
 static Model *server;
-static int server_context,predicted,previous;
+static int server_context,predicted,previous,cached;
+
+int ink_cached(void) { return cached; }
 
 // At effort zero start the text channel explicitly. The checkpoint may
 // otherwise choose a thinking message despite the system instruction.
@@ -763,6 +814,7 @@ int ink_run(const char *path,const char *prompt,const InkOptions *options) {
     }
     if (port || options->console) {
         if (prepare(m,context,threads)) return 1;
+        m->prefix=calloc(1,sizeof(InkPrefix));
         server=m;
         server_context=context;
         if (options->console) {
@@ -824,8 +876,7 @@ usage:
     return 1;
 }
 
-// One gateway worker owns the live decoder. Old KV cells are invisible
-// until overwritten at their logical position in the new request.
+// One gateway worker owns the live decoder and the last prompt checkpoint.
 static int chat_tokens(QTokens *t,const char *body) {
     Json j;
     int bad=1,effort=0;
@@ -879,9 +930,29 @@ int ink_begin(const char *text,int chat) {
     int n=t.count;
     if (bad || !n) { q_tokens_free(&t); return -1; }
     begin_lookup(server,&t);
-    server->pos=0;
-    for (int v=0;v<48;v++) memset(server->cache[v].history,0,sizeof(server->cache[v].history));
-    for (int i=0;i<n;i++) {
+    InkPrefix *p=server->prefix;
+    cached=0;
+    if (p && p->count) {
+        if (p->count<n && !memcmp(t.ids,p->ids,p->count*sizeof(int))) cached=p->count;
+        prefix_rows(server,cached);
+        p->count=0;
+    }
+    server->pos=cached;
+    for (int v=0;v<48;v++) {
+        float *h=server->cache[v].history;
+        if (cached) memcpy(h,p->history[v],sizeof(p->history[v]));
+        else memset(h,0,sizeof(server->cache[v].history));
+    }
+    for (int i=cached;i<n;i++) {
+        // Leave the last row for the current logits and sampling settings.
+        if (p && i==n-1 && i) {
+            if (cached!=i) {
+                memcpy(p->ids,t.ids,i*sizeof(int));
+                for (int v=0;v<48;v++)
+                    memcpy(p->history[v],server->cache[v].history,sizeof(p->history[v]));
+            }
+            p->count=i;
+        }
         predicted=step(server,t.ids[i],i==n-1);
         if (predicted<0) { n=-2; break; }
     }

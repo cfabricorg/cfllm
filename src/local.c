@@ -375,7 +375,9 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (qwen) q_report(g,label);
     else if (!gemma) report_rate(label,start,generated);
     GenerationTiming timing;
-    generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : gpt ? gpt_cached() : gemma ? gc->cached : s ? s->cached : 0,
+    int cached=qwen ? g->cached : qwen3 ? q3_cached() : gpt ? gpt_cached() :
+               gemma ? gc->cached : ink ? ink_cached() : s ? s->cached : 0;
+    generation_timing(&timing,prompt,cached,
                       generated,gemma ? gc->verified : qwen3 ? q3_verified() : 0,start,
                       qwen ? g->first : first,qwen ? g->last : last);
     if (gemma && !quiet)

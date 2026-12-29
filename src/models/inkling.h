@@ -12,6 +12,13 @@ static inline int ink_first(int layer,int slots,int pos) {
     int window=layer%6==5 || slots<1024 ? slots : 1024;
     return pos<window ? 0 : pos+1-window;
 }
+// A resumed local query needs 1023 earlier rows and its own new KV.
+// Return only the first overwrite of a row visible to that query.
+static inline int ink_preserve_slot(int slots,int prefix,int pos) {
+    int old=pos-slots;
+    if (old<0 || old>=prefix || old<ink_first(0,slots,prefix)) return -1;
+    return pos%slots;
+}
 typedef struct {
     uint32_t mix, mlp_mix, norm[3], q,k,v,gate,rel,sink,out, qclip,rclip,bias;
     uint32_t conv[4], taps[2], mlp_norm, router, correction;
@@ -34,6 +41,7 @@ float ink_half(unsigned h);
 #define INK_NAME "inkling-2-mini-sq-15-abliterated"
 int ink_listen(int port,int context);
 int ink_begin(const char *text,int chat);
+int ink_cached(void);
 int ink_next(const char **piece,int *marker,const Sampling *sampling,int remaining);
 typedef struct {
     int device,port,context,limit,threads,raw,inspect;
