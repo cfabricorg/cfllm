@@ -1,12 +1,15 @@
 #ifndef CFLLM_QGENERATE_H
 #define CFLLM_QGENERATE_H
 #include "../sampling.h"
+#include "../speculative.h"
 #include "qwen4.h"
 #include "dflash.h"
 
 typedef struct {
     QState *state;
     DFlash *draft;
+    CfLookup lookup;
+    int *history;
     int guesses[DFLASH_STEPS], width, cursor, limit;
     int proposals, hits, corrections, bonuses, blocks;
     int mtp, batch, ready[Q_TILE], queued, delivered, tiles;
@@ -19,6 +22,7 @@ typedef struct {
     double start, first, last;
 } QGeneration;
 
+void q_disable_lookup(void);
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client);
 int q_next(QGeneration *g, const char **piece);
 void q_report(QGeneration *g, const char *label);

@@ -1821,7 +1821,8 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
 // commits at least this row, even on a first-token rejection.
 int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
     if (rows<2 || rows>Q_TILE) return -1;
-    if (!gpu || !s || !ids || !logits || (!taps && !s->mtp) || !result || s->pos>q_context-rows) return -1;
+    // Prompt lookup needs verification without a DFlash feature buffer.
+    if (!gpu || !s || !ids || !logits || !result || s->pos>q_context-rows) return -1;
     for (int i=0; i<rows; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     // Only the PLE ring needs a host snapshot. Each CUDA worker
     // produces and consumes the speculative recurrent updates on device.

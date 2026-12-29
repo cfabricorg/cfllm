@@ -32,7 +32,11 @@ void q_end(QGeneration *g) {
     dflash_free(g->draft);
     q_free(g->state);
     free(g->scores);
+    free(g->history);
 }
+
+static int lookup_disabled;
+void q_disable_lookup(void) { lookup_disabled=1; }
 
 // Each snapshot worker keeps one immutable tool-template prefix.
 // Snapshot both models before any user message. Match every token on reuse.
@@ -52,7 +56,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     // Prefill supplies token one. Reserve a full verification tile
     // including the possible target bonus before paying for the draft.
     int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? VERIFY_ROWS : 1);
-    int speculate=!sampling->guide && (dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
+    int speculate=cf_draft_enabled() && !sampling->guide && (dflash_enabled() || q_mtp_enabled()) && limit>minimum &&
                   q_context-n>=minimum && (!sampling->temperature || sampling->top_k==1);
     g->mtp=speculate && q_mtp_enabled();
     prefix-=prefix%Q_TILE;
@@ -65,7 +69,16 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     if (!g->state) g->state=q_new();
     g->batch=speculate && q_on_cuda();
     int width=q_vocab_limit ? q_vocab_limit : q_vocab();
-    g->scores=malloc((speculate ? Q_TILE : 1)*width*sizeof(float));
+    int lookup=!lookup_disabled && !speculate && q_on_cuda() && limit>2 && q_context-n>=2;
+    cf_lookup_init(&g->lookup,sampling,lookup ? Q_TILE : 0);
+    g->history=NULL;
+    if (g->lookup.width) {
+        int size=limit>q_context-n ? q_context : n+limit;
+        g->history=malloc(size*sizeof(int));
+        if (g->history) memcpy(g->history,ids,n*sizeof(int));
+        else g->lookup.width=0;
+    }
+    g->scores=malloc((speculate || g->history ? Q_TILE : 1)*width*sizeof(float));
     g->draft=NULL;
     if (speculate && !g->mtp) g->draft=g->cached ? dflash_clone_prefix(draft_cache) : dflash_new();
     if (!g->state || !g->scores || (speculate && !g->mtp && !g->draft)) {
@@ -202,10 +215,31 @@ static int verify_next(QGeneration *g,int anchor) {
     return g->ready[0];
 }
 
+static int lookup_next(QGeneration *g,int anchor) {
+    CfLookup *d=&g->lookup;
+    int ready=cf_lookup_take(d);
+    if (ready>=0) return ready;
+    int start=g->pos-1,room=g->limit-g->generated;
+    if (room>q_context-start) room=q_context-start;
+    int rows=cf_lookup_plan(d,g->history,g->pos,room,q_vocab(),q_eos(),q_eos()+2);
+    if (rows==1) return q_step(g->state,anchor,1,g->scores);
+    // The target handles rollback of recurrent state as well as KV.
+    int used=q_verify_tile(g->state,d->ids,rows,g->scores,NULL,d->ready);
+    if (used<1) return -1;
+    if (cf_lookup_commit(d,rows,q_eos(),q_eos()+2)!=used) return -1;
+    if (d->trace) fprintf(stderr,"Qwen4 lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
+    return cf_lookup_take(d);
+}
+
 int q_next(QGeneration *g,const char **piece) {
     if (g->pos>q_context || g->generated>=g->limit) return 0;
     int best=g->next;
-    if (best<0) best=(g->draft || g->mtp) ? verify_next(g,-best-1) : q_step(g->state,-best-1,1,g->scores);
+    if (best<0) {
+        int anchor=-best-1;
+        if (g->draft || g->mtp) best=verify_next(g,anchor);
+        else if (g->history) best=lookup_next(g,anchor);
+        else best=q_step(g->state,anchor,1,g->scores);
+    }
     int id=choose(g,best);
     if (id<0) return -1;
     if (id==q_eos() || id==q_eos()+2) return 0;
@@ -215,6 +249,7 @@ int q_next(QGeneration *g,const char **piece) {
     g->token=id;
     *piece=q_piece(id);
     g->next=-id-1;
+    if (g->history && g->pos<q_context) g->history[g->pos]=id;
     g->pos++;
     return 1;
 }
