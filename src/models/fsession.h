@@ -20,6 +20,7 @@ typedef struct {
     FlashEngine *engine;
     int *prompt,*history;
     int token,cached;
+    int greedy_length,greedy_first;
     unsigned seed;
     Sampling sampling;
 } FlashSession;

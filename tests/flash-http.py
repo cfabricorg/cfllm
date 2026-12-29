@@ -48,8 +48,20 @@ try:
     assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]).strip() == "4"
     assert chunks[-1]["usage"]["prompt_tokens"] == result["usage"]["prompt_tokens"]
     assert chunks[-1]["timings"]["prompt_n"] <= result["timings"]["prompt_n"]
+    if workers == 1:
+        assert chunks[-1]["timings"]["prompt_n"] == 0
     sampled = json.loads(request("POST", chat, dict(body, temperature=.1, top_k=2, seed=7)))
     assert sampled["choices"][0]["message"]["content"]
+    assert sampled["timings"]["prompt_n"] >= 1
+    if workers == 1:
+        # Sampling invalidates the greedy prediction. Refill it, then
+        # change the completion budget without changing the prompt.
+        refill = json.loads(request("POST", chat, body))
+        assert refill["timings"]["prompt_n"] >= 1
+        repeat = json.loads(request("POST", chat, dict(body, max_tokens=1)))
+        assert repeat["timings"]["prompt_n"] == 0
+        first_piece = repeat["choices"][0]["message"]["content"]
+        assert first_piece and result["choices"][0]["message"]["content"].startswith(first_piece)
     schema = dict(type="object", required=["city"], additionalProperties=False,
                   properties={"city": {"type": "string", "enum": ["Paris"]}})
     task = dict(body, max_tokens=48, messages=[dict(role="user", content="Get weather for Paris.")])

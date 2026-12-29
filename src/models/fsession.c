@@ -330,14 +330,23 @@ static int advance(FlashSession *q,int token,int predict) {
     return q->token<0;
 }
 
-// At least the final prompt token is replayed to obtain fresh logits.
-// Recurrent layers may continue a prefix but cannot roll back their state.
+// Retain the first greedy prediction alongside this worker's prompt KV.
+// Generated positions never overwrite the prompt. Any other prefill
+// invalidates the prediction before it can modify the KV or history.
 static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     FlashState *s=&q->state;
     if (n<1 || n>s->cap) return 1;
     q->sampling=*sampling;
     s->sampling=sampling->guide || (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
+    int reusable=!s->sampling && !s->image && s->model->shape->family!=FLASH_HYBRID;
+    if (reusable && n==q->greedy_length && n<=s->pos &&
+        !memcmp(q->history,q->prompt,n*sizeof(int))) {
+        s->pos=q->cached=n;
+        q->token=q->greedy_first;
+        return 0;
+    }
+    q->greedy_length=0;
     int i=0;
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
     if (s->model->shape->family==FLASH_HYBRID && i<s->pos) i=0;
@@ -358,6 +367,10 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
             if (advance(q,q->prompt[i],i==n-1)) { fg_drain(s); s->pos=0; return 1; }
             i++;
         }
+    }
+    if (reusable) {
+        q->greedy_length=n;
+        q->greedy_first=q->token;
     }
     prefix_publish(q,n);
     return 0;

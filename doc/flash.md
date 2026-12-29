@@ -82,8 +82,13 @@ remain request-local. Full CUDA retains per-worker launch graphs.
 CPU, HIP and CUDA workers can reuse one shared prompt prefix of up to
 256 tokens or 64 MiB, subject to the model memory budget. Each worker
 compares exact token IDs and takes the longer of its own match and the
-shared match. It always replays the last prompt token for fresh logits.
-Recurrent state and image prompts are excluded from shared caching.
+shared match. On an exact repeat of its last greedy text prompt, a
+worker can reuse the first prediction with the full prompt KV. The
+server reports zero new prompt tokens and decodes each subsequent
+token normally. Sampling, guided generation and partial matches replay
+at least the final prompt position for fresh logits. Recurrent state
+and image prompts are excluded from both shared caching and prediction
+reuse.
 
 For a single still image, use the direct GLM-4.6V CLI on CUDA SM 80 or
 newer with GdkPixbuf 2 installed. The projector is a separate 1.79 GB
