@@ -89,6 +89,7 @@ weights={json.dumps(weights)}
         # Evaluation must never feed back into the calibration sample.
         env = dict(os.environ)
         env.pop("CFLLM_G4_PROFILE", None)
+        env.pop("CFLLM_G4_LEARN", None)
         proc = subprocess.Popen([BINARY, str(path)], cwd=ROOT, env=env)
         try:
             for i in range(3000):

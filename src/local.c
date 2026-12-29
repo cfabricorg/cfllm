@@ -299,6 +299,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
                 timing.predicted_ms/1000,timing.predicted_per_second);
     if (deferred && send_text(o->fd,headers)) return;
     finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
+    if (gemma && g4_chat_complete(gc)) g4_learn_finish();
 }
 
 void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model) {

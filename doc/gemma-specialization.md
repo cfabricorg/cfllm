@@ -278,3 +278,30 @@ Compare the sum of `draft_ms` and `target_ms` against the number of emitted
 tokens. A narrower network can lose if it needs more target passes or
 spends more time drafting tokens it rejects. Try `--no-mtp` to remove the
 assistant while keeping prompt lookup.
+
+## Learn draft continuations during inference
+
+```sh
+CFLLM_G4_LEARN=:memory: CFLLM_G4_TRACE=1 ./cfllm etc/gemma4.toml
+# Or persist across restarts in a private directory for a single trusted user
+mkdir -p -m 700 build/personal
+CFLLM_G4_LEARN=build/personal/parent.replay ./cfllm etc/gemma4.toml
+```
+
+Learning is off by default. A file contains **reversible token IDs**, including
+parts of prompts, replies, tool schemas, arguments and results. Use only on
+traffic you intend to train on. Keep the directory private, use a separate
+path per model and user, and stop the server before deleting a snapshot to
+forget its history. The memory setting forgets on exit. The held-out
+evaluation workers ignore both learning and profiling environment variables.
+
+The learner retains 64 requests, each with the last 128 prompt tokens and
+the first reply tokens that fit into 512 total positions. It fits a
+variable-order next-token model on target emissions after each request.
+At decode time the longest matching suffix (8–128 tokens) must have a
+unanimous continuation. It can propose up to 31 tokens per pass, within
+the normal budget, sample and KV limits. See `source=learned` in the trace.
+Each proposal is checked by the active target on the usual CUDA Tensor Core
+path. A miss emits the target correction. New contexts fall back to prompt
+lookup, the installed assistant or ordinary decoding. Batched and single-row
+arithmetic differ, so a change of verification width can affect close calls.

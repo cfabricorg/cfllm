@@ -3,6 +3,7 @@
 #include "gemma4.h"
 #include "g4chat.h"
 #include "g4profile.h"
+#include "../train/g4learn.h"
 #include "g4assistant.h"
 #include "qwen4.h"
 #include "../config.h"
@@ -29,6 +30,8 @@ typedef struct {
     unsigned rng;
     G4Cuda *gpu;
     G4Profile *profile;
+    G4Learn *learn;
+    int emitted,learn_delay;
     Linear linear;
     unsigned long mirror[G4_LAYERS];
     float *cache;
@@ -249,7 +252,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
     const char *trace=getenv("CFLLM_G4_TRACE");
     s->trace=trace && !strcmp(trace,"1");
     s->cap=cap;
-    s->prompt=malloc(cap*sizeof(int));
+    s->prompt=malloc((cap+1)*sizeof(int));
     if (!s->prompt) return 1;
     if (device==DEVICE_CUDA) {
         int rc=m->staged ? CUDA_NEEDS_STAGING : cuda_g4_open(m,s->cap,tensor_cores,&s->gpu);
@@ -285,6 +288,13 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (!s->cache || !s->scores) return 1;
         for (int i=0;i<512;i++) s->ones[i]=1;
     }
+    const char *learn=getenv("CFLLM_G4_LEARN");
+    if (learn && *learn) {
+        s->learn=g4_learn_open(m,learn);
+        if (!s->learn) return 1;
+        if (strcmp(learn,":memory:"))
+            fprintf(stderr,"Gemma learning enabled. Private prompt and reply tokens will be stored in %s\n",learn);
+    }
     const char *profile=getenv("CFLLM_G4_PROFILE");
     if (profile && *profile) {
         s->profile=g4_profile_read(m,profile,1);
@@ -297,6 +307,7 @@ static void release(State *s) {
     if (!s) return;
     if (s->linear) linear_close();
     g4_profile_free(s->profile);
+    g4_learn_close(s->learn);
     cuda_g4_close(s->gpu);
     free(s->prompt);
     free(s->scores);
@@ -317,6 +328,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     s->pos=reuse;
     s->pending=0;
     s->remaining=limit;
+    s->emitted=s->learn_delay=0;
     if (s->trace) fprintf(stderr,"Gemma decode begin\n");
     s->draft_width=8;
     s->available=s->cursor=s->backoff=0;
@@ -358,7 +370,7 @@ static int next_token(const G4Model *m,State *s) {
         int *ids=s->prompt+start;
         ids[0]=s->best;
         double before=s->trace ? seconds() : 0;
-        int rows=1,mtp=0;
+        int rows=1,mtp=0,learned=0;
         int room=G4_RING-start%G4_RING;
         if (room>G4_TILE) room=G4_TILE;
         if (room>s->remaining) room=s->remaining;
@@ -369,9 +381,16 @@ static int next_token(const G4Model *m,State *s) {
         // match. Only enable sampled verification with an assistant.
         if (s->backoff) s->backoff--;
         else if (room>1 && cuda_g4_uses_mma(s->gpu) && (!sample || s->assistant)) {
-            int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
-            rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
-            if (s->assistant && rows<4) {
+            if (s->learn_delay) s->learn_delay--;
+            else if (s->learn) {
+                int n=g4_learn_draft(s->learn,s->prompt,start+1,room-1);
+                if (n>=3 || n==room-1) { rows=n+1; learned=1; }
+            }
+            if (!learned) {
+                int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
+                rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
+            }
+            if (!learned && s->assistant && rows<4) {
                 rows=propose(m,s,ids,room);
                 if (rows<0) { s->count=0; return -1; }
                 mtp=1;
@@ -387,11 +406,13 @@ static int next_token(const G4Model *m,State *s) {
         s->available=cf_verified_rows(ids+1,s->ready,rows,1,106);
         if (s->trace)
             fprintf(stderr,"Gemma decode source=%s proposed=%d matched=%d draft_ms=%.3f target_ms=%.3f\n",
-                    mtp ? "mtp" : rows>1 ? "lookup" : "single",rows-1,s->available-1,
+                    learned ? "learned" : mtp ? "mtp" : rows>1 ? "lookup" : "single",rows-1,s->available-1,
                     (verify-before)*1000,(seconds()-verify)*1000);
         s->pos=start+s->available;
         s->cursor=0;
-        if (mtp) {
+        if (learned) {
+            if (s->available<=2) s->learn_delay=4;
+        } else if (mtp) {
             s->draft_width=cf_g4_window(s->draft_width,rows,s->available);
             if (!s->draft_width) { s->backoff=4; s->draft_width=8; }
         } else if (rows>1 && s->available==1) s->backoff=4;
@@ -399,6 +420,9 @@ static int next_token(const G4Model *m,State *s) {
     if (s->pending) s->best=s->ready[s->cursor++];
     s->remaining--;
     if (s->best==1 || s->best==106 || s->best==50) return 0;
+    // Record only the token delivered by the target. The last bonus
+    // prediction may be one position beyond the allocated KV cache.
+    if (s->learn) s->prompt[s->count+s->emitted++]=s->best;
     s->pending=1;
     return 1;
 }
@@ -413,6 +437,11 @@ static int save_profile(State *s) {
         return 1;
     }
     return 0;
+}
+
+void g4_learn_finish(void) {
+    if (worker && g4_learn_save(worker->learn,worker->prompt,worker->count,worker->emitted))
+        fprintf(stderr,"Cannot save Gemma learning data\n");
 }
 
 void g4_profile_flush(void) {
@@ -469,7 +498,8 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
                 device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
                 s->linear ? "Gemma 4 GPU projections including prompt" : "Gemma 4 CPU including prompt",start,generated);
-    return save_profile(s);
+    int bad=g4_learn_save(s->learn,s->prompt,s->count,s->emitted);
+    return save_profile(s) || bad;
 }
 
 int g4_run(const char *path,const char *prompt,int limit,int device,int cap) {

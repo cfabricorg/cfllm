@@ -102,6 +102,8 @@ GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/ker
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
 cfllm: src/models/g4profile.h src/models/g4snapshot.h
 SERVER += src/models/g4snapshot.c
+SERVER += src/train/g4learn.c
+cfllm: src/train/g4learn.h
 cfllm: src/providers.h
 SERVER += src/providers.c
 SERVER += src/models/g4compact.c src/models/g4profile.c src/models/quantize.c src/kernels/requant.c
@@ -736,3 +738,11 @@ check-tools-cuda: cfllm
 	python3 tests/gpu-tools.py --cuda $(MODELS)
 check-tools-hip: hip
 	python3 tests/gpu-tools.py --hip $(MODELS)
+
+$(BUILD)/g4learn-test: tests/g4learn.c src/train/g4learn.c src/train/g4learn.h src/models/g4snapshot.c src/models/g4snapshot.h $(GEMMA4_HEADERS) $(CFPKG)/sha256.c $(CFPKG)/sha256.h | $(BUILD)
+	$(CF) -I$(CFPKG) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+.PHONY: check-g4learn
+check: check-g4learn
+check-g4learn: $(BUILD)/g4learn-test
+	@tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; ./$< "$$tmp/replay"
