@@ -193,8 +193,10 @@ static void feed(FlashState *s,const FlashLayer *b) {
     if (!b->router.data) return;
     int count=b->bias.data ? 4 : 8;
     project(s,&b->router,w->h,w->scores,1,0,0);
+    if (s->failed) return;
     route(s,b,count);
-    if (s->ffn) {
+    int staged=s->ffn!=NULL;
+    if (staged) {
         const FlashMatrix *matrix[]={&b->eg,&b->eu,&b->ed};
         for (int i=0;i<count;i++) {
             LinearWeight weights[3];
@@ -205,9 +207,11 @@ static void feed(FlashState *s,const FlashLayer *b) {
             }
             int rc=s->ffn(weights,b->ed.rows,b->ed.cols,1,w->h,NULL,0,0,0,
                           w->experts+i*b->ed.rows);
-            if (rc!=1) { s->failed=1; return; }
+            if (rc<0) { s->failed=1; return; }
+            if (!rc) { staged=0; break; }
         }
-    } else {
+    }
+    if (!staged) {
         gated(s,&b->eg,&b->eu,count);
         project(s,&b->ed,w->gate,w->experts,count,b->ed.cols,1);
     }
