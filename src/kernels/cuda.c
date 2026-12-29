@@ -106,14 +106,18 @@ enum { use_tile_profile=0 };
 
 static float fp8[256];
 
+static int sm110(void) {
+    enum { COMPUTE_MAJOR=75, COMPUTE_MINOR=76 };
+    int device, major, minor;
+    return !device_get(&device,0) && !attribute(&major,COMPUTE_MAJOR,device) &&
+           !attribute(&minor,COMPUTE_MINOR,device) && major==11 && minor==0;
+}
+
 static int grouped_kernels(void) {
 #if defined(CFLLM_PTX_expertgroup110) && defined(CFLLM_PTX_groupdown110)
     // The architecture-specific PTX also needs a driver that accepts
     // PTX 9.0. Fall back independently if either module cannot be JITed.
-    enum { COMPUTE_MAJOR=75, COMPUTE_MINOR=76 };
-    int device, major, minor;
-    if (!device_get(&device,0) && !attribute(&major,COMPUTE_MAJOR,device) &&
-        !attribute(&minor,COMPUTE_MINOR,device) && major==11 && minor==0) {
+    if (sm110()) {
         void *module;
         if (!load(&module,ptx_expertgroup110)) {
             if (check(function(&expertgroup,module,"cf_expertgroup110"),"cf_expertgroup110")) return 1;
@@ -1133,6 +1137,17 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
 static int (*linear_download)(void *,Address,size_t);
 static void *linear_fn,*linear_q4,*linear_q5,*linear_q6,*linear_kv,*linear_stage,*linear_wide_fn;
 static Address linear_params;
+static void *nv_one,*nv_rows;
+
+static int nv_kernels(void) {
+#if defined(CFLLM_PTX_nvone110) && defined(CFLLM_PTX_nvrows110)
+    // An older driver can reject the architecture-specific PTX.
+    void *one,*rows;
+    if (sm110() && !load(&one,ptx_nvone110) && !load(&rows,ptx_nvrows110) &&
+        !function(&nv_one,one,"cf_nvone110") && !function(&nv_rows,rows,"cf_nvrows110")) return 0;
+#endif
+    return LOAD_KERNEL(nv_one,nvone) || LOAD_KERNEL(nv_rows,nvrows);
+}
 
 static int linear_activate(void) {
     return check(current(ctx),"activate projection context");
@@ -1154,6 +1169,7 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     Address args[]={w,s,bits,rows,cols,x,y,n,type};
     Address gg[]={w,x,y,rows,cols,n};
     void *fn=linear_fn;
+    if (type==LINEAR_NVFP4 && !(cols%256)) fn=n==1 ? nv_one : nv_rows;
     int warps=rows*((n+3)/4);
     if (type==LINEAR_Q4_K || type==LINEAR_Q5_K || type==LINEAR_Q6_K) {
         fn=type==LINEAR_Q4_K ? linear_q4 : type==LINEAR_Q5_K ? linear_q5 : linear_q6;
@@ -1197,7 +1213,7 @@ int cuda_linear_driver(LinearDriver *d) {
     BIND(info,"cuMemGetInfo_v2")
     BIND(linear_download,"cuMemcpyDtoH_v2")
     size_t available,total;
-    if (check(info(&available,&total),"query memory") ||
+    if (check(info(&available,&total),"query memory") || nv_kernels() ||
         (!peaks && LOAD_KERNEL(peaks,peaks)) ||
         LOAD_KERNEL(linear_wide_fn,wideattend) || LOAD_KERNEL(linear_stage,ffstage) || LOAD_KERNEL(linear_kv,kvattend) || LOAD_KERNEL(linear_fn,linear) || LOAD_KERNEL(linear_q4,ggq4) ||
         LOAD_KERNEL(linear_q5,ggq5) || LOAD_KERNEL(linear_q6,ggq6) ||
