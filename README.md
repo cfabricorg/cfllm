@@ -89,6 +89,7 @@ single-prompt comparison.
 |---|---:|---:|
 | BitNet 2B | — | 50.04 |
 | Bonsai 8B | — | 28.15 |
+| CoPaw Flash 9B | — | 24.00 |
 | Falcon-E 1B | 25.73 | 79.21 |
 | Falcon-E 3B | — | 43.40 |
 | GPT-OSS 20B | — | 8.68 |
