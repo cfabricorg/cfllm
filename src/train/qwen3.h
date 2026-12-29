@@ -8,5 +8,6 @@ int q3_prompt(QTokens *t,TrainChat *chat,const char *line);
 int q3_history(QTokens *t,QChat *chat,const char *json);
 int q3_user(QTokens *t,const char *user);
 int q3_dataset(const char *path,Q3Turn emit,void *ctx);
+int q3_seed_dataset(const char *path,Q3Turn emit,void *ctx);
 int prepare_qwen3(int argc,char **argv);
 #endif

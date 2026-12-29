@@ -174,7 +174,36 @@ static int generation(QTokens *t) {
         q_special(t,Q_THINK) || q_text(t,"\n\n") || q_special(t,Q_THINK_END) || q_text(t,"\n\n");
 }
 
-static int call_body(QTokens *t,Json *j,size_t fn) {
+// The teacher can alphabetize keys while the student follows the
+// declaration. Only reorder a seed draft when every argument maps
+// exactly once. Keep training labels and chat history in file order.
+static int draft_arguments(FILE *f,Json *j,size_t args,size_t props) {
+    if (!json_is(j,props,'{')) return dump(f,j,args);
+    size_t fields[32],count=0,n=0;
+    for (size_t i=args+1;i<j->tokens[args].next;i=j->tokens[i+1].next) count++;
+    if (count<2 || count>32) return dump(f,j,args);
+    for (size_t i=props+1;i<j->tokens[props].next;i=j->tokens[i+1].next) {
+        char *key=json_string(j,i);
+        if (!key) return 1;
+        size_t value=json_get(j,args,key);
+        free(key);
+        if (!value) continue;
+        for (size_t k=0;k<n;k++) if (fields[k]==value) return dump(f,j,args);
+        fields[n++]=value;
+    }
+    if (n!=count) return dump(f,j,args);
+    fputc('{',f);
+    for (size_t i=0;i<n;i++) {
+        if (i) fputs(", ",f);
+        if (dump(f,j,fields[i]-1)) return 1;
+        fputs(": ",f);
+        if (dump(f,j,fields[i])) return 1;
+    }
+    fputc('}',f);
+    return 0;
+}
+
+static int call_body(QTokens *t,Json *j,size_t fn,size_t props) {
     if (q_special(t,Q_CALL)) return 1;
     char *text=NULL;
     size_t len;
@@ -190,13 +219,13 @@ static int call_body(QTokens *t,Json *j,size_t fn) {
         bad|=!raw || !json_parse(&obj,raw) || !json_is(&obj,1,'{') || dump(f,&obj,1);
         json_free(&obj);
         free(raw);
-    } else bad|=!json_is(j,args,'{') || dump(f,j,args);
+    } else bad|=!json_is(j,args,'{') || draft_arguments(f,j,args,props);
     fputs("}\n",f);
     if (finish_text(t,f,&text,bad) || q_special(t,Q_CALL_END)) return 1;
     return 0;
 }
 
-static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start) {
+static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start,size_t props) {
     if (start ? generation(t) : q_special(t,Q_START)) return 1;
     if (start) {
         *start=t->count;
@@ -205,10 +234,10 @@ static int assistant(QTokens *t,Json *j,const char *content,size_t fn,int *start
     if (body(t,start ? "" : "assistant\n",content,fn && *content ? "\n" : "")) return 1;
     if (fn && json_is(j,fn,'[')) {
         for (size_t call=json_first(j,fn);call;call=json_next(j,fn,call)) {
-            if (call_body(t,j,json_get(j,call,"function"))) return 1;
+            if (call_body(t,j,json_get(j,call,"function"),0)) return 1;
             if (json_next(j,fn,call) && q_text(t,"\n")) return 1;
         }
-    } else if (fn && call_body(t,j,fn)) return 1;
+    } else if (fn && call_body(t,j,fn,props)) return 1;
     // A teacher emits a stop token. The template inserts the following
     // newline only when rendering history for the next turn.
     if (start && json_is(j,json_get(j,1,"stop_at_eos"),'t')) return q_special(t,Q_END);
@@ -242,7 +271,12 @@ static int record(void *ctx,const QTokens *t,int start,long line,int turn) {
 
 // When emit is NULL, all assistant turns are history and the final
 // observation needs a generation prefix. Never render a reference answer.
-static int conversation(Q3Turn emit,void *ctx,QTokens *t,TrainChat *c,long line) {
+static int conversation(Q3Turn emit,void *ctx,QTokens *t,TrainChat *c,long line,int drafts) {
+    size_t props=0;
+    if (drafts && c->tool) {
+        size_t fn=json_get(&c->j,c->tool,"function");
+        props=json_get(&c->j,json_get(&c->j,fn,"parameters"),"properties");
+    }
     t->count=0;
     int system=c->items[0].role==TrainSystem,turn=0;
     if (system_turn(t,&c->j,system ? c->items[0].content : NULL,c->tool)) return 1;
@@ -254,23 +288,23 @@ static int conversation(Q3Turn emit,void *ctx,QTokens *t,TrainChat *c,long line)
         }
         if (emit) {
             int prefix=t->count,start=0;
-            if (assistant(t,&c->j,m->content,m->fn,&start) || emit(ctx,t,start,line,++turn)) return 1;
+            if (assistant(t,&c->j,m->content,m->fn,&start,props) || emit(ctx,t,start,line,++turn)) return 1;
             t->count=prefix;
         }
-        if (i+1<c->count && assistant(t,&c->j,m->content,m->fn,NULL)) return 1;
+        if (i+1<c->count && assistant(t,&c->j,m->content,m->fn,NULL,0)) return 1;
     }
     return emit ? 0 : generation(t);
 }
 
 int q3_prompt(QTokens *t,TrainChat *chat,const char *line) {
-    return chat_prompt(chat,line) || conversation(NULL,NULL,t,chat,0);
+    return chat_prompt(chat,line) || conversation(NULL,NULL,t,chat,0,0);
 }
 
 // Use the trained tool template for automatic calls. Named and strict
 // requests have already been converted to text by the schema filter.
 static int text_turn(QTokens *t,const char *role,const char *content) {
     if (!strcmp(role,"user")) return observation(t,content,0);
-    if (!strcmp(role,"assistant")) return assistant(t,NULL,content,0,NULL);
+    if (!strcmp(role,"assistant")) return assistant(t,NULL,content,0,NULL,0);
     return system_turn(t,NULL,content,0);
 }
 
@@ -323,7 +357,7 @@ int q3_history(QTokens *t,QChat *chat,const char *json) {
         } else if (role_is(j,i,"assistant")) {
             for (size_t k=call;k;k=json_next(j,calls,k)) pending++;
             if (call && (!c || json_is(j,c,'n'))) text=strdup("");
-            bad=!text || assistant(t,j,text,call ? calls : 0,NULL);
+            bad=!text || assistant(t,j,text,call ? calls : 0,NULL,0);
         } else bad=1;
         free(text);
     }
@@ -343,7 +377,7 @@ int q3_tokenizer(const char *dir) {
     return 0;
 }
 
-int q3_dataset(const char *path,Q3Turn emit,void *ctx) {
+static int dataset(const char *path,Q3Turn emit,void *ctx,int drafts) {
     FILE *f=!strcmp(path,"-") ? stdin : fopen(path,"rb");
     if (!f) { perror(path); return 1; }
     QTokens t;
@@ -355,7 +389,7 @@ int q3_dataset(const char *path,Q3Turn emit,void *ctx) {
         if (!rc) break;
         if (rc<0) { bad=1; break; }
         TrainChat c={0};
-        if (emit) bad=train_chat(&c,line) || conversation(emit,ctx,&t,&c,number);
+        if (emit) bad=train_chat(&c,line) || conversation(emit,ctx,&t,&c,number,drafts);
         else {
             bad=q3_prompt(&t,&c,line);
             if (!bad) { putchar('{'); ids(&t); }
@@ -368,6 +402,14 @@ int q3_dataset(const char *path,Q3Turn emit,void *ctx) {
     if (f!=stdin) fclose(f);
     q_tokens_free(&t);
     return bad;
+}
+
+int q3_dataset(const char *path,Q3Turn emit,void *ctx) {
+    return dataset(path,emit,ctx,0);
+}
+
+int q3_seed_dataset(const char *path,Q3Turn emit,void *ctx) {
+    return dataset(path,emit,ctx,1);
 }
 
 int prepare_qwen3(int argc,char **argv) {

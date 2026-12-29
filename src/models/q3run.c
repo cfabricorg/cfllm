@@ -140,7 +140,7 @@ void q3_learn_finish(void) { cf_lookup_finish(&decoder.lookup); }
 int q3_start(const char *dir,int device,int threads,const char *path,int tensor_cores) {
     Q3Model *m=&decoder.model;
     if (q3_tokenizer(dir)) return 1;
-    if (decoder.examples && q3_dataset(decoder.examples,seed_turn,decoder.memory)) {
+    if (decoder.examples && q3_seed_dataset(decoder.examples,seed_turn,decoder.memory)) {
         fprintf(stderr,"Cannot load Qwen3 draft examples from %s\n",decoder.examples);
         return 1;
     }
