@@ -158,7 +158,8 @@ static int providers(CfPkgTomlValue *router,Config *cfg) {
             (tools && tools->kind!=CFPKG_TOML_BOOL) || (fallback && fallback->kind!=CFPKG_TOML_BOOL) ||
             (drop && drop->kind!=CFPKG_TOML_BOOL) ||
             t->as.table.count!=3+(decision!=NULL)+(drop!=NULL)+(key!=NULL)+(match!=NULL)+(tools!=NULL)+(fallback!=NULL)+(max!=NULL)+(timeout!=NULL)) return 1;
-        if (decision && decision->kind==CFPKG_TOML_BOOL) p->systemone=decision->as.boolean ? DECISION_ONLY : CHAT_ONLY;
+        if (!decision) p->systemone=PINNED_DECISIONS;
+        else if (decision->kind==CFPKG_TOML_BOOL) p->systemone=decision->as.boolean ? DECISION_ONLY : CHAT_ONLY;
         else if (decision) {
             char mode[16];
             if (provider_field(t,"systemone",mode,sizeof(mode)) || strcmp(mode,"chat")) return 1;

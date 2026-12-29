@@ -275,9 +275,14 @@ name="both"
 model="all"
 url="http://127.0.0.1:{backend.server_port}/v1"
 systemone="chat"
+[[router.backends]]
+name="pinned"
+model="all"
+url="http://127.0.0.1:{backend.server_port}/v1"
 ''') as port:
                 assert call(port, tool("auto"))["answers"]["tool"]["choice"] == "tool_0"
                 check(call(port, ticket("both")))
+                check(call(port, ticket("pinned")))
                 req = dict(model="both", messages=[dict(role="user", content="Hello")])
                 assert call(port, req, "/v1/chat/completions")["choices"]
         finally:
@@ -292,6 +297,7 @@ strategy="priority"
 name="chat"
 model="chat-model"
 url="{url}"
+systemone=false
 [[router.backends]]
 name="first"
 model="bad-model"

@@ -65,8 +65,13 @@ void providers_list(int client,const Config *cfg,int metrics) {
                         "\"failures\":%ld,\"latency_ms\":[%.2f,%.2f,%.2f,%.2f]}",
                         i ? "," : "",name,h->active,h->calls,h->errors,
                         h->delay[0],h->delay[1],h->delay[2],h->delay[3]);
-        } else n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\"%s}",
-                          i==-2 ? "" : ",",name,i>=0 && cfg->providers[i].systemone ? ",\"capabilities\":[\"decision\"]" : "");
+        } else {
+            int kind=i<0 ? CHAT_ONLY : cfg->providers[i].systemone;
+            const char *caps=kind==DECISION_ONLY ? ",\"capabilities\":[\"decision\"]" :
+                kind==CHAT_ONLY ? "" : ",\"capabilities\":[\"completion\",\"decision\"]";
+            n+=snprintf(buf+n,sizeof(buf)-n,"%s{\"id\":\"%s\",\"object\":\"model\",\"owned_by\":\"cfllm\"%s}",
+                        i==-2 ? "" : ",",name,caps);
+        }
     }
     pthread_mutex_unlock(&lock);
     memcpy(buf+n,"]}\n",3);
@@ -189,8 +194,7 @@ static int post(const Provider *p,const char *body,Response *r) {
     return bad;
 }
 
-static int chat_decision(const Provider *p,const Json *j,Response *r) {
-    double deadline=seconds()+p->timeout;
+static int chat_decision(const Provider *p,const Json *j,Response *r,double deadline) {
     DecisionChat state={0};
     for (int mode=DECISION_LOGPROBS;mode<=DECISION_TEXT;) {
         int index=state.index;
@@ -200,6 +204,7 @@ static int chat_decision(const Provider *p,const Json *j,Response *r) {
             return 1;
         }
         Provider chat=*p;
+        chat.systemone=CHAT_ONLY;
         chat.timeout=(int)(deadline-seconds()+.999);
         int bad=chat.timeout<1 || post(&chat,payload,r);
         free(payload);
@@ -245,10 +250,9 @@ void provider_decision(int client,int port,int timeout,const char *body,int leng
             char *name=json_string(&j,json_get(&j,1,"model"));
             if (name && *name && strlen(name)<sizeof(p.model) && !json_get(&j,1,"images") && systemone_valid(&j)) {
                 strcpy(p.model,name);
-                p.systemone=CHAT_DECISIONS;
                 free(r.data);
                 r=(Response){.fd=client,.name="loopback-chat"};
-                bad=chat_decision(&p,&j,&r);
+                bad=chat_decision(&p,&j,&r,start+timeout);
             }
             free(name);
             json_free(&j);
@@ -348,6 +352,9 @@ void providers_request(int client,const Config *cfg,const char *body,int length,
     for (int i=0;i<cfg->count;i++) {
         const Provider *p=cfg->providers+i;
         if (decision ? p->systemone==CHAT_ONLY : p->systemone==DECISION_ONLY) continue;
+        // An explicit model selection authorizes this backend for this
+        // request. Automatic routing still needs a configured decision pool.
+        if (decision && !pinned && p->systemone==PINNED_DECISIONS) continue;
         if (pinned) {
             if (!strcmp(p->name,alias)) mask=1u<<i;
         } else if ((!tools || p->tools) && length<=p->max_bytes &&
@@ -361,11 +368,18 @@ void providers_request(int client,const Config *cfg,const char *body,int length,
         double start=seconds();
         Response r={.fd=client,.name=p->name,.stream=stream};
         int failed;
-        if (decision && p->systemone==CHAT_DECISIONS) failed=chat_decision(p,&j,&r);
+        if (decision && p->systemone==CHAT_DECISIONS) failed=chat_decision(p,&j,&r,start+p->timeout);
         else {
-            char *payload=request(&j,model,p);
-            failed=!payload || post(p,payload,&r);
+            Provider target=*p;
+            if (decision) target.systemone=DECISION_ONLY;
+            char *payload=request(&j,model,&target);
+            failed=!payload || post(&target,payload,&r);
             free(payload);
+            if (!failed && decision && p->systemone==PINNED_DECISIONS && unsupported(&r) && !json_get(&j,1,"images")) {
+                free(r.data);
+                r=(Response){.fd=client,.name=p->name};
+                failed=chat_decision(p,&j,&r,start+p->timeout);
+            }
         }
         int retry=failed || !r.status || r.status==408 || r.status==429 || r.status>=500 ||
                   (r.status==200 && !r.started && (stream || !usable(&r,decision ? &j : NULL)));
