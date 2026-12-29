@@ -94,6 +94,10 @@ with tempfile.TemporaryDirectory() as tmp:
     replies, trace = chat("--learn")
     assert replies == baseline
     assert "Gemma prefill source=learned proposed=27 matched=27" in trace, trace
+    # The last prompt changes all three fields, including capitalization.
+    final = trace.split("Gemma decode begin")[-1]
+    assert "several values copied from the prompt" in final, final
+    assert "Gemma prefill source=learned proposed=28 matched=28" in final, final
     assert len(replies.splitlines()) == len(cities)
     for row, city in zip(replies.splitlines(), cities):
         call, = json.loads(row)["tool_calls"]
