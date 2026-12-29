@@ -22,6 +22,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+int cli_context(const char *s) {
+    if (!s) return 0;
+    size_t n=strspn(s,"0123456789");
+    if (!n || n>7) return 0;
+    int scale=1;
+    if (s[n]) {
+        if ((s[n]!='k' && s[n]!='K') || s[n+1]) return 0;
+        scale=1024;
+    }
+    int tokens=atoi(s);
+    return tokens<=Q_MAX_CONTEXT/scale ? tokens*scale : 0;
+}
+
 int cli_catalog(char *binary,const char *path,int port,int check) {
     char listen[16];
     char *args[7]={binary,"router","--supervise",(char *)path};
@@ -258,7 +271,7 @@ static void options(void) {
          "  --drop-experts LIST|@FILE       Exclude [layer:]id[-id] entries (comma separated)\n"
          "  --expert-top N                  Cap routed experts per token (Qwen4 4, 6 or 8)\n"
          "  --vocab N|SPEC                  Row budget or ID/script list (see help inspect)");
-    printf("  -c N  --context N               Context limit, Qwen4 up to %d (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
+    printf("  -c N  --context N               Context limit (k/K = 1024 tokens), Qwen4 up to %d (default %d)\n",Q_MAX_CONTEXT,Q_CONTEXT);
     puts("\nFlash\n"
          "  --think  --no-think             Toggle thinking where supported (default off)\n"
          "  --image FILE --mmproj FILE      Image and GLM-4.6V F16 projector (CUDA)\n"

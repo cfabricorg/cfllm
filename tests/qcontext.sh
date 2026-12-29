@@ -109,6 +109,13 @@ reject --no-expert-mass --expert-mass 82
 reject --no-expert-mass --no-expert-mass
 expect 65536 -c 65536
 expect 1048576 --context 1048576
+expect 131072 -c 128k
+expect 1048576 --context 1024K
+reject -c 1025k
+reject -c 9999999K
+reject -c 0k
+reject -c k
+reject --context 1kk
 reject --context 1048577
 reject -c 0
 reject -c 2 --context 3

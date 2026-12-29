@@ -847,10 +847,8 @@ int inference(int argc,char **argv) {
                    !strcmp(argv[i],"--metal") ? DEVICE_METAL :
                    !strcmp(argv[i],"--cuda") ? DEVICE_CUDA : DEVICE_HYBRID;
         } else if (!strcmp(argv[i],"-c") || !strcmp(argv[i],"--context")) {
-            const char *s=argv[++i];
-            if (context || !s || !*s || strlen(s)>7 || strspn(s,"0123456789")!=strlen(s) ||
-                (context=atoi(s))<1 || context>Q_MAX_CONTEXT) {
-                fprintf(stderr,"Specify -c or --context once with 1 to %d tokens\n",Q_MAX_CONTEXT);
+            if (context || !(context=cli_context(argv[++i]))) {
+                fprintf(stderr,"Specify -c or --context once with 1 to %d tokens (k/K = 1024 tokens)\n",Q_MAX_CONTEXT);
                 return 1;
             }
         } else if (!strcmp(argv[i],"-n")) {

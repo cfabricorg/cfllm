@@ -759,7 +759,7 @@ int ink_main(int argc,char **argv) {
         else if (!strcmp(arg,"--cuda")) opts.device=DEVICE_CUDA;
         else if (!strcmp(arg,"--raw")) opts.raw=1;
         else if (i<argc && !strcmp(arg,"--port")) opts.port=atoi(argv[i++]);
-        else if (i<argc && !strcmp(arg,"--context")) opts.context=atoi(argv[i++]);
+        else if (i<argc && !strcmp(arg,"--context")) opts.context=cli_context(argv[i++]);
         else if (i<argc && !strcmp(arg,"-n")) opts.limit=atoi(argv[i++]);
         else if (i<argc && !strcmp(arg,"--threads")) { opts.threads=atoi(argv[i++]); threads_set=1; }
         else if (i<argc && !strcmp(arg,"--tokenizer")) opts.tokenizer=argv[i++];
