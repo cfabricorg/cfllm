@@ -102,14 +102,16 @@ static int adjacent_rows(void) {
         cpu->weights[i+1]=0x18;
         cpu->weights[i+3]=0x10;
     }
-    for (int i=0;i<1024;i++) cpu->x[i]=(i%37-18)/55.8f;
+    for (int i=0;i<2560;i++) cpu->x[i]=(i%37-18)/55.8f;
     cpu->ids[0]=1; cpu->ids[1]=0; cpu->ids[2]=2; cpu->ids[3]=1;
-    for (int i=0;i<3;i++) {
-        int n=i ? 4 : 1, rows=i==1 ? 1536 : i==2 ? 2048 : 4096;
-        int step=i==2 ? 256 : 0;
-        FAddr ids=i ? ADDR(ids) : 0;
-        GRID(single,rows*n/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,256,n,ids,step);
-        GRID(pair,rows*n/8,128,ADDR(weights),ADDR(x),ADDR(packed),rows,256,n,ids,step);
+    // Include two unrolled iterations, a partial group and a repeated expert.
+    const int cases[][4]={{4096,256,1,0},{512,768,1,0},{512,1536,1,0},
+                          {512,2048,1,0},{512,2560,1,0},{1536,256,4,0},{2048,256,4,256}};
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        int rows=cases[i][0],cols=cases[i][1],n=cases[i][2],step=cases[i][3];
+        FAddr ids=n>1 ? ADDR(ids) : 0;
+        GRID(single,rows*n/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,cols,n,ids,step);
+        GRID(pair,rows*n/8,128,ADDR(weights),ADDR(x),ADDR(packed),rows,cols,n,ids,step);
         if (memcmp(cpu->y,cpu->packed,rows*n*sizeof(float))) return 1;
     }
     return 0;
