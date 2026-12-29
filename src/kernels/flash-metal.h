@@ -8,7 +8,7 @@ typedef struct {
     double commit_s,wait_s,gpu_s,gap_s,last_end,view_s;
 } FlashMetalStats;
 
-enum { FLASH_METAL_ROWS=12 };
+enum { FLASH_METAL_ROWS=24 };
 
 typedef struct {
     const float *history;
@@ -30,5 +30,5 @@ typedef struct {
     // Optional per-thread counters. NULL detaches the current sample.
     void (*profile)(FlashMetalStats *);
 } FlashMetal;
-const FlashMetal *flash_metal_open_v7(const Flash *model);
+const FlashMetal *flash_metal_open_v8(const Flash *model);
 #endif

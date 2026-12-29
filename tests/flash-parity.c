@@ -367,13 +367,13 @@ static int expand_half(void) {
 // boundary, then exercise the Metal rollback banks against serial Metal.
 static int metal_parity(Flash *m) {
     void *lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v7") : NULL;
+    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v8") : NULL;
     if (!open_metal || m->shape->family!=FLASH_HYBRID || m->shape->heads!=16) return 1;
     const FlashMetal *api=open_metal(m);
     if (!api) return 1;
     FlashState serial={0},batch={0};
     serial.model=batch.model=m;
-    serial.cap=batch.cap=64;
+    serial.cap=batch.cap=80;
     int bad=1, n=m->shape->vocab;
     size_t bytes=sizeof(FlashWork)+flash_cache(m->shape,batch.cap);
     skip=1;
@@ -386,7 +386,8 @@ static int metal_parity(Flash *m) {
     if (!batch.w) goto done;
     batch.metal=api;
     batch.linear=api->project;
-    int input[]={248045,872,198,1548,248046,198,248045,77091,198,20,51,18};
+    int input[]={248045,872,198,1548,248046,198,248045,77091,198,20,51,18,
+                 872,198,1548,248046,198,248045,77091,198,20,51,18,21};
     int a,b;
     batch.history_state=(float *)((char *)batch.w+bytes);
     if (!serial.w ||
@@ -430,7 +431,7 @@ static int metal_parity(Flash *m) {
     // then compare a normal single-token decode and its adapter input.
     batch.sampling=0;
     for (int tile=0;tile<2;tile++) {
-        int rows=tile ? 9 : FLASH_METAL_ROWS;
+        int rows=tile ? 21 : FLASH_METAL_ROWS;
         if (flash_metal_prefill(&batch,input,rows,&b,0)) goto done;
         for (int i=0;i<rows;i++) if (flash_step(&serial,input[i],i==rows-1 ? &a : NULL)) goto done;
         if (a!=b || !(relative(serial.w->logits,batch.w->logits,n)<0.001f)) goto done;

@@ -1062,7 +1062,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
     const FlashShape *p=m->shape;
     int d=p->width;
     DenseTile *w=(DenseTile *)s->w->logits;
-    float staging[4*8192],global[4*256],local[4*256];
+    float staging[4*8192],global[FLASH_METAL_ROWS*64],local[4*256];
     // Shared Metal stages embeddings directly in the unused logits buffer.
     float *input=s->metal_workspace ? s->w->logits : staging;
     int gemma=p->family==FLASH_GEMMA3;
@@ -1074,7 +1074,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
         else if (gg_unpack(src,m->embed.type,input+i*d,d)) return 1;
         if (gemma) for (int j=0;j<d;j++) input[i*d+j]*=sqrtf(d);
         for (int j=0;j<p->rot/2;j++) {
-            angles_at(m,text_position(s,s->pos+i),j,s->angle+i*p->rot);
+            angles_at(m,text_position(s,s->pos+i),j,(s->metal_workspace ? global : s->angle)+i*p->rot);
             if (gemma) {
                 double b=(s->pos+i)*pow(m->local_base,-2.0*j/p->rot);
                 local[i*p->rot+j]=cos(b);
@@ -1085,9 +1085,9 @@ static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int 
     if (s->gpu) {
         s->tile=2;
         fg_begin(s,input);
-    } else {
+    } else if (!s->metal_workspace) {
         memcpy(global,s->angle,count*p->rot*sizeof(float));
-        if (!s->metal_workspace) memcpy(w->x,input,count*d*sizeof(float));
+        memcpy(w->x,input,count*d*sizeof(float));
     }
     long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
     unsigned short *cache=s->w->cache;

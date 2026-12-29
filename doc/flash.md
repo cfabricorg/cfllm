@@ -84,9 +84,11 @@ reductions, recurrent update and SwiGLU. A shared Metal workspace keeps
 the recurrent state, attention keys and values on the GPU. Each batch
 runs all 32 layers in one command buffer. If the workspace cannot fit
 a single Metal buffer, the decoder stages the state and uses CPU attention.
-Up to twelve prompt positions share a pass over each matrix in the shared
-Metal workspace. Host staging still uses up to eight positions.
-Each SIMD group shares inputs across four Q8_0 rows, two Q6_K rows,
+Up to 24 prompt positions share a pass over each matrix in the shared
+Metal workspace. For 13–24 positions, each SIMD group multiplies sixteen
+packed Q8_0, Q4_K or Q6_K rows by blocks of eight tokens using FP32 matrix
+instructions. Host staging still uses up to eight positions.
+For smaller batches each SIMD group shares inputs across four Q8_0 rows, two Q6_K rows,
 or four Q4_K rows for prompts and two for single-token decode. A batch can cross the end of chat history and keep
 that intermediate state for the next turn. Verification keeps four
 intermediate states for rollback.
@@ -860,7 +862,7 @@ The expected result is a visible `4` followed by a clean stop.
 ### Measuring Metal synchronization
 
 Run either short-reply check on a Mac with the shared Metal workspace.
-Each 24-token request should use two prompt submissions and one step
+Each 24-token request should use one prompt submission and one step
 to detect the end of the reply. Each submission waits once. The check
 reports dispatches and host synchronization counters for that last step.
 
