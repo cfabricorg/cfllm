@@ -369,6 +369,10 @@ static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap
 
 // Literal control strings in user content are always byte-pair encoded.
 int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap) {
+    return ft_chat(t,messages,count,think,ids,cap,NULL);
+}
+
+int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap,int *history) {
     if (count<1 || cap<1) return -1;
     void *match=t->create ? t->create(t->pattern,NULL) : NULL;
     if (t->create && !match) return -1;
@@ -473,6 +477,9 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     } else if (f==FLASH_REKA) TEXT(" assistant:");
     else {
         ID(b+1); TEXT("assistant\n");
+        // The next turn renders the assistant's answer without this
+        // generation-only thinking preamble. Its length depends on BPE.
+        if (history && f==FLASH_HYBRID) *history=n;
         if (t->think_tags && !think) {
             ID(b+24); TEXT("\n\n"); ID(b+25); TEXT("\n\n");
         } else if (f==FLASH_HYBRID) { ID(b+24); TEXT("\n"); }

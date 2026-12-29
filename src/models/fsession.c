@@ -248,6 +248,17 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
             e->estimate+=workers*bytes;
         }
     }
+    // Prioritize conversation history over exact repeats. Never evict
+    // resident weights or verification scratch to make room for either.
+    if (m->shape->family==FLASH_HYBRID) {
+        long bytes=flash_cache(m->shape,0);
+        for (int i=1;i<=2;i++) {
+            long work=cache+sizeof(FlashWork)+e->snapshots+i*bytes;
+            if (budget-e->estimate<workers*bytes || (e->cuda && fg_needs_staging(m->size,work,workers))) break;
+            e->checkpoint+=bytes;
+            e->estimate+=workers*bytes;
+        }
+    }
     if (workers>1 && e->linear && budget-e->estimate>=(long)sizeof(FlashBatch)) {
         FlashBatch *b=calloc(1,sizeof(*b));
         if (!b || pthread_mutex_init(&b->lock,NULL)) { free(b); goto fail; }
@@ -299,6 +310,13 @@ void fs_free(FlashSession *q) {
     memset(q,0,sizeof(*q));
 }
 
+static void checkpoints(FlashState *s,long offset,long bytes) {
+    if (!bytes) return;
+    long bank=flash_cache(s->model->shape,0);
+    s->history_state=(float *)((char *)s->w+offset);
+    if (bytes>bank) s->prompt_state=(float *)((char *)s->w+offset+bank);
+}
+
 int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     memset(q,0,sizeof(*q));
     if (cap<1 || cap>e->cap) return 1;
@@ -321,11 +339,13 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     q->history=malloc(cap*sizeof(int));
     if (q->prompt && q->history) {
         if (e->cuda) {
-            if (!fg_open(s,bytes,peer ? &peer->state : NULL)) {
+            if (!fg_open(s,bytes+e->checkpoint,peer ? &peer->state : NULL)) {
+                checkpoints(s,bytes,e->checkpoint);
                 if (cap>=4 && e->snapshots) fg_snapshots(s,e->snapshots);
                 return 0;
             }
-        } else if ((s->w=calloc(1,bytes))) {
+        } else if ((s->w=calloc(1,bytes+e->checkpoint))) {
+            checkpoints(s,bytes,e->checkpoint);
             // Optional host tile. Allocation failure keeps ordinary decoding.
             if (cap>=4 && (s->model->shape->family!=FLASH_HYBRID || e->snapshots)) {
                 int scores=4*s->model->shape->vocab;
@@ -351,6 +371,7 @@ int fs_bind(FlashSession *q) {
 
 int fs_input(FlashSession *q,Json *j,int chat,int think,int cap) {
     FlashTokens *t=q->engine->tokens;
+    q->history_end=0;
     if (cap<1) return -1;
     if (!chat) {
         char *raw=json_string(j,json_get(j,1,"prompt"));
@@ -371,7 +392,7 @@ int fs_input(FlashSession *q,Json *j,int chat,int think,int cap) {
         m->body=json_string(j,json_get(j,i,"content"));
         if (!m->role || !m->body) goto done;
     }
-    n=ft_messages(t,messages,count,think,q->prompt,cap);
+    n=ft_chat(t,messages,count,think,q->prompt,cap,&q->history_end);
 done:
     for (int i=0;i<count;i++) { free((void *)messages[i].role); free((void *)messages[i].body); }
     free(messages);
@@ -414,7 +435,11 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     q->sampling=*sampling;
     s->sampling=output_allowed || sampling->guide || (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
-    int reusable=!s->sampling && !s->image && s->model->shape->family!=FLASH_HYBRID;
+    int hybrid=s->model->shape->family==FLASH_HYBRID;
+    int history=s->history_state && !s->image ? q->history_end : 0;
+    // With one bank, raw prompts can still use it for the final state.
+    if (!history && s->history_state && !s->prompt_state && !s->image) history=n;
+    int reusable=!s->sampling && !s->image && (!hybrid || s->prompt_state || history==n);
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
     int verify=!(disable && !strcmp(disable,"1")) && flash_can_verify(s) &&
                (!s->image || n>=s->image_start+FV_TOKENS);
@@ -431,7 +456,14 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     q->greedy_length=0;
     int i=0;
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
-    if (s->model->shape->family==FLASH_HYBRID && i<s->pos) i=0;
+    // A KV-only rewind is invalid for a recurrent model. Either continue
+    // at its live position, restore the exact prompt boundary or restart.
+    if (hybrid && i<s->pos) {
+        if (s->prompt_pos && s->prompt_pos<=i) i=s->prompt_pos;
+        else i=s->history_pos<=i ? s->history_pos : 0;
+    }
+    if (i<s->prompt_pos) s->prompt_pos=0;
+    if (i<s->history_pos) s->history_pos=0;
     i=prefix_restore(q,i,n-1);
     if (i<0) { s->pos=0; return 1; }
     s->pos=q->cached=i;
@@ -450,8 +482,9 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return fg_drain(s) ? 1 : 2;
         // Preserve the last position for prediction. A tile never
         // crosses a CUDA attention schedule change, even on prefix hits.
-        if (chunk_ok && n-i>1) {
-            int cnt=n-i-1;
+        int end=i<history ? history : n;
+        if (chunk_ok && end-i>1) {
+            int cnt=end-i-1;
             if (cnt>256) cnt=256;
             if (fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+cnt)) {
                 memcpy(q->history+i,q->prompt+i,cnt*sizeof(int));
@@ -460,7 +493,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
                 continue;
             }
         }
-        if ((tile || cpu_tile) && n-i>4 &&
+        if ((tile || cpu_tile) && end-i>4 &&
             (!s->gpu || fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+4))) {
             memcpy(q->history+i,q->prompt+i,4*sizeof(int));
             if (tile) {
@@ -474,8 +507,14 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
             }
             i+=4;
         } else {
-            if (advance(q,q->prompt[i],i==n-1)) { fg_drain(s); s->pos=0; return 1; }
+            if (i+1==history) s->save=s->history_state;
+            else if (i+1==n && !s->image) s->save=s->prompt_state;
+            int failed=advance(q,q->prompt[i],i==n-1);
+            s->save=NULL;
+            if (failed) { fg_drain(s); s->pos=s->prompt_pos=s->history_pos=0; return 1; }
             i++;
+            if (i==history) s->history_pos=i;
+            if (i==n && s->prompt_state && !s->image) s->prompt_pos=i;
         }
     }
     if (reusable) {

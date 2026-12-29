@@ -27,6 +27,10 @@ typedef struct {
     // recurrent layers only, with no copies of attention keys or values.
     float *snapshots;
     int bank;
+    // Recurrent state at the end of chat history and of the full
+    // prompt. The boundary step writes directly to the chosen buffer.
+    float *history_state,*prompt_state,*save;
+    int history_pos,prompt_pos;
     float *tile_ws;
     long tile_ws_floats;
     int parts;

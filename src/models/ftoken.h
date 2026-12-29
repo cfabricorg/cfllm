@@ -6,6 +6,7 @@ FlashTokens *ft_open(const Flash *m);
 void ft_close(FlashTokens *t);
 typedef struct { const char *role,*body; } FlashMessage;
 int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap);
+int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int *ids,int cap,int *history);
 int ft_continuation(FlashTokens *t,const char *s,int *ids,int cap);
 int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap);
 int ft_think(const FlashTokens *t,int id);

@@ -677,7 +677,7 @@ static void delta_step(FlashState *s,const FlashLayer *b,float *x,const float *r
 
 // Qwen3.5 GGUF concatenates Q/K/V followed by the optional gate, and
 // beta followed by alpha. Both representations feed the same recurrence.
-static void recurrent(FlashState *s,const FlashLayer *b,float *history) {
+static void recurrent(FlashState *s,const FlashLayer *b,float *history,float *next) {
     FlashWork *w=s->w;
     int n=b->decay.cols,channels=b->conv.rows;
     float *x=w->q,*ba=w->scores,*gate=x+channels;
@@ -685,7 +685,7 @@ static void recurrent(FlashState *s,const FlashLayer *b,float *history) {
     if (b->z.data) project(s,&b->z,w->h,gate,1,0,0);
     project(s,&b->beta,w->h,ba,1,0,0);
     if (b->alpha.data) project(s,&b->alpha,w->h,ba+n,1,0,0);
-    delta_step(s,b,x,ba,ba+n,history,history,w->a,s->pos);
+    delta_step(s,b,x,ba,ba+n,history,next,w->a,s->pos);
     norm(s,w->a,&b->qn,w->a,n,128);
     activate(s,gate,w->a,n*128);
     project(s,&b->o,gate,w->out,1,0,0);
@@ -826,6 +826,17 @@ static float *recurrent_bank(FlashState *s,int l,unsigned short *cache,int bank)
     return s->snapshots+((l-l/4)*3+bank-1)*words;
 }
 
+static float *saved_layer(const FlashLayer *b,int l,float *state) {
+    return state+(l-l/4)*(3*b->conv.rows+b->decay.cols*128*128);
+}
+
+static float *recurrent_input(FlashState *s,int l,unsigned short *cache) {
+    const FlashLayer *b=s->model->layer+l;
+    if (s->pos && s->pos==s->prompt_pos) return saved_layer(b,l,s->prompt_state);
+    if (s->pos && s->pos==s->history_pos) return saved_layer(b,l,s->history_state);
+    return recurrent_bank(s,l,cache,s->bank);
+}
+
 static void four_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache) {
     const FlashLayer *b=s->model->layer+l;
     int n=b->decay.cols,h=n*128;
@@ -837,7 +848,7 @@ static void four_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cach
     four_project(s,&b->beta,w->h,w->k,0);
     if (b->alpha.data) four_project(s,&b->alpha,w->h,w->v,0);
     if (s->failed) return;
-    float *from=recurrent_bank(s,l,cache,s->bank);
+    float *from=recurrent_input(s,l,cache);
     for (int i=0;i<4;i++) {
         float *x=w->q+i*b->q.rows,*beta=w->k+i*b->beta.rows;
         const float *alpha=b->alpha.data ? w->v+i*n : beta+n;
@@ -1340,7 +1351,8 @@ int flash_step(FlashState *s,int token,int *best) {
         }
         norm(s,w->x,&b->norm,w->h,1,0);
         if (b->conv.data) {
-            recurrent(s,b,recurrent_bank(s,l,cache,s->bank));
+            float *next=s->save ? saved_layer(b,l,s->save) : recurrent_bank(s,l,cache,s->bank);
+            recurrent(s,b,recurrent_input(s,l,cache),next);
             cache+=2*(3*b->conv.rows+b->decay.cols*128*128);
         } else {
             attention(s,b,cache);

@@ -12,7 +12,7 @@ typedef struct {
     int cap,cuda,workers;
     Linear linear;
     const char *backend;
-    long estimate,snapshots;
+    long estimate,snapshots,checkpoint;
     struct FlashPrefix *prefix;
     struct FlashBatch *batch;
 } FlashEngine;
@@ -21,7 +21,7 @@ typedef struct FlashSession {
     FlashState state;
     FlashEngine *engine;
     int *prompt,*history;
-    int token,cached;
+    int token,cached,history_end;
     int greedy_length,greedy_first;
     CfLookup lookup;
     int cost[5];
