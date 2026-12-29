@@ -1,5 +1,94 @@
 # XP — lessons from inference experiments
 
+## Save the final DeltaNet state for wide verification only
+
+CFLLM `753f5a9` writes the final state straight from the registers
+into a worker buffer for five to eight rows. On a full commit, exchange
+that buffer with the request. A rejection replays the accepted prefix
+from the original state, including the anchor. For up to four rows,
+commit the anchor in place. A first-token rejection then needs no replay.
+In 28 greedy Exuo completions, 101 of 284 four-row tiles stopped at the
+anchor and 41 committed all four. Among 107 eight-row tiles, only five
+stopped at the anchor and 37 committed all eight.
+
+One worker needs 62.81 MiB for 30 spare matrices and histories on the
+first wide tile. The replay record grows by up to 1.64 MiB per worker.
+If no spare is available, retain the in-place anchor. Test a prefix
+clone after a full exchange and check the next verification with the
+original request released. Run `make check-qwen4-verify check-qwen4-tiles
+check-qwen4-mtp` to cover serial parity and the two-row MTP path.
+
+The [Nsight Systems replay](../thor-delta-exchange.csv) uses 30 layers
+of synthetic QKV, filters, rates, decay and gates per sample. Sum the
+CUDA convolution, recurrence, gate and any replay kernels. Rotate and
+reverse four variants. Check gated outputs and the entire committed
+state byte for byte during the two warmup rounds. Median milliseconds
+over the next twelve rounds on Thor follow.
+
+| Rows committed | Original | Write anchor and final | Exchange on wide tiles | Always exchange on a full match |
+| --- | ---: | ---: | ---: | ---: |
+| 8 of 8 | 2.542 | 2.205 | 1.899 | 1.982 |
+| 7 of 8 | 2.685 | 2.800 | 2.479 | 2.555 |
+| 4 of 4 | 1.829 | 1.730 | 1.769 | 1.402 |
+| 1 of 4 | 1.266 | 1.146 | 1.188 | 2.028 |
+
+With CFabric `aba8e9fd9`, `tools/thor-codegen.py` reports 56 registers
+and no spills for both the CFabric and NVCC recurrence kernels. Their
+non-NOP counts are 449 and 375. For convolution they are 223 and 710.
+The offline adapters must include the final-state pointer, even for
+normal decoding where it is null.
+
+The [four-worker server runs](../thor-delta-server.csv) use the default
+Exuo TOML, one client, the 48-token Fibonacci completion and eight
+warmups per run. All 64 completed requests matched, including 40 of 45
+proposals accepted in seven tiles. In separate processes median decode
+went from 131.77 to 132.25 tok/s. A test server with both kernels
+resident alternated ABBA and BAAB. In eight measured pairs, verification
+medians were 324.85 and 320.85 ms. Decode medians were 131.06 and
+132.98 tok/s, with four wins each. The full-tile GPU saving repeated
+in every measured microbenchmark round. Server timing remains noisy.
+This benchmark excludes an interrupted comparison that reported CUDA
+error 700 on the original path. The CSV contains the complete repeat.
+
+## Check the expert grid against the actual route mix
+
+On a 280-launch Exuo trace, packing four slots per group left 7,796
+groups across 7,391 distinct layer, tile and expert combinations.
+Only 405 matrix reads per projection could be avoided by lifting the
+four-slot limit. Include the register cost of extra active rows.
+
+The [grid and register sweeps](../thor-expert-grid.csv) replayed those
+routes with 512 rotating synthetic weight sets. Alternate forward and
+reverse order, rotating the first variant. Check output bytes during
+two warmups and drop those rounds. Over ten sweeps, 64-thread gate/up
+blocks won five times against 128 threads. For down they won six times.
+Larger blocks lost every time. For grouped down, all tested PTX register
+limits from 56 through 80 lost to the unrestricted kernel in all twelve
+sweeps. Keep the 128-thread grids and leave register selection to the JIT.
+
+## Measure the accepted prefix when rescoring DFlash candidates
+
+At 403 draft starts across the twelve worker prompts and the sixteen
+additional prompts in the [schedule comparison](../thor-verify-schedule.csv),
+keep the captured top 16 candidates for each position. Reconstruct the
+16 by 16 transition scores from the hidden projection and both BF16
+codebooks. Compare each path with the next target IDs up to the first
+disagreement. Count matches only where the target answer is available.
+Rescoring with the original greedy rule reproduced the measured prefix
+lengths. Omitting the predecessor correction lost 78 matching positions.
+
+Adding the best next-step conditional log probability to each candidate
+lost 24 matching positions. Maximizing the sum of conditional log
+probabilities over the whole block lost 16. Even a quarter of the
+one-step lookahead gained two positions on the twelve worker prompts
+and lost four on the other sixteen. These are fixed-start comparisons.
+A live decoder also changes its next draft start when it accepts more
+tokens. Keep the greedy predecessor correction.
+
+The original instrumented server stopped with CUDA error 719 during
+prompt 26. Recapture the final three requests from a fresh process.
+All 28 completions on the new four-worker server matched those references.
+
 ## Rank DFlash slices before reading the logits
 
 Each 512-token slice has a distinct winner. A slice below the first
