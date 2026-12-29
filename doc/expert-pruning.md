@@ -3,12 +3,16 @@
 Start with a workload you can grade. Measure which experts it uses, try a
 small exclusion list on the original model, then export only the changes
 that pass your tests. Keep the original profile and weights for rollback.
+For a text-only deployment, first check whether you can
+[remove dedicated weights](#remove-dedicated-weights) without pruning
+any language experts.
 
 | Goal | Option | Effect |
 |---|---|---|
 | Test a removal | `--drop-experts` | Routes around the listed experts in memory. The next eligible experts take their places. |
 | Evaluate fewer experts per token | `--expert-top 4` or `6` on Qwen4 | Changes the work per position. Benchmark it separately. |
 | Save disk space | `compact --drop-experts` | Writes a new Qwen4 NVFP4 target without those experts and router rows. |
+| Remove a component | `compact --drop-caps` | Omits dedicated tensors and saves the disabled capabilities in the new profile. |
 
 A smaller file can still take the same time to generate an answer. On the
 [full Qwen4 snapshot](../etc/qwen4.toml), each removal saves 1,773,592
@@ -209,3 +213,57 @@ the exported model on your reserved examples and
 [benchmark the serving workload](testing.md#benchmark-generation)
 before switching profiles. If it misses your targets, keep the original
 and try a smaller batch.
+
+## Remove dedicated weights
+
+Start with the model's [capability inventory](vocabulary.md#inspect-model-capabilities).
+Look for rows with a nonzero payload. Compare the markers with the
+[experts that process them](vocabulary.md#find-experts-that-process-capability-markers).
+
+```bash
+model=etc/qwen4.toml
+./cfllm inspect --caps "$model"
+./cfllm inspect --cap tools "$model"
+./cfllm inspect --experts --cap tools "$model" --layer 1
+./cfllm -j inspect --expert-report --cap image "$model" --layer 0
+```
+
+| Exclusion | What can be removed |
+|---|---|
+| `image` or `video` | The corresponding markers are suppressed during generation. A separate encoder can be removed. The shared vision tower stays available to the other input. |
+| `vision` or `image,video` | Both inputs and the shared vision tower. The full Qwen4 profile has 333 vision tensors totaling about 852 MiB. Exuo has already removed these. |
+| `audio` or `voice` | Dedicated audio or speech synthesis modules when present. Full Qwen4 has only markers for these. |
+| `tools` | Tool requests and tool control output. Qwen4 handles tool use in its text model and has no separate tool weights. |
+| `mtp` | The embedded multi-token prediction module, about 1,638 MiB in full Qwen4. The external DFlash2 draft is independent. |
+
+Try a reversible setting before exporting. This example keeps tool use
+and DFlash2. Use `vision,audio,voice,mtp,tools` for a deployment that also
+rejects tool calls. The list applies to Qwen4 NVFP4 snapshot profiles.
+
+```bash
+caps=vision,audio,voice,mtp
+./cfllm --drop-caps "$caps" chat "$model"
+mkdir -p "$HOME/models"
+small="$HOME/models/qwen4-text-01"
+./cfllm compact --drop-caps "$caps" "$model" "$small"
+./cfllm inspect --caps "$small/profile.toml"
+./cfllm chat "$small/profile.toml"
+```
+
+Allow space for all surviving weights. The export keeps the tokenizer
+and special IDs intact. Check for `[disabled]` in the listing, or
+`disabled: true` in JSON, and confirm the new tensor counts. When no
+tensor can be removed, the command writes just a profile pointing to
+the original files and reports zero bytes saved. Keep those files.
+
+To combine this with the reviewed mask from step 4, pass both options
+in a single export. Use the same options on the source for comparison.
+
+```bash
+./cfllm compact --drop-caps "$caps" --drop-experts "@$work/drop.txt" \
+  "$model" "$HOME/models/qwen4-text-pruned-01"
+```
+
+Marker routing describes how the decoder handles a placeholder. Removing
+all experts that handled it can also damage code or ordinary conversation.
+Repeat the held-out tests in steps 4 and 5 for the combined export.

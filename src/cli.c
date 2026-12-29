@@ -21,16 +21,34 @@
 #include <string.h>
 
 static int compact(int argc,char **argv) {
-    if (argc>2 && !strcmp(argv[2],"--drop-experts")) {
-        if (argc!=6) return cli_usage("compact");
-        if (expert_configure(argv[4],argv[3],NULL)) return 1;
+    if (argc>2 && (!strcmp(argv[2],"--drop-experts") || !strcmp(argv[2],"--drop-caps"))) {
+        char *drop=NULL,*caps=NULL;
+        if (argc!=6 && argc!=8) return cli_usage("compact");
+        for (int i=2;i<argc-2;i+=2) {
+            if (!strcmp(argv[i],"--drop-experts") && !drop) drop=argv[i+1];
+            else if (!strcmp(argv[i],"--drop-caps") && !caps) caps=argv[i+1];
+            else return cli_usage("compact");
+        }
+        char *source=argv[argc-2],disabled[128]={0};
+        if (caps) {
+            Config cfg={0};
+            if (read_config(source,&cfg) || !cfg.snapshot) return cli_usage("compact");
+            int bits=capability_drops(caps,cfg.drop_caps);
+            if (!bits) return cli_usage("compact");
+            for (int i=1;i<CAP_COUNT;i++) if (bits & (1<<i)) {
+                size_t used=strlen(disabled);
+                if (snprintf(disabled+used,sizeof(disabled)-used,"%s%s",used ? "," : "",
+                             capability_name(i))>=sizeof(disabled)-used) return 1;
+            }
+        }
+        if (drop && expert_configure(source,drop,NULL)) return 1;
         // Pass the same validated exclusions used by the live router.
         char mask[40*256+1];
         for (int l=0;l<40;l++) for (int e=0;e<256;e++)
             mask[l*256+e]=expert_policy.drop[l][e] ? '1' : '0';
         mask[40*256]=0;
-        char *args[]={argv[0],argv[4],argv[5],mask};
-        return python_tool("tools/compact-qwen4.py",4,args);
+        char *args[]={argv[0],source,argv[argc-1],mask,disabled};
+        return python_tool("tools/compact-qwen4.py",5,args);
     }
     const char *replay=NULL;
     if (argc>=8 && !strcmp(argv[argc-2],"--distill")) {
@@ -152,8 +170,10 @@ static const Command commands[]={
         "  cfllm inkling [options] --port PORT MODEL\n"
         "  --hip | --cuda | --cpu   --raw   --threads N   -n N   --context N   --tokenizer DIR",ink_main},
     {"quantize","Convert GGUF weights","quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]",quantize},
-    {"compact","Reduce Gemma width or remove Qwen4 experts","compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n"
-        "  cfllm compact --drop-experts LIST|@FILE QWEN4.toml NEW_DIR   (Python 3.11+)",compact},
+    {"compact","Reduce Gemma width or prune Qwen4 weights","compact GEMMA PROFILE NEW.gguf WIDTH [channels|blocks] [--distill REPLAY]\n"
+        "  cfllm compact --drop-experts LIST|@FILE QWEN4.toml NEW_DIR   (Python 3.11+)\n"
+        "  cfllm compact --drop-caps LIST [--drop-experts LIST|@FILE] QWEN4.toml NEW_DIR\n"
+        "  Choose tools,image,video,vision,audio,voice,mtp. Shared vision needs both image and video.",compact},
     {"tune","Train an adapter","tune PROFILE TRAIN.jsonl NEW_ADAPTER [options]\n"
         "  cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [options]\n"
         "  --epochs N  --eval FILE  --resume FILE\n"
