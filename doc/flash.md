@@ -97,6 +97,12 @@ The checkpoint stops before the user's message content.
 It is included in the memory estimate and skipped when the budget is tight.
 Only matching token prefixes can use the checkpoint. A changed question
 can reuse the instructions while an exact repeat can reuse the full prompt.
+After a greedy text reply reaches a model stop token, the same Metal worker
+can stream the recorded token IDs for an identical prompt with zero GPU
+submissions. It keeps the live state at the end of the reply and applies
+the new output limit during replay. Truncated generations do not populate
+this reply cache. Sampling and guided requests require fresh logits.
+Run `python3 tests/flash-replay.py etc/tev1.toml` to check the submission count.
 Run `python3 tests/flash-system-cache.py etc/tev1.toml` or substitute
 `etc/ornith.toml` to compare cached and uncached requests.
 
@@ -342,8 +348,8 @@ The CUDA test also checks the normalized values against the earlier
 #### Measuring a prefix hit
 
 For an exact greedy repeat, the worker can return the first prediction
-without submitting a new forward pass. Later tokens still go through
-the target. Launch `./cfllm etc/glm-flash.toml`, then run
+without submitting a new forward pass. Outside the Metal reply cache,
+later tokens still go through the target. Launch `./cfllm etc/glm-flash.toml`, then run
 
 ```sh
 python3 tools/bench-flash.py --server-port 8183 --contexts 24 --tokens 1 --fill --repeat 8

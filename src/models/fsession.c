@@ -504,11 +504,17 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     if (trace && !strcmp(trace,"1")) q->lookup.trace=1;
     if (reusable && n==q->greedy_length && n<=s->pos &&
         !memcmp(q->history,q->prompt,n*sizeof(int))) {
-        s->pos=q->cached=n;
+        q->cached=n;
+        // A completed greedy reply is already in history[n..pos).
+        // Keep the live recurrent state there for the next turn.
+        if (q->greedy_stop>=0 && n<s->pos) q->replay=n+1;
+        else s->pos=n;
         q->token=q->greedy_first;
         return 0;
     }
     q->greedy_length=0;
+    q->greedy_stop=-1;
+    q->replay=0;
     int i=0;
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
     // A KV-only rewind is invalid for a recurrent model. Either continue
@@ -700,10 +706,19 @@ static int next_verified(FlashSession *q,int remaining) {
 }
 
 int fs_next(FlashSession *q,int remaining) {
+    if (q->replay) {
+        q->token=q->replay<q->state.pos ? q->history[q->replay++] : q->greedy_stop;
+        return 0;
+    }
     active(q,1);
     int rc=q->lookup.width ? next_verified(q,remaining) : advance(q,q->token,1);
     active(q,-1);
-    if (!rc) return 0;
+    if (!rc) {
+        if (q->state.metal && q->greedy_length && q->lookup.cursor==q->lookup.available &&
+            ft_stop(q->engine->tokens,q->token))
+            q->greedy_stop=q->token;
+        return 0;
+    }
     q->state.pos=0;
     return 1;
 }
