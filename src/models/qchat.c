@@ -147,12 +147,13 @@ static int previous_call(Json *j,size_t call,QTokens *t) {
     return bad;
 }
 
-static int message(Json *j,size_t msg,QTokens *t,int *last) {
+static int message(Json *j,size_t msg,QTokens *t,int *last,int *start) {
     size_t r=json_get(j,msg,"role"), c=json_get(j,msg,"content");
     size_t calls=json_get(j,msg,"tool_calls");
     int assistant=equal(j,r,"assistant"), tool=equal(j,r,"tool");
     int user=equal(j,r,"user");
     if (!user && !assistant && !tool && !equal(j,r,"system") && !equal(j,r,"developer")) return 1;
+    if (start && (!assistant || !*last)) return 1;
     if (calls && (!assistant || !json_is(j,calls,'['))) return 1;
     if (q_special(t,Q_START)) return 1;
     if (assistant) {
@@ -160,12 +161,14 @@ static int message(Json *j,size_t msg,QTokens *t,int *last) {
         size_t reason=json_get(j,msg,"reasoning_content");
         if (!reason) reason=json_get(j,msg,"reasoning");
         if (reason && !json_is(j,reason,'n')) {
+            if (start) return 1;
             char *s=content(j,reason);
             int bad=!s || q_text(t,trim(s));
             free(s);
             if (bad) return 1;
         }
         if (q_special(t,Q_THINK_END)) return 1;
+        if (start) *start=t->count;
     } else if (q_text(t,user ? "user\n" : tool ? "tool\n" : "system\n")) return 1;
     if (!assistant || !json_first(j,calls) || (c && !json_is(j,c,'n'))) {
         char *s=content(j,c);
@@ -175,11 +178,12 @@ static int message(Json *j,size_t msg,QTokens *t,int *last) {
     }
     for (size_t i=json_first(j,calls); i; i=json_next(j,calls,i))
         if (previous_call(j,i,t)) return 1;
+    if (start) return t->count<=*start;
     *last=user || tool;
     return (tool && q_text(t,"\n")) || q_special(t,Q_END) || q_text(t,"\n");
 }
 
-const char *q_chat(QChat *chat,QTokens *t,const char *body) {
+static const char *render(QChat *chat,QTokens *t,const char *body,int target,int *start) {
     Json *j=&chat->json;
     if (!json_parse(j,body)) return "Invalid chat JSON";
     int level=effort(j);
@@ -199,14 +203,29 @@ const char *q_chat(QChat *chat,QTokens *t,const char *body) {
         return "Invalid function definitions";
     chat->prefix=t->count;
     size_t messages=json_get(j,1,"messages");
-    int last=0;
-    for (size_t i=json_first(j,messages); i; i=json_next(j,messages,i)) {
-        if (message(j,i,t,&last)) return "Invalid text message";
+    int last=0,turn=0;
+    for (size_t i=json_first(j,messages); i; i=json_next(j,messages,i),turn++) {
+        int label=turn==target;
+        if (message(j,i,t,&last,label ? start : NULL)) return "Invalid text message";
+        if (label) return chat->thinking ? "Expected a non-thinking example" : NULL;
     }
+    if (start) return "Missing assistant example";
     if (!last) return "Expected chat messages ending with a user or tool result";
     if (q_special(t,Q_START) || q_text(t,"assistant\n") || q_special(t,Q_THINK) ||
         (!chat->thinking && q_special(t,Q_THINK_END))) return "Chat exceeds configured context";
     return NULL;
+}
+
+const char *q_chat(QChat *chat,QTokens *t,const char *body) {
+    return render(chat,t,body,-1,NULL);
+}
+
+int q_chat_example(QTokens *t,const char *body,int turn,int *start) {
+    if (!start || turn<1) return 1;
+    QChat chat={0};
+    const char *error=render(&chat,t,body,turn,start);
+    json_free(&chat.json);
+    return error!=NULL;
 }
 
 // A tool call becomes actionable only after the closing control token and

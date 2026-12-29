@@ -33,6 +33,15 @@ static int tools(QTokens *t) {
     int calls=0;
     for (int i=0; i<t->count; i++) if (t->ids[i]==q_control(Q_CALL)) calls++;
     if (calls!=2) return 1;
+    QTokens seed={0};
+    int start;
+    if (q_tokens(&seed,t->capacity) || q_chat_example(&seed,body,1,&start) ||
+        start<1 || seed.ids[start]!=q_control(Q_CALL) || seed.ids[seed.count-1]!=q_control(Q_CALL_END) ||
+        seed.count>=t->count || memcmp(t->ids,seed.ids,seed.count*sizeof(int)) ||
+        t->ids[seed.count]!=q_control(Q_END)) return 1;
+    seed.count=0;
+    if (!q_chat_example(&seed,body,2,&start)) return 1;
+    q_tokens_free(&seed);
     char data[]="\n<function=lookup>\n<parameter=n>\n42\n</parameter>\n<parameter=text>\nhi\n</parameter>\n</function>\n";
     char *result=q_tool_call(&c,data,123,0,1);
     if (!result || strcmp(result,"{\"index\":0,\"id\":\"call_123_0\",\"type\":\"function\",\"function\":"
