@@ -146,13 +146,22 @@ static void transpose_rows(void *arg,int lane,int lanes) {
     int first=(cols/16*lane/lanes)*16;
     int width=(cols/16*(lane+1)/lanes)*16-first;
     if (!width) return;
-    float row[Q3_FF];
-    for (int i=0;i<rows;i++) {
-        if (p->head) {
-            const unsigned short *src=p->head+i*cols+first;
-            for (int j=0;j<width;j++) row[j]=__builtin_cfabric_bf16(src[j]);
-        } else if (unpack(p,i,first,width,row)) { p->bad[lane]=1; return; }
-        for (int r=0;r<p->n;r++) cf_q3_axpy(p->y+r*cols+first,row,p->x[r*rows+i],width);
+    // Strides of 4096 or 12288 floats map all tokens onto very few
+    // cache sets. Pack this lane's 32 KiB of gradients once per stripe.
+    enum { slice=256 };
+    float row[slice],local[slice*Q3_TILE];
+    for (int col=first;col<first+width;col+=slice) {
+        int span=first+width-col;
+        if (span>slice) span=slice;
+        for (int r=0;r<p->n;r++) memcpy(local+r*slice,p->y+r*cols+col,span*sizeof(float));
+        for (int i=0;i<rows;i++) {
+            if (p->head) {
+                const unsigned short *src=p->head+i*cols+col;
+                for (int j=0;j<span;j++) row[j]=__builtin_cfabric_bf16(src[j]);
+            } else if (unpack(p,i,col,span,row)) { p->bad[lane]=1; return; }
+            for (int r=0;r<p->n;r++) cf_q3_axpy(local+r*slice,row,p->x[r*rows+i],span);
+        }
+        for (int r=0;r<p->n;r++) memcpy(p->y+r*cols+col,local+r*slice,span*sizeof(float));
     }
 }
 
