@@ -1,5 +1,69 @@
 # XP — lessons from inference experiments
 
+## Rank DFlash slices before reading the logits
+
+Each 512-token slice has a distinct winner. A slice below the first
+16 peaks cannot contribute to the global top 16. Visit the strongest
+slices first and stop when the next peak cannot enter the list. When
+scores tie, compare the original compact row IDs, even across slices.
+CUDA already rejects invalid scores in the peak reduction. Keep the
+validity check on the CPU path, which receives no peaks.
+
+The [Thor CPU replay](../thor-draft-cpu.csv) compares variant 0 with
+variant 1 in ABBA order. Each column is a separate experiment. Discard
+the first four rounds, then take the median of 16 rounds per variant.
+CFLLM `89f0671` reduced host selection from 11.21 to 5.85 µs per CUDA
+logit row. Without peaks the full scan took 57.94 and 57.11 µs.
+Replay 426 rows of 32,662 scores from the first five prompts in
+`tools/bench-qwen4-workers.py` three times per round. All top-16 IDs
+and scores matched. Seven rows save about 37 µs per full draft.
+
+For greedy tile sizing, survival can only decrease. Stop once it falls
+below the threshold or after four predictions. On 158 captured sets
+of corrected scores repeated 400 times per round, the seven-position
+estimator took 1,035 ns and the shortcut in `de89a50` took 432 ns.
+Both used CFabric `9a1b77da2`. The last column isolates that compiler
+change on the four-position loop of a three-width prototype. ARM64
+`fcmp` feeds `fcsel` directly, removing a `cset` and an integer compare.
+Time fell from 521 to 433 ns. These savings overlap.
+
+## Count the extra passes after a short verification tile
+
+The [cloned-state test](../thor-verify-widths.csv) checks two, three
+and four rows from each of 30 identical starting points on Thor. Rotate
+and reverse the order. Exclude cloning. The medians were 29.89, 32.76
+and 37.92 ms. Three rows beat four on 23 of 30 states. A successful
+three-row pass can leave five rows including the target bonus.
+
+In the [one-worker server comparison](../thor-verify-schedule.csv),
+the short policy used three rows for packed targets when predicted
+survival through three proposals fell below 0.3. Keep the eight-row
+decision unchanged. Alternate request pairs AB and BA with a 48-token
+limit, 142,742 target rows and 32,662 draft rows. All outputs matched.
+On 16 additional prompts the change reduced target rows from 1,216 to
+1,117 but increased passes from 244 to 246. Each policy won eight HTTP
+pairs. The twelve indexed prompts from `tools/bench-qwen4-workers.py`
+went from 173 to 177 passes. Other GPU jobs overlapped both runs.
+Keep the four/eight-row policy until full requests show a repeatable gain.
+
+## Measure uniform PTX branches after assembly
+
+For grouped NVFP4 gate/up on Thor, the first three slot branches depend
+on a route shared by the warp. Marking those branches uniform in an
+offline PTX copy reduced non-NOP instructions from 1,315 to 1,003 and
+removed 40 static `WARPSYNC` instructions. Both versions used 64
+registers without spills in `ptxas -arch=sm_110a`. Check the generated
+SASS with `nvdisasm`. Never assume uniformity for a lane-dependent branch.
+
+The [Nsight Systems replay](../thor-expert-branches.csv) sums kernel
+time for 7,796 groups in 280 launches with recorded Exuo routes and
+512 rotating synthetic weight sets. Compare all output bytes in two
+warmups and discard those rounds. Over eight measured rounds the
+original took a median 119.33 ms, uniform branches 120.46 ms and
+warp ballots 118.76 ms. Loading weights early with uniform branches
+took 138.59 ms. The GPU was shared. Keep the original kernel until the
+smaller instruction count yields a repeatable runtime improvement.
+
 ## Balance the kernel comparison across HTTP workers
 
 With four workers and serial clients, repeating ABBA can assign each

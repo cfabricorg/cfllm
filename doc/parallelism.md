@@ -308,7 +308,7 @@ ordering alone suffices between dependent kernels on the same stream.
 | `attention`, `attnmerge` | Warps share KV heads and scan index splits with online softmax. Short rows skip excess splits. Each merge channel visits partitions in order and gates the result. The launch chain can include the output projection. | Sweep split size and sparse gather locality. Compare selected indices, softmax masses and long-context error independently. |
 | `cf_budget_experts`, routed and shared experts | Host ranking, normalization, expert binding and sparse page residency precede projection. Widths 4/6/8 change useful work. Shared expert does not depend on selected IDs. | Start shared projection during CPU routing if scratch and argument lifetimes allow. Compare cold pages, route skew and active widths. Keep approximate mass explicit. |
 | `experts`, `expertdown`, `expertgroup`, `groupdown`, `expertgroup110`, `groupdown110`, `expertmix` | The sm_110a variants decode E2M1 weights and E4M3 scales in registers. On aligned multi-row tiles a warp shares a matrix across up to four slots with the same expert ID and writes each original slot. Each warp reuses activations for gate and up or four adjacent grouped down channels. Ungrouped down uses two channels per warp. On a cold route the CPU pool prepares four or more new experts before launch. The shared CPU activation overlaps the two routed grids. Inactive warps skip pointers. The selected down rows and shared projection must both finish before the ordered weighted sum. | Measure warp utilization by width, hot expert collisions and gather cost. Queue chain already shares one completion. Do not count four removable waits. |
-| `peaks`, `cuda_head` | Warp maxima over 512-score slices feed a host reduction. Sampled decoding may still need full scores. | Compare smaller device result, stable tie handling and finite-value checks. Avoid reading full logits in greedy mode unless another consumer needs them. |
+| `peaks`, `cuda_head` | Warp maxima over 512-score slices feed a host reduction. DFlash visits at most 16 slices in descending peak order. Compare tied candidates by original row. Sampled decoding may still need full scores. | Compare smaller device result, stable tie handling and finite-value checks. Avoid reading full logits in greedy mode unless another consumer needs them. |
 | `draftconv` | Each channel reads one or two original rows. Deltas from a BF16 projection serve groups of 16 channels. The input filter runs before QKV or gate/up. The output filter adds directly to the residual. | Keep input and output disjoint. Filter the full tile before a split KV ring write. Compare logits, IDs and width with host filters for every proposal count. |
 | `draftnorm`, `draftrope` | One block normalizes 2,048 channels or rotates a 128-channel query or key head. Eight lanes reproduce the ARM64 energy sums. All five layers share the host angle cache. | Retain each launch descriptor until the one stream wait. Test keys, values, residuals, filter coefficients and scores at every width, including a split ring write. |
 | `draft`, `swiglu`, DFlash2, `cf_dflash_width`, `cf_dflash_wide` | Queue all five layers on CUDA for contiguous KV writes. At a ring wrap, the host applies the filters and rotary embeddings around split KV projections. Chapel stops scoring once the first four predictions qualify for eight rows or the joint probability falls below the threshold. Warp partial softmax needs a block join. Target taps and accepted rows feed the next draft. | Measure draft, target, replay and serial fallback per accepted output. Test low acceptance and context exhaustion. The projection is queued after attention. Gate, Chapel SwiGLU and down share one completion. |
@@ -466,9 +466,14 @@ and full-warp reduction. The last group reads only live inputs.
 For a single decode token, `g4mv4` and `g4mv6` assign one warp to
 each output row. For speculation, `cf_g4_rows` limits the anchor and
 proposals to the remaining budget and contiguous KV space. It stops
-before an end marker and caps five to seven inputs at four to avoid
-a second scalar group. Check end markers and ring boundaries at each
-transition between the scalar and Tensor Core kernels.
+before an end marker. With Tensor Core support, verification can pack
+as few as two inputs. Check end markers and ring boundaries across
+the scalar and Tensor Core paths.
+
+The Chapel assistant projection `g4draft` assigns each output row a
+reduction over the embedding and preceding normalized state. It reads
+the two BF16 weight rows directly. Check that the preceding state
+belongs to the committed prefix before generating the next proposal.
 
 For Tensor Core prompt tiles, `g4pack` packs FP16 input pairs in
 16 × 16 fragments and zeroes inactive rows. `g4mma4` and `g4mma6`

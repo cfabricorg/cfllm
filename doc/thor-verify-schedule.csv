@@ -1,0 +1,57 @@
+prompt,policy,http_s,tiles,rows,committed,verify_ms
+"def binary_search(values, target):",original,5.6348694,17,86,46,4532.2569
+"def binary_search(values, target):",short,5.4484748,17,82,46,4406.3682
+The first three laws of motion are,original,6.0703687,14,84,47,4763.3631
+The first three laws of motion are,short,7.1348655,14,79,47,6171.1536
+function sum(arr) {,original,4.2730577,10,71,46,3267.353
+function sum(arr) {,short,3.6162273,10,70,46,2678.1957
+Write a dialogue between a baker and a pilot.,original,6.8049253,22,99,47,5614.2524
+Write a dialogue between a baker and a pilot.,short,7.2176146,23,89,47,5961.8431
+How do rivers form?,original,7.6512696,25,98,46,6393.2858
+How do rivers form?,short,8.8937503,25,78,46,7424.6965
+Describe the stages of a butterfly’s life in one paragraph.,original,6.7397886,22,107,47,5580.4512
+Describe the stages of a butterfly’s life in one paragraph.,short,7.0252732,22,96,47,5704.0032
+void reverse(char *s) {,original,4.1480725,12,68,46,3167.1094
+void reverse(char *s) {,short,4.0170153,12,65,46,3075.1089
+"The book on the shelf had no title,",original,11.7278907,8,32,10,1962.5199
+"The book on the shelf had no title,",short,12.784652,8,25,10,1958.6985
+Convert the decimal number 172 to binary.,original,6.0958449,16,81,47,4975.8564
+Convert the decimal number 172 to binary.,short,6.2567313,17,79,47,5147.714
+for i in range(10):,original,3.2564866,10,60,47,2597.1505
+for i in range(10):,short,4.1711253,10,57,47,3405.6467
+"Give the first eight prime numbers, separated by commas.",original,3.5253198,10,55,47,2605.8326
+"Give the first eight prime numbers, separated by commas.",short,3.4246222,10,53,47,2542.2077
+A red apple fell from the tree. The next morning,original,7.3646163,19,78,47,6074.5818
+A red apple fell from the tree. The next morning,short,6.6885837,19,69,47,5535.3325
+Explain why the sky is blue in simple words.,original,6.9984178,20,85,47,5835.6376
+Explain why the sky is blue in simple words.,short,6.0747511,20,77,47,4975.3322
+"SELECT name, COUNT(*) FROM users GROUP BY",original,4.2538272,12,66,46,3074.9484
+"SELECT name, COUNT(*) FROM users GROUP BY",short,4.3369851,12,63,46,3106.5478
+def factorial(n):,original,3.3355437,10,72,47,2664.95
+def factorial(n):,short,3.28187,10,72,47,2605.1115
+The four seasons are,original,6.8482483,17,74,47,5595.3411
+The four seasons are,short,6.1952113,17,63,47,5289.0001
+PROMPTS[3],original,1.3790966,7,48,47,1152.8617
+PROMPTS[3],short,2.4511818,7,48,47,1876.8247
+PROMPTS[0],original,7.7619875,26,105,46,6323.6903
+PROMPTS[0],short,9.3091182,26,89,46,7734.8236
+PROMPTS[4],original,2.8336926,8,54,47,2171.2343
+PROMPTS[4],short,2.648704,8,53,47,2017.543
+PROMPTS[10],original,3.9554162,12,79,46,3021.9227
+PROMPTS[10],short,4.2318855,13,82,46,3304.2061
+PROMPTS[7],original,2.5319213,24,104,47,1875.9864
+PROMPTS[7],short,1.0937571,24,87,47,907.3351
+PROMPTS[5],original,2.9970976,6,47,47,2351.2967
+PROMPTS[5],short,1.0399202,6,47,47,910.6666
+PROMPTS[8],original,6.4771004,20,83,47,5225.0566
+PROMPTS[8],short,5.8245014,20,67,47,4976.8237
+PROMPTS[2],original,3.9927172,12,58,47,3046.4154
+PROMPTS[2],short,4.0349204,12,54,47,3130.3504
+PROMPTS[9],original,5.1029189,15,68,46,3971.5976
+PROMPTS[9],short,5.38756,15,64,46,4023.6236
+PROMPTS[1],original,4.6286999,15,82,47,3872.6166
+PROMPTS[1],short,4.9263336,16,82,47,4133.1508
+PROMPTS[6],original,5.121991,16,76,46,4106.1073
+PROMPTS[6],short,7.1944512,18,79,46,5882.301
+PROMPTS[11],original,8.80216,12,72,47,6544.9205
+PROMPTS[11],short,7.6658148,12,68,47,5880.9235
