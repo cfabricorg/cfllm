@@ -3,17 +3,19 @@
 ## Inspect tokens
 
 ```sh
+./cfllm help inspect
 ./cfllm inspect --languages etc/qwen4.toml
 ./cfllm inspect --vocab '0-255,latin,common' etc/gguf.toml --limit 30
-./cfllm inspect --vocab 'russian,han,indic' --languages etc/sophon-flash.toml
+./cfllm inspect --vocab 'greek,japanese' --languages etc/sophon-flash.toml
 ./cfllm -j inspect --special etc/gemma4.toml
 ```
 
 Use `--vocab` alone for the full listing. Each row has the original ID,
 script group, type and decoded text. JSON also includes the tokenizer's
-stored spelling and named roles. `--languages` shows counts, percentages
-and examples per group. `--limit N` limits displayed rows or examples per
-group. The totals always cover the entire selection.
+stored spelling and named roles. `--languages` (also `--groups`) shows
+counts, percentages and examples for groups present in the selection.
+`--limit N` limits displayed rows or examples per group. The totals always
+cover the entire selection.
 
 Combine inclusive ID ranges, individual IDs and group names with commas.
 Apply them left to right. A leading `!` starts with all tokens and removes
@@ -23,14 +25,57 @@ slots and other special entries are always retained, even inside excluded
 ranges. Token IDs belong to the selected checkpoint. Compact tokenizers can
 use different IDs.
 
-Groups describe writing systems, so a group can cover several languages.
-Use `han` (alias `chinese`), `cyrillic` (`russian`), `devanagari` (`hindi`),
-or `indic` (`indian`) for Devanagari, Bengali, Gurmukhi, Gujarati, Odia,
-Tamil, Telugu, Kannada and Malayalam together. `latin` includes many
-languages. Punctuation, spaces and numbers generally fall under `common`.
-`mixed` spans scripts, `bytes` includes incomplete UTF-8 fragments and
-`other` covers unclassified characters. These are approximate Unicode
-ranges. A token alone rarely identifies a language.
+## Vocabulary groups and aliases
+
+Run `./cfllm help inspect` without a model to see all 24 groups and 12
+aliases defined in [src/vocabulary.c](../src/vocabulary.c). `--vocab`
+accepts group names and aliases regardless of case. `--languages` labels
+each row with the group name. The classifier uses approximate Unicode
+ranges, so a group can include several languages.
+
+For example, the full `etc/qwen4.toml` tokenizer has `greek`, `han` and
+`kana` tokens. The compact `etc/qwen4-exuo.toml` tokenizer has none of
+these, so they disappear from its summary.
+
+| Group | Aliases | Examples or meaning |
+|---|---|---|
+| `special` | | Protected entries, always kept |
+| `bytes` | | Byte tokens and incomplete or invalid UTF-8 |
+| `common` | | Spaces, ASCII digits, punctuation and many symbols |
+| `mixed` | | Multiple scripts in one token, such as `日本ご` |
+| `other` | | Characters outside the recognized ranges |
+| `latin` | `english` | `A`, `ñ`, `é` |
+| `greek` | | `α`, `Ω`, `Ἀ` |
+| `cyrillic` | `russian`, `ru` | `Я`, `ж` |
+| `hebrew` | | `א` |
+| `arabic` | | `ع` |
+| `devanagari` | `hindi`, `hi` | `क` |
+| `bengali` | | `ক` |
+| `gurmukhi` | | `ਕ` |
+| `gujarati` | | `ક` |
+| `odia` | | `କ` |
+| `tamil` | | `க` |
+| `telugu` | | `క` |
+| `kannada` | | `ಕ` |
+| `malayalam` | | `ക` |
+| `sinhala` | | `ක` |
+| `thai` | | `ก` |
+| `han` | `chinese`, `zh` | Han characters, including Japanese kanji such as `日` |
+| `kana` | | Japanese hiragana (`あ`) and katakana (`ア`) |
+| `hangul` | `korean` | `한` |
+
+These aliases select multiple groups.
+
+| Alias | Groups selected |
+|---|---|
+| `japanese` | `han`, `kana` |
+| `indic`, `indian` | `devanagari`, `bengali`, `gurmukhi`, `gujarati`, `odia`, `tamil`, `telugu`, `kannada`, `malayalam` |
+| `all` | Every group |
+
+For example, `--vocab 'greek,japanese'` selects `greek`, `han` and `kana`
+plus protected entries. It includes Han characters shared with Chinese.
+If a single token combines kanji and kana, it falls under `mixed`.
+Adding `mixed` includes every script combination.
 
 ## Select output tokens
 

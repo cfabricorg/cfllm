@@ -119,7 +119,7 @@ static const Command commands[]={
         "  Add --verify for the complete pack digest.",pull_model},
     {"inspect","Show model, tokenizer or activity statistics","inspect MODEL\n"
         "  cfllm inspect --special MODEL   List special token IDs, types and spellings\n"
-        "  cfllm inspect --languages MODEL   Summarize token scripts with examples\n"
+        "  cfllm inspect --languages MODEL   Summarize nonempty groups with examples\n"
         "  cfllm inspect --vocab [SPEC] MODEL [--limit N]   List tokens and protected IDs\n"
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
@@ -207,6 +207,11 @@ static void options(void) {
          "  --no-expert-mass                Use all eight experts");
 }
 
+static void command_help(const Command *c) {
+    printf("cfllm %s\n",c->usage);
+    if (c->run==inspect) vocabulary_help();
+}
+
 int cli_help(const char *topic) {
     if (!topic) {
         puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
@@ -220,9 +225,12 @@ int cli_help(const char *topic) {
     const Command *c=command(topic);
     if (all) {
         cli_help(NULL);
-        for (c=commands;c->name;c++) printf("\ncfllm %s\n",c->usage);
+        for (c=commands;c->name;c++) {
+            putchar('\n');
+            command_help(c);
+        }
     } else if (c) {
-        printf("cfllm %s\n",c->usage);
+        command_help(c);
         if (c->run==inference) puts("See cfllm help options for generation flags.");
         return 0;
     }

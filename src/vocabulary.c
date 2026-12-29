@@ -13,12 +13,40 @@
 enum { SPECIAL, BYTES, COMMON, MIXED, OTHER, LATIN, GREEK, CYRILLIC, HEBREW,
        ARABIC, DEVANAGARI, BENGALI, GURMUKHI, GUJARATI, ODIA, TAMIL, TELUGU,
        KANNADA, MALAYALAM, SINHALA, THAI, HAN, KANA, HANGUL, GROUPS };
+// --languages reports these names. --vocab also accepts the aliases below.
 static const char *groups[]={
     "special","bytes","common","mixed","other","latin","greek","cyrillic","hebrew",
     "arabic","devanagari","bengali","gurmukhi","gujarati","odia","tamil","telugu",
     "kannada","malayalam","sinhala","thai","han","kana","hangul"
 };
+static const struct { const char *name,*alt; int first,last; } aliases[]={
+    {"english",NULL,LATIN,LATIN},
+    {"russian","ru",CYRILLIC,CYRILLIC},
+    {"hindi","hi",DEVANAGARI,DEVANAGARI},
+    {"chinese","zh",HAN,HAN},
+    {"korean",NULL,HANGUL,HANGUL},
+    {"japanese",NULL,HAN,KANA},
+    {"indic","indian",DEVANAGARI,MALAYALAM},
+    {"all",NULL,0,GROUPS-1},
+    {NULL}
+};
 const char *word_group(int group) { return groups[group]; }
+
+void vocabulary_help(void) {
+    fputs("\nVocabulary groups (--vocab)",stdout);
+    for (int g=0;g<GROUPS;g++) printf("%s%s",g%8 ? " " : "\n  ",groups[g]);
+    puts("\nAliases");
+    for (int i=0;aliases[i].name;i++) {
+        printf("  %s",aliases[i].name);
+        if (aliases[i].alt) printf(" or %s",aliases[i].alt);
+        int first=aliases[i].first,last=aliases[i].last;
+        if (!first && last==GROUPS-1) puts(" = every group");
+        else {
+            for (int g=first;g<=last;g++) printf("%s%s",g==first ? " = " : ",",groups[g]);
+            putchar('\n');
+        }
+    }
+}
 
 static int script(int c) {
     if ((c>='a' && c<='z') || (c>='A' && c<='Z') ||
@@ -107,17 +135,11 @@ int word_decode(Word *w,int byte_level,int fragment) {
 }
 
 static int group_range(const char *s,int *a,int *b) {
-    static const struct { const char *alias; int first,last; } aliases[]={
-        {"all",0,GROUPS-1},{"chinese",HAN,HAN},{"zh",HAN,HAN},
-        {"russian",CYRILLIC,CYRILLIC},{"ru",CYRILLIC,CYRILLIC},
-        {"hindi",DEVANAGARI,DEVANAGARI},{"hi",DEVANAGARI,DEVANAGARI},
-        {"indic",DEVANAGARI,MALAYALAM},{"indian",DEVANAGARI,MALAYALAM},
-        {"japanese",HAN,KANA},{"korean",HANGUL,HANGUL},{"english",LATIN,LATIN},
-        {NULL}
-    };
     for (int i=0;i<GROUPS;i++) if (!strcasecmp(s,groups[i])) { *a=*b=i; return 1; }
-    for (int i=0;aliases[i].alias;i++) if (!strcasecmp(s,aliases[i].alias)) {
-        *a=aliases[i].first; *b=aliases[i].last; return 1;
+    for (int i=0;aliases[i].name;i++) {
+        if (!strcasecmp(s,aliases[i].name) || (aliases[i].alt && !strcasecmp(s,aliases[i].alt))) {
+            *a=aliases[i].first; *b=aliases[i].last; return 1;
+        }
     }
     return 0;
 }
@@ -161,7 +183,7 @@ int vocabulary_select(Vocabulary *v,const char *spec) {
     }
     return 0;
 bad:
-    fprintf(stderr,"Invalid vocabulary selection '%s'. Use IDs 0-%d, ranges or groups from inspect --languages.\n",
+    fprintf(stderr,"Invalid vocabulary selection '%s'. Use IDs 0-%d, ranges or groups from cfllm help inspect.\n",
             spec,v->size-1);
     return 1;
 }

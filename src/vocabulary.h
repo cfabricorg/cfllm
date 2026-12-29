@@ -16,6 +16,7 @@ typedef struct {
 int vocabulary_load(Vocabulary *v,const char *source);
 void vocabulary_free(Vocabulary *v);
 int vocabulary_select(Vocabulary *v,const char *spec);
+void vocabulary_help(void);
 const char *word_group(int group);
 int word_decode(Word *w,int byte_level,int fragment);
 void print_word(const Word *w);
