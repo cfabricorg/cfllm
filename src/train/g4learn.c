@@ -7,6 +7,8 @@
 struct G4Learn {
     CfContinuations history;
     G4Writer writer;
+    G4Replay *live;
+    int frozen;
 };
 
 static int read_replay(G4Replay *r,const G4Model *m,const char *path,int create) {
@@ -54,15 +56,38 @@ G4Learn *g4_learn_open(const G4Model *m,const char *path) {
 void g4_learn_close(G4Learn *l) {
     if (!l) return;
     g4_writer_close(&l->writer);
+    free(l->live);
     free(l);
 }
 
 const G4Replay *g4_learn_examples(const G4Learn *l) { return &l->history.replay; }
 
+// Merge in chronological order so the oldest seed expires first. A
+// file-backed worker saves only target emissions in its own snapshot.
+int g4_learn_seed(G4Learn *l,G4Replay *examples,int online) {
+    if (!l || !examples || !examples->count || l->live) return 1;
+    const G4Replay *r=&l->history.replay;
+    if (l->writer.path) {
+        l->live=malloc(sizeof(*r));
+        if (!l->live) return 1;
+        *l->live=*r;
+    }
+    int first=r->count==G4_EXAMPLES ? r->next : 0;
+    for (int i=0;i<r->count;i++) {
+        const G4Example *e=r->examples+(first+i)%G4_EXAMPLES;
+        cf_replay_append(examples,e->ids,e->prompt,e->n-e->prompt);
+    }
+    l->history.replay=*examples;
+    l->frozen=!online;
+    cf_continuations_fit(&l->history);
+    return 0;
+}
+
 int g4_learn_save(G4Learn *l,const int *ids,int prompt,int generated) {
-    if (!l || prompt<1 || generated<1) return 0;
+    if (!l || l->frozen || prompt<1 || generated<1) return 0;
     cf_continuations_save(&l->history,ids,prompt,generated);
-    G4Replay *r=&l->history.replay;
+    if (l->live) cf_replay_append(l->live,ids,prompt,generated);
+    G4Replay *r=l->live ? l->live : &l->history.replay;
     return l->writer.path && g4_snapshot_store(&l->writer,r,sizeof(*r));
 }
 

@@ -10,6 +10,9 @@ typedef CfReplay G4Replay;
 typedef struct G4Learn G4Learn;
 G4Learn *g4_learn_open(const G4Model *m,const char *path);
 void g4_learn_close(G4Learn *l);
+// Seed once at startup. Existing live replay takes precedence over imported
+// records. The caller lends a mutable scratch replay for the merge.
+int g4_learn_seed(G4Learn *l,G4Replay *examples,int online);
 const G4Replay *g4_learn_examples(const G4Learn *l);
 int g4_learn_save(G4Learn *l,const int *ids,int prompt,int generated);
 // ids includes the committed anchor. Append at most room guesses.

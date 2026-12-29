@@ -3,7 +3,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static G4Replay replay;
+static G4Replay replay,seeds;
 static unsigned char page[4096];
 static G4Model model;
 
@@ -32,6 +32,22 @@ int main(int argc,char **argv) {
     if (g4_learn_save(l,b,12,10) || g4_learn_draft(l,b,13,12)!=9 || b[16]!=222) return 7;
     b[0]=300;
     if (g4_learn_draft(l,b,13,12)!=3) return 8;
+    g4_learn_close(l);
+    // Distilled guesses are never written back to live replay. Use a
+    // different prefix and verify both histories after one online turn.
+    int example[32];
+    for (int i=0;i<32;i++) example[i]=400+i;
+    cf_replay_append(&seeds,example,12,10);
+    l=g4_learn_open(&model,path);
+    if (g4_learn_seed(l,&seeds,1) || g4_learn_examples(l)->count!=3 ||
+        g4_learn_draft(l,example,12,3)!=3 || example[12]!=412 ||
+        g4_learn_save(l,a,12,10) || g4_learn_examples(l)->count!=4) return 15;
+    g4_learn_close(l);
+    if (g4_replay_read(&replay,&model,path) || replay.count!=3 ||
+        replay.examples[2].ids[0]!=100 || replay.examples[1].ids[0]!=200) return 16;
+    l=g4_learn_open(&model,":memory:");
+    if (g4_learn_seed(l,&seeds,0) || g4_learn_save(l,a,12,10) ||
+        g4_learn_examples(l)->count!=3) return 17;
     g4_learn_close(l);
     page[0]++;
     if (g4_learn_open(&model,path)) return 9;
