@@ -99,7 +99,8 @@ HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $
 SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/head.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
-cfllm: src/train/q3lora.h
+cfllm: src/train/q3lora.h src/train/fhead.h
+SERVER += src/train/fhead.c
 SERVER += src/train/split.c src/train/distill.c
 SERVER += src/kernels/linear.c src/models/strata.c src/models/gptoss.c src/models/gptrun.c
 cfllm: src/kernels/linear.h src/models/gptrun.h
@@ -161,15 +162,19 @@ $(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/mo
 $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
+$(BUILD)/flash-head-test: tests/flash-head.c src/train/fhead.c src/train/fhead.h src/train/head.c src/train/head.h src/train/lora.h src/models/flash.h $(LORA)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter %.c %.o,$^)
+
 $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
 
 $(BUILD)/expert-reports-test: tests/expert-reports.c src/expert_reports.c src/expert_reports.h src/experts.h src/output.h src/vocabulary.h $(CF) | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter %.c,$^)
 
-check: $(BUILD)/expert-reports-test
+check: $(BUILD)/expert-reports-test $(BUILD)/flash-head-test
 check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test $(BUILD)/flash-token-test
 	./$(BUILD)/lora-test
+	./$(BUILD)/flash-head-test
 	./$(BUILD)/q3decode-test
 	./$(BUILD)/guide-test
 	./tests/merge.sh
