@@ -39,6 +39,13 @@ before repeating a tradeoff.
 
 ## Measure dependencies and waits
 
+- Time a CPU-to-GPU change from the last common producer through the
+  first common consumer. Include extra launches, host retries and any
+  new waits. Compare the [PLE interval](XP.md#include-the-host-fallback-in-ple-timing)
+  across both paths even when one has no intervening kernel.
+- When a stream wait reports a launch failure, match the process and
+  timestamp to the driver log before attributing it to a kernel. Keep
+  failed captures separate and retest the same workload in a fresh process.
 - Correlate a stream wait with submitted work on the same thread. Log
   the time still inside the API after the last grid finishes. If most
   of the wait overlaps execution, measure [the work between dependent

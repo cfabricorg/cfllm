@@ -10,7 +10,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Verification timing | [Count target heads and include optional replay](#count-full-vocabulary-heads-when-replay-is-optional) |
 | Sharing loads across tokens | [Scratch addresses](#verify-shared-addresses-in-the-assembled-kernel) · [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
-| Recurrent state | [PLE residual](#test-silu-rounding-after-the-residual-additions) · [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
+| Recurrent state | [CUDA PLE and routing](#include-the-host-fallback-in-ple-timing) · [PLE residual](#test-silu-rounding-after-the-residual-additions) · [PLE ring](#separate-the-ple-convolution-from-the-ring-update) · [DeltaNet state](#save-the-final-deltanet-state-for-wide-verification-only) · [Warp sharing](#share-accepted-deltanet-coefficients-across-a-warp) |
 | DFlash2 proposal cost | [Rescoring](#measure-the-accepted-prefix-when-rescoring-dflash-candidates) · [Shortlists](#count-the-verification-passes-saved-by-a-draft-shortlist) · [Two vocabulary heads](#count-both-vocabulary-heads-in-a-cuda-trace) |
 | Verification and fallback | [First and last tiles](#price-the-first-and-last-verifier-tiles-together) · [Recovery](#check-serial-fallback-on-prompts-that-recover) · [Fallback window](#reprice-the-fallback-window-after-speeding-up-verification) · [Width](#retune-verification-width-when-projection-costs-change) |
 | Attention and expert routing | [Group order](#measure-expert-ordering-through-the-final-mix) · [Compressed keys](#reuse-a-query-load-across-four-compressed-keys) · [Route selection](#tune-route-selection-and-stripe-iteration-together-on-thor) · [Changed answers](#count-changed-answers-and-extra-tiles-when-cutting-expert-work) · [Vocabulary and reuse](#profile-vocabulary-and-expert-reuse) |
@@ -20,6 +20,54 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Include the host fallback in PLE timing
+
+On AGX Thor, compare the end of the PLE key/value projection with the
+start of the next mixer. The interval includes the new convolution grid,
+its stream wait and all calls to the original double exponential. Use
+`python3 tools/thor-waits.py TRACE.sqlite --waits` to see the interval
+and the kernel time inside it. A fast kernel alone can hide a slow handoff.
+
+Run the [one-worker Exuo trace](#count-full-vocabulary-heads-when-replay-is-optional)
+with CFLLM `d80cd6b`, CFabric `0adfc72bc`, 48 greedy tokens after
+`def fibonacci(n):`, 142,742 target rows and 32,662 draft rows. Switch
+one operation per experiment in the resident model, cycling forward
+and backward. Keep equal numbers of complete requests for every variant
+and drop rounds 0 and 1. Sum the medians at corresponding positions.
+The [samples](../thor-ple-route.csv) include the warmups and the sum of
+position medians. All 114 responses matched.
+
+| Experiment | Intervals per decode | Warm rounds per variant | Before, ms | After, ms |
+|---|---:|---:|---:|---:|
+| PLE through the next mixer | 7 | 11 | 4.166 | 1.394 |
+| Bind cached expert pointers directly | 280 | 11 | 2.541 | 2.454 |
+| Keep selected scores in rank order | 280 | 7 | 2.613 | 2.424 |
+
+For PLE both variants include the binding change. Each lane owns one
+channel across the tile. Read all four taps before replacing the oldest
+entry. Use the [residual rounding test](#test-silu-rounding-after-the-residual-additions)
+and return a retry mask per warp. The CPU visits only set bits. The
+middle half of the seven-interval sums moved from 4.124–7.729 ms to
+1.380–3.042 ms. Offline `ptxas -arch=sm_110 -v build/ple.ptx` used 40
+registers, no spills and three FP32 fused adds. Check `make check-qwen4-cuda
+check-qwen4-tiles` at all nine initial ring positions and every tile
+length, including cancellation, rejected suffixes and full commits.
+
+The two expert experiments measure the same host interval, from the
+stream wait returning to submission of grouped gate/up. Compare each
+with its own control. Skipping only the maximum's exponential took
+2.621 ms. The ranked prototype inlined the insertion loop at both sites.
+Unrolling its comparisons took 2.405 ms. Keep the shared insertion
+helper and strict comparisons for tied scores.
+
+A first PLE capture stopped on request 15 with CUDA error 719. The
+kernel journal recorded Xid 109 (`CTX SWITCH TIMEOUT`) at the same time
+for the trace's process. Exclude that partial capture. A fresh 32-request
+capture matched throughout, as did six rounds of the twelve worker
+prompts on four simultaneous clients. CUDA memcheck reported zero
+errors for `cf_ple` in the CUDA kernel test. These checks do not establish
+the cause of the driver timeout.
 
 ## Count full vocabulary heads when replay is optional
 
