@@ -5,6 +5,8 @@ device = "cuda"
 threads = 8
 # Set to true for text completion without the user chat template.
 raw = false
+# Learn private, target-verified draft continuations in RAM across requests.
+# learn = true
 
 [server]
 port = 8183

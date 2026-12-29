@@ -512,7 +512,7 @@ static void show_usage(void) {
          "cfllm run gemma4:31b [--chat FILE | --chat-stream FILE | USER]\n"
          "cfllm [options] run etc/gpu/qwen3.toml [--chat FILE | --chat-stream FILE | USER]\n"
          "cfllm inspect qwen3 MODEL_DIR\n"
-         "cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
+         "cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--learn|--no-learn] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n"
          "cfllm distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT]\n"
          "  Collect private training pairs from a local chat teacher (default port 8181, 256 tokens)\n"
          "cfllm split INPUT.jsonl NEW_TRAIN NEW_DEV [--percent N] [--seed N]\n"
@@ -549,10 +549,12 @@ static void show_usage(void) {
          "  --effort LEVEL           low, medium, high, none or off\n"
          "  --max-reasoning-tokens N Limit reasoning before the answer (0 skips it)\n"
          "\n"
-         "Gemma 4 31B options\n"
+         "Gemma 4 and Qwen3 NVFP4 learning options\n"
          "  --learn                  Learn verified draft continuations in memory\n"
-         "  --learn=FILE             Keep private replay across runs (prompt, reply and tool IDs)\n"
+         "  --learn=FILE             Gemma only, save private prompt, reply and tool IDs\n"
          "  --no-learn               Disable replay, overriding TOML and CFLLM_G4_LEARN\n"
+         "\n"
+         "Gemma 4 31B options\n"
          "  --mtp                    Require the draft model from cfllm pull gemma4:31b-assistant\n"
          "  --no-mtp                 Disable the assistant, keep greedy prompt lookup\n"
          "  --tensor-cores           Require FP16 inputs for batched projections\n"
@@ -650,7 +652,9 @@ int main(int argc, char **argv) {
     int first=1;
     while (first<argc) {
         if (!strcmp(argv[first],"--cpu") || !strcmp(argv[first],"--cuda") ||
-            !strcmp(argv[first],"--hip") || !strcmp(argv[first],"-q")) first++;
+            !strcmp(argv[first],"--hip") || !strcmp(argv[first],"-q") ||
+            !strcmp(argv[first],"--learn") || !strcmp(argv[first],"--no-learn") ||
+            !strncmp(argv[first],"--learn=",8)) first++;
         else if (!strcmp(argv[first],"-n") || !strcmp(argv[first],"--adapter") ||
                  !strcmp(argv[first],"--threads")) first+=2;
         else break;
@@ -825,7 +829,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (warmup>=0 && (inspect || run)) { fprintf(stderr,"Warmup options require a server\n"); return 1; }
-    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4 generation\n"); return 1; }
+    if (inspect && learn) { fprintf(stderr,"--learn requires Gemma 4 or Qwen3 NVFP4 generation\n"); return 1; }
     if (inspect && vocab) { fprintf(stderr,"--vocab requires local generation\n"); return 1; }
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && device>=0) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
@@ -857,8 +861,8 @@ int main(int argc, char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
-    if (learn && !gguf && cfg.profile!=PROFILE_GEMMA4) {
-        fprintf(stderr,"--learn requires Gemma 4 generation\n");
+    if (learn && !gguf && cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
+        fprintf(stderr,"--learn requires Gemma 4 or Qwen3 NVFP4 generation\n");
         return 1;
     }
     if (profile) {
@@ -875,6 +879,7 @@ int main(int argc, char **argv) {
                 return 1;
             }
             if (inspect) return q3_inspect(cfg.weights);
+            if (q3_learn(learn ? learn : cfg.learn)) return 1;
             if (run) return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,
                                         cfg.threads,adapter,cfg.raw,chat_mode);
             if (workers) cfg.workers=workers;

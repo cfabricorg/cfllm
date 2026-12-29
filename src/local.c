@@ -191,6 +191,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (!deferred && send_text(o->fd,headers)) return;
     char raw[136];
     int generated=0, pending=0, reasoning=0;
+    int complete_reply=0,invalid_call=0;
     const char *finish="\"length\"";
     int limit=ink || gpt || gemma || qwen3 ? req->limit : (s ? 512 : q_context)+1-prompt;
     if (limit>req->limit) limit=req->limit;
@@ -247,7 +248,10 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
             finish="\"stop\"";
             break;
         }
-        if (!token) finish="\"stop\"";
+        if (!token) {
+            finish="\"stop\"";
+            complete_reply=!o->calling;
+        }
         else {
             generated++;
             if (!qwen) last=seconds();
@@ -279,8 +283,13 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
         if (marker==Q_THINK_END) o->thinking=0;
         if (marker==Q_CALL) o->calling=1;
         if (marker==Q_CALL_END) {
+            int before=o->count;
             if (end_call(o,chat,id,1)) return;
-            if ((chat->serial && o->count) || o->count==64) break;
+            if (o->count==before) invalid_call=1;
+            if ((chat->serial && o->count) || o->count==64) {
+                complete_reply=1;
+                break;
+            }
         }
     }
     if (o->calling && end_call(o,chat,id,0)) return;
@@ -299,6 +308,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (deferred && send_text(o->fd,headers)) return;
     if (finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing)) return;
     if (gemma && g4_chat_complete(gc)) g4_learn_finish();
+    if (qwen3 && complete_reply && !invalid_call) q3_learn_finish();
 }
 
 void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model) {

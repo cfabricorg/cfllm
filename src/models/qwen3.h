@@ -35,6 +35,8 @@ int q3_inspect(const char *dir);
 int q3_run(int argc,char **argv);
 int q3_enable_gpu(Q3Model *m,int device);
 int q3_start(const char *dir,int device,int threads,const char *path);
+int q3_learn(const char *setting);
+void q3_learn_finish(void);
 int q3_cached(void);
 int q3_begin(QChat *chat,const char *json,int limit,const Sampling *sampling);
 int q3_next(const char **piece);

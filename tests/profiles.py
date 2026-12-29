@@ -86,7 +86,16 @@ with tempfile.TemporaryDirectory() as tmp:
     for flags in (("--learn=",), ("--learn", "--no-learn"), ("--learn=a", "--learn=b")):
         assert "Specify one" in invoke(*flags, profile)
     assert "requires Gemma 4" in invoke("--learn", "inspect", profile)
-    assert "requires Gemma 4" in invoke("--learn", gpu/"qwen3.toml")
+    assert "File replay requires Gemma 4" in invoke("--learn=state", gpu/"qwen3.toml")
+    assert "File replay requires Gemma 4" in invoke("--learn=state", "run", "qwen3", "absent", "hi")
+    qwen = (gpu/"qwen3.toml").read_text()
+    for value in ('true', 'false', '":memory:"', '1', '[]', '""', '"state"'):
+        profile.write_text(qwen.replace("raw = false", "raw = false\nlearn = " + value))
+        log = invoke("inspect", profile)
+        assert ("Invalid settings" in log) == (value not in ('true', 'false', '":memory:"')), log
+    for flag in ("--learn", "--no-learn"):
+        assert "absent.json" in invoke(flag, "run", gpu/"qwen3.toml", "--chat-stream", "absent.json")
+        assert "absent.json" in invoke(flag, "run", "qwen3", "absent", "--chat-stream", "absent.json")
     assert "requires Gemma 4" in invoke("--learn=state", "run", gpu/"stories.toml", "hi")
     assert not (work/"state").exists()
 

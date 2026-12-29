@@ -85,6 +85,7 @@ static struct {
     float *qv,*scores;
     int ids[Q3_CONTEXT],count,previous,cached;
     CfLookup lookup;
+    CfMemory *memory;
     int remaining;
     const float *hidden;
     Sampling sampling;
@@ -100,6 +101,18 @@ int q3_enable_gpu(Q3Model *m,int device) {
                          device==DEVICE_HIP ? "HIP" : "CUDA");
     return 0;
 }
+
+int q3_learn(const char *setting) {
+    if (!setting || !*setting) return 0;
+    if (strcmp(setting,":memory:")) {
+        fprintf(stderr,"File replay requires Gemma 4. Use --learn for Qwen3 memory only.\n");
+        return 1;
+    }
+    decoder.memory=cf_memory_open();
+    return !decoder.memory;
+}
+
+void q3_learn_finish(void) { cf_lookup_finish(&decoder.lookup); }
 
 int q3_start(const char *dir,int device,int threads,const char *path) {
     Q3Model *m=&decoder.model;
@@ -138,6 +151,7 @@ static int prefill(const QTokens *t,int capacity,int limit,const Sampling *sampl
     decoder.previous=-1;
     decoder.remaining=limit;
     cf_lookup_init(&decoder.lookup,sampling,Q3_TILE);
+    cf_lookup_begin(&decoder.lookup,decoder.memory,t->ids,t->count);
     decoder.sampling=*sampling;
     decoder.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
     return t->count;
@@ -198,7 +212,8 @@ static int q3_advance(void) {
     if (q3_rewind(decoder.state,start+used)) return -1;
     memcpy(decoder.ids+start,ids,used*sizeof(int));
     decoder.count=start+used;
-    if (d->trace) fprintf(stderr,"Qwen3 lookup position=%d proposed=%d matched=%d\n",start,rows-1,used-1);
+    if (d->trace) fprintf(stderr,"Qwen3 lookup position=%d proposed=%d matched=%d source=%s\n",
+                          start,rows-1,used-1,d->learned ? "learned" : "prompt");
     return cf_lookup_take(d);
 }
 
@@ -209,6 +224,7 @@ int q3_next(const char **piece) {
     if (best<0) return -1;
     decoder.remaining--;
     if (best==151643 || best==151645) return 0;
+    cf_lookup_emit(&decoder.lookup,best);
     decoder.previous=best;
     *piece=q_piece(best);
     return best+1; // Reserve zero for end of sequence.
@@ -235,7 +251,9 @@ static int decode(const QTokens *t,int limit,TrainChat *chat,int reuse) {
         }
     } else if (!bad) putchar('\n');
     free(text);
-    return bad || fflush(stdout) || ferror(stdout);
+    if (bad || fflush(stdout) || ferror(stdout)) return 1;
+    if (stop) q3_learn_finish();
+    return 0;
 }
 
 int q3_generate(const char *dir,const char *input,int device,int limit,int threads,
@@ -268,6 +286,7 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
         if (json!=2) break;
     }
     if (in && in!=stdin) fclose(in);
+    cf_memory_close(decoder.memory);
     q3_free(decoder.state);
     free(decoder.qv);
     free(decoder.scores);
@@ -280,10 +299,13 @@ int q3_generate(const char *dir,const char *input,int device,int limit,int threa
 
 int q3_run(int argc,char **argv) {
     int limit=128,threads=8,raw=0,json=0,device=-1;
-    const char *path=NULL;
+    const char *path=NULL,*learn=NULL;
     if (argc<5) goto usage;
     for (int i=4;i<argc-1;i++) {
         if (!strcmp(argv[i],"-q")) quiet=1;
+        else if (!learn && !strcmp(argv[i],"--learn")) learn=":memory:";
+        else if (!learn && !strcmp(argv[i],"--no-learn")) learn="";
+        else if (!learn && !strncmp(argv[i],"--learn=",8) && argv[i][8]) learn=argv[i]+8;
         else if (device<0 && !strcmp(argv[i],"--cuda")) device=DEVICE_CUDA;
         else if (device<0 && !strcmp(argv[i],"--hip")) device=DEVICE_HIP;
         else if (device<0 && !strcmp(argv[i],"--cpu")) device=DEVICE_CPU;
@@ -300,8 +322,9 @@ int q3_run(int argc,char **argv) {
         } else goto usage;
     }
     if (threads>16 || limit>Q3_CONTEXT) goto usage;
+    if (q3_learn(learn)) return 1;
     return q3_generate(argv[3],argv[argc-1],device,limit,threads,path,raw,json);
 usage:
-    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
+    fprintf(stderr,"cfllm run qwen3 MODEL_DIR [--cpu|--cuda|--hip] [--learn|--no-learn] [-q] [--adapter FILE] [--threads N] [-n COUNT] [--raw TEXT | --chat FILE | --chat-stream FILE | USER]\n");
     return 1;
 }
