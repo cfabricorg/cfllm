@@ -189,9 +189,14 @@ On both full GLM Q4_K_M exports, CPU and CUDA produced `4` and the same
 comma-separated sequence from one through five. Ollama produced the
 same sequence on the local file. The GLM token test checks IDs against
 the Hub reference tokenizer, including Unicode and a literal role marker.
-Model smoke tests do not establish layer-by-layer numerical parity.
-Independent traces of every intermediate and tests of every alternative
-quantization remain open.
+The real-model parity check compares all 47 CPU and CUDA layer outputs
+for the initial two positions and the selected experts at each routed
+layer, plus each position's final logits. The tolerance is 0.001 for
+relative L2 errors and absolute probability errors. Across both GLM
+files the largest residual error was 2.28e-6 or less. Expert ordering
+and greedy IDs matched exactly. An independent implementation has not
+been compared at every layer. Alternative quantizations still need
+end-to-end testing.
 
 On Linux, `--fill` pads the GLM prompt up to the context limit minus
 the generation budget. Use a fresh scope per trial to record cgroup

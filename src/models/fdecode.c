@@ -386,6 +386,10 @@ int flash_step(FlashState *s,int token,int *best) {
         feed(s,b);
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,1,0);
         add(s,w->x,w->out,p->width);
+#ifdef FLASH_OBSERVE
+        extern int flash_observe(FlashState *,int);
+        if (flash_observe(s,l)) return 1;
+#endif
     }
     s->pos++;
     if (!best) return s->gpu ? fg_finish(s,NULL) : 0;
