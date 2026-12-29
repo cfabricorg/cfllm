@@ -67,8 +67,9 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, CFLLM_G4_TRACE="1")
     for name in ("CFLLM_G4_PROFILE", "CFLLM_G4_ADAPT", "CFLLM_CUDA_STAGED", "CFLLM_NO_DRAFT"):
         env.pop(name, None)
-    def chat(flag):
-        p = subprocess.run([root/"cfllm", "-n", "48", flag, "run", profile, "--chat-stream", "-"],
+    env.pop("CFLLM_G4_LEARN", None)
+    def chat(*flags):
+        p = subprocess.run([root/"cfllm", "-n", "48", *flags, "run", profile, "--chat-stream", "-"],
                            input=prompts, text=True, capture_output=True, timeout=600, cwd=root, env=env)
         assert p.returncode == 0, p.stderr
         return p.stdout, p.stderr
@@ -104,6 +105,29 @@ with tempfile.TemporaryDirectory() as tmp:
         changed = city == "Cape Town"
         args = dict(city=city, unit="fahrenheit" if changed else "celsius", days=4 if changed else 3)
         assert call["function"] == dict(name="get_weather_forecast", arguments=args), call
+    # Import the first two turns as reviewed JSONL. The first live
+    # request changes all three arguments. Keep the labels off disk replay.
+    original = profile.read_text()
+    examples = work/"teacher.jsonl"
+    labels = []
+    for req, row in zip(requests[:2], replies.splitlines()):
+        example = json.loads(req)
+        example["messages"].append(json.loads(row))
+        labels.append(json.dumps(example)+"\n")
+    examples.write_text("".join(labels))
+    prompts = json.dumps(json.loads(requests[-1]))+"\n"
+    profile.write_text(original+'\nlearn_from = "teacher.jsonl"\n')
+    seeded, trace = chat()
+    assert seeded.strip() == replies.splitlines()[-1], seeded
+    assert "Gemma prefill source=learned proposed=28 matched=28" in trace, trace
+    fresh = work/"fresh.replay"
+    profile.write_text(original+'\nlearn_from = "absent.jsonl"\n')
+    again, trace = chat("--learn-from", examples, "--learn=" + str(fresh))
+    assert again == seeded and "several values copied" in trace, trace
+    assert struct.unpack_from("<i", fresh.read_bytes(), 40)[0] == 1
+    assert examples.read_text() == "".join(labels)
+    assert chat("--no-learn")[0] == seeded
+    profile.write_text(original)
     # This prompt ends in a single FP32 row after one complete tile.
     # An intervening request invalidates the first prediction, even when
     # a previous occurrence is still available in the replay history.
