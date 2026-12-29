@@ -1119,6 +1119,7 @@ int main(int argc, char **argv) {
     }
     int use_mtp=mtp==1 || (mtp<0 && dflash!=1 && cfg.mtp);
     int use_dflash=!use_mtp && (dflash<0 ? cfg.dflash : dflash);
+    if (dflash==0 || mtp==0) q_disable_lookup();
     if (draft_vocab && (draft_vocab<4096 || !cfg.snapshot || inspect || !use_dflash)) {
         fprintf(stderr,"--draft-vocab requires DFlash2 generation and at least 4096 rows\n");
         return 1;
