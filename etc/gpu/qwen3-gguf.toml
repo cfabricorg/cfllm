@@ -1,0 +1,16 @@
+# Local dense GGUF with embedded Qwen BPE. HTTP model ID is "flash".
+[flash]
+weights = "~/models/Qwen3-8B-Q4_K_M.gguf"
+device = "cuda"
+context = 8192
+memory_bytes = 32000000000
+thinking = false
+
+[server]
+port = 8187
+workers = 1
+idle_seconds = 120
+max_body_bytes = 8388608
+
+[sampling]
+temperature = 0

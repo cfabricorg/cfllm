@@ -23,6 +23,7 @@ make hip HIP_ARCH=gfx1030
 |---|---|---:|---|
 | [stories.toml](../etc/gpu/stories.toml) | `stories260K` | 8182 | TinyStories 260K FP32 GGUF. Decoder, KV, optional output adapter and greedy selection |
 | [qwen3.toml](../etc/gpu/qwen3.toml) | `qwen3-8b` | 8183 | Qwen3-8B ModelOpt NVFP4 directory. NVFP4 and BF16 projections |
+| [qwen3-gguf.toml](../etc/gpu/qwen3-gguf.toml) | `flash` | 8187 | Dense Qwen3 GGUF with guided tools. Full CUDA or staged CUDA and HIP |
 | [qwen4.toml](../etc/gpu/qwen4.toml) | `qwen4` | 9999 | Qwen4-35B-A3B NVFP4 directory. BF16 matrices and routed NVFP4 experts. Coherent CUDA devices also run recurrent and attention kernels |
 | [gemma4.toml](../etc/gpu/gemma4.toml) | `gemma4:31b` | 8186 | Gemma 4 31B Q4_K_M GGUF. Q4_K and Q6_K projections. Full CUDA runs all 60 decoder layers |
 | [gptoss.toml](../etc/gpu/gptoss.toml) | `gpt-oss:20b` | 8184 | GPT-OSS 20B MXFP4 GGUF. BF16 attention matrices, head and selected MXFP4 experts |
@@ -33,6 +34,11 @@ paths start at the TOML file's directory. A leading `~/` uses your home.
 The Gemma shortcut [downloads a pinned GGUF](getting-started.md#gemma-4-31b)
 on first use. You can substitute a local GGUF. The Qwen3 profile uses
 the user chat template by default. Set `raw = true` for completion.
+The Qwen3 GGUF profile reads a local file and uses the Flash server.
+Set `weights` to an existing dense checkpoint. Its HTTP model ID is
+`flash`. Use `tool_choice` with `auto`, `required`, a named function or
+`none`. The guided decoder emits one call per turn.
+
 The full Qwen4 GPU profile runs the target alone with all eight experts.
 The existing [Exuo profile](../etc/qwen4-exuo.toml) uses compact token IDs
 and has its own draft and routing settings. Both need PCRE2, as does GPT-OSS.
@@ -108,9 +114,10 @@ Use `auto` to let the model decide when to call another tool. See
   `./cfllm run etc/gpu/qwen3.toml --chat request.json`.
 * GPU GPT-OSS uses guided JSON in the Harmony final channel.
 * Qwen4 uses its native template for ordinary automatic calls and
-  guided JSON for named or required calls. [Gemma](api.md#gemma-4-tool-calls)
-  validates its native calls and uses greedy generation. Allow space for
-  the tool descriptions and transcript in its 1,024-token context.
+  guided JSON for named or required calls.
+* [Gemma](api.md#gemma-4-tool-calls) validates native calls and accepts
+  sampling options. Its [configurable context](getting-started.md#choose-a-context-size)
+  defaults to 8,192 tokens and includes the tool descriptions and transcript.
 * The native Inkling server accepts automatic, required, named and strict
   tools and JSON response formats. It guides greedy text generation and
   returns one action per turn. Start it with
