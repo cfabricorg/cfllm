@@ -281,7 +281,7 @@ fetch-stories:
 
 .PHONY: clean
 clean:
-	rm -f $(BUILD)/qwen4-tuned.h $(BUILD)/qwen4-tuned-test $(BUILD)/cuda-tuned.o $(BUILD)/cfllm-tuned
+	rm -f $(BUILD)/qwen4-logits $(BUILD)/qwen4-tuned.h $(BUILD)/qwen4-tuned-test $(BUILD)/cuda-tuned.o $(BUILD)/cfllm-tuned
 	rm -f $(BUILD)/ink-pack $(BUILD)/ink-token $(BUILD)/ink-wave $(BUILD)/ink-cuda-sim $(BUILD)/ink-cuda-test $(BUILD)/ink-cuda-host
 	rm -f $(BUILD)/ink-cpu.txt $(BUILD)/ink-gfx1030.txt $(BUILD)/ink-cuda.txt
 	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
@@ -447,6 +447,18 @@ $(BUILD)/qwen4-tuned-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(BUILD)/cuda-
 
 check-qwen4-tuned: $(BUILD)/qwen4-tuned-test
 	$<
+
+$(BUILD)/qwen4-logits: tests/qwen4-logits.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda-tuned.o $(JSON) $(QWEN4) $(VERIFY) $(SHORTLIST)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+QWEN4_TARGET ?= $(HOME)/.cache/vllmqwen/qwen4-exuo/target
+.PHONY: check-qwen4-tuned-model
+check-qwen4-tuned-model: $(BUILD)/qwen4-logits
+	@set -e; ref=$$(mktemp "$(BUILD)/qwen4-logits.XXXXXX"); trap 'rm -f "$$ref"' EXIT; \
+	unset CFLLM_DISABLE_TILE_PROFILE CFLLM_CUDA_ROUTE; \
+	CFLLM_DISABLE_TILE_PROFILE=1 $< "$(QWEN4_TARGET)" --save "$$ref"; \
+	$< "$(QWEN4_TARGET)" --exact "$$ref"; \
+	CFLLM_CUDA_ROUTE=1 $< "$(QWEN4_TARGET)" --report "$$ref"
 
 .PHONY: check-qwen4-router
 check-qwen4-router: $(BUILD)/qwen4-cuda-test

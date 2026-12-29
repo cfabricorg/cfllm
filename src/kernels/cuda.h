@@ -208,6 +208,7 @@ typedef struct {
     int ids[EXPERT_ROWS*8], widths[EXPERT_ROWS];
     float *weights, *hidden, *gate;
 } CudaRoutes;
+int cuda_tile_profile(void);
 int cuda_routing(void);
 int cuda_route_project(int n,const CudaMixer *mix,const float *x,const void *router,int count,
                        const void *shared,const void *gate,const void *up,int percent,CudaRoutes *result);

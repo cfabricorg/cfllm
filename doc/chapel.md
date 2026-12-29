@@ -245,6 +245,15 @@ can change scores, decisions near a mass cutoff and generated text.
 Use `--no-expert-mass` to always retain eight experts. This still uses the
 GPU's floating-point operations.
 
+Run `make check-qwen4-tuned-model` with Qwen4 Exuo installed. Override
+`QWEN4_TARGET` to point at another target checkpoint directory. The test
+feeds fixed token sequences at widths 1 through 8 with all eight experts,
+requires the device profile to match, and checks every vocabulary logit
+against a process using the standard kernels. Tile tuning must preserve
+the exact bytes. A third process enables GPU routing and reports top-token
+agreement, maximum absolute error and RMS error. Those numbers describe
+this input only. The test removes the temporary reference on exit.
+
 ## Qwen4 value cache
 
 The [Chapel value scan](../src/kernels/qwen4.chpl) takes the logits, their

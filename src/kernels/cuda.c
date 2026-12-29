@@ -862,6 +862,7 @@ int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count) 
     return hc_project(n,mix,ops,count,0,NULL);
 }
 
+int cuda_tile_profile(void) { return use_tile_profile; }
 int cuda_routing(void) { return qroute!=NULL; }
 
 int cuda_route_project(int n,const CudaMixer *mix,const float *x,const void *router,int count,
