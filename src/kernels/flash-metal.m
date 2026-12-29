@@ -1,0 +1,293 @@
+#import <Metal/Metal.h>
+#include "flash-metal.h"
+#include "ggml.h"
+#include <unistd.h>
+
+typedef id<MTLBuffer> Buffer;
+typedef id<MTLComputePipelineState> Pipeline;
+static id<MTLDevice> gpu;
+static id<MTLCommandQueue> queue;
+static Pipeline packed[15][9],readState,updateState;
+static NSMutableDictionary<NSValue *,Buffer> *views;
+static Buffer mapped;
+static id<MTLCommandBuffer> prefetch;
+static uintptr_t start;
+static size_t size;
+
+static Buffer weights(const void *p,size_t bytes,NSUInteger *offset) {
+    uintptr_t addr=(uintptr_t)p, mask=getpagesize()-1;
+    if (addr<start || bytes>size || addr-start>size-bytes) return nil;
+    if (mapped) {
+        *offset=addr-start;
+        return mapped;
+    }
+    *offset=addr&mask;
+    NSValue *key=[NSValue valueWithPointer:p];
+    @synchronized(views) {
+        Buffer b=views[key];
+        if (!b) {
+            b=[gpu newBufferWithBytesNoCopy:(void *)(addr-*offset)
+                length:(bytes+*offset+mask)&~mask options:MTLResourceStorageModeShared deallocator:nil];
+            if (b) views[key]=b;
+        }
+        return b.length>=bytes+*offset ? b : nil;
+    }
+}
+
+static Buffer scratch(NSString *key,size_t bytes) {
+    NSMutableDictionary *d=NSThread.currentThread.threadDictionary;
+    Buffer b=d[key];
+    if (b.length<bytes) {
+        b=[gpu newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (b) d[key]=b;
+    }
+    return b;
+}
+
+static void launch(id<MTLComputeCommandEncoder> enc,Pipeline pipe,int threads) {
+    [enc setComputePipelineState:pipe];
+    [enc dispatchThreadgroups:MTLSizeMake((threads+127)/128,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+}
+
+static int finish(id<MTLCommandBuffer> cmd,id<MTLComputeCommandEncoder> enc) {
+    if (!enc) return 1;
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status==MTLCommandBufferStatusCompleted) return 0;
+    NSLog(@"Flash Metal failed: %@",cmd.error);
+    return 1;
+}
+
+typedef id<MTLComputeCommandEncoder> Encoder;
+static Pipeline swiglu,conv,coefficients,normalize;
+
+static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
+    NSUInteger offset;
+    Buffer w=weights(m->data,(size_t)m->stride*m->rows,&offset);
+    if (!w) return 1;
+    [enc setBuffer:w offset:offset atIndex:index];
+    return 0;
+}
+
+static int encode_rows(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n) {
+    if (!x || !out || m->type<0 || m->type>14 || !packed[m->type][n] ||
+        m->cols%256 || bind_weight(enc,m,0)) return 1;
+    unsigned shape[4]={m->rows,m->cols,m->stride,n};
+    [enc setBuffer:x offset:0 atIndex:1];
+    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    int group=m->type==GG_Q8_0 ? 4 : 2;
+    if (m->rows%group) return 1;
+    launch(enc,packed[m->type][n],m->rows/group*32);
+    return 0;
+}
+
+static Buffer stage(const float *x,int count) {
+    Buffer b=scratch(@"cfllm.flash.input",count*4);
+    if (b) memcpy(b.contents,x,count*4);
+    return b;
+}
+
+static int project(int type,const void *data,const unsigned char *scales,float factor,
+                   int rows,int cols,const float *x,float *out,int n) {
+    @autoreleasepool {
+        if ((n<1 || n>8) || rows<1 || rows>262208 || cols<1 ||
+            cols>32768 || scales || factor!=1) return 1;
+        FlashMatrix m={data,type,cols,rows,1,(int)gg_row_bytes(type,cols)};
+        Buffer input=stage(x,n*cols);
+        Buffer result=scratch(@"cfllm.flash.result",n*rows*4);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        Encoder enc=[cmd computeCommandEncoder];
+        if (encode_rows(enc,&m,input,result,n) || finish(cmd,enc)) return 1;
+        memcpy(out,result.contents,n*rows*4);
+        return 0;
+    }
+}
+
+static int qkv(const FlashLayer *b,const float *x,float *q,float *k,float *v,int n) {
+    @autoreleasepool {
+        Buffer input=stage(x,n*b->q.cols);
+        Buffer query=scratch(@"cfllm.flash.q",n*b->q.rows*4);
+        Buffer key=scratch(@"cfllm.flash.k",n*b->k.rows*4);
+        Buffer value=scratch(@"cfllm.flash.v",n*b->v.rows*4);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        Encoder enc=[cmd computeCommandEncoder];
+        if (encode_rows(enc,&b->q,input,query,n) || encode_rows(enc,&b->k,input,key,n) ||
+            encode_rows(enc,&b->v,input,value,n) || finish(cmd,enc)) return 1;
+        memcpy(q,query.contents,n*b->q.rows*4);
+        memcpy(k,key.contents,n*b->k.rows*4);
+        memcpy(v,value.contents,n*b->v.rows*4);
+        return 0;
+    }
+}
+
+static void activate(Encoder enc,Buffer gate,Buffer up,Buffer hidden,int count) {
+    [enc setBuffer:gate offset:0 atIndex:0];
+    [enc setBuffer:up offset:0 atIndex:1];
+    [enc setBuffer:hidden offset:0 atIndex:2];
+    launch(enc,swiglu,count);
+}
+
+static int feed(const FlashLayer *b,const float *x,float *out,int n) {
+    @autoreleasepool {
+        int count=n*b->gate.rows;
+        Buffer input=stage(x,n*b->gate.cols);
+        Buffer gate=scratch(@"cfllm.flash.gate",count*4);
+        Buffer up=scratch(@"cfllm.flash.up",count*4);
+        Buffer hidden=scratch(@"cfllm.flash.hidden",count*4);
+        Buffer result=scratch(@"cfllm.flash.result",n*b->down.rows*4);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        Encoder enc=[cmd computeCommandEncoder];
+        if (!hidden || encode_rows(enc,&b->gate,input,gate,n) || encode_rows(enc,&b->up,input,up,n)) return 1;
+        activate(enc,gate,up,hidden,count);
+        if (encode_rows(enc,&b->down,hidden,result,n) || finish(cmd,enc)) return 1;
+        memcpy(out,result.contents,n*b->down.rows*4);
+        return 0;
+    }
+}
+
+// One command for all causal steps in this layer. Keep each intermediate
+// bank for speculative rollback. Bank zero may alias the final destination
+// on the host, so stage it before copying any results back.
+static int recurrent(const FlashLayer *b,const float *x,float *out,const float *history,
+                     float **next,int pos,int n) {
+    @autoreleasepool {
+        enum { prefix=3*8192*4, bytes=prefix+4096*128*4 };
+        Buffer banks=scratch(@"cfllm.flash.states",(n+1)*bytes);
+        Buffer input=stage(x,n*b->q.cols);
+        Buffer q=scratch(@"cfllm.flash.q",n*8192*4);
+        Buffer gate=scratch(@"cfllm.flash.gate",n*4096*4);
+        Buffer beta=scratch(@"cfllm.flash.beta",n*32*4),alpha=scratch(@"cfllm.flash.alpha",n*32*4);
+        Buffer pred=scratch(@"cfllm.flash.pred",4096*4),params=scratch(@"cfllm.flash.params",128*4);
+        Buffer up=scratch(@"cfllm.flash.up",n*4096*4),hidden=scratch(@"cfllm.flash.hidden",n*4096*4);
+        Buffer result=scratch(@"cfllm.flash.result",n*b->o.rows*4);
+        if (!banks || !pred || !params || !up || !hidden) return 1;
+        if (pos) memcpy(banks.contents,history,bytes);
+        else memset(banks.contents,0,bytes);
+        id<MTLCommandBuffer> cmd=[queue commandBuffer];
+        Encoder enc=[cmd computeCommandEncoder];
+        if (encode_rows(enc,&b->q,input,q,n) || encode_rows(enc,&b->z,input,gate,n) ||
+            encode_rows(enc,&b->beta,input,beta,n) || encode_rows(enc,&b->alpha,input,alpha,n)) return 1;
+        for (int i=0;i<n;i++) {
+            int from=i*bytes,to=from+bytes,row=i*8192*4;
+            [enc setBuffer:q offset:row atIndex:0];
+            [enc setBuffer:banks offset:from atIndex:1];
+            [enc setBuffer:banks offset:to atIndex:2];
+            if (bind_weight(enc,&b->conv,3)) return 1;
+            launch(enc,conv,8192);
+            [enc setBuffer:beta offset:i*32*4 atIndex:1];
+            [enc setBuffer:alpha offset:i*32*4 atIndex:2];
+            if (bind_weight(enc,&b->dt,3) || bind_weight(enc,&b->decay,4)) return 1;
+            [enc setBuffer:params offset:0 atIndex:5];
+            launch(enc,coefficients,32*32);
+            [enc setBuffer:banks offset:from+prefix atIndex:0];
+            [enc setBuffer:q offset:row+2048*4 atIndex:1];
+            [enc setBuffer:pred offset:0 atIndex:2];
+            launch(enc,readState,4096*32);
+            [enc setBuffer:q offset:row+4096*4 atIndex:2];
+            [enc setBuffer:pred offset:0 atIndex:3];
+            [enc setBuffer:params offset:0 atIndex:4];
+            [enc setBuffer:banks offset:to+prefix atIndex:5];
+            launch(enc,updateState,4096*128);
+            [enc setBuffer:banks offset:to+prefix atIndex:0];
+            [enc setBuffer:q offset:row atIndex:1];
+            [enc setBuffer:up offset:i*4096*4 atIndex:2];
+            launch(enc,readState,4096*32);
+            [enc setBuffer:up offset:i*4096*4 atIndex:0];
+            if (bind_weight(enc,&b->qn,1)) return 1;
+            [enc setBuffer:params offset:0 atIndex:2];
+            launch(enc,normalize,1024);
+        }
+        activate(enc,gate,up,hidden,n*4096);
+        if (encode_rows(enc,&b->o,hidden,result,n) || finish(cmd,enc)) return 1;
+        for (int i=0;i<n;i++) if (next[i]) memcpy(next[i],(char *)banks.contents+(i+1)*bytes,bytes);
+        memcpy(out,result.contents,n*b->o.rows*4);
+        return 0;
+    }
+}
+
+static void close_model(void) {
+    // A session can close before the first prompt (including load errors).
+    [prefetch waitUntilCompleted];
+    prefetch=nil;
+    mapped=nil;
+    views=nil;
+    size=0;
+}
+
+const FlashMetal *flash_metal_open(const Flash *model) {
+    // The checked 32-layer layouts have six FP32 tensors per recurrent
+    // layer, four per attention layer and one final norm. Every other
+    // tensor is a matrix with whole superblocks.
+    const FlashShape *s=model->shape;
+    if (s->family!=FLASH_HYBRID || s->layers!=32 || s->heads!=16 ||
+        s->width>4096 || model->info.alignment<16 ||
+        model->hist[GG_Q8_0]+model->hist[GG_Q4_K]+model->hist[GG_Q6_K]!=
+            model->info.tensors-(24*6+8*4+1)) return NULL;
+    void *map=model->map;
+    long bytes=model->size;
+    static const FlashMetal api={project,qkv,feed,recurrent,close_model};
+    @autoreleasepool {
+        gpu=MTLCreateSystemDefaultDevice();
+        queue=[gpu newCommandQueue];
+        if (!queue || !map || bytes<=0) return NULL;
+        NSError *err=nil;
+        NSMutableString *src=[NSMutableString stringWithString:@"#define CFABRIC_MLX 1\n"];
+        int index=0;
+        for (NSString *name in @[@"read",@"delta",@"swiglu",@"conv"]) {
+            NSString *file=[NSString stringWithFormat:@"build/flash-%@.metal",name];
+            NSString *code=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:&err];
+            if (!code) { NSLog(@"%@",err); return NULL; }
+            [src appendFormat:@"#define cf_mlx_%d cf_%@\n%@\n#undef cf_mlx_%d\n",index,name,code,index];
+            index++;
+        }
+        NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/flash.metal"
+            encoding:NSUTF8StringEncoding error:&err];
+        if (!code) { NSLog(@"%@",err); return NULL; }
+        [src appendString:code];
+        id<MTLLibrary> lib=[gpu newLibraryWithSource:src options:nil error:&err];
+        if (!lib) { NSLog(@"%@",err); return NULL; }
+        for (unsigned type=0;type<=14;type++) {
+            if (!model->hist[type] || (type!=GG_Q8_0 && type!=GG_Q4_K && type!=GG_Q6_K)) continue;
+            for (unsigned n=1;n<=8;n++) {
+                MTLFunctionConstantValues *values=[MTLFunctionConstantValues new];
+                [values setConstantValue:&type type:MTLDataTypeUInt atIndex:0];
+                [values setConstantValue:&n type:MTLDataTypeUInt atIndex:1];
+                id<MTLFunction> fn=[lib newFunctionWithName:@"packed_rows" constantValues:values error:&err];
+                Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
+                if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return NULL; }
+                packed[type][n]=p;
+            }
+        }
+        Pipeline __strong *pipes[]={&readState,&updateState,&swiglu,&conv,&coefficients,&normalize};
+        NSArray *names=@[@"read_state",@"update_state",@"swiglu",@"convolve",@"coefficients",@"normalize_delta"];
+        for (int i=0;i<names.count;i++) {
+            id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
+            Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
+            if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return NULL; }
+            *pipes[i]=p;
+        }
+        start=(uintptr_t)map;
+        size=bytes;
+        NSUInteger mask=getpagesize()-1, rounded=(bytes+mask)&~mask;
+        if (!(start&mask) && rounded<=gpu.maxBufferLength)
+            mapped=[gpu newBufferWithBytesNoCopy:map length:rounded
+                options:MTLResourceStorageModeShared deallocator:nil];
+        // The driver makes the whole mapped resource available for its
+        // first command. Queue a small read while the CPU builds BPE tables.
+        if (mapped && rounded<=gpu.recommendedMaxWorkingSetSize) {
+            Buffer dst=[gpu newBufferWithLength:4 options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> cmd=[queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+            if (blit && dst) {
+                [blit copyFromBuffer:mapped sourceOffset:0 toBuffer:dst destinationOffset:0 size:4];
+                [blit endEncoding];
+                [cmd commit];
+                prefetch=cmd;
+            }
+        }
+        views=[NSMutableDictionary dictionary];
+        return &api;
+    }
+}

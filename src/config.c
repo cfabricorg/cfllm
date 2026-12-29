@@ -291,8 +291,13 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         int device=cfpkg_toml_table_get(flash,"device")!=NULL;
         size_t len;
         const char *name=cfpkg_toml_table_get_string(flash,"device",&len);
-        if (device && (!name || len!=strlen(name) || (strcmp(name,"auto") && strcmp(name,"cpu") && strcmp(name,"cuda") && strcmp(name,"hip")))) return 1;
-        cfg->device=name && !strcmp(name,"auto") ? DEVICE_AUTO : name && !strcmp(name,"cuda") ? DEVICE_CUDA : name && !strcmp(name,"hip") ? DEVICE_HIP : DEVICE_CPU;
+        if (device && (!name || len!=strlen(name))) return 1;
+        if (!device || !strcmp(name,"cpu")) cfg->device=DEVICE_CPU;
+        else if (!strcmp(name,"auto")) cfg->device=DEVICE_AUTO;
+        else if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
+        else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
+        else if (!strcmp(name,"metal")) cfg->device=DEVICE_METAL;
+        else return 1;
         if (memory_option(flash,cfg,config) || (context && !cfg->context) ||
             flash->as.table.count!=1+device+(context!=NULL)+(thinking!=NULL)+(memory!=NULL)+cfg->learn_set+(cfg->learn_from[0]!=0))
             return 1;

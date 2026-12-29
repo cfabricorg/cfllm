@@ -1,7 +1,7 @@
 #ifndef CFLLM_FDECODE_H
 #define CFLLM_FDECODE_H
 #include "flash.h"
-#include "../kernels/linear.h"
+#include "../kernels/flash-metal.h"
 
 // One request owns its scratch, cache and stream. All row lengths and
 // slice counts have been checked against the shape table before entry.
@@ -35,6 +35,7 @@ typedef struct {
     long tile_ws_floats;
     int parts;
     struct FlashGpu *gpu;
+    const FlashMetal *metal;
     Linear linear;
     LinearGreedy greedy;
     LinearFfn ffn;
@@ -43,6 +44,7 @@ typedef struct {
 // Check the model once per prompt before using flash_prompt4.
 int flash_can_tile(const FlashState *s);
 int flash_prompt4(FlashState *s,const int *tokens);
+int flash_metal_prefill(FlashState *s,const int *tokens,int count,int *best,int history_row);
 int flash_can_verify(const FlashState *s);
 // Copy the normalized input to the vocabulary head immediately after a
 // successful prediction. Pass 1 for flash_step or 4 for flash_verify4.

@@ -1,0 +1,149 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// GGML superblocks. Each SIMD lane reads the same column in successive
+// 32-column groups. Keep weights in the checkpoint's packed layout.
+inline float fp16_at(device const uchar *p) {
+    return float(*(device const half *)p);
+}
+
+// Four bytes supply both halves of a 64-column Q4_K group.
+inline float4 q4(device const uchar *p,uint g,uchar4 values) {
+    device const uchar *s=p+4;
+    uint a=g<4 ? s[g]&63 : (s[g+4]&15)|((s[g-4]>>6)<<4);
+    uint b=g<4 ? s[g+4]&63 : (s[g+4]>>4)|((s[g]>>6)<<4);
+    return fp16_at(p)*a*float4(values)-fp16_at(p+2)*b;
+}
+
+constant uint format [[function_constant(0)]];
+constant uint batch [[function_constant(1)]];
+kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *out [[buffer(2)]],constant uint3 &shape [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32,lane=tid%32;
+    // A SIMD group shares each activation vector across four output
+    // rows. All Qwen projections here have a multiple of four rows.
+    if (format==8) {
+        row*=4;
+        if (row>=shape.x) return;
+        float4 acc[8]={};
+        w+=row*shape.z+34*(lane/8);
+        for (uint col=0;col<shape.y;col+=128,w+=136) {
+            float4 a[4];
+            for (uint r=0;r<4;r++) {
+                device const uchar *p=w+r*shape.z;
+                a[r]=float4(*(device const packed_char4 *)(p+2+4*(lane%8)))*fp16_at(p);
+            }
+            for (uint t=0;t<batch;t++) {
+                float4 v=((device const float4 *)x)[(t*shape.y+col)/4+lane];
+                acc[t]+=float4(dot(a[0],v),dot(a[1],v),dot(a[2],v),dot(a[3],v));
+            }
+        }
+        for (uint t=0;t<batch;t++) {
+            float4 total=simd_sum(acc[t]);
+            if (!lane) *(device float4 *)(out+t*shape.x+row)=total;
+        }
+        return;
+    }
+    row*=2;
+    if (row>=shape.x) return;
+    w+=row*shape.z;
+    float2 sum[8]={};
+    if (format==12) {
+        uint g=2*(lane/8);
+        for (uint col=0;col<shape.y;col+=256,w+=144) {
+            device const uchar *other=w+shape.z;
+            uchar4 pair=*(device const packed_uchar4 *)(w+16+4*lane);
+            uchar4 pair2=*(device const packed_uchar4 *)(other+16+4*lane);
+            float4 a=q4(w,g,pair&15), b=q4(w,g+1,pair>>4);
+            float4 c=q4(other,g,pair2&15), d=q4(other,g+1,pair2>>4);
+            for (uint t=0;t<batch;t++) {
+                device const float4 *v=(device const float4 *)(x+t*shape.y+col+32*g)+lane%8;
+                sum[t]+=float2(dot(a,v[0])+dot(b,v[8]),dot(c,v[0])+dot(d,v[8]));
+            }
+        }
+    } else {
+        // Each high byte completes four nibbles spaced 32 columns apart.
+        uint h=lane/16, j=2*(lane%16);
+        for (uint col=0;col<shape.y;col+=256,w+=210) {
+            float2 w0[2],w1[2],w2[2],w3[2];
+            for (uint r=0;r<2;r++) {
+                device const uchar *base=w+r*shape.z;
+                device const uchar *p=base+64*h+j;
+                uchar2 a=*(device const uchar2 *)p, b=*(device const uchar2 *)(p+32);
+                uchar2 c=*(device const uchar2 *)(base+128+32*h+j);
+                device const char *s=(device const char *)(base+192)+8*h+j/16;
+                float d=fp16_at(base+208);
+                w0[r]=(float2((a&15)|((c&3)<<4))-32.f)*(d*s[0]);
+                w1[r]=(float2((b&15)|((c&12)<<2))-32.f)*(d*s[2]);
+                w2[r]=(float2((a>>4)|(c&48))-32.f)*(d*s[4]);
+                w3[r]=(float2((b>>4)|((c&192)>>2))-32.f)*(d*s[6]);
+            }
+            for (uint t=0;t<batch;t++) {
+                device const float2 *v=(device const float2 *)(x+t*shape.y+col+128*h+j);
+                for (uint r=0;r<2;r++)
+                    sum[t][r]+=dot(w0[r],v[0])+dot(w1[r],v[16])+dot(w2[r],v[32])+dot(w3[r],v[48]);
+            }
+        }
+    }
+    for (uint t=0;t<batch;t++) {
+        float2 total=simd_sum(sum[t]);
+        if (!lane) *(device float2 *)(out+t*shape.x+row)=total;
+    }
+}
+
+// Chapel provides the row reductions and the coefficient update. Direct
+// buffer bindings let Metal order all three passes in one command buffer.
+kernel void read_state(device const float *state [[buffer(0)]],device const float *x [[buffer(1)]],
+    device float *out [[buffer(2)]],uint tid [[thread_position_in_grid]]) {
+    uint64_t args[]={uint64_t(state),uint64_t(x),uint64_t(out),4096};
+    cf_read(args,tid,4096*32,128,32);
+}
+
+kernel void update_state(device const float *state [[buffer(0)]],device const float *k [[buffer(1)]],
+    device const float *v [[buffer(2)]],device const float *pred [[buffer(3)]],
+    device const float *params [[buffer(4)]],device float *next [[buffer(5)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint64_t args[]={uint64_t(state),uint64_t(k),uint64_t(v),uint64_t(pred),
+                     uint64_t(params),uint64_t(next),4096*128};
+    cf_delta(args,tid,4096*128,128,32);
+}
+
+kernel void swiglu(device const float *gate [[buffer(0)]],device const float *up [[buffer(1)]],
+    device float *result [[buffer(2)]],uint tid [[thread_position_in_grid]],uint count [[threads_per_grid]]) {
+    uint64_t args[]={uint64_t(gate),uint64_t(up),uint64_t(result),count};
+    cf_swiglu(args,tid,count,128,32);
+}
+
+kernel void convolve(device float *x [[buffer(0)]],device const float *prev [[buffer(1)]],
+    device float *next [[buffer(2)]],device const float *filter [[buffer(3)]],
+    uint i [[thread_position_in_grid]]) {
+    next[3*i]=prev[3*i+1];
+    next[3*i+1]=prev[3*i+2];
+    next[3*i+2]=x[i];
+    uint64_t args[]={uint64_t(x),uint64_t(prev),uint64_t(filter),uint64_t(x),8192};
+    cf_conv(args,i,8192,128,32);
+}
+
+kernel void coefficients(device const float *x [[buffer(0)]],device const float *rates [[buffer(1)]],
+    device const float *alpha [[buffer(2)]],device const float *bias [[buffer(3)]],
+    device const float *a [[buffer(4)]],device float *params [[buffer(5)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint h=tid/32, i=(h%16)*128+4*(tid%32);
+    float4 q=*(device const float4 *)(x+i), k=*(device const float4 *)(x+2048+i);
+    float qs=rsqrt(128.f*(simd_sum(dot(q,q))+1e-6f)),ks=rsqrt(simd_sum(dot(k,k))+1e-6f);
+    if (tid%32==0) {
+        float z=alpha[h]+bias[h];
+        params[3*h]=ks;
+        params[3*h+1]=exp(a[h]*(z>20.f ? z : log(1.f+exp(z))));
+        params[3*h+2]=1.f/(1.f+exp(-rates[h]));
+        params[96+h]=qs;
+    }
+}
+
+kernel void normalize_delta(device float4 *y [[buffer(0)]],device const float4 *w [[buffer(1)]],
+    device const float *params [[buffer(2)]],uint i [[thread_position_in_grid]]) {
+    float4 a=y[i]*params[96+i/32];
+    float scale=rsqrt(simd_sum(dot(a,a))/128.f+1e-6f);
+    y[i]=(a*scale)*w[i%32];
+}

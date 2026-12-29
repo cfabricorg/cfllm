@@ -367,6 +367,10 @@ static int glm_gated(FlashState *s,const FlashLayer *b,const float *x,float *y,c
 
 static void feed(FlashState *s,const FlashLayer *b) {
     FlashWork *w=s->w;
+    if (s->metal) {
+        s->failed=s->metal->feed(b,w->h,w->out,1);
+        return;
+    }
     if (b->down.data) {
         if (b->gate.data) {
             gated(s,&b->gate,&b->up,1);
@@ -602,7 +606,9 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
         project(s,&b->o,w->heads,w->out,1,0,0);
     } else {
         int step=p->head*(p->family==FLASH_HYBRID ? 2 : 1);
-        if (b->q.type==FLASH_I2_S) ternary(s,w->h,1,&b->q,w->q,&b->k,w->k,&b->v,w->v);
+        if (s->metal) {
+            if (s->metal->qkv(b,w->h,w->q,w->k,w->v,1)) { s->failed=1; return; }
+        } else if (b->q.type==FLASH_I2_S) ternary(s,w->h,1,&b->q,w->q,&b->k,w->k,&b->v,w->v);
         else {
             project(s,&b->q,w->h,w->q,1,0,0);
             project(s,&b->k,w->h,w->k,1,0,0);
@@ -671,6 +677,10 @@ static void delta_step(FlashState *s,const FlashLayer *b,float *x,const float *r
 static void recurrent(FlashState *s,const FlashLayer *b,float *history,float *next) {
     FlashWork *w=s->w;
     int n=b->decay.cols,channels=b->conv.rows;
+    if (s->metal) {
+        s->failed=s->metal->recurrent(b,w->h,w->out,history,&next,s->pos,1);
+        return;
+    }
     float *x=w->q,*ba=w->scores,*gate=x+channels;
     project(s,&b->q,w->h,x,1,0,0);
     if (b->z.data) project(s,&b->z,w->h,gate,1,0,0);
@@ -698,7 +708,7 @@ static int glm_tile(const FlashState *s) {
 
 int flash_can_tile(const FlashState *s) {
     if (s->gpu) return glm_tile(s) || ((s->model->yarn_gain || s->model->hist[FLASH_I2_S]) && flash_can_verify(s));
-    return !s->image && flash_can_verify(s);
+    return !s->image && ((s->metal && s->cap>=4) || flash_can_verify(s));
 }
 
 static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
@@ -796,9 +806,8 @@ static void four_feed(FlashState *s,FlashTile *w,const FlashLayer *b) {
     add(s,w->x,w->out,4*2048);
 }
 
-// The single-position logits are dead during verification. Keep the four
-// residual streams there, leaving the full attention scratch for FFN rows
-// and, finally, four vocabulary projections.
+// Single-position logits are dead during verification. Smaller Qwen3.5
+// layouts fit up to eight prompt rows in the same four-row workspace.
 typedef struct {
     float x[4*8192],h[4*8192],out[4*8192];
     float q[4*16384],k[4*4096],v[4*4096],a[4*12288];
@@ -828,10 +837,22 @@ static float *recurrent_input(FlashState *s,int l,unsigned short *cache) {
     return recurrent_bank(s,l,cache,s->bank);
 }
 
-static void four_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache) {
+static void dense_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache,int verify,int count,int history_row) {
     const FlashLayer *b=s->model->layer+l;
     int n=b->decay.cols,h=n*128;
     float *gate=s->partial;
+    if (s->metal) {
+        // Prefill only needs the final state. Verification must retain
+        // every intermediate bank for rejected speculative rows.
+        float *banks[8]={0};
+        if (verify) for (int i=0;i<3;i++) banks[i]=recurrent_bank(s,l,cache,(s->bank+i+1)%4);
+        // The Metal kernel retains every intermediate state until the
+        // command finishes. Save chat history even inside the final tile.
+        if (history_row) banks[history_row-1]=saved_layer(b,l,s->history_state);
+        banks[count-1]=s->save ? saved_layer(b,l,s->save) : recurrent_bank(s,l,cache,s->bank);
+        s->failed=s->metal->recurrent(b,w->h,w->out,recurrent_input(s,l,cache),banks,s->pos,count);
+        return;
+    }
     // The Q, K and V buffers are free on recurrent layers. Use them for
     // QKV (possibly with a gate), beta and the optional separate alpha.
     four_project(s,&b->q,w->h,w->q,0);
@@ -860,11 +881,12 @@ static void four_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cach
 }
 
 static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsigned short *cache,
-                            const float *angles) {
+                            const float *angles,int count) {
     const FlashShape *p=s->model->shape;
     int d=p->head,h=d*p->heads,k=d*p->kv;
     int step=p->family==FLASH_HYBRID ? 2*d : d;
-    if (b->q.type==FLASH_I2_S) ternary(s,w->h,4,&b->q,w->q,&b->k,w->k,&b->v,w->v);
+    if (s->metal) s->failed=s->metal->qkv(b,w->h,w->q,w->k,w->v,count);
+    else if (b->q.type==FLASH_I2_S) ternary(s,w->h,4,&b->q,w->q,&b->k,w->k,&b->v,w->v);
     else {
         four_project(s,&b->q,w->h,w->q,0);
         four_project(s,&b->k,w->h,w->k,0);
@@ -877,8 +899,8 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         add(s,w->v+i*k,(const float *)b->vb.data,k);
     }
     if (b->qn.data) {
-        norm(s,w->q,&b->qn,w->q,4*p->heads,step);
-        norm(s,w->k,&b->kn,w->k,4*p->kv,d);
+        norm(s,w->q,&b->qn,w->q,count*p->heads,step);
+        norm(s,w->k,&b->kn,w->k,count*p->kv,d);
     }
     int adjacent=p->family==FLASH_REKA || p->family==FLASH_LLAMA3 || p->family==FLASH_FALCON;
     if (!s->gpu) {
@@ -886,7 +908,7 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         // once. Keep the serial rotary and causal cache operations.
         FlashWork *one=s->w;
         int start=s->pos;
-        for (int i=0;i<4;i++) {
+        for (int i=0;i<count;i++) {
             s->pos=start+i;
             memcpy(s->angle,angles+i*p->rot,p->rot*sizeof(float));
             memcpy(one->q,w->q+i*b->q.rows,b->q.rows*sizeof(float));
@@ -899,7 +921,8 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
         }
         s->pos=start;
         if (b->attn_sub.data) norm(s,w->a,&b->attn_sub,w->a,4,h);
-        four_project(s,&b->o,w->a,w->out,0);
+        if (s->metal) s->failed=s->linear(b->o.type,b->o.data,NULL,1,b->o.rows,b->o.cols,w->a,w->out,count);
+        else four_project(s,&b->o,w->a,w->out,0);
         return;
     }
     int half=p->rot/2;
@@ -931,7 +954,11 @@ static void dense_experts(FlashState *s,DenseTile *w,const FlashLayer *b) {
     }
 }
 
-static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b) {
+static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b,int count) {
+    if (s->metal) {
+        s->failed=s->metal->feed(b,w->h,w->out,count);
+        return;
+    }
     int f=b->down.cols;
     float *gate=s->partial,*up=gate+4*f;
     if (b->router.data) {
@@ -983,7 +1010,7 @@ static void angles_at(const Flash *m,int pos,int j,float *angle) {
     angle[j+p->rot/2]=gain*sin(a);
 }
 
-static int dense_verify(FlashState *s,const int *tokens,int *best) {
+static int dense_verify(FlashState *s,const int *tokens,int *best,int count,int history_row) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     int d=p->width;
@@ -991,7 +1018,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
     float input[4*8192],global[4*256],local[4*256];
     int gemma=p->family==FLASH_GEMMA3;
     s->failed=0;
-    for (int i=0;i<4;i++) {
+    for (int i=0;i<count;i++) {
         if (tokens[i]<0 || tokens[i]>=p->vocab) return 1;
         const unsigned char *src=m->embed.data+(long)tokens[i]*m->embed.stride;
         if (m->embed.type==GG_F32) memcpy(input+i*d,src,d*sizeof(float));
@@ -1010,18 +1037,18 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         s->tile=2;
         fg_begin(s,input);
     } else {
-        memcpy(global,s->angle,4*p->rot*sizeof(float));
-        memcpy(w->x,input,4*d*sizeof(float));
+        memcpy(global,s->angle,count*p->rot*sizeof(float));
+        memcpy(w->x,input,count*d*sizeof(float));
     }
     long stride=(p->family==FLASH_GLM ? 576L : 2L*p->kv*p->head)*s->cap;
     unsigned short *cache=s->w->cache;
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=m->layer+l;
-        norm(s,w->x,&b->norm,w->h,4,d);
-        if (b->conv.data) four_recurrent(s,w,l,cache);
+        norm(s,w->x,&b->norm,w->h,count,d);
+        if (b->conv.data) dense_recurrent(s,w,l,cache,best!=NULL,count,history_row);
         else if (p->family!=FLASH_GLM) {
             s->window=gemma && (l+1)%m->period ? m->window : 0;
-            dense_attention(s,w,b,cache,s->window ? local : global);
+            dense_attention(s,w,b,cache,s->window ? local : global,count);
         } else {
             int start=s->pos;
             for (int i=0;i<4;i++) {
@@ -1037,7 +1064,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
         if (s->failed) return 1;
         cache+=b->conv.data ? 2*(3*b->conv.rows+b->decay.cols*128*128) : stride;
         if (b->post.data) norm(s,w->out,&b->post,w->out,4,d);
-        add(s,w->x,w->out,4*d);
+        add(s,w->x,w->out,count*d);
         int fused=0;
         if (s->ffn && b->gate.data && !b->router.data) {
             LinearWeight weights[]={{b->gate.type,b->gate.data,NULL,1},
@@ -1047,17 +1074,16 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
             if (fused<0) return 1;
         }
         if (!fused) {
-            norm(s,w->x,&b->ffn,w->h,4,d);
-            dense_feed(s,w,b);
+            norm(s,w->x,&b->ffn,w->h,count,d);
+            dense_feed(s,w,b,count);
             if (s->failed) return 1;
         }
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,4,d);
-        add(s,w->x,w->out,4*d);
+        add(s,w->x,w->out,count*d);
     }
-    // Prompt-only tiles need the new cache entries, with the final
-    // prediction left to the ordinary last prompt position.
+    // Prompt-only tiles stop before the vocabulary projection.
     if (!best) {
-        s->pos+=4;
+        s->pos+=count;
         int bad=s->gpu && fg_finish(s,NULL);
         s->tile=0;
         return bad;
@@ -1280,7 +1306,23 @@ static int tile4(FlashState *s,const int *tokens,int *best) {
 
 int flash_prompt4(FlashState *s,const int *tokens) {
     if (s->pos>s->cap-4 || !flash_can_tile(s)) return 1;
-    return glm_tile(s) ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL);
+    return glm_tile(s) ? tile4(s,tokens,NULL) : dense_verify(s,tokens,NULL,4,0);
+}
+
+// A prompt tile can end exactly at the prediction boundary. Only its
+// last activation needs the expensive vocabulary projection.
+int flash_metal_prefill(FlashState *s,const int *tokens,int count,int *best,int history_row) {
+    // The 4B and 9B layouts fit eight rows in the four-row workspace:
+    // width <= 4096, Q <= 8192, KV <= 1024, rotary width 64.
+    if (!s->metal || count<1 || count>8 || s->pos>s->cap-count ||
+        history_row<0 || history_row>=count || (history_row && !s->history_state) ||
+        dense_verify(s,tokens,NULL,count,history_row)) return 1;
+    if (!best) return 0;
+    const Flash *m=s->model;
+    DenseTile *w=(DenseTile *)s->w->logits;
+    norm(s,w->x+(count-1)*m->shape->width,&m->final,s->w->h,1,0);
+    project(s,&m->out,s->w->h,s->w->logits,1,0,0);
+    return s->failed || (!s->sampling && choose(s,s->w->logits,best));
 }
 
 // The caller checks flash_can_verify once per request. Never capture
@@ -1290,7 +1332,7 @@ int flash_verify4(FlashState *s,const int *tokens,int *best) {
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         (s->image && s->pos<s->image_start+FV_TOKENS) ||
         (s->gpu && fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4))) return 1;
-    return glm_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
+    return glm_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best,4,0);
 }
 
 static int choose(FlashState *s,const float *scores,int *best) {

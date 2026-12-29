@@ -11,6 +11,7 @@ typedef struct {
     FlashTokens *tokens;
     struct FlashHead *adapter;
     int cap,cuda,workers;
+    const FlashMetal *metal;
     Linear linear;
     const char *backend;
     long estimate,snapshots,checkpoint;

@@ -638,6 +638,15 @@ int cli_auto_device(int model,int automatic) {
     return device;
 }
 
+// Flash needs the validated GGUF tensor types before choosing Metal.
+static int flash_device(int automatic) {
+#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
+    return DEVICE_AUTO;
+#else
+    return cli_auto_device(LOCAL_FLASH,automatic);
+#endif
+}
+
 // Each CPU decoder has its own pool, including the calling thread.
 int cli_auto_threads(int threads,int workers) {
     long cpus=sysconf(_SC_NPROCESSORS_ONLN);
@@ -1151,7 +1160,7 @@ int inference(int argc,char **argv) {
             return 0;
         }
         if (device<0 && !gpt) {
-            if (flash_candidate(&info)) device=cli_auto_device(LOCAL_FLASH,automatic);
+            if (flash_candidate(&info)) device=flash_device(automatic);
             else if (!strcmp(info.arch,"gemma4")) device=cli_auto_device(LOCAL_GEMMA4,automatic);
         }
         if (!run && !cfg.profile) {
@@ -1163,7 +1172,7 @@ int inference(int argc,char **argv) {
         }
         if (flash_candidate(&info)) {
             if (learn && memory_override(learn)) return 1;
-            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+            if ((device>DEVICE_CUDA && device!=DEVICE_HIP && device!=DEVICE_METAL) || vocab || draft_vocab || effort || reasoning_cap>=0 ||
                 mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
@@ -1255,12 +1264,12 @@ int inference(int argc,char **argv) {
     if (cfg.flash) {
         if (device>=0) cfg.device=device;
         else if (!inspect && (automatic || cfg.device==DEVICE_AUTO))
-            cfg.device=cli_auto_device(LOCAL_FLASH,automatic);
+            cfg.device=flash_device(automatic);
         if (port) cfg.port=port;
         if (context) cfg.context=context;
         if (thinking>=0) cfg.thinking=thinking;
         if (flash_budget) cfg.memory_bytes=flash_budget;
-        if ((cfg.device>DEVICE_CUDA && cfg.device!=DEVICE_HIP) || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+        if ((cfg.device>DEVICE_CUDA && cfg.device!=DEVICE_HIP && cfg.device!=DEVICE_METAL) || vocab || draft_vocab || effort || reasoning_cap>=0 ||
             mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
             fprintf(stderr,"Unsupported option for Flash profile\n");
             return 1;

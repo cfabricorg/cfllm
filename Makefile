@@ -59,7 +59,7 @@ $(BUILD)/bench-scalar: SCALAR_FLAGS := --no-simd
 LINK_FLAGS := --grow-buffers -I$(BUILD)
 cfllm: GATEWAY_FLAGS := -Du_int32_t=uint32_t
 cfllm: $(CFPKG)/toml.h
-metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
+metal: $(BUILD)/qscore.dylib $(BUILD)/qscore.metal $(BUILD)/flash-metal.dylib
 endif
 
 $(BUILD)/qwen3.o: src/models/qwen3.chpl $(CF) | $(BUILD)
@@ -123,7 +123,7 @@ SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models
 SERVER += src/speculative.c src/prediction.c
 cfllm: src/prediction.h
 cfllm: src/models/fsession.h src/models/freply.inc
-cfllm: src/models/fdecode.h
+cfllm: src/models/fdecode.h src/kernels/flash-metal.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
 G4_CUDA_HEADERS := src/kernels/cuda/peaks.h src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
@@ -341,6 +341,12 @@ all: metal
 metal: cfllm $(BUILD)/gptoss.dylib
 endif
 
+FLASH_METAL_SHADERS := $(addprefix $(BUILD)/flash-,read.metal delta.metal swiglu.metal conv.metal)
+
+.PHONY: link-tev1 link-ornith
+link-tev1 link-ornith: link-%:
+	sh tools/link-qwen35.sh $*
+
 .PHONY: fetch-gpt-oss
 fetch-gpt-oss:
 	./tools/fetch-gpt-oss.sh
@@ -362,6 +368,7 @@ clean:
 	rm -f $(BUILD)/linear-test $(BUILD)/project-*.so $(BUILD)/project.so
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test
 	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
+	rm -f $(BUILD)/flash-metal.dylib $(FLASH_METAL_SHADERS)
 	rm -f $(BUILD)/gptoss.dylib $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/bench-chapel $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
@@ -644,6 +651,12 @@ bench-attention: $(BUILD)/attention-test
 run:
 	./cfllm --dflash  -p 9999 --cuda etc/qwen4-exuo.toml
 
+$(FLASH_METAL_SHADERS): $(BUILD)/flash-%.metal: src/kernels/flash_delta.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=flash_$* $< -o $@.new && mv $@.new $@
+
+$(BUILD)/flash-metal.dylib: src/kernels/flash-metal.m src/kernels/flash-metal.h src/models/flash.h src/models/gguf.h src/kernels/ggml.h src/kernels/linear.h | $(FLASH_METAL_SHADERS)
+	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $<
+
 $(BUILD)/qscore.metal: src/kernels/qwen4.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=cf_qscore $< -o $@.new && mv $@.new $@
 
@@ -840,6 +853,11 @@ $(BUILD)/flash-token-test: tests/flash-token.c src/models/flash.c src/models/fto
 
 $(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggdot.h $(GGAVX) $(GGARM) src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
 	$(CF) -I$(LSP) -I$(BUILD) -DFLASH_OBSERVE --grow-buffers $(MIXED_LINK) -o $@ $(filter-out %.h %.inc src/kernels/cuda.c,$^)
+
+$(BUILD)/flash-parity-test: src/kernels/flash-metal.h
+.PHONY: check-flash-metal
+check-flash-metal: $(BUILD)/flash-parity-test $(BUILD)/flash-metal.dylib
+	./$< --metal "$(if $(MODEL),$(MODEL),build/models/tev1.gguf)"
 
 .PHONY: check-flash-cpu
 check: check-flash-cpu

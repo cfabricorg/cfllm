@@ -361,9 +361,91 @@ static int expand_half(void) {
     return 0;
 }
 
+#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
+#include <dlfcn.h>
+// Compare a full prompt tile against the CPU at a real prediction
+// boundary, then exercise the Metal rollback banks against serial Metal.
+static int metal_parity(Flash *m) {
+    void *lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
+    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open") : NULL;
+    if (!open_metal || m->shape->family!=FLASH_HYBRID || m->shape->heads!=16) return 1;
+    const FlashMetal *api=open_metal(m);
+    if (!api) return 1;
+    FlashState serial={0},batch={0};
+    serial.model=batch.model=m;
+    serial.cap=batch.cap=32;
+    int bad=1, n=m->shape->vocab;
+    size_t bytes=sizeof(FlashWork)+flash_cache(m->shape,32);
+    skip=1;
+    q_threads(8);
+    serial.w=calloc(1,bytes);
+    batch.w=calloc(1,bytes);
+    batch.metal=api;
+    batch.linear=api->project;
+    int input[]={248045,872,198,1548,248046,198,248045,77091};
+    int a,b;
+    batch.history_state=malloc(flash_cache(m->shape,0));
+    if (!serial.w || !batch.w || !batch.history_state ||
+        flash_metal_prefill(&batch,input,8,&b,5)) goto done;
+    for (int i=0;i<8;i++) if (flash_step(&serial,input[i],i==7 ? &a : NULL)) goto done;
+    float error=relative(serial.w->logits,batch.w->logits,n);
+    printf("%s CPU/Metal logits relative L2 %.6g, winners %d/%d\n",m->shape->name,error,a,b);
+    if (a!=b || !(error<0.001f)) goto done;
+    serial.metal=api;
+    serial.linear=api->project;
+    serial.pos=0;
+    for (int i=0;i<8;i++) if (flash_step(&serial,input[i],i==7 ? &a : NULL)) goto done;
+    error=relative(serial.w->logits,batch.w->logits,n);
+    printf("Metal eight-row vs serial logits relative L2 %.6g, winners %d/%d\n",error,a,b);
+    if (a!=b || !(error<0.001f)) goto done;
+    // Restore a chat boundary inside the tile and replay only its tail.
+    batch.pos=batch.history_pos=5;
+    if (flash_metal_prefill(&batch,input+5,3,&b,0) || a!=b ||
+        !(relative(serial.w->logits,batch.w->logits,n)<0.001f)) goto done;
+    batch.snapshots=malloc(3*flash_cache(m->shape,0));
+    batch.partial=batch.tile_scores=malloc(4*n*sizeof(float));
+    batch.sampling=1;
+    if (!flash_can_verify(&batch)) goto done;
+    for (int used=1;used<=4;used++) {
+        int predictions[4];
+        if (flash_verify4(&batch,input+used,predictions)) goto done;
+        for (int i=0;i<used;i++) {
+            if (flash_step(&serial,input[used+i],&a)) goto done;
+            float *row=batch.tile_scores+i*n;
+            error=relative(serial.w->logits,row,n);
+            b=0;
+            for (int j=1;j<n;j++) if (row[j]>row[b]) b=j;
+            if (!(error<0.001f) || a!=b) {
+                fprintf(stderr,"Metal rollback %d row %d relative L2 %.6g winners %d/%d\n",used,i,error,a,b);
+                goto done;
+            }
+        }
+        flash_commit4(&batch,used);
+    }
+    puts("Metal prompt, sampling and rollback logits match serial Metal");
+    bad=0;
+done:
+    api->close();
+    free(batch.history_state);
+    free(batch.partial);
+    free(batch.snapshots);
+    free(batch.w);
+    free(serial.w);
+    return bad;
+}
+#endif
+
 int main(int argc,char **argv) {
     if (binary_dot() || ternary_dot() || expand_half()) return 1;
     Flash m;
+#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
+    if (argc==3 && !strcmp(argv[1],"--metal")) {
+        if (flash_open(&m,argv[2])) return 1;
+        int rc=metal_parity(&m);
+        flash_close(&m);
+        return rc;
+    }
+#endif
     int host=argc==3 && !strcmp(argv[1],"--cpu");
     if (host) { argc--; argv++; }
     if (argc==2 && !strcmp(argv[1],"--fused")) return fused_parity(host);

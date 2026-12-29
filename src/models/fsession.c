@@ -8,6 +8,7 @@
 #include "../config.h"
 #include "qwen4.h"
 #include <math.h>
+#include <dlfcn.h>
 #include <poll.h>
 #include <pthread.h>
 #include <time.h>
@@ -204,6 +205,8 @@ void fs_unload(FlashEngine *e) {
         free(e->prefix);
         e->prefix=NULL;
     }
+    if (e->metal) e->metal->close();
+    e->metal=NULL;
     if (e->linear) linear_close();
     e->linear=NULL;
     ft_close(e->tokens);
@@ -246,6 +249,20 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     if (!e->cuda && (device==DEVICE_HIP || device==DEVICE_CUDA)) {
         e->linear=linear_open(device,0);
         if (!e->linear) goto fail;
+    }
+    if (device==DEVICE_METAL || device==DEVICE_AUTO) {
+        if (m->shape->family==FLASH_HYBRID && m->shape->heads==16) {
+            static void *lib;
+            if (!lib) lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
+            const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open") : NULL;
+            if (open_metal) e->metal=open_metal(m);
+        }
+        if (e->metal) e->backend="Metal";
+        else if (device==DEVICE_METAL) {
+            fprintf(stderr,"Flash Metal requires Qwen3.5 4B or 9B in Q8_0, Q4_K or Q6_K and a working Metal build\n");
+            goto fail;
+        }
+        if (device==DEVICE_AUTO && !quiet) fprintf(stderr,"Auto device: %s\n",e->backend);
     }
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
     if (m->shape->family==FLASH_HYBRID && e->cap>=4 && cf_draft_enabled() &&
@@ -336,6 +353,10 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     s->linear=e->linear;
     if (s->linear) s->greedy=linear_greedy;
     if (s->linear) s->ffn=linear_ffn;
+    if (e->metal) {
+        s->metal=e->metal;
+        s->linear=e->metal->project;
+    }
     if (e->batch) {
         s->linear=batch_project;
         s->ffn=batch_ffn;
@@ -426,12 +447,8 @@ static int sample_target(FlashSession *q,const float *scores) {
     return sample_row(&q->sampling,&q->seed,scores,vocab,piece,q->engine->tokens);
 }
 
-static int advance(FlashSession *q,int token,int predict) {
+static int sample_prompt(FlashSession *q) {
     FlashState *s=&q->state;
-    if (s->pos>=s->cap) return 1;
-    q->history[s->pos]=token;
-    if (flash_step(s,token,predict ? &q->token : NULL)) return 1;
-    if (!predict || !s->sampling) return 0;
     float *scores=s->gpu ? fg_scores(s) : s->w->logits;
     if (q->engine->adapter) {
         if (flash_hidden(s,q->hidden,1)) return 1;
@@ -439,6 +456,15 @@ static int advance(FlashSession *q,int token,int predict) {
     }
     q->token=sample_target(q,scores);
     return q->token<0;
+}
+
+static int advance(FlashSession *q,int token,int predict) {
+    FlashState *s=&q->state;
+    if (s->pos>=s->cap) return 1;
+    q->history[s->pos]=token;
+    if (flash_step(s,token,predict ? &q->token : NULL)) return 1;
+    if (!predict || !s->sampling) return 0;
+    return sample_prompt(q);
 }
 
 // Retain the first greedy prediction alongside this worker's prompt KV.
@@ -508,6 +534,24 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
                 i+=cnt;
                 continue;
             }
+        }
+        if (s->metal && n-i>=2) {
+            int count=n-i<8 ? n-i : 8;
+            int history_row=i<history && history<i+count ? history-i : 0;
+            memcpy(q->history+i,q->prompt+i,count*sizeof(int));
+            if (i+count==history) s->save=s->history_state;
+            else if (i+count==n) s->save=s->prompt_state;
+            int last=i+count==n;
+            int bad=flash_metal_prefill(s,q->prompt+i,count,last ? &q->token : NULL,history_row);
+            s->save=NULL;
+            if (bad || (last && s->sampling && sample_prompt(q))) {
+                s->pos=s->prompt_pos=s->history_pos=0;
+                return 1;
+            }
+            i+=count;
+            if (history_row || i==history) s->history_pos=history;
+            if (i==n && s->prompt_state) s->prompt_pos=i;
+            continue;
         }
         if ((tile || cpu_tile) && end-i>4 &&
             (!s->gpu || fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+4))) {
