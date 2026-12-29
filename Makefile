@@ -92,7 +92,8 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
-SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
+cfllm: src/models/q4gguf.h
+SERVER := src/models/q4gguf.c src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/head.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
 SERVER += src/models/diffusion.c src/models/diffqwen.c src/train/diffusion.c src/train/difftune.c
@@ -148,7 +149,7 @@ endif
 # Only the Arm intrinsics need the host compiler on aarch64.
 ifneq ($(filter aarch64 arm64,$(GGARCH)),)
 GGARM := $(BUILD)/ggarm.o
-$(BUILD)/ggarm.o: src/kernels/ggarm.c src/kernels/ggdot.h | $(BUILD)
+$(BUILD)/ggarm.o: src/kernels/ggarm.c src/kernels/ggdot.h src/kernels/ggml.h | $(BUILD)
 	$(HOSTCC) -O3 -std=c99 -Wall -Wextra -DCFLLM_NEON -c -o $@ $<
 else
 GGARM := src/kernels/ggarm.c
@@ -434,7 +435,7 @@ check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
 	./cfllm inspect etc/qwen4.toml
 	./$(BUILD)/qwen4-test "$(HOME)/.cache/vllmqwen/qwen4-exuo/target/model-00006-of-00011.safetensors"
 
-$(BUILD)/qtoken-test: tests/qtoken.c src/models/qtoken.c src/models/qchat.c src/guide.c $(ROUTE) src/models/safetensors.c src/models/formats.c $(JSON)
+$(BUILD)/qtoken-test: tests/qtoken.c src/models/gguf.c src/models/qtoken.c src/models/qchat.c src/guide.c $(ROUTE) src/models/safetensors.c src/models/formats.c $(JSON)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4-inference
@@ -1027,3 +1028,10 @@ unsymstall:
 	rm -f $(SYMBIN)/cfllm $(SYMDOC)/README.md
 	for f in $(DOCS) ; do rm -f "$(SYMDOC)/$$f" ; done
 	-rmdir $(SYMDOC)/doc $(SYMDOC) 2>/dev/null
+
+.PHONY: check-q4gguf
+check-q4gguf: $(BUILD)/q4gguf-test
+	./$(BUILD)/q4gguf-test
+
+$(BUILD)/q4gguf-test: tests/q4gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggml.h src/kernels/ggdot.h $(GGAVX) $(GGARM) | $(BUILD)
+	$(CF) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)

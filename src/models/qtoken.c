@@ -1,5 +1,6 @@
 // Shared byte-level BPE. Each profile supplies vocabulary IDs and a splitter.
 #include "qtoken.h"
+#include "q4gguf.h"
 #include "../speculative.h"
 #include "json.h"
 #include "qwen4.h"
@@ -162,6 +163,60 @@ done:
     return bad;
 }
 
+static void control(int id,const char *word) {
+    const char *names[]={"<|im_start|>","<|im_end|>","<think>","</think>","<tool_call>","</tool_call>"};
+    for (int k=0; k<Q_CONTROLS; k++) if (!strcmp(word,names[k])) controls[k]=id;
+}
+
+int q4_tokenizer(FILE *f,const GgufInfo *info) {
+    if (info->vocab!=248320 || !info->tokens || !info->merges ||
+        info->pairs<1 || info->pairs>=MASK || init_pattern(0)) return 1;
+    end_text=248044;
+    num_tokens=info->vocab;
+    split_span=NULL;
+    inkling=0;
+    int decode[324],bad=1;
+    byte_map(decode);
+    pieces=calloc(num_tokens,sizeof(char *));
+    pairs=calloc(MASK+1,sizeof(Pair));
+    Symbol *table=calloc(MASK+1,sizeof(Symbol));
+    if (!pieces || !pairs || !table || fseek(f,info->tokens,SEEK_SET)) goto done;
+    char word[1024];
+    for (int id=0;id<num_tokens;id++) {
+        if (gguf_string(f,word,sizeof(word)) || !*word) goto done;
+        if (id>=end_text) {
+            if (!(pieces[id]=strdup(word))) goto done;
+            control(id,word);
+        } else {
+            Symbol *sym=symbol(table,word);
+            if (sym->key || !(sym->key=strdup(word)) || piece(id,word,decode)) goto done;
+            sym->id=id;
+        }
+    }
+    for (int i=0;i<256;i++) if (byte_ids[i]<0) goto done;
+    for (int i=0;i<Q_CONTROLS;i++) if (!controls[i]) goto done;
+    if (controls[Q_START]!=end_text+1 || controls[Q_END]!=end_text+2 ||
+        fseek(f,info->merges,SEEK_SET)) goto done;
+    for (int rank=1;rank<=info->pairs;rank++) {
+        if (gguf_string(f,word,sizeof(word))) goto done;
+        char *sep=strchr(word,' ');
+        if (!sep) goto done;
+        *sep=0;
+        Symbol *a=symbol(table,word),*b=symbol(table,sep+1);
+        memmove(sep,sep+1,strlen(sep+1)+1);
+        Symbol *ab=symbol(table,word);
+        if (!a->key || !b->key || !ab->key || !ab->id) goto done;
+        Pair *p=pair(a->id,b->id);
+        if (p->id) goto done;
+        *p=(Pair){a->id,b->id,ab->id,rank};
+    }
+    bad=0;
+done:
+    if (table) for (int i=0;i<=MASK;i++) free(table[i].key);
+    free(table);
+    return bad;
+}
+
 static int vocab(const char *dir, Symbol *table) {
     int decode[324];
     byte_map(decode);
@@ -203,8 +258,7 @@ static int vocab(const char *dir, Symbol *table) {
         char *word=json_string(j,json_get(j,i+1,"content"));
         if (!word || strlen(word)>128 || id<end_text || id>=num_tokens) return 1;
         pieces[id]=word;
-        const char *names[]={"<|im_start|>","<|im_end|>","<think>","</think>","<tool_call>","</tool_call>"};
-        for (int k=0; k<Q_CONTROLS; k++) if (!strcmp(word,names[k])) controls[k]=id;
+        control(id,word);
     }
     tensor_close(&f);
     for (int k=0; k<Q_CONTROLS; k++) if (!controls[k]) return 1;

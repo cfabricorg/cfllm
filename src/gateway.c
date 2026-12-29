@@ -7,6 +7,7 @@
 #include "systemone.h"
 #include "pull.h"
 #include "models/gguf.h"
+#include "models/q4gguf.h"
 #include "models/fsession.h"
 #include "models/diffusion.h"
 #include "models/gemma4.h"
@@ -976,6 +977,7 @@ int inference(int argc,char **argv) {
     const char *ext = strrchr(path,'.');
     int packaged=!strcmp(path,"inkling:sq15");
     int inkling=packaged || (ext && !strcmp(ext,".strata"));
+    int q4gguf=0;
     int gguf=(ext && !strcmp(ext,".gguf")) || gguf_magic(path);
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
@@ -1151,6 +1153,7 @@ int inference(int argc,char **argv) {
     if (gguf) {
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
+        q4gguf=!strcmp(info.arch,"qwen4exp");
         int gpt=!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss");
         if ((chat_mode || (examples && run && !console) || ((learn || examples) && !gpt && !flash_candidate(&info)) ||
              cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
@@ -1160,6 +1163,7 @@ int inference(int argc,char **argv) {
         if (inspect) {
             printf("architecture=%s GGUF v%u tensors=%ld metadata=%ld\n",
                    info.arch,info.version,info.tensors,info.keys);
+            if (q4gguf) return q4_gguf(path,1);
             if (gpt) return inspect_gptoss(path);
             if (flash_candidate(&info)) return flash_inspect(path,context);
             return 0;
@@ -1243,7 +1247,18 @@ int inference(int argc,char **argv) {
             }
             return start_server(0);
         }
-        if (gpt) {
+        if (q4gguf) {
+            if ((device>=0 && device!=DEVICE_CPU && device!=DEVICE_METAL) || mtp==1 || dflash==1) {
+                fprintf(stderr,"Qwen4 GGUF supports CPU or Metal index scoring without speculative models\n");
+                return 1;
+            }
+            if (device<0) device=DEVICE_CPU;
+            cfg.snapshot=1;
+            cfg.context=Q_CONTEXT;
+            cfg.threads=8;
+            cfg.workers=workers ? workers : 1;
+            setup_start=seconds();
+        } else if (gpt) {
             cfg.gptoss=1;
             cfg.device=DEVICE_AUTO;
             cfg.context=131072;
@@ -1381,7 +1396,7 @@ int inference(int argc,char **argv) {
     // Resolve the optional draft after CUDA selects native or staged
     // execution. An explicit draft or row budget requires a valid checkpoint.
     if (automatic && draft_vocab && dflash<0) dflash=1;
-    int auto_draft=automatic && !use_mtp && dflash<0;
+    int auto_draft=!q4gguf && automatic && !use_mtp && dflash<0;
     int use_dflash=!use_mtp && !auto_draft && (dflash<0 ? cfg.dflash : dflash);
     if (cfg.snapshot && (cfg.learn[0] || worker_examples) && !inspect &&
         (cfg.device!=DEVICE_CUDA || use_mtp || use_dflash)) {
@@ -1398,7 +1413,7 @@ int inference(int argc,char **argv) {
         if (!quiet) fprintf(stderr,"Qwen4 context: %d tokens\n",q_context);
         if (!quiet && cfg.tensor_cores)
             fprintf(stderr,"Qwen4 Tensor Cores: BF16 mixer and DeltaNet inputs, 1760 MiB of tiles. Answers can change.\n");
-        if (q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
+        if (q4gguf ? q4_gguf(cfg.weights,0) : q_load(cfg.weights)) { fprintf(stderr,"Cannot load Qwen4 target\n"); return 1; }
     }
     if (vocab) {
         int width=cfg.snapshot ? q_vocab() : cfg.gptoss ? GPT_VOCAB : 512;
@@ -1414,7 +1429,7 @@ int inference(int argc,char **argv) {
     }
     if (cfg.snapshot) {
         if (q_output_allowed && q_filter_pages()) return 1;
-        if (qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
+        if (!q4gguf && qtoken_load(cfg.tokenizer,q_vocab(),q_eos())) {
             fprintf(stderr,"Cannot load Qwen4 vocabulary, merges or PCRE2 runtime\n");
             return 1;
         }

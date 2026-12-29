@@ -2,6 +2,7 @@
 // Qwen4-35B-A3B native checkpoint CPU and CUDA decoder.
 #include "safetensors.h"
 #include "qwen4.h"
+#include "q4gguf.h"
 #include "qindex.h"
 #include "qroute.h"
 #include "dflash.h"
@@ -136,6 +137,7 @@ static void rows(void *data, int lane, int count) {
         p->out[i]=cf_bf16_dot(p->x,weights+(long)i*cols,cols);
 }
 
+static const Q4Source *gguf_source;
 static int gpu;
 static const QMetal *metal;
 static HipProject hip;
@@ -177,6 +179,8 @@ static int project(const float *x, Tensor *w, float *y) {
 // A tile contains consecutive positions of one sequence. Its projections
 // are independent, but each stateful operation consumes rows in time order.
 static int project_tile(int n,const float *x,Tensor *w,float *y) {
+    if (gguf_source && !strcmp(w->dtype,"GGML"))
+        return gguf_source->project(w->data,x,y,n,w->shape[0],NULL);
     if (hip && w->shape[0]*w->shape[1]>=500000) {
         CudaOutput op={w->data,y,w->shape[0],w->shape[1]};
         int rc=hip(n,x,&op,1);
@@ -318,6 +322,33 @@ typedef struct {
 } Layer;
 
 static Index model;
+
+int q4_tensor(int layer,const char *name,const void *data,int rows,int cols,int packed) {
+    char key[192];
+    if (layer>=0) {
+        snprintf(key,sizeof(key),"model.language_model.layers.%d.%s",layer,name);
+        name=key;
+    }
+    if (!model.slots || model.tensors>=2048) return 1;
+    Entry *e=find(&model,name);
+    if (e->key || !(e->key=strdup(name))) return 1;
+    e->seen=1;
+    model.tensors++;
+    Tensor *t=&e->tensor;
+    strcpy(t->dtype,packed ? "GGML" : "BF16");
+    t->data=(const char *)data;
+    t->bytes=packed ? 0 : 2L*rows*(cols ? cols : 1);
+    t->rank=cols ? 2 : 1;
+    t->shape[0]=rows;
+    t->shape[1]=cols;
+    if (cols==4 && strstr(name,"conv1d.weight")) {
+        t->rank=3;
+        t->shape[1]=1;
+        t->shape[2]=4;
+    }
+    return 0;
+}
+
 static TensorFile mappings[64];
 static int vocab_size, eos_id, mtp_layers;
 // The trained prediction block has its own full attention and BF16 experts.
@@ -355,9 +386,9 @@ static int get(Layer *layer, const char *name, Tensor *t) {
 }
 
 static int bf16(Layer *f, const char *name, Tensor *t, long rows, long cols) {
-    if (get(f,name,t) || strcmp(t->dtype,"BF16") ||
+    if (get(f,name,t) || (strcmp(t->dtype,"BF16") && !(gguf_source && cols && !strcmp(t->dtype,"GGML"))) ||
         t->rank!=(cols ? 2 : 1) || t->shape[0]!=rows || (cols && t->shape[1]!=cols)) {
-        fprintf(stderr,"Unexpected or missing BF16 tensor %s\n",name);
+        fprintf(stderr,"Unexpected or missing Qwen4 tensor %s\n",name);
         return 1;
     }
     return 0;
@@ -374,7 +405,9 @@ extern void cf_hc_add(float *, const float *, const float *);
 static int embedding(Layer *f, long vocab, long token, float *x) {
     Tensor emb;
     if (token<0 || token>=vocab || bf16(f,EMBED,&emb,vocab,2048)) return 1;
-    widen(x,emb.data+token*4096,2048);
+    if (gguf_source) {
+        if (gguf_source->embedding(emb.data,token,x)) return 1;
+    } else widen(x,emb.data+token*4096,2048);
     for (int i=1; i<4; i++) memcpy(x+i*2048,x,8192);
     return 0;
 }
@@ -483,7 +516,7 @@ static int prepare_delta(Layer *f,DeltaWeights *p) {
     widen(log_decay,log_a.data,32);
     widen(p->dt,bias.data,32);
     // Keep the original double precision until the final decay rounding.
-    for (int h=0; h<32; h++) p->slope[h]=-exp(log_decay[h]);
+    for (int h=0; h<32; h++) p->slope[h]=gguf_source ? log_decay[h] : -exp(log_decay[h]);
     p->ready=1;
     return 0;
 }
@@ -545,7 +578,8 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
         float *alpha=alphas+t*32, *beta=betas+t*32;
         if (!gpu) cf_delta_conv(packed,filter,state->history);
         for (int h=0; h<32; h++) {
-            float *q=packed+h/2*128;
+            // GGUF stores the two groups of 16 value heads consecutively.
+            float *q=packed+(gguf_source ? h%16 : h/2)*128;
             double u=alpha[h]+p->dt[h];
             double step=u>20 ? u : log1p(exp(u));
             float decay=exp(p->slope[h]*step);
@@ -613,6 +647,7 @@ static int packed_weights(Layer *f, int id, const char *part, int rows,
 
 static int packed_projection(Layer *f, int id, const char *part, int rows,
                              int cols, float *x, float *out) {
+    if (gguf_source) return gguf_source->expert(f->number,id,*part=='g' ? 0 : *part=='u' ? 1 : 2,x,out);
     PackedBatch batch;
     if (packed_weights(f,id,part,rows,cols,&batch,0,NULL)) return 1;
     if (offload) return offload(LINEAR_NVFP4,batch.weights[0],batch.scales[0],
@@ -1336,6 +1371,16 @@ QState *q_clone_prefix(const QState *src,int with_mtp) {
     return dst;
 }
 
+int q4_bind(const Q4Source *source) {
+    gguf_source=source;
+    vocab_size=248320;
+    eos_id=248044;
+    for (int i=0;i<32;i++) frequency[i]=pow(10000000.0,-i/32.0);
+    model.mask=4095;
+    model.slots=calloc(model.mask+1,sizeof(Entry));
+    return !model.slots;
+}
+
 int q_load(const char *dir) {
     TensorFile f;
     if (open_in(&f,dir,"config.json",1)) return 1;
@@ -1595,12 +1640,16 @@ static int table_ids(Layer *l, const char *name, long *values, int n) {
 
 static int prepare_ple(Layer *l,PleWeights *p) {
     Tensor t,conv;
-    if (table_ids(l,NGRAM "layer_multipliers",p->mult,3) ||
+    if (gguf_source) {
+        memcpy(p->mult,gguf_source->mult,sizeof(p->mult));
+        memcpy(p->offsets,gguf_source->offsets,sizeof(p->offsets));
+        memcpy(p->sizes,gguf_source->sizes,sizeof(p->sizes));
+    } else if (table_ids(l,NGRAM "layer_multipliers",p->mult,3) ||
         table_ids(l,NGRAM "ngram_heads_offsets",p->offsets,16) ||
         table_ids(l,NGRAM "ngram_heads_vocab_sizes",p->sizes,16) ||
         get(l,NGRAM "ngram_embedding.weight_scale",&t) ||
-        strcmp(t.dtype,"F32") || t.bytes!=4 ||
-        bf16(l,PLE "key_proj.weight",&p->key,8192,2048) ||
+        strcmp(t.dtype,"F32") || t.bytes!=4) return 1;
+    if (bf16(l,PLE "key_proj.weight",&p->key,8192,2048) ||
         bf16(l,PLE "value_proj.weight",&p->value,2048,2048) ||
         bf16(l,PLE "norm_key.weight",&p->kn,8192,0) ||
         bf16(l,PLE "norm_query.weight",&p->qn,8192,0) ||
@@ -1610,6 +1659,11 @@ static int prepare_ple(Layer *l,PleWeights *p) {
     for (int h=0; h<16; h++)
         if (p->sizes[h]<=0 || p->offsets[h]<0 ||
             p->sizes[h]>NGRAM_SHARDS*SHARD_ROWS-p->offsets[h]) return 1;
+    widen(p->filter,conv.data,8192*4);
+    if (gguf_source) {
+        p->ready=1;
+        return 0;
+    }
     // Publish immutable views before starting the decoders. Resolve only
     // metadata here so the sparse tables stay demand paged.
     for (int i=0; i<NGRAM_SHARDS; i++) {
@@ -1619,7 +1673,6 @@ static int prepare_ple(Layer *l,PleWeights *p) {
         if (resolve(l,key,shard,0) || strcmp(shard->dtype,"F8_E4M3") ||
             shard->rank!=2 || shard->shape[1]!=128) return 1;
     }
-    widen(p->filter,conv.data,8192*4);
     float scale;
     memcpy(&scale,t.data,4);
     for (int u=0; u<127; u++) {
@@ -1644,6 +1697,10 @@ static int ngram(const PleWeights *p,QState *s,int token,float *out) {
         long id=hash%p->sizes[h];
         if (id<0) id+=p->sizes[h];
         id+=p->offsets[h];
+        if (gguf_source) {
+            if (gguf_source->row(id,out+h*128)) return 1;
+            continue;
+        }
         const Tensor *shard=p->shard+id/SHARD_ROWS;
         long row=id%SHARD_ROWS;
         if (row>=shard->shape[0]) return 1;
@@ -1832,6 +1889,8 @@ int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int
             if (pages && best) for (int r=0;r<n;r++) best[r]=vocab_token(pages,best[r]);
             return 0;
         }
+    } else if (gguf_source && !strcmp(head->dtype,"GGML")) {
+        if (gguf_source->project(head->data,x,logits,n,rows,pages)) return 1;
     } else if (pages) {
         for (int r=0;r<n;r++) {
             SelectedHead h={s,(const unsigned short *)head->data,x+r*2048,logits+r*rows};

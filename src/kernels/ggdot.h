@@ -24,6 +24,7 @@ void gg_dot8(const unsigned char *src, int type, const float *x, int cols, float
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16);
 // Compute complete four-by-four tiles. Return zero when unavailable.
 int gg_neon_project4(const float *w,const float *x,float *y,int rows,int cols,int stride,int n);
+int gg_neon_q4_dot(const unsigned char *p,int type,const float *x,int cols,float *out);
 int gg_neon_expand(const unsigned char *src, float *out, int width, int bf16);
 // FP32->F16 row pack via F16C (round-to-nearest-even). Returns 1 when
 // handled, 0 when the caller should use its scalar conversion.

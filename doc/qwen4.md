@@ -1,5 +1,29 @@
 # Qwen4 on CPU and NVIDIA Jetson AGX Thor
 
+## Run a local Qwen4 GGUF
+
+For `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, point CFLLM at the first
+shard in the existing Splash or Hugging Face snapshot. Keep both original
+filenames together. Use the named snapshot links if the cache stores the
+underlying files as hash-named blobs.
+
+```sh
+model=/path/to/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+./cfllm inspect "$model"
+./cfllm -c 4096 -n 64 chat "$model" 'What is the capital of France?'
+./cfllm -c 4096 -n 32 run "$model" 'The capital of France is'
+```
+
+The `qwen4exp` text loader checks both tensor directories and reads the
+embedded BPE vocabulary and merges. It requires the PCRE2 8-bit runtime.
+The CPU decoder maps the packed projections, routed experts and n-gram
+table read-only. No conversion or duplicate checkpoint is needed. Apple
+silicon uses NEON for Q4_K, Q5_K and Q8_0 decode. The optional `--metal`
+flag only accelerates long-context index scoring. GGUF generation does
+not use CUDA, HIP, MTP or DFlash2.
+
+## SafeTensors profiles
+
 Choose a profile for `qwen4` on `http://127.0.0.1:9999/v1`. All three
 start on CUDA and allow a 131,072-token context. Use `--cpu` for CPU
 inference. Apple silicon can [score the index on Metal](#index-scoring-on-apple-silicon).
