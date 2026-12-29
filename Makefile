@@ -190,6 +190,13 @@ bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 	./$(BUILD)/bench-scalar
 	./$(BUILD)/bench
 
+.PHONY: bench-ple
+bench-ple: $(BUILD)/bench-ple
+	./$<
+
+$(BUILD)/bench-ple: tests/bench-ple.c src/kernels/qwen4.c src/kernels/qwen4.h src/kernels/draft.h $(QWEN4)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
