@@ -102,7 +102,7 @@ GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/ker
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
 cfllm: src/models/g4profile.h src/models/g4snapshot.h
 SERVER += src/models/g4snapshot.c
-SERVER += src/train/g4learn.c src/train/continuation.c
+SERVER += src/train/g4learn.c src/train/g4seed.c src/train/continuation.c
 SERVER += src/train/g4adapt.c
 cfllm: src/train/g4adapt.h
 SERVER += src/train/g4distill.c src/train/g4fit.c

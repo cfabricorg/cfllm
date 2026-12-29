@@ -69,6 +69,10 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         keys++;
     } else if (cfg->profile==PROFILE_INKLING) return 1;
     if (cfg->profile==PROFILE_QWEN3 || cfg->profile==PROFILE_GEMMA4) {
+        if (cfpkg_toml_table_get(model,"learn_from")) {
+            if (file_path(model,"learn_from",cfg->learn_from,config)) return 1;
+            keys++;
+        }
         CfPkgTomlValue *learn=cfpkg_toml_table_get(model,"learn");
         if (learn) {
             cfg->learn_set=1;
@@ -89,10 +93,6 @@ static int checkpoint(CfPkgTomlValue *model,Config *cfg,const char *config) {
         if (tiles && tiles->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->tensor_cores=tiles && tiles->as.boolean;
         keys+=tiles!=NULL;
-        if (cfpkg_toml_table_get(model,"learn_from")) {
-            if (file_path(model,"learn_from",cfg->learn_from,config)) return 1;
-            keys++;
-        }
         CfPkgTomlValue *threads=cfpkg_toml_table_get(model,"threads");
         CfPkgTomlValue *raw=cfpkg_toml_table_get(model,"raw");
         cfg->threads=threads ? number(threads,16) : 8;

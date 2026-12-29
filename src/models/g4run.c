@@ -262,8 +262,11 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
 }
 
 static int tensor_cores=-1;
-static const char *learn_path;
-void g4_set_learn(const char *path) { learn_path=path; }
+static const char *learn_path,*learn_examples;
+void g4_set_learn(const char *path,const char *examples) {
+    learn_path=path;
+    learn_examples=examples;
+}
 
 static const char *assistant_path;
 static int assistant_required;
@@ -323,10 +326,12 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         } else if (!quiet) fprintf(stderr,"Skipping online adapter without Gemma CUDA assistant\n");
     }
     const char *learn=learn_path ? learn_path : getenv("CFLLM_G4_LEARN");
-    if (learn && *learn) {
-        s->learn=g4_learn_open(m,learn);
-        if (!s->learn) return 1;
-        if (strcmp(learn,":memory:"))
+    int online=learn && *learn;
+    if (online || learn_examples) {
+        s->learn=g4_learn_open(m,online ? learn : ":memory:");
+        if (!s->learn || (learn_examples &&
+            g4_learn_import(s->learn,m->tokenizer,learn_examples,online))) return 1;
+        if (online && strcmp(learn,":memory:"))
             fprintf(stderr,"Gemma learning enabled. Private prompt and reply tokens will be stored in %s\n",learn);
     }
     const char *profile=getenv("CFLLM_G4_PROFILE");

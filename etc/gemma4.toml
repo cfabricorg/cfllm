@@ -15,3 +15,5 @@ assistant = "auto"
 # override CFLLM_G4_LEARN, or a private file relative to this configuration.
 # learn = true
 # learn = "../build/personal/parent.replay"
+# Optional reviewed assistant turns, read-only even with live replay enabled.
+# learn_from = "../build/student/train.jsonl"

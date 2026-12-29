@@ -868,10 +868,12 @@ int main(int argc, char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
-    if (examples && (inspect || cfg.profile!=PROFILE_QWEN3 || (learn && !*learn))) {
-        fprintf(stderr,"--learn-from requires Qwen3 NVFP4 generation without --no-learn\n");
+    if (examples && (inspect || (learn && !*learn) || !*examples || !strcmp(examples,"-") ||
+        (!gguf && cfg.profile!=PROFILE_QWEN3 && cfg.profile!=PROFILE_GEMMA4))) {
+        fprintf(stderr,"--learn-from requires Qwen3 NVFP4 or Gemma 4 generation and a JSONL file without --no-learn\n");
         return 1;
     }
+    if (!inspect && !examples && cfg.learn_from[0] && (!learn || *learn)) examples=cfg.learn_from;
     if (learn && !gguf && !cfg.gptoss && !cfg.snapshot && !cfg.flash &&
         cfg.profile!=PROFILE_GEMMA4 && cfg.profile!=PROFILE_QWEN3) {
         fprintf(stderr,"--learn requires Gemma 4, Qwen3 NVFP4, Qwen4, Flash or local GPT-OSS generation\n");
@@ -896,7 +898,6 @@ int main(int argc, char **argv) {
                 return 1;
             }
             int tiles=device==DEVICE_CUDA && (tensor_cores<0 ? cfg.tensor_cores : tensor_cores);
-            if (!examples && cfg.learn_from[0] && (!learn || *learn)) examples=cfg.learn_from;
             if (q3_learn(learn ? learn : cfg.learn,examples)) return 1;
             if (run) return q3_generate(cfg.weights,argv[3],device,limit ? limit : 128,
                                         cfg.threads,adapter,cfg.raw,chat_mode,tiles);
@@ -956,7 +957,7 @@ int main(int argc, char **argv) {
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
         int gpt=!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss");
-        if ((chat_mode || (learn && !gpt && !flash_candidate(&info)) ||
+        if ((chat_mode || examples || (learn && !gpt && !flash_candidate(&info)) ||
              cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
             fprintf(stderr,"Expected a Gemma 4 GGUF in %s\n",path);
             return 1;
@@ -1003,7 +1004,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Gemma Tensor Cores require --cuda\n");
                 return 1;
             }
-            g4_set_learn(learn ? learn : cfg.learn_set ? cfg.learn : NULL);
+            g4_set_learn(learn ? learn : cfg.learn_set ? cfg.learn : NULL,examples);
             g4_set_tensor_cores(tensor_cores);
             int cached=cfg.mtp && device==DEVICE_CUDA && tensor_cores!=0 &&
                        !access(GEMMA_ASSISTANT_PATH,F_OK);
