@@ -168,6 +168,7 @@ static int encode(int *ids, const char *prompt, int initial) {
 // Keep the serving prompt intact. Only the initial span gets a dummy space.
 int stories_pair(Story *s,const char *user,const char *answer,int *first) {
     int ids[3586];
+    s->position=0;
     int start=encode(s->tokens,user,1);
     int n=encode(ids,answer,0);
     if (start<1 || n<2 || start+n-1>512) return -1;
@@ -178,6 +179,7 @@ int stories_pair(Story *s,const char *user,const char *answer,int *first) {
 }
 
 void stories_teacher(Story *s,int pos,int score) {
+    s->position=0;
     cf_stories_step(weights,s->keys,s->values,s->scratch,s->tokens[pos],pos,score ? 2 : 0,512);
 }
 
@@ -266,9 +268,9 @@ static int sample_token(Story *s, const float *logits) {
 // The GPU consumes positions [start,end), producing IDs [prompt,end].
 // A negative pending position denotes two candidates for the same
 // output queue. The mapped arguments live until the stream drains.
-static int submit(Story *s, int start, int prompt, int sample) {
+static int submit(Story *s, int start, int prompt, int sample, int prefill) {
     CfLookup *d=&s->lookup;
-    if (start && d->width && prompt<s->last &&
+    if (!prefill && d->width && prompt<s->last &&
         cf_lookup_plan(d,s->tokens,prompt,2,story_vocab,1,2)==2 && d->ids[1]>=3) {
         memcpy(s->cuda->tokens+start,d->ids,2*sizeof(int));
         if (cuda_story_launch(s->cuda,start,prompt,prompt+1,sample,story_vocab,1)) return 1;
@@ -276,9 +278,9 @@ static int submit(Story *s, int start, int prompt, int sample) {
         return 0;
     }
     // Send the first streaming token as soon as prefill completes.
-    int end=sample || (!start && s->stream) ? prompt : prompt+7;
+    int end=sample || (prefill && s->stream) ? prompt : prompt+7;
     if (end>s->last) end=s->last;
-    if (!start || sample)
+    if (prefill || sample)
         memcpy(s->cuda->tokens+start,s->tokens+start,(prompt-start)*sizeof(int));
     if (cuda_story_launch(s->cuda,start,prompt,end,sample,story_vocab,0)) return 1;
     s->pending=end;
@@ -312,7 +314,7 @@ static int predict(Story *s, int start, int prompt) {
         return sample ? sample_token(s,s->scratch+600) : best;
     }
     if (prompt<=s->ready) return s->tokens[prompt];
-    if (!s->pending && submit(s,start,prompt,sample)) return -1;
+    if (!s->pending && submit(s,start,prompt,sample,!s->position)) return -1;
     if (cuda_story_wait()) return -1;
     int end=s->pending;
     s->pending=0;
@@ -339,7 +341,7 @@ static int predict(Story *s, int start, int prompt) {
         if (end>=0) s->tokens[i]=s->cuda->tokens[i];
         if (s->tokens[i]<3 || s->tokens[i]>=512) return s->tokens[prompt];
     }
-    if (s->ready<s->last && submit(s,s->ready,s->ready+1,0)) return -1;
+    if (s->ready<s->last && submit(s,s->ready,s->ready+1,0,0)) return -1;
     return s->tokens[prompt];
 }
 
@@ -347,8 +349,16 @@ int stories_begin(Story *s, const char *prompt) {
     // A disconnected streaming client may have left a launch in flight.
     if (s->pending && cuda_story_wait()) return -2;
     s->pending=s->ready=0;
-    int count = encode(s->tokens,prompt,1);
-    if (count < 1 || count > 512) return -1;
+    int ids[3586];
+    int count=encode(ids,prompt,1);
+    if (count<1 || count>512) return -1;
+    // The last delivered token may not have been evaluated. Never reuse
+    // pending predictions. Rescore the final input under the new sampler.
+    int keep=0;
+    while (keep<count-1 && keep<s->position-1 && s->tokens[keep]==ids[keep]) keep++;
+    memcpy(s->tokens+keep,ids+keep,(count-keep)*sizeof(int));
+    s->cached=keep;
+    s->position=0;
     if (s->sampling.seed<0) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC,&now);
@@ -358,7 +368,7 @@ int stories_begin(Story *s, const char *prompt) {
     if (s->cuda) cf_lookup_init_scored(&s->lookup,&s->sampling,s->cuda->paired ? 3 : 0);
     s->last=512;
     if (s->limit>0 && s->limit<513-count) s->last=count+s->limit-1;
-    s->next=predict(s,0,count);
+    s->next=predict(s,keep,count);
     if (s->next<0) return -2;
     s->position = count;
     return count;

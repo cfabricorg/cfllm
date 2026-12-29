@@ -48,7 +48,7 @@ static int check_cuda(void) {
     s.sampling.temperature=0;
     for (int j=0; j<6; j++) {
         s.limit=gpu.limit=limits[j];
-        if (stories_begin(&s,"hi")!=3 || stories_begin(&gpu,"hi")!=3) return 1;
+        if (stories_begin(&s,"hi")!=3 || stories_begin(&gpu,"hi")!=3 || gpu.cached!=2) return 1;
         char a[8], b[8];
         for (int i=0; i<=limits[j]; i++) {
             int x=stories_next(&s,a), y=stories_next(&gpu,b);
@@ -67,7 +67,11 @@ static int check_cuda(void) {
         int n=sizes[j], len=n-1; // The leading space merges with the first I.
         memset(prompt,'I',len);
         prompt[len]=0;
-        if (stories_begin(&s,prompt)!=n || stories_begin(&gpu,prompt)!=n) return 1;
+        // Force a cold reference at each length while the GPU extends
+        // the prior prompt. Include the last valid KV position.
+        s.position=0;
+        if (stories_begin(&s,prompt)!=n || stories_begin(&gpu,prompt)!=n ||
+            (j && gpu.cached!=sizes[j-1]-1)) return 1;
         for (int i=0; i<512; i++) {
             float ref=s.scratch[600+i], actual=gpu.cuda->logits[i];
             if (!(fabs(actual-ref)<=0.001+0.0001*fabs(ref))) {
@@ -97,7 +101,7 @@ int main(int argc, char **argv) {
         strcat(text,piece);
     }
     printf("%s\n",text);
-    if (stories_begin(&s,"Once upon a time") != 5) return 4;
+    if (stories_begin(&s,"Once upon a time") != 5 || s.cached!=4) return 4;
     for (int i=4; i<16; i++) {
         char piece[8];
         if (stories_next(&s,piece) != ids[i]) return 5;
@@ -113,7 +117,7 @@ int main(int argc, char **argv) {
     for (int j=0; j<4; j++) {
         s.sampling.top_k=k[j];
         s.limit=16;
-        if (stories_begin(&s,"hi")!=3) return 7;
+        if (stories_begin(&s,"hi")!=3 || (j && s.cached!=2)) return 7;
         char piece[8];
         for (int i=0; i<16; i++) if (stories_next(&s,piece)!=sampled[i]) return 8;
         if (stories_next(&s,piece)) return 9;

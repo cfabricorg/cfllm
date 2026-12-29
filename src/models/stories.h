@@ -9,7 +9,7 @@
 typedef struct {
     float keys[81920], values[81920], scratch[256+2*512];
     int tokens[3586];
-    int position, next;
+    int position, next, cached;
     Sampling sampling;
     CfLookup lookup;
     unsigned rng;
