@@ -269,6 +269,48 @@ the exact shared token prefix. The stream reserves address space for
 40,960 positions. Invalid input or an incomplete generation ends the
 process with a nonzero status. No partial reply is emitted for that turn.
 
+### Learn from completed server replies
+
+A small CPU proposer can remember useful continuations across requests.
+The target model still evaluates every proposed position. A successful
+batch shares weight reads among multiple positions. If the target
+disagrees, it supplies the correction and discards the rest of the draft.
+The proposer never executes a function or changes the checkpoint.
+
+Start one private server per trusted session. Pick one of these examples.
+
+```sh
+./cfllm --cuda --learn etc/gemma4.toml
+./cfllm --cpu --learn etc/sophon-flash.toml
+./cfllm --cuda --learn etc/gpu/gptoss.toml
+./cfllm --cuda --learn --tensor-cores etc/gpu/qwen4.toml
+```
+
+Set `learn = true` in the matching model table to enable it by default.
+Use `--no-learn` to disable it for one launch. Each worker has its own
+memory. With several workers a new request may reach a different one.
+The prompt and response IDs can encode private data, including function
+arguments. Keep learning off on a shared endpoint.
+
+| TOML table | Local learning support |
+|---|---|
+| `[gemma4]` | [Gemma 4](gemma-specialization.md#learn-draft-continuations-during-inference), with optional private replay file |
+| `[qwen3]` | Qwen3 NVFP4, with optional read-only JSONL seeds and a LoRA adapter |
+| `[snapshot]` | Qwen4 CUDA server with MTP and DFlash2 off |
+| `[gptoss]` | Native GPT-OSS CUDA or HIP server |
+| `[flash]` | Text requests with a four-position verifier on CPU or GPU |
+
+The last three servers learn only in memory. Use greedy decoding without
+a schema guide. A sampling request can still use ordinary prompt lookup.
+Incomplete replies and failed writes do not train these workers.
+`CFLLM_DRAFT_TRACE=1` prints proposal counts and sources. To disable
+both learned and prompt speculation use `CFLLM_NO_DRAFT=1`.
+
+Measure elapsed time for complete replies and compare the actual
+function names and arguments. Caching a prompt can already speed up
+a repeat with learning off. A novel task may have no matches and
+still costs a full target decode.
+
 ### Learn verified Qwen3 drafts in memory
 
 ```sh

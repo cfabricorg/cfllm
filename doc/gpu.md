@@ -90,10 +90,15 @@ compare outputs with your own weights and seed.
 | [Flash GGUF](flash.md#implementation-and-coverage) | Four positions on CUDA, CPU and staged GPU, including GLM, Llama, dense and MoE Qwen, Qwen3.5 hybrids with spare memory and staged Gemma 3 |
 | Gemma 4 31B | CPU, staged GPU and full CUDA. Compatible CUDA profiles can also use the Gemma assistant |
 | Qwen3 8B NVFP4 | Up to eight prompt lookup positions on CPU or GPU, including the configured adapter when scoring. Optional learned continuations can use wider batches |
-| Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback |
-| GPT-OSS 20B | Up to four positions on CUDA or HIP using grouped experts. Metal retains its own verifier |
+| Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback unless learning is enabled |
+| GPT-OSS 20B | Up to four prompt lookup positions or 32 learned positions on CUDA or HIP using grouped experts. Metal retains its own verifier |
 | Native Inkling SQ15 | Two positions on CUDA for greedy decoding. Each position has its own convolution history and the local attention window stays at 1,024 tokens |
 | TinyStories 260K | Two positions on CUDA for strong matches. Ordinary greedy chunks still overlap host output |
+
+Use [`--learn`](tune.md#learn-from-completed-server-replies) to propose
+from earlier greedy replies in a private local worker. This can help
+on repeated tool calls with changing arguments. For ordinary prompt
+lookup the worker needs only the current request.
 
 Lookup operates on token IDs, so it works across the weight formats
 supported by each target's loader and kernels. A new GGUF architecture
@@ -243,7 +248,17 @@ after upgrading to the new driver interface.
 
 The staged GPU path keeps normalized rows, gate and up activations on
 device through the down projection when the tile fits. Qwen4 groups
-prompt rows by routed expert before projection. Training stays on CPU.
+prompt rows by routed expert before projection. For Qwen3 output adapters,
+[`tune` and `eval`](tune.md#tune-a-qwen3-output-adapter) can use CUDA
+for the frozen forward pass. The optimizer runs on the CPU.
+
+On integrated CUDA devices with coherent host page tables, the shared
+projection backend can read aligned weights directly from the mapped
+checkpoint, including the NVFP4 scale array. This avoids uploading the
+large Qwen3 vocabulary matrix in chunks for every token. Greedy batches
+can reduce scores on the device and return only token IDs. Set
+`CFLLM_CUDA_STAGED=1` to test the explicit copy path. Discrete GPUs keep
+the weight cache and staged transfers.
 
 Qwen4 uses staged projections on NVIDIA GPUs without coherent host page
 tables. Gemma switches to staged projections when its full CUDA workspace
