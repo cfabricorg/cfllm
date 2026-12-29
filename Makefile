@@ -171,6 +171,14 @@ $(BUILD)/bench: tests/bench.c $(QWEN4)
 $(BUILD)/bench-scalar: tests/bench.c $(SCALAR)
 	$(CF) $(SCALAR_FLAGS) $(LINK_FLAGS) --link -o $@ $^
 
+$(BUILD)/bench-chapel: tests/bench-chapel.c $(DENSE) $(QWEN3_OPS) $(QWEN4) $(LORA) \
+                       src/kernels/dense.h src/models/q3ops.h src/kernels/qwen4.h src/train/lora.h
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+
+.PHONY: bench-chapel
+bench-chapel: $(BUILD)/bench-chapel
+	$<
+
 .PHONY: bench
 bench: kernels $(BUILD)/bench $(BUILD)/bench-scalar
 	./$(BUILD)/bench-scalar
@@ -279,7 +287,7 @@ clean:
 	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
-		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
+		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/bench-chapel $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
 		$(BUILD)/verify.o $(BUILD)/speculative-test $(BUILD)/effort-test $(BUILD)/bench $(BUILD)/bench-scalar
 
 $(BUILD)/exuo.o: src/kernels/exuo.chpl $(CF) | $(BUILD)

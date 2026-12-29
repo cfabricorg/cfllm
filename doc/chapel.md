@@ -144,6 +144,27 @@ slices, constrained generics, parameter specialization and CUDA placement.
 CFLLM uses pointer exports for its existing C callers. Internal procedures
 can specialize without changing the host ABI.
 
+## Measuring CPU kernels
+
+Run `make check` for correctness, then `make bench-chapel` for warm CPU
+timings. The [benchmark](../tests/bench-chapel.c) reports median
+microseconds per call across seven samples of 250 iterations. Input
+generation, scratch resets and warmup are outside the timed interval.
+
+| Kernel | Inputs |
+|---|---|
+| RMSNorm | 2,048 FP32 activations with FP32 or packed BF16 weights |
+| Qwen3 attention and gradient | 257 visible tokens, one head of width 128, KV stride 1,024 |
+| DeltaNet | One recurrent 128 × 128 head |
+| LoRA projection and gradients | 2,048 inputs, 4,096 outputs, ranks 8 and 16 |
+
+The [LoRA kernels](../src/train/lora.chpl) specialize ranks 8, 16, 24
+and 32. The backward pass visits each row of B once, updating its gradient
+and accumulating the rank derivatives in stack arrays. Other ranks keep
+the general loop. Run the same benchmark binary on the same core when
+checking timing variation. Measure end-to-end generation separately
+with `make bench-stories` and a local TinyStories checkpoint.
+
 ## Optional CUDA projection tuning
 
 The [GPT-OSS projections](../src/kernels/gpt_vocab.chpl) share
