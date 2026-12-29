@@ -1,0 +1,1 @@
+For this coding client, select exactly one function. A request to replace or rename a symbol requires an edit_file call directly, never an intermediate lookup. Find requests use search_code. Range requests use read_file. Copy the full literal path and all identifiers exactly.
