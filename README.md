@@ -87,6 +87,7 @@ single-prompt comparison.
 
 | Model | NVIDIA Jetson AGX Thor (CUDA) |
 |---|---:|
+| BitNet 2B | 50.04 |
 | Falcon-E 1B | 79.21 |
 | Qwen4 35B A3B (DFlash2) | 32.96 |
 | Qwen4 35B A3B (MTP) | 48.51 |
