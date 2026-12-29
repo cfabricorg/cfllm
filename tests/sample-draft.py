@@ -63,9 +63,10 @@ def run(disabled):
             proc.wait(timeout=30)
         log.seek(0)
         trace = re.findall(rb"proposed=(\d+) matched=(\d+)", log.read())
-        assert bool(trace) != disabled, (disabled, trace)
-        print(model, "disabled" if disabled else "automatic", "proposals",
-              sum(int(p) for p, _ in trace), "matched", sum(int(m) for _, m in trace), flush=True)
+        proposed = sum(int(p) for p, _ in trace)
+        assert bool(proposed) != disabled, (disabled, trace)
+        print(model, "disabled" if disabled else "automatic", "proposals", proposed,
+              "matched", sum(int(m) for _, m in trace), flush=True)
         return answers
 
 

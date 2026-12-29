@@ -186,13 +186,22 @@ int g4_inputs(const G4Model *m,const int *ids,int pos,int n,float *x,float *loca
     return 0;
 }
 
+// Use the original target soft cap and draw exactly one token per
+// accepted position, including the first correction or final bonus.
+static int draw_target(State *s,float *row) {
+    for (int i=0;i<G4_VOCAB;i++) {
+        if (!isfinite(row[i])) return -1;
+        row[i]=30*tanhf(row[i]/30);
+    }
+    return sample_row(&s->sampling,&s->rng,row,G4_VOCAB,NULL,NULL);
+}
+
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
     if (n<1 || n>G4_TILE || n>s->cap-s->pos) return 1;
     const G4Matrix *w=&m->embed;
     if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
     int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
     float *scores=s->logits;
-    if (outputs>1 && !s->gpu && sample) return 1;
     if (s->gpu) {
         if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? &scores : NULL,outputs)) return 1;
     } else {
@@ -217,26 +226,23 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
                 if (linear_greedy(w->type,w->data,w->rows,w->cols,s->h,best+r)) return 1;
             } else {
                 if (project(s,&m->embed,s->h,s->logits,1)) return 1;
-                best[r]=0;
-                for (int i=0;i<G4_VOCAB;i++) {
-                    if (!isfinite(s->logits[i])) return 1;
-                    if (s->logits[i]>s->logits[best[r]]) best[r]=i;
+                if (sample) {
+                    best[r]=draw_target(s,s->logits);
+                    if (best[r]<0) return 1;
+                } else {
+                    best[r]=0;
+                    for (int i=0;i<G4_VOCAB;i++) {
+                        if (!isfinite(s->logits[i])) return 1;
+                        if (s->logits[i]>s->logits[best[r]]) best[r]=i;
+                    }
                 }
             }
             if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
     }
-    if (sample) {
-        // Draw from the target distribution, once per emitted token.
-        // On a miss, later rows have the wrong context and must neither
-        // supply tokens nor advance the request's random stream.
+    if (sample && s->gpu) {
         for (int r=0;r<outputs;r++) {
-            float *row=scores+r*G4_VOCAB;
-            for (int i=0;i<G4_VOCAB;i++) {
-                if (!isfinite(row[i])) return 1;
-                row[i]=30*tanhf(row[i]/30);
-            }
-            best[r]=sample_row(&s->sampling,&s->rng,row,G4_VOCAB,NULL,NULL);
+            best[r]=draw_target(s,scores+r*G4_VOCAB);
             if (best[r]<0) return 1;
             if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
@@ -462,9 +468,9 @@ static int next_token(const G4Model *m,State *s) {
         int sample=s->sampling.temperature>0 && s->sampling.top_k!=1;
         if (sample && room>G4_SAMPLE_ROWS) room=G4_SAMPLE_ROWS;
         // The history ends at the committed token, even after a partial
-        // match. Only enable sampled verification with an assistant.
+        // match. Sampling draws from the target for either proposal source.
         if (s->backoff) s->backoff--;
-        else if (room>1 && s->lookup && !s->sampling.guide && (!sample || s->assistant)) {
+        else if (room>1 && s->lookup && !s->sampling.guide) {
             if (!cuda_g4_uses_mma(s->gpu) && room>4) room=4;
             if (s->learn_delay) s->learn_delay--;
             else if (s->learn) {
