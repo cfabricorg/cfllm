@@ -279,9 +279,79 @@ int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16) {
     return 1;
 }
 
+__attribute__((target("avx2,f16c")))
+int gg_f16_pack(const float *src, unsigned short *dst, int n) {
+    static int cached=-1;
+    if (cached<0) cached=f16c_available() ? 1 : 0;
+    if (!cached) return 0;
+    int i=0;
+    for (;i+8<=n;i+=8,src+=8,dst+=8)
+        _mm_storeu_si128((__m128i *)dst,_mm256_cvtps_ph(_mm256_loadu_ps(src),_MM_FROUND_TO_NEAREST_INT));
+    for (;i<n;i++,src++,dst++) {
+        union { float f; unsigned u; } v;
+        v.f=*src;
+        unsigned sign=(v.u>>16)&32768,u=v.u&0x7fffffff;
+        if (u>=0x47800000) *dst=(unsigned short)(sign|(u>0x7f800000 ? 0x7e00 : 0x7c00));
+        else if (u<0x33000000) *dst=(unsigned short)sign;
+        else if (u<0x38800000) {
+            unsigned shift=126-(u>>23),mant=(u&0x7fffff)|0x800000;
+            *dst=(unsigned short)(sign|((mant+((1u<<(shift-1))-1)+((mant>>shift)&1))>>shift));
+        } else *dst=(unsigned short)(sign|((u-0x38000000+4095+((u>>13)&1))>>13));
+    }
+    return 1;
+}
+
+__attribute__((target("avx2,fma")))
+float gg_f32_dot(const float *a, const float *b, int n) {
+    if (!gg_avx2_available()) {
+        float s=0.0f;
+        for (int i=0;i<n;i++) s+=a[i]*b[i];
+        return s;
+    }
+    __m256 s0=_mm256_setzero_ps(),s1=_mm256_setzero_ps();
+    __m256 s2=_mm256_setzero_ps(),s3=_mm256_setzero_ps();
+    int i=0;
+    for (;i+32<=n;i+=32) {
+        s0=_mm256_fmadd_ps(_mm256_loadu_ps(a+i),_mm256_loadu_ps(b+i),s0);
+        s1=_mm256_fmadd_ps(_mm256_loadu_ps(a+i+8),_mm256_loadu_ps(b+i+8),s1);
+        s2=_mm256_fmadd_ps(_mm256_loadu_ps(a+i+16),_mm256_loadu_ps(b+i+16),s2);
+        s3=_mm256_fmadd_ps(_mm256_loadu_ps(a+i+24),_mm256_loadu_ps(b+i+24),s3);
+    }
+    for (;i+8<=n;i+=8)
+        s0=_mm256_fmadd_ps(_mm256_loadu_ps(a+i),_mm256_loadu_ps(b+i),s0);
+    float s=hsum256(_mm256_add_ps(_mm256_add_ps(s0,s1),_mm256_add_ps(s2,s3)));
+    for (;i<n;i++) s+=a[i]*b[i];
+    return s;
+}
+
+__attribute__((target("avx2,fma")))
+void gg_fmadd_into(float *y, const float *x, float sy, float w, int n) {
+    if (!gg_avx2_available()) {
+        for (int i=0;i<n;i++) y[i]=y[i]*sy+w*x[i];
+        return;
+    }
+    __m256 sv=_mm256_set1_ps(sy),wv=_mm256_set1_ps(w);
+    int i=0;
+    for (;i+8<=n;i+=8)
+        _mm256_storeu_ps(y+i,_mm256_fmadd_ps(_mm256_loadu_ps(x+i),wv,
+            _mm256_mul_ps(_mm256_loadu_ps(y+i),sv)));
+    for (;i<n;i++) y[i]=y[i]*sy+w*x[i];
+}
+
 #else
 
 int gg_avx2_available(void) { return 0; }
+int gg_f16_pack(const float *src, unsigned short *dst, int n) {
+    (void)src; (void)dst; (void)n; return 0;
+}
+float gg_f32_dot(const float *a, const float *b, int n) {
+    float s=0.0f;
+    for (int i=0;i<n;i++) s+=a[i]*b[i];
+    return s;
+}
+void gg_fmadd_into(float *y, const float *x, float sy, float w, int n) {
+    for (int i=0;i<n;i++) y[i]=y[i]*sy+w*x[i];
+}
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16) {
     (void)src; (void)out; (void)width; (void)bf16; return 0;
 }

@@ -16,5 +16,12 @@ void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float
 // Vectorized F16/BF16 row expansion (AVX2/F16C where available).
 // Returns 1 when handled, 0 when the caller should use gg_unpack().
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16);
+// FP32->F16 row pack via F16C (round-to-nearest-even). Returns 1 when
+// handled, 0 when the caller should use its scalar conversion.
+int gg_f16_pack(const float *src, unsigned short *dst, int n);
+// AVX2 FP32 dot product (four accumulators); scalar fallback inside.
+float gg_f32_dot(const float *a, const float *b, int n);
+// y[i] = y[i]*sy + w*x[i], vectorized where available.
+void gg_fmadd_into(float *y, const float *x, float sy, float w, int n);
 
 #endif

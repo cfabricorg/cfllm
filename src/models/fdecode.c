@@ -56,8 +56,8 @@ static void rows(void *arg,int lane,int lanes) {
         if (r->shared) {
             int nact=r->nact>0 ? r->nact : 4;
             for (int t=0;t<nact;t++)
-                r->out[t*m->rows+i]=cf_dot(w,r->x+(long)t*m->cols,m->cols);
-        } else r->out[i]=cf_dot(w,r->x+j*r->step,m->cols);
+                r->out[t*m->rows+i]=gg_f32_dot(w,r->x+(long)t*m->cols,m->cols);
+        } else r->out[i]=gg_f32_dot(w,r->x+j*r->step,m->cols);
     }
 }
 
@@ -326,15 +326,15 @@ static void heads(void *arg,int lane,int lanes) {
             const unsigned short *k=a->cache+(long)t*stride+offset;
             float key[576],v[256];
             unpack_f16((const unsigned char *)k,key,mla ? 576 : d);
-            float z=cf_dot(q,key,d);
-            if (mla) z+=cf_dot(w->q+h*256+192,key+512,64);
+            float z=gg_f32_dot(q,key,d);
+            if (mla) z+=gg_f32_dot(w->q+h*256+192,key+512,64);
             else unpack_f16((const unsigned char *)(k+p->kv*d),v,d);
             z*=scale;
             float high=z>peak ? z : peak;
             float old=expf(peak-high),weight=expf(z-high);
             mass=mass*old+weight;
             peak=high;
-            for (int j=0;j<d;j++) y[j]=y[j]*old+weight*(mla ? key[j] : v[j]);
+            gg_fmadd_into(y,mla ? key : v,old,weight,d);
         }
         for (int j=0;j<d;j++) {
             y[j]/=mass;
@@ -397,7 +397,11 @@ static void attend(FlashState *s,unsigned short *cache) {
         dense_attend(s,cache,w->q,w->k,w->v,w->a,s->pos);
         return;
     }
-    for (int i=0;i<stride;i++) cache[(long)s->pos*stride+i]=narrow(i<k ? w->k[i] : w->v[i-k]);
+    {
+        unsigned short *dst=cache+(long)s->pos*stride;
+        if (gg_f16_pack(w->k,dst,k)) gg_f16_pack(w->v,dst+k,k);
+        else for (int i=0;i<stride;i++) dst[i]=narrow(i<k ? w->k[i] : w->v[i-k]);
+    }
     Attend a={p,w,cache,s->pos+1};
     if (s->window && a.visible>s->window) {
         a.cache+=(long)(a.visible-s->window)*stride;
