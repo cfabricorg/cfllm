@@ -8,44 +8,43 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
     const size = n:int;
     // Repeated fields can advance independently, e.g. counters in a table.
     // Require three equal differences in every column of a short period.
-    for period in 1..8 {
-        if size >= 4*period {
-            var valid = 1;
-            var j = 0;
-            while j < period && valid == 1 {
-                const end = size-period+j;
+    for period in 1..min(8,size/4) {
+        var valid = 1;
+        var j = 0;
+        while j < period && valid == 1 {
+            const end = size-period+j;
+            const delta = history[end]:int - history[end-period]:int;
+            if delta < -32 || delta > 32 ||
+               history[end-period]:int - history[end-2*period]:int != delta ||
+               history[end-2*period]:int - history[end-3*period]:int != delta then valid = 0;
+            j += 1;
+        }
+        if valid == 1 {
+            var column = 0;
+            var step = 1;
+            for k in 0..<capacity {
+                const end = size-period+column;
                 const delta = history[end]:int - history[end-period]:int;
-                if delta < -32 || delta > 32 ||
-                   history[end-period]:int - history[end-2*period]:int != delta ||
-                   history[end-2*period]:int - history[end-3*period]:int != delta then valid = 0;
-                j += 1;
+                const token = history[end]+step*delta;
+                if token < 0 || token > 2147483647 then return k:int(32);
+                draft[k] = token:int(32);
+                column += 1;
+                if column == period { column = 0; step += 1; }
             }
-            if valid == 1 {
-                var column = 0;
-                var step = 1;
-                for k in 0..<capacity {
-                    const end = size-period+column;
-                    const delta = history[end]:int - history[end-period]:int;
-                    const token = history[end]+step*delta;
-                    if token < 0 || token > 2147483647 then return k:int(32);
-                    draft[k] = token:int(32);
-                    column += 1;
-                    if column == period { column = 0; step += 1; }
-                }
-                return capacity;
-            }
+            return capacity;
         }
     }
 
     // Keep at most five recent continuations of the longest suffix.
     // Store distances so overlapping copies wrap within known history.
-    var offsets: [0..4] int(32);
+    param maxMatches = 5;
+    var offsets: [1..maxMatches] int(32);
     var matches = 0;
     var best = 1;
     const last = history[size-1];
     const bound = min(4096,size-1);
     var distance = 1;
-    while distance <= bound && best < 32 {
+    while distance <= bound && distance + best <= size && best < 32 {
         if history[size-1-distance] == last {
             var length = 1;
             while length < 32 && length+distance < size &&
@@ -53,22 +52,24 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
                 length += 1;
             }
             if length > best { best = length; matches = 0; }
-            if length == best && length >= 2 && matches < 5 {
-                offsets[matches] = distance:int(32);
+            if length == best && length >= 2 && matches < maxMatches {
                 matches += 1;
+                offsets[matches] = distance:int(32);
             }
         }
         distance += 1;
     }
     if matches == 0 then return 0:int(32);
     // Vote on the first token. On a tie prefer the newest source.
-    var at = offsets[0]:int;
+    const ref recent = offsets[1..matches];
+    var at = recent[1]:int;
     var support = 0;
-    for i in 0..<matches {
-        const d = offsets[i]:int;
+    for distance in recent {
+        const d = distance:int;
+        const candidate = history[size-d];
         var votes = 0;
-        for j in 0..<matches {
-            if history[size-d] == history[size-offsets[j]:int] then votes += 1;
+        for other in recent {
+            if candidate == history[size-other:int] then votes += 1;
         }
         if votes > support { support = votes; at = d; }
     }
@@ -80,8 +81,8 @@ export proc gpt_draft(history: c_ptrConst(int(32)), n: int(32),
     // wider check before the suffix itself reaches eight tokens.
     if best >= 3 && best < 8 && matches >= 2 && capacity >= 3 {
         var agree = 0;
-        for i in 0..<matches {
-            const d = offsets[i]:int;
+        for distance in recent {
+            const d = distance:int;
             if d >= 3 && at >= 3 && history[size-d] == history[size-at] &&
                history[size-d+1] == history[size-at+1] &&
                history[size-d+2] == history[size-at+2] then agree += 1;

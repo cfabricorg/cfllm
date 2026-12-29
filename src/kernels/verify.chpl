@@ -18,11 +18,10 @@ export proc cf_g4_rows(ids: c_ptrConst(int(32)), proposals: int(32),
                        room: int(32), vocab: int(32)): int(32) {
     var rows = 1;
     const limit = min(room:int,proposals:int+1);
-    var valid = 1;
-    while rows < limit && valid == 1 {
+    while rows < limit {
         const id = ids[rows];
-        if id <= 1 || id == 50 || id == 106 || id >= vocab then valid = 0;
-        else rows += 1;
+        if id <= 1 || id == 50 || id == 106 || id >= vocab then return rows:int(32);
+        rows += 1;
     }
     return rows:int(32);
 }
