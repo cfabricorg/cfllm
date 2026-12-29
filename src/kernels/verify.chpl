@@ -24,9 +24,6 @@ export proc cf_g4_rows(ids: c_ptrConst(int(32)), proposals: int(32),
         if id <= 1 || id == 50 || id == 106 || id >= vocab then valid = 0;
         else rows += 1;
     }
-    // A second scalar warp group costs another weight read. Tensor
-    // Core verification starts at eight inputs.
-    if rows > 4 && rows < 8 then rows = 4;
     return rows:int(32);
 }
 

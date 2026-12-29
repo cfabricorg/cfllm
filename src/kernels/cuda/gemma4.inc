@@ -32,7 +32,7 @@ struct G4Cuda {
     void *bf,*join;
     float *key[2],*value[2];
     float *partial;
-    int pos,cap,used,touched;
+    int pos,cap,used,touched,verify;
     void *pack,*mma4,*mma6;
     void *q4,*q6,*mv4,*mv6,*norm,*rope,*attend,*merge,*act,*top;
 };
@@ -145,7 +145,7 @@ static int g4_grid(G4Cuda *g,void *fn,int blocks,int threads,const unsigned long
 // Pack once per input. The packed buffer stays valid for all subsequent
 // projections of that input until the next g4_input on the same stream.
 static const void *g4_input(G4Cuda *g,const float *x,int cols,int n) {
-    if (!g->pack || n<8) return x;
+    if (!g->pack || n==1 || (n<8 && !g->verify)) return x;
     unsigned *packed=g->work->packed;
     unsigned long args[]={(unsigned long)x,(unsigned long)packed,cols,n};
     if (g4_grid(g,g->pack,((n+15)/16)*(cols/16),128,args,sizeof(args))) return NULL;
@@ -245,6 +245,9 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     if (pos%G4_RING+n>G4_RING) return 1;
     // The host checks both prefix identity and the retained local window before rewinding.
     g->pos=pos;
+    // Short verification tiles can reuse the same Tensor Core path as
+    // full prompt tiles. Leave the existing prompt threshold intact.
+    g->verify=outputs>1;
     G4Work *s=g->work;
     const G4Model *m=g->m;
     int bad=check(upload((unsigned long)s->x,x,n*G4_D*sizeof(float)),"Gemma embeddings") ||
