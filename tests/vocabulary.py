@@ -22,7 +22,13 @@ with tempfile.TemporaryDirectory() as tmp:
     data += gguf_string("tokenizer.ggml.token_type") + struct.pack("<IIQ10i", 9, 5, 10, *types)
     model = folder/"test.gguf"
     model.write_bytes(data)
+    profile = folder/"test.toml"
+    profile.write_text('[server]\nport = 8182\nworkers = 1\nmax_body_bytes = 65536\nidle_seconds = 30\n'
+                       '[local]\nweights = "test.gguf"\n')
+    assert read(profile) == read(model)
+    assert cli("inspect", profile).stdout == cli("inspect", model).stdout
     report = read("--vocab", model)
+    assert json.loads(cli("inspect", "--vocab", "-j", profile).stdout) == report
     assert report["count"] == 10 and report["protected"] == 2
     assert [t["group"] for t in report["tokens"]] == [
         "special", "latin", "cyrillic", "han", "devanagari", "mixed", "bengali", "common", "special", "bytes"]

@@ -818,6 +818,11 @@ int inference(int argc,char **argv) {
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
+    if (inspect && profile && !cfg.count && !cfg.snapshot && !cfg.flash && !cfg.gptoss &&
+        !cfg.profile && gguf_magic(cfg.weights)) {
+        gguf=1;
+        path=cfg.weights;
+    }
     if (selection) {
         if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||
             (inkling && dflash>0)) {

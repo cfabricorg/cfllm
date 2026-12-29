@@ -1,4 +1,5 @@
 #include "config.h"
+#include "output.h"
 #include "models/qwen4.h"
 #include "models/gemma4.h"
 #include "toml.h"
@@ -400,20 +401,21 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
 
 int read_config(const char *file, Config *cfg) {
     char text[16384];
+    FILE *diagnostic=cli_json ? stderr : stdout;
     FILE *f = fopen(file, "rb");
     if (!f) { perror(file); return 1; }
     size_t n = fread(text, 1, sizeof(text), f);
     int bad = ferror(f) || n == sizeof(text);
     fclose(f);
-    if (bad) { printf("Cannot read configuration or file exceeds 16383 bytes\n"); return 1; }
+    if (bad) { fprintf(diagnostic,"Cannot read configuration or file exceeds 16383 bytes\n"); return 1; }
     CfPkgTomlValue *root;
     CfPkgTomlError error;
     if (cfpkg_toml_parse_config(text, n, &root, &error)) {
-        printf("%s line %d: %s\n", file, error.line, error.message);
+        fprintf(diagnostic,"%s line %d: %s\n", file, error.line, error.message);
         return 1;
     }
     int rc = settings(root, cfg, file);
-    if (rc) printf("Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [router], [local], [gptoss], [strata], [qwen4] or [ollama]\n", file);
+    if (rc) fprintf(diagnostic,"Invalid settings in %s. Expected [qwen3], [gemma4], [inkling], [snapshot] or [server] with [router], [local], [gptoss], [strata], [qwen4] or [ollama]\n", file);
     cfpkg_toml_free(root);
     return rc;
 }

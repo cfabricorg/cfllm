@@ -54,7 +54,8 @@ Running `./cfllm` alone starts a [forwarding gateway](serving.md#forward-request
 Place `-j` or `--json` before the command. For example, try
 `./cfllm -j inspect build/models/stories260K.gguf` or
 `./cfllm -j -n 16 run etc/gguf.toml 'Once upon a time'`.
-GGUF inspection returns metadata fields. Text commands return an object
+GGUF inspection returns metadata fields for files, shortcuts and TOML
+profiles. Text commands return an object
 with the exit `status` and the complete `output` string, including newlines.
 Chat emits one JSON object with `role` and `content` per completed reply.
 Benchmarks already produce JSON Lines. Diagnostics stay on stderr.

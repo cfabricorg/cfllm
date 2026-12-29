@@ -2,7 +2,7 @@
 #include "output.h"
 #include "vocabulary.h"
 #include "experts.h"
-#include "json.h"
+#include "config.h"
 #include "environment.h"
 #include "router.h"
 #include "pull.h"
@@ -251,6 +251,27 @@ static int json_flag(const char *s) {
     return !strcmp(s,"-j") || !strcmp(s,"--json");
 }
 
+static int json_inspect(int argc,char **argv) {
+    char cache[1024];
+    Config cfg={0};
+    const char *path=model_path(argv[2],cache);
+    if (!path) return 1;
+    const char *ext=strrchr(path,'.');
+    if (ext && !strcmp(ext,".toml")) {
+        if (read_config(path,&cfg)) return 1;
+        if (!cfg.snapshot && *cfg.weights) path=model_path(cfg.weights,cache);
+        if (!path) return 1;
+    }
+    if (!gguf_magic(path)) return json_text(argc,argv,dispatch);
+    GgufInfo info;
+    if (gguf_probe(path,&info,0)) return 1;
+    fputs("{\"architecture\":",stdout);
+    quote_output(stdout,info.arch,strlen(info.arch));
+    printf(",\"format\":\"GGUF\",\"version\":%u,\"tensors\":%ld,\"metadata\":%ld,\"vocab\":%ld}\n",
+           info.version,info.tensors,info.keys,info.vocab);
+    return 0;
+}
+
 int main(int argc,char **argv) {
     // Only scan options, never reinterpret a literal run prompt or the
     // value of --system as an output flag. Numeric -j keeps its old meaning.
@@ -258,12 +279,14 @@ int main(int argc,char **argv) {
     for (int i=1;i<argc;i++) {
         const char *s=argv[i];
         if (json_flag(s)) {
-            if (!strcmp(s,"-j") && i+1<argc && argv[i+1][0]>='0' && argv[i+1][0]<='9') { i++; continue; }
+            if (!strcmp(s,"-j") && (!cmd || strcmp(argv[cmd],"inspect")) &&
+                i+1<argc && argv[i+1][0]>='0' && argv[i+1][0]<='9') { i++; continue; }
             if (cli_json) { fprintf(stderr,"Specify -j or --json once\n"); return 1; }
             cli_json=1;
             memmove(argv+i,argv+i+1,(argc-i)*sizeof(*argv));
             argc--; i--;
         } else if (!cmd && (command(s) || !strcmp(s,"help"))) cmd=i;
+        else if (cmd==1 && !strcmp(argv[1],"inspect") && !strcmp(s,"--vocab")) continue;
         else if (!strcmp(s,"-n") || !strcmp(s,"-p") || !strcmp(s,"-c") || !strcmp(s,"--context") ||
                  !strcmp(s,"--system") || !strcmp(s,"--adapter") || !strcmp(s,"--vocab") ||
                  !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||
@@ -290,14 +313,6 @@ int main(int argc,char **argv) {
     const char *name=cmd ? argv[cmd] : "help";
     int help=cmd && cmd+1<argc && (!strcmp(argv[cmd+1],"-h") || !strcmp(argv[cmd+1],"--help"));
     if (!help && (!strcmp(name,"chat") || !strcmp(name,"bench"))) return dispatch(argc,argv);
-    if (!strcmp(name,"inspect") && argc==3 && gguf_magic(argv[2])) {
-        GgufInfo info;
-        if (gguf_probe(argv[2],&info,0)) return 1;
-        fputs("{\"architecture\":",stdout);
-        json_quote(stdout,info.arch);
-        printf(",\"format\":\"GGUF\",\"version\":%u,\"tensors\":%ld,\"metadata\":%ld,\"vocab\":%ld}\n",
-               info.version,info.tensors,info.keys,info.vocab);
-        return 0;
-    }
+    if (!help && !strcmp(name,"inspect") && argc==3) return json_inspect(argc,argv);
     return json_text(argc,argv,dispatch);
 }
