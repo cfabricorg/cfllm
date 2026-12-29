@@ -1,0 +1,20 @@
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Get the length of a string."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Find the first occurrence of a substring."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Append one string to another."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Compare two strings lexicographically."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Find the last occurrence of a character in a string."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Compare the first n bytes of two buffers."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Fill the first n bytes of a buffer with a given byte."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Copy bytes safely between overlapping buffers."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Allocate a zero-initialized array."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Resize a previously allocated block of memory."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Release heap memory."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Open a file stream by path and mode."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Flush a file stream."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Sort an array with a user-supplied comparator."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Look up a key in a sorted array with a comparator."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Return the square root of a double."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Compute the absolute value of a double."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Convert a character to uppercase."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Test whether a character is a decimal digit."}]}
+{"messages":[{"role":"user","content":"Reply with the C standard library function name only, without parentheses or formatting. Convert a string to a long integer with a specified base."}]}

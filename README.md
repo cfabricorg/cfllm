@@ -25,6 +25,8 @@ on NVIDIA or `./cfllm inkling --hip MODEL PROMPT` on Radeon RX 6800.
 See [Inkling setup and verification](doc/radeon.md) for the tokenizer,
 standalone chat server and CPU reference path.
 
+To [distill a local chat teacher into a smaller model](doc/tune.md#distill-a-chat-teacher-into-a-smaller-model),
+collect private training pairs with `cfllm distill`, then use `cfllm tune`.
 For local Qwen3-8B NVFP4 and TinyStories experiments, see
 [CPU inference, tool conversations and LoRA training](doc/tune.md).
 Use [Qwen3 attention LoRA](doc/tune.md#tune-qwen3-query-and-value-projections)

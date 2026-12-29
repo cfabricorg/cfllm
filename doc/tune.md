@@ -5,6 +5,63 @@ or the [output head](#tune-a-qwen3-output-adapter). Both use the same
 non-thinking chat template for supervised training and local generation.
 For a small end-to-end check, use TinyStories below.
 
+## Distill a chat teacher into a smaller model
+
+Use sequence-level distillation when the models have different architectures
+or tokenizers. Start a teacher that speaks OpenAI Chat Completions, for
+example `./cfllm etc/gemma4.toml` on port 8181. Then in another terminal
+run the following example with a fresh private directory and a local
+[Qwen3-8B NVFP4 checkpoint](#inspect-the-qwen3-reference-checkpoint).
+
+```sh
+umask 077
+mkdir -p build/student
+./cfllm distill gemma4:31b tests/data/distill-prompts.jsonl build/student/answers.jsonl -p 8181 -n 64
+# Review the teacher answers before training
+./cfllm split build/student/answers.jsonl build/student/train.jsonl build/student/dev.jsonl --percent 25
+./cfllm prepare qwen3 "$QWEN3" build/student/train.jsonl
+./cfllm tune qwen3 "$QWEN3" build/student/train.jsonl build/student/qwen.adapter \
+  --epochs 4 --threads 8 --eval build/student/dev.jsonl
+./cfllm eval qwen3 "$QWEN3" build/student/dev.jsonl --adapter build/student/qwen.adapter --threads 8
+./cfllm --adapter build/student/qwen.adapter etc/gpu/qwen3.toml
+```
+
+Only `distill` needs the teacher. Stop it after collecting answers to
+reclaim the GPU. Training updates the smaller model's LoRA weights.
+Serving needs that student's original weights, tokenizer and adapter.
+The same JSONL works with `tune etc/stories.toml` or an external trainer
+that accepts these messages and function arguments. TinyStories is useful
+for speed and training tests. Check a tool-capable student on complete
+tool conversations before serving it.
+
+- Each input line contains one user message with optional system text
+  and at most one function declaration in `tools`. Use a filename or `-`
+  for stdin. Example input is `{"messages":[{"role":"user","content":"Write a haiku."}]}`.
+  Supplied assistant history is rejected to keep the labels teacher-generated.
+- The command sends only those messages and the tool declaration to
+  `http://127.0.0.1:PORT/v1/chat/completions` using the requested model,
+  temperature zero, no streaming and a per-request token limit (default
+  256). A local gateway may forward data to its configured providers.
+  Check the destination before sending private prompts.
+- Only a complete reply or one valid function selection is accepted.
+  The command keeps visible answer text, converts string arguments to
+  objects and drops separate reasoning fields. It never executes a tool.
+  Function arguments still require review. The command creates a new
+  private file only after the whole batch passes validation. A truncated
+  answer fails the batch. Increase `-n` and retry. Each training row must
+  fit in 65,535 bytes.
+- The output has `stop_at_eos = true`. Qwen3 includes the assistant stop
+  token in the training targets and omits the template separator after it.
+  The separator still appears in history. Existing training files without
+  that field retain their original masks and resume fingerprints.
+
+On Thor, Gemma 4 31B supplied the expected names for all 20 C library
+questions in the example. With the default split seed, 15 training rows
+and five held-out rows, a four-epoch Qwen3 output adapter reduced
+held-out loss from 0.0454 to 0.0252 nats per target token. The student
+matched all five answers before and after tuning. This checks the
+pipeline on a small task where the student already knew the answers.
+
 ## TinyStories
 
 Use the [TinyStories files](getting-started.md) and a CFabric build.
@@ -316,7 +373,8 @@ live session as well.
 - Each assistant turn reuses only the common token prefix of the last KV
   cache. The normalized hidden row at position i predicts token i+1.
   Only target rows are retained. The complete vocabulary contributes to
-  cross-entropy, including the end-of-turn and newline positions.
+  cross-entropy, including the end-of-turn and, by default, the following
+  newline. Distilled rows stop at the end-of-turn token.
 - Features cost 16 KiB per target plus labels and allocation slack. The
   first 64 batches per dataset also cache up to 2,048 frozen logit rows
   (about 1.16 GiB). Further batches recompute the head for each pass.
