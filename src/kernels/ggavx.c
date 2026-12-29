@@ -395,6 +395,51 @@ static void gg_dequant_q4k_block(const unsigned char *W,long wstride,int r0,int 
     }
 }
 
+// Q6_K superblock (210 bytes per 256 values): 128 low-nibble bytes, 64
+// high-bit bytes, 16 signed scales, one FP16 block scale. Mirrors
+// q6_block() in ggml.c, which is the scalar reference.
+__attribute__((target("avx512f,avx512bw,avx512dq")))
+static void gg_dequant_q6k_block(const unsigned char *W,long wstride,int r0,int mr,
+                                 int jc,int kc,float *out) {
+    const __m512i mask15=_mm512_set1_epi32(15);
+    const __m512i c3=_mm512_set1_epi32(3),c12=_mm512_set1_epi32(12);
+    const __m512i c48=_mm512_set1_epi32(48),c192=_mm512_set1_epi32(192);
+    const __m512i k32=_mm512_set1_epi32(32);
+    for (int m=0;m<mr;m++) {
+        const unsigned char *pb=W+(long)(r0+m)*wstride+(long)(jc/256)*210;
+        float *ob=out+(long)m*kc;
+        for (int i=0;i<kc;i+=256,pb+=210,ob+=256) {
+            float scale=half(pb+208);
+            const signed char *sc=(const signed char *)(pb+192);
+            for (int g=0;g<4;g++) {
+                const unsigned char *lo=pb+64*(g/2)+16*(g%2);
+                const unsigned char *hi=pb+128+16*g;
+                const signed char *s=sc+8*(g/2)+g%2;
+                float *y=ob+128*(g/2)+16*(g%2);
+                __m512 d0=_mm512_set1_ps(scale*s[0]);
+                __m512 d1=_mm512_set1_ps(scale*s[2]);
+                __m512 d2=_mm512_set1_ps(scale*s[4]);
+                __m512 d3=_mm512_set1_ps(scale*s[6]);
+                __m512i a=_mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *)lo));
+                __m512i b=_mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *)(lo+32)));
+                __m512i c=_mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *)hi));
+                __m512i v0=_mm512_sub_epi32(_mm512_or_si512(_mm512_and_si512(a,mask15),
+                    _mm512_slli_epi32(_mm512_and_si512(c,c3),4)),k32);
+                __m512i v1=_mm512_sub_epi32(_mm512_or_si512(_mm512_and_si512(b,mask15),
+                    _mm512_slli_epi32(_mm512_and_si512(c,c12),2)),k32);
+                __m512i v2=_mm512_sub_epi32(_mm512_or_si512(_mm512_srli_epi32(a,4),
+                    _mm512_and_si512(c,c48)),k32);
+                __m512i v3=_mm512_sub_epi32(_mm512_or_si512(_mm512_srli_epi32(b,4),
+                    _mm512_srli_epi32(_mm512_and_si512(c,c192),2)),k32);
+                _mm512_storeu_ps(y,_mm512_mul_ps(d0,_mm512_cvtepi32_ps(v0)));
+                _mm512_storeu_ps(y+32,_mm512_mul_ps(d1,_mm512_cvtepi32_ps(v1)));
+                _mm512_storeu_ps(y+64,_mm512_mul_ps(d2,_mm512_cvtepi32_ps(v2)));
+                _mm512_storeu_ps(y+96,_mm512_mul_ps(d3,_mm512_cvtepi32_ps(v3)));
+            }
+        }
+    }
+}
+
 // Register tiles of MR rows by GG_NV*16 tokens, accumulated over kc.
 // Both dimensions are compile-time constants on purpose: with a runtime
 // bound the accumulator array is spilled to the stack and the kernel runs
@@ -480,7 +525,7 @@ static void gg_tail_block(const float *Apack,const float *Bp,float *Yt,
 }
 
 int gg_avx512_gemm_supported(int type,int cols) {
-    return type==GG_Q4_K && cols>0 && cols%256==0;
+    return (type==GG_Q4_K || type==GG_Q6_K) && cols>0 && cols%256==0;
 }
 
 int gg_avx512_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
@@ -529,7 +574,10 @@ void gg_avx512_gemm_rows(void *arg,int lane,int lanes) {
             memcpy(bpanel+(long)j*nt,Xt+(long)(jc+j)*nt,(size_t)nt*sizeof(float));
         for (int r0=first;r0<last;) {
             int mr=last-r0<GG_MR ? last-r0 : GG_MR;
-            gg_dequant_q4k_block(g->W,g->wstride,r0,mr,jc,kc,apack);
+            if (g->type==GG_Q6_K)
+                gg_dequant_q6k_block(g->W,g->wstride,r0,mr,jc,kc,apack);
+            else
+                gg_dequant_q4k_block(g->W,g->wstride,r0,mr,jc,kc,apack);
             // Decompose the block into register tiles of 12/8/4/2/1 rows.
             int done=0;
             while (done<mr) {

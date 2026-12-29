@@ -14,6 +14,26 @@
 
 extern float cf_dot(const float *,const float *,int);
 
+// Optional phase timing for the CPU prefill chunk, enabled with CF_PHASE.
+// Accumulates over a prompt and reports once per chunk, so the split
+// between projections, attention and the rest is measured rather than
+// inferred from dispatch counts.
+static int phase_on(void) {
+    static int cached=-1;
+    if (cached<0) {
+        const char *e=getenv("CF_PHASE");
+        cached=e && *e && strcmp(e,"0");
+    }
+    return cached;
+}
+
+static double phase_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+    return ts.tv_sec+ts.tv_nsec*1e-9;
+}
+
+
 typedef struct {
     const FlashMatrix *m;
     const float *x;
@@ -490,6 +510,46 @@ static void unpack_f16(const unsigned char *src,float *out,int n) {
     if (!gg_f16_expand(src,out,n,0)) gg_unpack(src,GG_F16,out,n);
 }
 
+// One KV-head group at one query position: every q head sharing a KV
+// head is scored and mixed from a single unpack of that KV row. The
+// cache stores kv rows, so the per-q-head loop read and unpacked the
+// same row heads/kv times (4x on Sophon, 8x on Qwen3-Coder).
+static void attend_group(const FlashShape *p,const unsigned short *cache,int stride,
+                         const float *qbase,int qstep,int outstep,int kg,
+                         int first,int visible,float scale,float *out) {
+    int d=p->head,g=p->heads/p->kv,hybrid=p->family==FLASH_HYBRID;
+    float peak[16],mass[16],y[16][256];
+    int k,j;
+    for (k=0;k<g;k++) {
+        peak[k]=-INFINITY; mass[k]=0;
+        for (j=0;j<d;j++) y[k][j]=0;
+    }
+    for (int t=first;t<visible;t++) {
+        const unsigned short *row=cache+(long)t*stride;
+        float key[256],v[256];
+        unpack_f16((const unsigned char *)(row+kg*d),key,d);
+        unpack_f16((const unsigned char *)(row+p->kv*d+kg*d),v,d);
+        for (k=0;k<g;k++) {
+            const float *q=qbase+(long)(kg*g+k)*qstep;
+            float z=gg_f32_dot(q,key,d)*scale;
+            float high=z>peak[k] ? z : peak[k];
+            float old=expf(peak[k]-high),weight=expf(z-high);
+            mass[k]=mass[k]*old+weight;
+            peak[k]=high;
+            gg_fmadd_into(y[k],v,old,weight,d);
+        }
+    }
+    for (k=0;k<g;k++) {
+        float *o=out+(long)(kg*g+k)*outstep;
+        const float *q=qbase+(long)(kg*g+k)*qstep;
+        for (j=0;j<d;j++) {
+            float val=y[k][j]/mass[k];
+            if (hybrid) val/=1+expf(-q[d+j]);
+            o[j]=val;
+        }
+    }
+}
+
 // GLM scores the normalized latent after absorbing K_B into Q. The
 // non-rotary dot and rotary dot share one softmax. V_B follows the sum.
 static void heads(void *arg,int lane,int lanes) {
@@ -499,31 +559,60 @@ static void heads(void *arg,int lane,int lanes) {
     int mla=p->family==FLASH_GLM,d=mla ? 512 : p->head;
     int stride=mla ? 576 : 2*p->kv*d;
     float scale=1/sqrtf(p->family==FLASH_GEMMA3 && p->layers==62 ? p->width/p->heads : p->head);
-    for (int h=lane;h<p->heads;h+=lanes) {
-        int offset=mla ? 0 : h/(p->heads/p->kv)*d;
-        float *q=mla ? w->tmp+h*d : w->q+h*d*(p->family==FLASH_HYBRID ? 2 : 1);
-        float *y=w->a+h*d;
-        float peak=-INFINITY,mass=0;
-        memset(y,0,d*sizeof(float));
-        for (int t=0;t<a->visible;t++) {
-            const unsigned short *k=a->cache+(long)t*stride+offset;
-            float key[576],v[256];
-            unpack_f16((const unsigned char *)k,key,mla ? 576 : d);
-            float z=gg_f32_dot(q,key,d);
-            if (mla) z+=gg_f32_dot(w->q+h*256+192,key+512,64);
-            else unpack_f16((const unsigned char *)(k+p->kv*d),v,d);
-            z*=scale;
-            float high=z>peak ? z : peak;
-            float old=expf(peak-high),weight=expf(z-high);
-            mass=mass*old+weight;
-            peak=high;
-            gg_fmadd_into(y,mla ? key : v,old,weight,d);
+    if (mla) {
+        for (int h=lane;h<p->heads;h+=lanes) {
+            float *q=w->tmp+h*d;
+            float *y=w->a+h*d;
+            float peak=-INFINITY,mass=0;
+            memset(y,0,d*sizeof(float));
+            for (int t=0;t<a->visible;t++) {
+                const unsigned short *k=a->cache+(long)t*stride;
+                float key[576];
+                unpack_f16((const unsigned char *)k,key,576);
+                float z=gg_f32_dot(q,key,d);
+                z+=gg_f32_dot(w->q+h*256+192,key+512,64);
+                z*=scale;
+                float high=z>peak ? z : peak;
+                float old=expf(peak-high),weight=expf(z-high);
+                mass=mass*old+weight;
+                peak=high;
+                gg_fmadd_into(y,key,old,weight,d);
+            }
+            for (int j=0;j<d;j++) y[j]/=mass;
         }
-        for (int j=0;j<d;j++) {
-            y[j]/=mass;
-            if (p->family==FLASH_HYBRID) y[j]/=1+expf(-q[d+j]);
-        }
+        return;
     }
+    int g=p->heads/p->kv;
+    int qstep=d*(p->family==FLASH_HYBRID ? 2 : 1);
+    if (g>16 || d>256) {
+        // Fallback for shapes outside the grouped tile.
+        for (int h=lane;h<p->heads;h+=lanes) {
+            int offset=h/g*d;
+            float *q=w->q+(long)h*qstep;
+            float *y=w->a+(long)h*d;
+            float peak=-INFINITY,mass=0;
+            memset(y,0,(size_t)d*sizeof(float));
+            for (int t=0;t<a->visible;t++) {
+                const unsigned short *k=a->cache+(long)t*stride+offset;
+                float key[256],v[256];
+                unpack_f16((const unsigned char *)k,key,d);
+                unpack_f16((const unsigned char *)(k+p->kv*d),v,d);
+                float z=gg_f32_dot(q,key,d)*scale;
+                float high=z>peak ? z : peak;
+                float old=expf(peak-high),weight=expf(z-high);
+                mass=mass*old+weight;
+                peak=high;
+                gg_fmadd_into(y,v,old,weight,d);
+            }
+            for (int j=0;j<d;j++) {
+                y[j]/=mass;
+                if (p->family==FLASH_HYBRID) y[j]/=1+expf(-q[d+j]);
+            }
+        }
+        return;
+    }
+    for (int kg=lane;kg<p->kv;kg+=lanes)
+        attend_group(p,a->cache,stride,w->q,qstep,d,kg,0,a->visible,scale,w->a);
 }
 
 // Both prompt tiles and decode choose the span count from the visible
@@ -593,6 +682,55 @@ static void attend(FlashState *s,unsigned short *cache) {
     // Short Metal chats can avoid the pool entirely until the KV scan grows.
     if (s->metal && a.visible<=32) heads(&a,0,1);
     else q_parallel(heads,&a);
+}
+
+// Packed K/V rows for a whole prompt chunk, one dispatch instead of one
+// per position.
+typedef struct {
+    const FlashShape *p;
+    unsigned short *cache;
+    const float *kall,*vall;
+    int n,start,stride,width;
+} PackKv;
+
+static void pack_kv_rows(void *arg,int lane,int lanes) {
+    PackKv *j=arg;
+    for (int i=lane;i<j->n;i+=lanes) {
+        unsigned short *dst=j->cache+(long)(j->start+i)*j->stride;
+        const float *k=j->kall+(long)i*j->width;
+        const float *v=j->vall+(long)i*j->width;
+        if (gg_f16_pack(k,dst,j->width)) gg_f16_pack(v,dst+j->width,j->width);
+        else for (int x=0;x<j->stride;x++)
+            dst[x]=narrow(x<j->width ? k[x] : v[x-j->width]);
+    }
+}
+
+// Chunk attention: one task per (position, KV head). Each task scans the
+// visible cache once for its KV head and produces every q head that
+// shares it, so the cache row is unpacked once per group instead of once
+// per q head, and the whole chunk costs one dispatch per layer.
+typedef struct {
+    const FlashShape *p;
+    const unsigned short *cache;
+    const float *qall;
+    float *aall;
+    int n,start,stride,window;
+    float scale;
+} ChunkAttn;
+
+static void chunk_attn_rows(void *arg,int lane,int lanes) {
+    ChunkAttn *c=arg;
+    const FlashShape *p=c->p;
+    int d=p->head,h=p->heads*d;
+    int tasks=c->n*p->kv;
+    for (int idx=lane;idx<tasks;idx+=lanes) {
+        int pi=idx/p->kv,kg=idx%p->kv;
+        int visible=c->start+pi+1;
+        int first=0;
+        if (c->window && visible>c->window) first=visible-c->window;
+        attend_group(p,c->cache,c->stride,c->qall+(long)pi*h,d,d,kg,
+                     first,visible,c->scale,c->aall+(long)pi*h);
+    }
 }
 
 static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
@@ -1406,9 +1544,13 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
     }
     long stride=2L*p->kv*p->head*s->cap;
     FlashWork *sw=s->w;
+    int prof=phase_on();
+    double t0=0,t1=0,t2=0,t3=0,t4=0,t5=0;
+    double tqkv=0,tattn=0,to=0,tffn=0,ttot=0;
     for (int l=0;l<p->layers;l++) {
         const FlashLayer *b=&m->layer[l];
         unsigned short *cache=s->w->cache+l*stride;
+        if (prof) t0=phase_now();
         norm(s,ws.x,&b->norm,ws.h,n,d);
         s->window=gemma && (l+1)%m->period ? m->window : 0;
         project_n(s,&b->q,ws.h,ws.q,n);
@@ -1427,20 +1569,32 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
         int adjacent=p->family==FLASH_LLAMA3;
         rotate_positions(s,ws.q,s->window ? ws.local : ws.global,n,p->heads,p->head,adjacent);
         rotate_positions(s,ws.k,s->window ? ws.local : ws.global,n,p->kv,p->head,adjacent);
-        for (int i=0;i<n;i++) {
-            s->pos=start+i;
-            memcpy(sw->q,ws.q+i*h,h*sizeof(float));
-            memcpy(sw->k,ws.k+i*k,k*sizeof(float));
-            memcpy(sw->v,ws.v+i*k,k*sizeof(float));
-            attend(s,cache);
-            if (s->failed) { s->pos=start; return 1; }
-            memcpy(ws.a+i*h,sw->a,h*sizeof(float));
+        if (prof) { t1=phase_now(); tqkv+=t1-t0; }
+        if (p->head<=256 && p->heads%p->kv==0 && p->heads/p->kv<=16) {
+            int rowstride=2*p->kv*p->head;
+            PackKv pk={p,cache,ws.k,ws.v,n,start,rowstride,k};
+            q_parallel(pack_kv_rows,&pk);
+            ChunkAttn ca={p,cache,ws.q,ws.a,n,start,rowstride,s->window,
+                          1/sqrtf(p->family==FLASH_GEMMA3 && p->layers==62 ? p->width/p->heads : p->head)};
+            q_parallel(chunk_attn_rows,&ca);
+        } else {
+            for (int i=0;i<n;i++) {
+                s->pos=start+i;
+                memcpy(sw->q,ws.q+i*h,h*sizeof(float));
+                memcpy(sw->k,ws.k+i*k,k*sizeof(float));
+                memcpy(sw->v,ws.v+i*k,k*sizeof(float));
+                attend(s,cache);
+                if (s->failed) { s->pos=start; return 1; }
+                memcpy(ws.a+i*h,sw->a,h*sizeof(float));
+            }
+            s->pos=start;
         }
-        s->pos=start;
+        if (prof) { t2=phase_now(); tattn+=t2-t1; }
         project_n(s,&b->o,ws.a,ws.out,n);
         if (s->failed) return 1;
         if (b->post.data) norm(s,ws.out,&b->post,ws.out,n,d);
         add(s,ws.x,ws.out,n*d);
+        if (prof) { t3=phase_now(); to+=t3-t2; }
         norm(s,ws.x,&b->ffn,ws.h,n,d);
         if (b->router.data) {
             moe_chunk_ffn(s,b,&ws,n);
@@ -1456,6 +1610,12 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
         }
         if (b->postff.data) norm(s,ws.out,&b->postff,ws.out,n,d);
         add(s,ws.x,ws.out,n*d);
+        if (prof) { t4=phase_now(); tffn+=t4-t3; }
+    }
+    if (prof) {
+        ttot=tqkv+tattn+to+tffn;
+        fprintf(stderr,"chunk n=%d start=%d qkv=%.3f attn=%.3f o=%.3f ffn=%.3f total=%.3f (attn %.1f%%)\n",
+                n,start,tqkv,tattn,to,tffn,ttot,100.0*tattn/ttot);
     }
     s->pos=start+n;
     return 0;

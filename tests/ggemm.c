@@ -27,18 +27,18 @@ static float frand(void) {
 
 // Reference: exactly what project_n() did before the GEMM existed. Row is
 // the outer loop and the token tile the inner one, matching rows().
-static void reference(const unsigned char *W,long stride,int rows,int cols,
+static void reference(const unsigned char *W,long stride,int rows,int cols,int type,
                       const float *x,int n,float *out) {
     for (int r=0;r<rows;r++) {
         const unsigned char *src=W+(long)r*stride;
         for (int t=0;t<n;) {
             if (n-t>=8) {
                 float dots[8];
-                gg_dot8(src,GG_Q4_K,x+(long)t*cols,cols,dots);
+                gg_dot8(src,type,x+(long)t*cols,cols,dots);
                 for (int q=0;q<8;q++) out[(long)(t+q)*rows+r]=dots[q];
                 t+=8;
             } else {
-                out[(long)t*rows+r]=gg_dot(src,GG_Q4_K,x+(long)t*cols,cols);
+                out[(long)t*rows+r]=gg_dot(src,type,x+(long)t*cols,cols);
                 t++;
             }
         }
@@ -52,8 +52,9 @@ static int close_enough(float worst,float scale) {
     return worst<=1e-4f*(scale>1.0f?scale:1.0f);
 }
 
-static void check(int rows,int cols,int n) {
-    long stride=gg_row_bytes(GG_Q4_K,cols);
+static void check_type(int rows,int cols,int n,int type) {
+    long stride=gg_row_bytes(type,cols);
+    long block=type==GG_Q6_K ? 210 : 144;
     unsigned char *W=malloc((size_t)stride*rows);
     float *w=malloc((size_t)cols*sizeof(float));
     float *X=malloc((size_t)n*cols*sizeof(float));
@@ -66,7 +67,7 @@ static void check(int rows,int cols,int n) {
     for (int r=0;r<rows;r++) {
         for (int j=0;j<cols;j++) w[j]=frand();
         for (int b=0;b<cols/256;b++)
-            if (gg_pack_k(w+(long)b*256,GG_Q4_K,W+(long)r*stride+(long)b*144)) {
+            if (gg_pack_k(w+(long)b*256,type,W+(long)r*stride+(long)b*block)) {
                 printf("gg_pack_k failed at row %d block %d
 ",r,b);
                 failures++;
@@ -76,7 +77,7 @@ static void check(int rows,int cols,int n) {
     for (int i=0;i<n*cols;i++) X[i]=frand();
     memset(Y,0,(size_t)n*rows*sizeof(float));
     GgGemm g;
-    if (!gg_gemm_begin(&g,GG_Q4_K,W,stride,rows,cols,X,n,Y)) {
+    if (!gg_gemm_begin(&g,type,W,stride,rows,cols,X,n,Y)) {
         // Not supported on this host: nothing to compare, and the caller
         // would use the reference path anyway.
         printf("rows=%5d cols=%5d n=%4d: gemm unsupported here, skipped\n",rows,cols,n);
@@ -85,7 +86,7 @@ static void check(int rows,int cols,int n) {
     // Serial: gg_gemm_rows(arg,0,1) covers every row.
     gg_gemm_rows(&g,0,1);
     gg_gemm_end(&g);
-    reference(W,stride,rows,cols,X,n,R);
+    reference(W,stride,rows,cols,type,X,n,R);
     float worst=0,scale=0;
     long worst_at=0;
     for (long i=0;i<(long)n*rows;i++) {
@@ -95,11 +96,16 @@ static void check(int rows,int cols,int n) {
     }
     int bad=!close_enough(worst,scale);
     if (bad) failures++;
-    printf("rows=%5d cols=%5d n=%4d: max|diff| %.3e %s%s\n",rows,cols,n,worst,
-           bad?"FAIL":"ok",bad?"  (at ":"");
+    printf("rows=%5d cols=%5d n=%4d %s: max|diff| %.3e %s%s\n",rows,cols,n,
+           type==GG_Q6_K?"Q6_K":"Q4_K",worst,bad?"FAIL":"ok",bad?"  (at ":"");
     if (bad) printf("      index %ld: gemm %.7f ref %.7f)\n",worst_at,Y[worst_at],R[worst_at]);
 done:
     free(W); free(w); free(X); free(Y); free(R);
+}
+
+static void check(int rows,int cols,int n) {
+    check_type(rows,cols,n,GG_Q4_K);
+    check_type(rows,cols,n,GG_Q6_K);
 }
 
 int main(void) {
@@ -135,7 +141,7 @@ int main(void) {
         if (gg_gemm_begin(&g,GG_Q4_K,W,stride,rows,cols,X,n,Y)) {
             for (int lane=0;lane<7;lane++) gg_gemm_rows(&g,lane,7);
             gg_gemm_end(&g);
-            reference(W,stride,rows,cols,X,n,R);
+            reference(W,stride,rows,cols,GG_Q4_K,X,n,R);
             float worst=0,scale=0;
             for (long i=0;i<(long)n*rows;i++){
                 float d=fabsf(Y[i]-R[i]);

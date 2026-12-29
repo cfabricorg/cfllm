@@ -1,4 +1,5 @@
 #include "fsession.h"
+#include "qwen4.h"
 #include "../timing.h"
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +51,20 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     if (!quiet) fprintf(stderr,"%s %s %d prompt tokens, estimated %ld bytes at context %d\n",
         e.model.shape->name,e.backend,n,e.estimate,context);
     Sampling sampling={0};
+    QPoolStats pool={0};
+    int pool_on=getenv("CF_POOL_STATS")!=NULL;
+    double pool_wall=0;
+    if (pool_on) { q_pool_profile(&pool); pool_wall=seconds(); }
     if (fs_begin(&q,n,defaults ? defaults : &sampling,-1)) goto done;
+    if (pool_on) {
+        double w=seconds()-pool_wall;
+        q_pool_profile(NULL);
+        fprintf(stderr,"pool[prefill]: jobs=%d locks=%d lock=%.3fs waits=%d wait=%.3fs wall=%.3fs\n",
+                pool.jobs,pool.locks,pool.lock_s,pool.waits,pool.wait_s,w);
+        memset(&pool,0,sizeof(pool));
+        q_pool_profile(&pool);
+        pool_wall=seconds();
+    }
     double first=seconds(),end=first;
     int count=0;
     FlashTurn turn={0};
@@ -61,6 +75,12 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
         if (fputs(piece,stdout)<0 || fflush(stdout)) goto done;
         if (++count>=limit || turn.stop) break;
         if (fs_next(&q,limit-count)) goto done;
+    }
+    if (pool_on) {
+        double w=seconds()-pool_wall;
+        q_pool_profile(NULL);
+        fprintf(stderr,"pool[decode]: jobs=%d locks=%d lock=%.3fs waits=%d wait=%.3fs wall=%.3fs\n",
+                pool.jobs,pool.locks,pool.lock_s,pool.waits,pool.wait_s,w);
     }
     if (fputs(turn.held,stdout)<0) goto done;
     if (putchar('\n')==EOF || fflush(stdout)) goto done;
