@@ -102,12 +102,12 @@ GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/ker
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
 cfllm: src/models/g4profile.h src/models/g4snapshot.h
 SERVER += src/models/g4snapshot.c
-SERVER += src/train/g4learn.c
+SERVER += src/train/g4learn.c src/train/continuation.c
 SERVER += src/train/g4adapt.c
 cfllm: src/train/g4adapt.h
 SERVER += src/train/g4distill.c src/train/g4fit.c
 cfllm: src/train/g4fit.h
-cfllm: src/train/g4learn.h
+cfllm: src/train/g4learn.h src/train/continuation.h
 cfllm: src/providers.h src/systemone.h
 SERVER += src/providers.c src/systemone.c
 SERVER += src/models/g4compact.c src/models/g4profile.c src/models/quantize.c src/kernels/requant.c
@@ -765,7 +765,7 @@ check-tools-cuda: cfllm
 check-tools-hip: hip
 	python3 tests/gpu-tools.py --hip $(MODELS)
 
-$(BUILD)/g4learn-test: tests/g4learn.c src/train/g4learn.c src/train/g4learn.h src/models/g4snapshot.c src/models/g4snapshot.h $(GEMMA4_HEADERS) $(CFPKG)/sha256.c $(CFPKG)/sha256.h | $(BUILD)
+$(BUILD)/g4learn-test: tests/g4learn.c src/train/g4learn.c src/train/g4learn.h src/train/continuation.h src/train/continuation.c src/models/g4snapshot.c src/models/g4snapshot.h $(GEMMA4_HEADERS) $(CFPKG)/sha256.c $(CFPKG)/sha256.h | $(BUILD)
 	$(CF) -I$(CFPKG) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-g4learn
@@ -773,7 +773,7 @@ check: check-g4learn
 check-g4learn: $(BUILD)/g4learn-test
 	@tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; ./$< "$$tmp/replay"
 
-$(BUILD)/g4fit-test: tests/g4fit.c src/train/g4fit.c src/train/g4fit.h src/train/g4learn.h $(GEMMA4_HEADERS) | $(BUILD)
+$(BUILD)/g4fit-test: tests/g4fit.c src/train/g4fit.c src/train/g4fit.h src/train/g4learn.h src/train/continuation.h $(GEMMA4_HEADERS) | $(BUILD)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-g4fit
