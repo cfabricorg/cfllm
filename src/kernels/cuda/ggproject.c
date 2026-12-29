@@ -40,8 +40,8 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
     // Single-token MoE. Independent warps choose the packed expert
     // slice on device and retain the original top-k output order.
     if (warp>=rows*n) return;
-    unsigned slot=warp/rows;
-    unsigned row=(ids ? ids[slot] : slot)*rows+warp%rows;
+    unsigned slot=n==1 ? 0 : rows==1536 ? warp/1536 : rows==2048 ? warp/2048 : warp/rows;
+    unsigned row=ids ? ids[slot]*rows+(warp-slot*rows) : warp;
     x+=slot*step;
     y+=warp;
     unsigned count=1;
@@ -53,7 +53,7 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
     y+=first*rows+row;
     unsigned count=n-first;
 #endif
-    const unsigned char *block=weights+(unsigned long)row*(cols/256*BLOCK_BYTES);
+    const unsigned char *block=weights+row*(cols/256*BLOCK_BYTES);
     float a=0,b=0,c=0,d=0;
     for (unsigned j=0;j<cols;j+=256) {
 #ifdef GG_Q6
@@ -63,9 +63,10 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
         const unsigned char *lo=block+64*half+i;
         unsigned l0=*(const unsigned short *)lo, l1=*(const unsigned short *)(lo+32);
         unsigned hi=*(const unsigned short *)(block+128+32*half+i);
-        const signed char *s=(const signed char *)(block+192+8*half+i/16);
+        const unsigned char *s=block+192+8*half+i/16;
         float scale=cf_cuda_from_f16(*(const unsigned short *)(block+208));
-        float r0=scale*s[0],r1=scale*s[2],r2=scale*s[4],r3=scale*s[6];
+        float r0=scale*(GG_CODE(s[0]^128)-128),r1=scale*(GG_CODE(s[2]^128)-128);
+        float r2=scale*(GG_CODE(s[4]^128)-128),r3=scale*(GG_CODE(s[6]^128)-128);
 #define Q6(L,S,H) (GG_CODE((((L)>>(S))&15) | ((((hi)>>(H))&3)<<4))-32)
         float w0=r0*Q6(l0,0,0), w1=r0*Q6(l0,8,8);
         float w2=r1*Q6(l1,0,2), w3=r1*Q6(l1,8,10);
@@ -103,10 +104,29 @@ GG_GRID void ggproject(const unsigned char *weights,const float *x,float *y,
 #endif
         const float *p=x+j+32*g+4*(lane%8);
 #endif
+#ifdef GG_SLICED
+        // Every pair starts at an even channel in these K blocks.
+#ifdef GG_Q6
+#define STEP 32
+#define PAIR_STRIDE 64
+#else
+#define STEP 2
+#define PAIR_STRIDE 32
+#endif
+        unsigned long long p0=cf_cuda_load_f32x2(p),p1=cf_cuda_load_f32x2(p+STEP);
+        unsigned long long p2=cf_cuda_load_f32x2(p+PAIR_STRIDE),p3=cf_cuda_load_f32x2(p+PAIR_STRIDE+STEP);
+// Round the odd product first, matching the scalar pair's FMA.
+#define TWO(u,r,s) (cf_cuda_uint_as_float((u)>>32)*s+cf_cuda_uint_as_float(u)*r)
+        a+=TWO(p0,w0,w1)+TWO(p1,w2,w3)+TWO(p2,w4,w5)+TWO(p3,w6,w7);
+#undef TWO
+#undef STEP
+#undef PAIR_STRIDE
+#else
         a+=DOT(p);
         if (count>1) b+=DOT(p+cols);
         if (count>2) c+=DOT(p+2*cols);
         if (count>3) d+=DOT(p+3*cols);
+#endif
         block+=BLOCK_BYTES;
     }
     a=cf_cuda_warp_sum(a);
