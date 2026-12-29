@@ -2,12 +2,14 @@
 #define CFLLM_QROUTE_H
 #include <math.h>
 
-static inline void insert_expert(const float *scores,int *top,int i,int j) {
-    while (j>0 && scores[i]>scores[top[j-1]]) {
+static inline void insert_expert(float *ranked,int *top,float score,int i,int j) {
+    while (j>0 && score>ranked[j-1]) {
         top[j]=top[j-1];
+        ranked[j]=ranked[j-1];
         j--;
     }
     top[j]=i;
+    ranked[j]=score;
 }
 
 static inline int normalize_route(float *weights,int count) {
@@ -23,17 +25,23 @@ static inline int normalize_route(float *weights,int count) {
 // of at least four covering the requested fraction of their softmax mass.
 // Only the returned prefix of top and weights may be consumed.
 static int select_experts(int percent,int count,const float *scores,int *top,float *weights) {
-    for (int i=0; i<8; i++) insert_expert(scores,top,i,i);
+    // Keep the eight scores in rank order to avoid reloading them through
+    // the ID array on every comparison and again during normalization.
+    float ranked[8];
+    for (int i=0; i<8; i++) insert_expert(ranked,top,scores[i],i,i);
     // Strict improvement preserves earlier IDs at the eighth-place tie.
-    float cutoff=scores[top[7]];
+    float cutoff=ranked[7];
     for (int i=8; i<count; i++) {
-        if (!(scores[i]>cutoff)) continue;
-        insert_expert(scores,top,i,7);
-        cutoff=scores[top[7]];
+        float score=scores[i];
+        if (!(score>cutoff)) continue;
+        insert_expert(ranked,top,score,i,7);
+        cutoff=ranked[7];
     }
-    double mass[8], sum=0, four=0, six=0;
-    for (int k=0; k<8; k++) {
-        mass[k]=exp(scores[top[k]]-scores[top[0]]);
+    if (!isfinite(ranked[0])) return 0;
+    double mass[8], sum=1, four=0, six=0;
+    mass[0]=1;
+    for (int k=1; k<8; k++) {
+        mass[k]=exp(ranked[k]-ranked[0]);
         sum+=mass[k];
         if (k==3) four=sum;
         if (k==5) six=sum;

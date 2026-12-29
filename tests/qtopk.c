@@ -14,6 +14,9 @@ static int router(void) {
         for (int j=0; j<n; j++)
             if (ids[j]!=j || weights[j]!=1.0f/n) return 1;
     }
+    x[9]=INFINITY;
+    if (select_experts(0,10,x,ids,weights)!=0) return 1;
+    x[9]=0;
     x[0]=x[2]=-INFINITY;
     if (select_experts(0,10,x,ids,weights)!=8 || normalize_route(weights,4)) return 1;
     for (int j=0;j<4;j++) if (ids[j]!=(j ? j+2 : 1) || weights[j]!=0.25f) return 1;
@@ -48,7 +51,13 @@ int main(void) {
             for (int i=0; i<n; i++) rank[i]=sorted[i];
             qsort(rank,n,sizeof(Choice),descending);
             if (select_experts(0,n,scores,ids,weights)!=8) return 1;
-            for (int i=0; i<8; i++) if (ids[i]!=rank[i].id) return 1;
+            double sum=0;
+            for (int i=0; i<8; i++) {
+                if (ids[i]!=rank[i].id) return 1;
+                sum+=exp(rank[i].score-rank[0].score);
+            }
+            for (int i=0; i<8; i++)
+                if (weights[i]!=(float)(exp(rank[i].score-rank[0].score)/sum)) return 1;
         }
         qsort(sorted,N,sizeof(Choice),descending);
         for (int j=0; j<7; j++) {
