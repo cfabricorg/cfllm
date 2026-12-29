@@ -13,19 +13,37 @@ static float half(const unsigned char *src) {
 static void q45_block(const unsigned char *p,float *out,int high) {
     float scale=half(p),min=half(p+2);
     const unsigned char *s=p+4;
-    for (int g=0;g<8;g++) {
-        // Eight 6-bit scales and minima share twelve bytes. The last
-        // four groups borrow the high two bits of the first eight bytes.
+    const unsigned char *q=p+16+32*high;
+    for (int g=0;g<8;g+=2) {
+        // Each byte holds two nibbles from consecutive 32-value groups.
+        // Six-bit scales and minima share twelve bytes. The last four
+        // groups borrow the high two bits of the first eight bytes.
         int a=g<4 ? s[g]&63 : (s[g+4]&15) | ((s[g-4]>>6)<<4);
         int b=g<4 ? s[g+4]&63 : (s[g+4]>>4) | ((s[g]>>6)<<4);
-        float d=scale*a,offset=min*b;
-        const unsigned char *q=p+16+high*32+32*(g/2);
-        int shift=(g%2)*4;
-        for (int j=0;j<32;j++) {
-            int v=(q[j]>>shift)&15;
-            if (high) v|=((p[16+j]>>g)&1)<<4;
-            out[g*32+j]=d*v-offset;
+        int c=g<4 ? s[g+1]&63 : (s[g+5]&15) | ((s[g-3]>>6)<<4);
+        int e=g<4 ? s[g+5]&63 : (s[g+5]>>4) | ((s[g+1]>>6)<<4);
+        float d0=scale*a,m0=min*b,d1=scale*c,m1=min*e;
+        if (high) {
+            for (int j=0;j<32;j++) {
+                int v=q[j],h=p[16+j]>>g;
+                out[j]=d0*((v&15)|((h&1)<<4))-m0;
+                out[j+32]=d1*((v>>4)|((h&2)<<3))-m1;
+            }
+        } else {
+            // The full Q4_K codebook takes half as many multiplies.
+            float lo[16],hi[16];
+            for (int j=0;j<16;j++) {
+                lo[j]=d0*j-m0;
+                hi[j]=d1*j-m1;
+            }
+            for (int j=0;j<32;j++) {
+                int v=q[j];
+                out[j]=lo[v&15];
+                out[j+32]=hi[v>>4];
+            }
         }
+        q+=32;
+        out+=64;
     }
 }
 
