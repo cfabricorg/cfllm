@@ -43,6 +43,7 @@ class Slot:
     seeded: bool = False
     seed_error: bool = False
     evictions: int = 0
+    startup_ms: float = 0
 
 
 class Workers:
@@ -73,7 +74,7 @@ class Workers:
     def snapshot(self):
         with self.changed:
             return {k: dict(active=s.active, queued=s.waiting, pid=s.proc.pid if s.proc else None,
-                            loading=s.loading, starts=s.starts, crashes=s.crashes,
+                            loading=s.loading, starts=s.starts, crashes=s.crashes, startup_ms=s.startup_ms,
                             evictions=s.evictions, seeded=s.seeded, seed_error=s.seed_error,
                             reload_pending=s.reload) for k, s in self.slots.items()}
 
@@ -98,8 +99,19 @@ class Workers:
         with self.changed:
             s = self.slots.get(m.name, Slot())
             cold = m.name in self.managed and not s.proc
-            return (s.retry > time.monotonic() or (cold and not self._fits(m)),
-                    (s.active + s.waiting) / m.capacity, cold)
+            # An idle worker is replaceable. Only active reservations can
+            # prevent the scheduler making room for a better model.
+            blocked = s.retry > time.monotonic()
+            if cold:
+                busy = [x for x in self._loaded()
+                        if self.slots[x.name].active or self.slots[x.name].waiting]
+                blocked |= len(busy) >= self.limit or bool(self.budget and
+                           m.memory_mb + sum(x.memory_mb for x in busy) > self.budget)
+            return blocked, (s.active + s.waiting) / m.capacity, cold
+
+    def startup_ms(self, m):
+        with self.changed:
+            return self.slots[m.name].startup_ms or 1000
 
     def _stop(self, s):
         proc = s.proc
@@ -218,7 +230,9 @@ class Workers:
         try:
             if start:
                 try:
+                    begin = time.monotonic()
                     self._wait_for_start(m, s)
+                    s.startup_ms = 1000 * (time.monotonic() - begin)
                 except Exception:
                     with self.changed:
                         self._failed(s)

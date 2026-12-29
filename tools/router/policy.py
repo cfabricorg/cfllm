@@ -202,6 +202,7 @@ class Policy:
         if not pool:
             raise Refused(503, "no eligible model available")
         pressure = {m.name: self.pool.pressure(m) for m in pool}
+        startup = {m.name: self.pool.startup_ms(m) for m in pool if pressure[m.name][2]}
         with self.history.lock:
             turn = self.turn[task]
             self.turn[task] += 1
@@ -217,11 +218,9 @@ class Policy:
                 if self.strategy != "adaptive":
                     return failed, priority, load >= 1
                 r = self.history.records.get((m.name, task), Record())
-                # Try unseen routes, then trade latency and queue length against
-                # explicit quality. Do not unload a healthy worker just to probe.
-                delay = r.latency_ms or 1
+                delay = (r.latency_ms or 1) * (1 + load) + startup.get(m.name, 0)
                 penalty = 1 + (1 - r.quality) * 4 if r.ratings else 1
                 return (failed, priority, unavailable, load >= 1, r.ratings > 0 and r.quality < .5,
-                        cold, delay * (1 + load) * penalty)
+                        cold and not r.calls, delay * penalty)
             pool.sort(key=rank)
         return task, pool, False
