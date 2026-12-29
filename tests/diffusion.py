@@ -125,4 +125,23 @@ with tempfile.TemporaryDirectory() as root:
     profile.write_text(settings + "typo = 1\n")
     run("train", profile, text, fail=True)
     serve(model)
+    # Exercise the benchmark parser offline, including warmup exclusion,
+    # separate answer text, and a prompt which looks like an option.
+    stub = base / "cfllm"
+    stub.write_text("""#!/bin/sh
+echo answer
+echo 'BD3LM CUDA-packed block=32 device_bytes=1234 load_ms=5' >&2
+for elapsed in 900 10 30; do
+    echo "diffusion sample=1 prompt=3 generated=4 passes=2 first_ms=2 elapsed_ms=$elapsed" >&2
+done
+""")
+    stub.chmod(0o755)
+    bench = Path("tools/bench-diffusion.py").resolve()
+    records = subprocess.check_output(["python3", bench, "--prompt=--flag", "--repeat", "2",
+                                       "--causal", "ar"], cwd=base, text=True)
+    records = list(map(json.loads, records.splitlines()))
+    assert [r["model"] for r in records] == ["causal", "mdlm", "block", "block-q4"]
+    for row in records:
+        assert row["median_ms"] == 20 and row["tokens_per_second"] == 200
+        assert row["output"] == "answer" and row["joules_per_token"] is None
 print("Diffusion training, sampling, adapters and HTTP passed")
