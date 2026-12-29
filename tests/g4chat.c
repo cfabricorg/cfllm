@@ -118,6 +118,10 @@ static int check(const G4Tokenizer *t) {
     CHECK(matches(t,WEATHER ASK "]}",PREFIX "<|channel>thought\n<channel|>"));
     CHECK(matches(t,WEATHER ASK CALL RESULT "]}",PREFIX "<|tool_call>call:weather{city:" QUOTE "Paris" QUOTE
         "}<tool_call|><|tool_response>response:weather{value:" QUOTE "21" QUOTE "}<tool_response|>"));
+    CHECK(matches(t,"{" ASK CALL RESULT "]}","<bos><|turn>user\nWeather in Paris?<turn|>\n<|turn>model\n"
+        "<|tool_call>call:weather{city:" QUOTE "Paris" QUOTE "}<tool_call|>"
+        "<|tool_response>response:weather{value:" QUOTE "21" QUOTE "}<tool_response|>"));
+    CHECK(matches(t,"{" ASK CALL "]}",NULL));
     CHECK(matches(t,WEATHER ASK CALL "]}",NULL));
     CHECK(matches(t,WEATHER ASK RESULT "]}",NULL));
     CHECK(matches(t,WEATHER ASK CALL ",{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":\"4\"}]}",NULL));

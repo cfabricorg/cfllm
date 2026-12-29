@@ -214,7 +214,7 @@ static int used(G4Chat *c,const char *id) {
     return -1;
 }
 
-static int previous_call(Prompt *p,size_t call,G4Function **pending) {
+static int previous_call(Prompt *p,size_t call,size_t *pending) {
     G4Chat *c=p->c;
     Json *j=&c->j;
     if (c->used==G4_HISTORY || !equal(j,json_get(j,call,"type"),"function")) return 1;
@@ -222,23 +222,25 @@ static int previous_call(Prompt *p,size_t call,G4Function **pending) {
     if (!id || !*id || used(c,id)>=0) { free(id); return 1; }
     c->history[c->used++]=id;
     size_t fn=json_get(j,call,"function"),args=json_get(j,fn,"arguments");
-    char *name=json_string(j,json_get(j,fn,"name"));
+    // Clients may retire tools between turns. History still needs a
+    // valid function name and matching results, but grants no new calls.
+    *pending=json_get(j,fn,"name");
+    char *name=json_string(j,*pending);
+    if (!identifier(name)) { free(name); return 1; }
     G4Function *tool=lookup(c,name);
-    free(name);
-    if (!tool) return 1;
-    *pending=tool;
     // Accept both the CLI's object and OpenAI's serialized JSON arguments.
     char *raw=json_is(j,args,'"') ? json_string(j,args) : canonical(j,args);
     Json a={0};
     char *data=raw && json_parse(&a,raw) ? canonical(&a,1) : NULL;
-    int bad=!guide_accepts(tool->args,data);
+    int bad=!data || !json_is(&a,1,'{') || (tool && !guide_accepts(tool->args,data));
     if (!bad) {
         mark(p,G4_CALL);
         put(p,"call:");
-        put(p,tool->name);
+        put(p,name);
         value(p,&a,1);
         mark(p,G4_END_CALL);
     }
+    free(name);
     json_free(&a);
     free(raw);
     free(data);
@@ -249,7 +251,7 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
     G4Chat *c=p->c;
     Json *j=&c->j;
     size_t msg=*current,calls=json_get(j,msg,"tool_calls");
-    G4Function *pending[G4_TOOLS];
+    size_t pending[G4_TOOLS];
     int n=0,base=c->used;
     if (calls && !json_is(j,calls,'[')) return -1;
     for (size_t i=json_first(j,calls);i;i=json_next(j,calls,i)) {
@@ -265,12 +267,14 @@ static int history(Prompt *p,size_t msgs,size_t *current) {
         if (k<0 || k>=n || !pending[k]) return -1;
         mark(p,G4_RESPONSE);
         put(p,"response:");
-        put(p,pending[k]->name);
+        char *name=json_string(j,pending[k]);
+        put(p,name);
+        free(name);
         put(p,"{value:");
         string_field(p,j,json_get(j,item,"content"),0);
         put(p,"}");
         mark(p,G4_END_RESPONSE);
-        pending[k]=NULL;
+        pending[k]=0;
         *current=item;
     }
     content(p,j,json_get(j,msg,"content"),n!=0);
