@@ -307,6 +307,13 @@ FlashTokens *ft_open(const Flash *m) {
     return t;
 }
 
+int ft_reply_end(const FlashTokens *t) {
+    int family=t->s->family;
+    if (family==FLASH_GEMMA3 || t->chatml) return t->end;
+    if (family==FLASH_BITNET || family==FLASH_LLAMA3) return 128009;
+    return t->s->eos;
+}
+
 int ft_stop(const FlashTokens *t,int id) {
     if (t->s->family==FLASH_GEMMA3) return id==1 || id==t->end;
     if (id==t->s->eos) return 1;

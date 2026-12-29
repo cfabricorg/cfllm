@@ -42,6 +42,9 @@ void fs_free(FlashSession *q);
 // Tokenize after standard tool/schema rewriting for both HTTP and training.
 int fs_input(FlashSession *q,Json *j,int chat,int think,int cap);
 int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client);
+// Score rows known to the teacher. With prompt>0 the first row is the
+// last prompt position. Otherwise inputs starts with the previous label.
+int fs_features(FlashSession *q,int prompt,const int *inputs,int rows,float *hidden,float *logits);
 int fs_next(FlashSession *q,int remaining);
 int fs_bind(FlashSession *q);
 void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const Sampling *defaults,char **answer);

@@ -17,6 +17,7 @@
 #include "train/chat.h"
 #include "train/qwen3.h"
 #include "train/q3tune.h"
+#include "train/ftune.h"
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,7 +112,12 @@ static int prepare(int argc,char **argv) {
     return prepare_qwen3(argc,argv);
 }
 
+static int evaluate(int argc,char **argv) {
+    return argc>=3 && !strcmp(argv[2],"flash") ? flash_tune(argc,argv,0) : q3_eval(argc,argv);
+}
+
 static int train(int argc,char **argv) {
+    if (argc>=3 && !strcmp(argv[2],"flash")) return flash_tune(argc,argv,1);
     return argc>=3 && !strcmp(argv[2],"qwen3") ? q3_tune(argc,argv) : tune(argc,argv);
 }
 
@@ -193,11 +199,13 @@ static const Command commands[]={
         "  Choose tools,image,video,vision,audio,voice,mtp. Shared vision needs both image and video.",compact},
     {"tune","Train an adapter","tune PROFILE TRAIN.jsonl NEW_ADAPTER [options]\n"
         "  cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [options]\n"
+        "  cfllm tune flash GGUF|SHORTCUT TRAIN.jsonl NEW_ADAPTER [--cpu|--cuda] [--threads N]\n"
         "  --epochs N  --eval FILE  --resume FILE\n"
         "  Qwen3 adds --threads N, --lora head|qv and --cuda [--tensor-cores].\n"
         "  Q/V accepts --layers N  --rank N  --alpha F  --lr F  --accum N\n"
         "  --prefix-cache FILE reuses frozen Q/V inputs between runs.",train},
-    {"eval","Evaluate an adapter","eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]",q3_eval},
+    {"eval","Evaluate an adapter","eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]\n"
+        "  cfllm eval flash GGUF|SHORTCUT DATA.jsonl [--adapter FILE] [--threads N] [--cpu|--cuda]",evaluate},
     {"distill","Collect private teacher replies","distill MODEL PROMPTS.jsonl NEW.jsonl [-p PORT] [-n COUNT] [--teacher-system FILE]\n"
         "  Append FILE to the teacher system message only. Review answers for copied context.\n"
         "  Local teacher defaults to port 8181 and 256 tokens.",distill_chat},

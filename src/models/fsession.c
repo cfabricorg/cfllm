@@ -444,11 +444,11 @@ static int advance(FlashSession *q,int token,int predict) {
 // Retain the first greedy prediction alongside this worker's prompt KV.
 // Generated positions never overwrite the prompt. Any other prefill
 // invalidates the prediction before it can modify the KV or history.
-static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
+static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int capture) {
     FlashState *s=&q->state;
     if (n<1 || n>s->cap) return 1;
     q->sampling=*sampling;
-    s->sampling=q->engine->adapter || output_allowed || sampling->guide ||
+    s->sampling=capture || q->engine->adapter || output_allowed || sampling->guide ||
                 (sampling->temperature && sampling->top_k!=1);
     q->seed=sampling->seed<0 ? 1 : sampling->seed;
     int hybrid=s->model->shape->family==FLASH_HYBRID;
@@ -541,9 +541,46 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     return 0;
 }
 
+// Feed known assistant tokens through the same causal state used by chat.
+// A fresh prompt predicts the first label. Continuation batches start by
+// consuming the final known token from the preceding batch.
+int fs_features(FlashSession *q,int prompt,const int *inputs,int rows,float *hidden,float *logits) {
+    FlashState *s=&q->state;
+    const FlashShape *p=s->model->shape;
+    if (q->engine->adapter || rows<1 || prompt<0 || prompt>s->cap ||
+        rows>s->cap-(prompt ? prompt-1 : s->pos)) return 1;
+    if (prompt) {
+        Sampling greedy={0};
+        if (prefill(q,prompt,&greedy,-1,1) || flash_hidden(s,hidden,1)) return 1;
+        memcpy(logits,s->gpu ? fg_scores(s) : s->w->logits,p->vocab*sizeof(float));
+        hidden+=p->width;
+        logits+=p->vocab;
+        rows--;
+    } else if (!s->sampling || !s->pos) return 1;
+    while (rows) {
+        int best[4],pos=s->pos;
+        int tile=rows>=4 && flash_can_verify(s) &&
+            (!s->gpu || fg_schedule(p,pos+1)==fg_schedule(p,pos+4));
+        int n=tile ? 4 : 1;
+        memcpy(q->history+pos,inputs,n*sizeof(int));
+        if (tile) {
+            if (flash_verify4(s,inputs,best)) return 1;
+            flash_commit4(s,4);
+        } else if (flash_step(s,*inputs,best)) return 1;
+        if (flash_hidden(s,hidden,n)) return 1;
+        const float *scores=tile ? s->tile_scores : s->gpu ? fg_scores(s) : s->w->logits;
+        memcpy(logits,scores,n*p->vocab*sizeof(float));
+        inputs+=n;
+        hidden+=n*p->width;
+        logits+=n*p->vocab;
+        rows-=n;
+    }
+    return 0;
+}
+
 int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     active(q,1);
-    int rc=prefill(q,n,sampling,client);
+    int rc=prefill(q,n,sampling,client,0);
     active(q,-1);
     return rc;
 }

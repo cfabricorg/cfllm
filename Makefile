@@ -100,7 +100,8 @@ SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/head.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
 cfllm: src/train/q3lora.h src/train/fhead.h
-SERVER += src/train/fhead.c
+SERVER += src/train/fhead.c src/train/ftune.c
+cfllm: src/train/ftune.h
 SERVER += src/train/split.c src/train/distill.c
 SERVER += src/kernels/linear.c src/models/strata.c src/models/gptoss.c src/models/gptrun.c
 cfllm: src/kernels/linear.h src/models/gptrun.h
