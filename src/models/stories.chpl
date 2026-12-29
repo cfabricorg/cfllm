@@ -3,25 +3,34 @@
 use CTypes;
 use Math;
 
-proc dot(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)), n: int): real(32) {
+proc dot(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)), param n: int): real(32) {
     return + reduce [i in 0..<n] x[i] * w[i];
 }
 
 proc project(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
-             y: c_ptr(real(32)), rows: int, cols: int) {
-    for row in 0..<rows do y[row] = dot(x, w + row*cols, cols);
+             y: c_ptr(real(32)), rows: int, param cols: int)
+    where cols == 64 || cols == 172 {
+    // All output rows borrow the same input. Keep the row dot in this
+    // loop so each width specializes without a call per output.
+    forall row in 0..<rows {
+        const base = row*cols;
+        y[row] = + reduce [i in 0..<cols] x[i] * w[base+i];
+    }
 }
 
 proc rms(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)), y: c_ptr(real(32))) {
     const square = dot(x,x,64);
     const scale = 1.0:real(32) / sqrt(square / 64.0:real(32) + 1e-5:real(32));
-    forall i in 0..<64 do y[i] = x[i] * scale * w[i];
+    foreach i in 0..<64 {
+        const z = x[i] * scale;
+        y[i] = z * w[i];
+    }
 }
 
 proc rotate(x: c_ptr(real(32)), cosines: c_ptrConst(real(32)),
             sines: c_ptrConst(real(32)), heads: int) {
     for h in 0..<heads {
-        for j in 0..<4 {
+        for param j in 0..<4 {
             const i = h*8 + j*2;
             const c = cosines[j];
             const s = sines[j];
@@ -40,7 +49,10 @@ proc attend(q: c_ptrConst(real(32)), keys: c_ptrConst(real(32)),
             outHead: c_ptr(real(32)), length: int) {
     var peak = -3.4e38:real(32);
     for t in 0..<length {
-        const score = dot(q, keys + t*32, 8) * 0.3535533905932738:real(32);
+        const base = t*32;
+        var product: real(32);
+        for param i in 0..<8 do product += q[i] * keys[base+i];
+        const score = product * 0.3535533905932738:real(32);
         scores[t] = score;
         peak = max(peak,score);
     }
@@ -65,16 +77,16 @@ proc residual(x: c_ptr(real(32)), update: c_ptrConst(real(32))) {
 export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
                             values: c_ptr(real(32)), buf: c_ptr(real(32)),
                             token: int, pos: int, sample: int, rows: int): int {
-    const attNorm = 512*64;
-    const wq = attNorm + 5*64;
-    const wk = wq + 5*64*64;
-    const wv = wk + 5*32*64;
-    const wo = wv + 5*32*64;
-    const ffnNorm = wo + 5*64*64;
-    const gate = ffnNorm + 5*64;
-    const down = gate + 5*172*64;
-    const up = down + 5*64*172;
-    const finalNorm = up + 5*172*64;
+    param attNorm = 512*64;
+    param wq = attNorm + 5*64;
+    param wk = wq + 5*64*64;
+    param wv = wk + 5*32*64;
+    param wo = wv + 5*32*64;
+    param ffnNorm = wo + 5*64*64;
+    param gate = ffnNorm + 5*64;
+    param down = gate + 5*172*64;
+    param up = down + 5*64*172;
+    param finalNorm = up + 5*172*64;
     const cosines = finalNorm + 64 + pos*4;
     const sines = cosines + 512*4;
 
@@ -109,13 +121,14 @@ export proc cf_stories_step(w: c_ptrConst(real(32)), keys: c_ptr(real(32)),
     rms(buf,w + finalNorm,buf + 64);
     // After attention the 512 score slots can hold sampling logits.
     if sample == 2 {
-        forall id in 0..<rows do buf[600+id] = dot(buf + 64,w + id*64,64);
+        project(buf + 64,w,buf + 600,rows,64);
         return 0;
     }
     var best = 0;
     var high = dot(buf + 64,w,64);
     for id in 1..<rows {
-        const score = dot(buf + 64,w + id*64,64);
+        const base = id*64;
+        const score = + reduce [i in 0..<64] buf[64+i] * w[base+i];
         if score > high {
             high = score;
             best = id;
