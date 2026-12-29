@@ -15,7 +15,7 @@ typedef struct {
 enum { G4_GRIDS=14*G4_LAYERS+3 };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
-    float winners[2*HEAD_ROWS*HEAD_PARTS];
+    float winners[2*HEAD_ROWS*HEAD_PARTS],logits[G4_VOCAB];
 } G4Control;
 
 struct G4Cuda {
@@ -155,7 +155,7 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
 }
 
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
-                    const float *global,int *best) {
+                    const float *global,int *best,float *scores) {
     if (!g || (pos && pos!=g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
     // A new prompt starts at zero. Causal attention only reads rows written since then.
     g->pos=pos;
@@ -191,11 +191,12 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     if (!bad && best) {
         unsigned long args[]={(unsigned long)s->logits,(unsigned long)g->device->winners,G4_VOCAB};
         bad=g4_norm(g,1,s->x+(n-1)*G4_D,m->norm,s->h,0,NULL) ||
-            g4_project(g,&m->embed,s->h,s->logits,1) ||
-            g4_grid(g,g->top,HEAD_PARTS/4,128,args,sizeof(args));
+            g4_project(g,&m->embed,s->h,scores ? g->device->logits : s->logits,1) ||
+            (!scores && g4_grid(g,g->top,HEAD_PARTS/4,128,args,sizeof(args)));
     }
     if (check(sync_stream(WORKER_STREAM),"synchronize Gemma") || bad) return 1;
-    if (best) {
+    if (scores) memcpy(scores,g->host->logits,sizeof(g->host->logits));
+    else if (best) {
         const float *scores=g->host->winners;
         int chosen=0;
         for (int i=0;i<HEAD_PARTS;i++) {

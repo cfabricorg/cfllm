@@ -9,6 +9,6 @@
 typedef struct G4Cuda G4Cuda;
 int cuda_g4_open(const G4Model *m,int cap,G4Cuda **result);
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
-                    const float *global,int *best);
+                    const float *global,int *best,float *scores);
 void cuda_g4_close(G4Cuda *g);
 #endif

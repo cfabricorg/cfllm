@@ -13,11 +13,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 extern float cf_dot(const float *,const float *,int);
 
 typedef struct {
     int pos,cap,best,pending;
+    Sampling sampling;
+    unsigned rng;
     G4Cuda *gpu;
     Linear linear;
     float *cache;
@@ -136,8 +139,9 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
         angles(s->local+256*r,256,s->pos+r,10000,NULL);
         angles(s->global+512*r,512,s->pos+r,1000000,m->freq);
     }
+    int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
     if (s->gpu) {
-        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best)) return 1;
+        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? s->logits : NULL)) return 1;
     } else {
         float *kv=s->cache;
         for (int i=0;i<G4_LAYERS;i++) {
@@ -157,6 +161,15 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
                 if (s->logits[i]>s->logits[*best]) *best=i;
             }
         }
+    }
+    if (sample) {
+        // Gemma applies the final soft cap before temperature and top-p.
+        for (int i=0;i<G4_VOCAB;i++) {
+            if (!isfinite(s->logits[i])) return 1;
+            s->logits[i]=30*tanhf(s->logits[i]/30);
+        }
+        *best=sample_row(&s->sampling,&s->rng,s->logits,G4_VOCAB,NULL,NULL);
+        if (*best<0) return 1;
     }
     s->pos+=n;
     return 0;
@@ -228,6 +241,8 @@ int g4_start(const char *path,int device) {
 int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
     if (g4_chat_prompt(chat,model.tokenizer,json) || limit<1 || limit>G4_CONTEXT-chat->n+1)
         return -1;
+    worker->sampling=chat->sampling;
+    worker->rng=chat->sampling.seed<0 ? (unsigned)time(NULL) : (unsigned)chat->sampling.seed;
     return prefill(&model,worker,chat->ids,chat->n) ? -2 : chat->n;
 }
 

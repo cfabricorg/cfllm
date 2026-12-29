@@ -38,8 +38,10 @@ int main(void) {
     Request gemma={.model=LOCAL_GEMMA4};
     if (parse_local(tools,1,&gemma) || gemma.prompt!=tools || !gemma.stream ||
         gemma.limit!=20 || !strstr(gemma.prompt,"\"ping\"")) return 10;
-    gemma.sampling.temperature=1;
-    if (!parse_local(tools,1,&gemma)) return 11;
+    char sampled[]="{\"model\":\"gemma4\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],"
+        "\"temperature\":0.7,\"top_p\":0.95,\"seed\":45,\"chat_template_kwargs\":{\"enable_thinking\":true}}";
+    if (parse_local(sampled,1,&gemma) || gemma.sampling.temperature!=0.7 ||
+        gemma.sampling.top_p!=0.95 || gemma.sampling.seed!=45) return 11;
     if (prompt("está","está") || prompt("est\\u00e1","está") ||
         prompt("\\ud83d\\ude80\\n\\t\\b\\f","🚀\n\t\b\f") ||
         prompt("\\ud800",NULL) || prompt("\\udfff",NULL) ||

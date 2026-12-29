@@ -302,7 +302,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     req.model=model;
     req.sampling=*defaults;
     if (parse_local(json,chat,&req)) {
-        fail(client,400,model==LOCAL_GEMMA4 ? "Expected gemma4:31b, text messages and greedy decoding (temperature 0)" :
+        fail(client,400,model==LOCAL_GEMMA4 ? "Expected model gemma4:31b, chat messages and valid sampling options" :
             s && chat ? "Expected stories260K, one user message and valid sampling options" :
             "Check the loaded model, prompt or messages, and sampling options");
         return;
@@ -310,7 +310,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
     double start=seconds();
     QGeneration g;
     QChat c={0};
-    G4Chat gc={0};
+    G4Chat gc={.sampling=req.sampling};
     int prompt;
     if (model==LOCAL_GEMMA4) prompt=g4_begin_chat(&gc,req.prompt,req.limit);
     else if (model==LOCAL_QWEN3) prompt=q3_begin(&c,req.prompt,req.limit,&req.sampling);

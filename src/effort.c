@@ -163,7 +163,8 @@ int parse_local(char *json, int chat, Request *req) {
     char *end = value_end(space(json));
     if (!end || *space(end)) return -1;
     if (find_field(json,"\"model\"",&f)!=1 || *f.start!='"' ||
-        !match(f.start+1,f.end-1,local_name(req->model))) return -1;
+        (!match(f.start+1,f.end-1,local_name(req->model)) &&
+         !(req->model==LOCAL_GEMMA4 && match(f.start+1,f.end-1,"gemma4")))) return -1;
     int has = find_field(json,"\"stream\"",&f);
     if (has < 0) return -1;
     req->stream = has && match(f.start,f.end,"true");
@@ -218,7 +219,7 @@ int parse_local(char *json, int chat, Request *req) {
         has=find_field(json,"\"max_reasoning_tokens\"",&f);
         if (has<0 || (has && !match(f.start,f.end,"0"))) return -1;
         if (!chat || find_field(json,"\"messages\"",&f)!=1 || *f.start!='[') return -1;
-        if (req->model==LOCAL_GEMMA4 && (req->sampling.temperature!=0 || req->sampling.guide ||
+        if (req->model==LOCAL_GEMMA4 && (req->sampling.guide ||
             find_field(json,"\"response_format\"",&f))) return -1;
         req->prompt=json;
         return 0;

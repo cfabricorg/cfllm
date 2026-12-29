@@ -47,7 +47,9 @@ try:
                 messages=[dict(role="user", content="What is 2+2? Answer with one digit.")])
     request(chat, dict(body, max_tokens=1024), 400)
     request(chat, dict(body, model="other"), 400)
-    request(chat, dict(body, temperature=1), 400)
+    request(chat, dict(body, temperature=3), 400)
+    sampled = json.loads(request(chat, dict(body, temperature=0.1, seed=42, top_k=16, top_p=0.95)))
+    assert sampled["choices"][0]["message"]["content"].strip() == "4", sampled
     request("/v1/completions", body, 404)
     reply = json.loads(request(chat, body))
     assert reply["model"] == model["id"]

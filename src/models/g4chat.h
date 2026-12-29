@@ -12,6 +12,7 @@ typedef struct {
 } G4Function;
 
 typedef struct {
+    Sampling sampling;
     Json j;
     char *body;
     const G4Tokenizer *tokenizer;
