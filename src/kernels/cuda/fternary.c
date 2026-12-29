@@ -3,9 +3,20 @@
 // One byte holds four ternary weights at offsets 0,32,64,96.
 // Integer partial sums and the warp total are exact for these widths.
 void fternary(const unsigned char *w,const signed char *x,const float *scales,float *out,
-              unsigned rows,unsigned cols,unsigned tile,float scale) {
+              unsigned rows,unsigned cols,unsigned tile,const unsigned char *second,float *out2,
+              unsigned next,const unsigned char *third,float *out3) {
     unsigned lane=cf_cuda_lane(),row=__cf_tid()/32;
-    if (row>=rows) return;
+    if (row>=rows) {
+        row-=rows;
+        if (row<next) { w=second; out=out2; }
+        else {
+            row-=next;
+            if (!third || row>=next) return;
+            w=third; out=out3;
+        }
+        rows=next;
+    }
+    float scale=*(const float *)(w+rows*(cols/4));
     w+=row*(cols/4)+lane;
     int a=0,b=0,c=0,d=0;
     for (unsigned j=lane;j<cols;j+=128) {

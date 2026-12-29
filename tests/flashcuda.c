@@ -39,9 +39,12 @@ static int ternary_projection(void) {
     }
     for (int t=0;t<4;t++) for (int j=0;j<cols;j++)
         cpu->x[t*cols+j]=(t==0 ? 0 : (j ? (j*7%229-114)*0.5f : -127.f)*(1<<t));
+    *(float *)(cpu->weights+rows*cols/4)=0.125f;
     for (int count=1;count<=4;count+=3) {
         GRID(quant,count,256,ADDR(x),ADDR(packed),ADDR(prob),cols);
-        GRID(dot,2,128,ADDR(weights),ADDR(packed),ADDR(prob),ADDR(y),rows,cols,count==4,fg_float(0.125f));
+        GRID(dot,6,128,ADDR(weights),ADDR(packed),ADDR(prob),ADDR(y),rows,cols,count==4,
+             ADDR(weights),ADDR(y+28),rows,ADDR(weights),ADDR(y+56));
+        if (memcmp(cpu->y,cpu->y+28,rows*count*4) || memcmp(cpu->y,cpu->y+56,rows*count*4)) return 1;
         for (int t=0;t<count;t++) for (int i=0;i<rows;i++) {
             int sum=0;
             for (int j=0;j<cols;j++) {

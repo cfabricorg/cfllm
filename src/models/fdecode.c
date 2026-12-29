@@ -84,8 +84,7 @@ typedef struct {
     int count;
 } TernaryRows;
 
-static void ternary_rows(void *arg,int lane,int lanes) {
-    TernaryRows *r=arg;
+static void ternary_matrix(TernaryRows *r,int lane,int lanes) {
     const FlashMatrix *m=r->m;
     for (int i=m->rows*lane/lanes;i<m->rows*(lane+1)/lanes;i++) {
         const unsigned char *w=m->data+(long)i*m->stride;
@@ -94,37 +93,51 @@ static void ternary_rows(void *arg,int lane,int lanes) {
             for (int k=0;k<32;k++) {
                 int bits=w[k];
                 int a=(bits>>6)-1,b=((bits>>4)&3)-1,c=((bits>>2)&3)-1,d=(bits&3)-1;
-                for (int t=0;t<r->count;t++) {
-                    const signed char *p=r->q+t*m->cols+j+k;
-                    sum[t]+=a*p[0]+b*p[32]+c*p[64]+d*p[96];
-                }
+#define DOT(t) { const signed char *p=r->q+t*m->cols+j+k; sum[t]+=a*p[0]+b*p[32]+c*p[64]+d*p[96]; }
+                DOT(0)
+                if (r->count==4) { DOT(1) DOT(2) DOT(3) }
+#undef DOT
             }
         }
         for (int t=0;t<r->count;t++) r->out[t*m->rows+i]=sum[t]*r->scale[t];
     }
 }
 
-static void ternary(FlashState *s,const FlashMatrix *m,const float *x,float *out,int count) {
-    float scale;
-    memcpy(&scale,m->data+(long)m->stride*m->rows,4);
+static void ternary_rows(void *arg,int lane,int lanes) {
+    TernaryRows *group=arg;
+    for (int i=0;i<3 && group[i].m;i++) ternary_matrix(group+i,lane,lanes);
+}
+
+// Q/K/V and gate/up share an input. Quantize once and submit all their
+// rows together. The second and third matrix, when both present, have
+// the same output width. Each matrix keeps its own trailing scale.
+static void ternary(FlashState *s,const float *x,int count,const FlashMatrix *m,float *out,
+                    const FlashMatrix *n,float *y,const FlashMatrix *v,float *z) {
     signed char *q=(signed char *)s->w->experts;
     if (s->gpu) {
         FAddr a[]={(FAddr)x,(FAddr)q,(FAddr)s->w->scores,m->cols};
         fg_launch(s,FQUANT,count,256,a,sizeof(a));
         FAddr b[]={fg_weight(s,m->data),(FAddr)q,(FAddr)s->w->scores,(FAddr)out,
-                   m->rows,m->cols,count==4,fg_float(scale)};
-        fg_launch(s,FTERNARY,(m->rows+3)/4,128,b,sizeof(b));
+                   m->rows,m->cols,count==4,n ? fg_weight(s,n->data) : 0,(FAddr)y,
+                   n ? n->rows : 0,v ? fg_weight(s,v->data) : 0,(FAddr)z};
+        int rows=m->rows+(n ? n->rows : 0)+(v ? v->rows : 0);
+        fg_launch(s,FTERNARY,(rows+3)/4,128,b,sizeof(b));
         return;
     }
-    TernaryRows r={m,q,out,{0},count};
+    TernaryRows group[]={{m,q,out,{0},count},{n,q,y,{0},count},{v,q,z,{0},count}};
     for (int t=0;t<count;t++,x+=m->cols,q+=m->cols) {
         float peak=1e-5f;
         for (int j=0;j<m->cols;j++) if (fabsf(x[j])>peak) peak=fabsf(x[j]);
         float factor=127.f/peak;
         for (int j=0;j<m->cols;j++) q[j]=(signed char)((x[j]*factor+12582912.f)-12582912.f);
-        r.scale[t]=scale*(1.f/factor);
+        for (int i=0;i<3 && group[i].m;i++) {
+            const FlashMatrix *w=group[i].m;
+            float scale;
+            memcpy(&scale,w->data+(long)w->stride*w->rows,4);
+            group[i].scale[t]=scale*(1.f/factor);
+        }
     }
-    q_parallel(ternary_rows,&r);
+    q_parallel(ternary_rows,group);
 }
 
 static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,const int *ids) {
@@ -147,7 +160,7 @@ static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float 
 }
 
 static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int n,int step,int routed) {
-    if (m->type==FLASH_I2_S) { ternary(s,m,x,out,1); return; }
+    if (m->type==FLASH_I2_S) { ternary(s,x,1,m,out,NULL,NULL,NULL,NULL); return; }
     const int *ids=routed ? s->w->ids : NULL;
     if (s->gpu) {
         project_gpu(s,m,x,out,n,step,ids);
@@ -308,7 +321,10 @@ static void gated_rows(void *arg,int lane,int lanes) {
 static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,int n) {
     FlashWork *w=s->w;
     int gemma=s->model->shape->family==FLASH_GEMMA3;
-    if (s->gpu || s->linear || gemma || gate->type==FLASH_I2_S) {
+    if (gate->type==FLASH_I2_S) {
+        ternary(s,w->h,1,gate,w->gate,up,w->up,NULL,NULL);
+        activate(s,w->gate,w->up,gate->rows);
+    } else if (s->gpu || s->linear || gemma) {
         project(s,gate,w->h,w->gate,n,0,gate->slices>1);
         project(s,up,w->h,w->up,n,0,gate->slices>1);
         if (gemma) cf_geglu(w->gate,w->up,gate->rows*n);
@@ -565,9 +581,12 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
         project(s,&b->o,w->heads,w->out,1,0,0);
     } else {
         int step=p->head*(p->family==FLASH_HYBRID ? 2 : 1);
-        project(s,&b->q,w->h,w->q,1,0,0);
-        project(s,&b->k,w->h,w->k,1,0,0);
-        project(s,&b->v,w->h,w->v,1,0,0);
+        if (b->q.type==FLASH_I2_S) ternary(s,w->h,1,&b->q,w->q,&b->k,w->k,&b->v,w->v);
+        else {
+            project(s,&b->q,w->h,w->q,1,0,0);
+            project(s,&b->k,w->h,w->k,1,0,0);
+            project(s,&b->v,w->h,w->v,1,0,0);
+        }
         if (b->qb.data) {
             add(s,w->q,(const float *)b->qb.data,b->qb.cols);
             add(s,w->k,(const float *)b->kb.data,b->kb.cols);
@@ -662,7 +681,7 @@ int flash_can_tile(const FlashState *s) {
 }
 
 static void four_project(FlashState *s,const FlashMatrix *m,const float *x,float *out,int step) {
-    if (m->type==FLASH_I2_S) { ternary(s,m,x,out,4); return; }
+    if (m->type==FLASH_I2_S) { ternary(s,x,4,m,out,NULL,NULL,NULL,NULL); return; }
     if (!s->gpu) {
         if (s->linear) {
             if (s->linear(m->type,m->data,NULL,1,m->rows,m->cols,x,out,4)) s->failed=1;
@@ -813,9 +832,12 @@ static void dense_attention(FlashState *s,DenseTile *w,const FlashLayer *b,unsig
     const FlashShape *p=s->model->shape;
     int d=p->head,h=d*p->heads,k=d*p->kv;
     int step=p->family==FLASH_HYBRID ? 2*d : d;
-    four_project(s,&b->q,w->h,w->q,0);
-    four_project(s,&b->k,w->h,w->k,0);
-    four_project(s,&b->v,w->h,w->v,0);
+    if (b->q.type==FLASH_I2_S) ternary(s,w->h,4,&b->q,w->q,&b->k,w->k,&b->v,w->v);
+    else {
+        four_project(s,&b->q,w->h,w->q,0);
+        four_project(s,&b->k,w->h,w->k,0);
+        four_project(s,&b->v,w->h,w->v,0);
+    }
     if (s->failed) return;
     if (b->qb.data) for (int i=0;i<4;i++) {
         add(s,w->q+i*h,(const float *)b->qb.data,h);
@@ -889,8 +911,11 @@ static void dense_feed(FlashState *s,DenseTile *w,const FlashLayer *b) {
             memcpy(w->out+i*width,s->w->out,width*sizeof(float));
         }
     } else if (b->gate.data) {
-        four_project(s,&b->gate,w->h,gate,0);
-        four_project(s,&b->up,w->h,up,0);
+        if (b->gate.type==FLASH_I2_S) ternary(s,w->h,4,&b->gate,gate,&b->up,up,NULL,NULL);
+        else {
+            four_project(s,&b->gate,w->h,gate,0);
+            four_project(s,&b->up,w->h,up,0);
+        }
         if (s->failed) return;
         if (s->model->shape->family==FLASH_GEMMA3) cf_geglu(gate,up,4*f);
         else activate(s,gate,up,4*f);

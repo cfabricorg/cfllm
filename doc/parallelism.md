@@ -628,7 +628,9 @@ Each lane applies four signs to adjacent activations and shares the
 scale and signs over four prompt or verification positions.
 For I2_S, `fquant` reduces each token's maximum absolute activation in one
 block and `fternary` assigns a warp to each packed row. Each lane accumulates
-four signed A8 products per byte. Both kernels use request-local scratch.
+four signed A8 products per byte. Q/K/V share a quantization pass and
+a projection grid, as do the gate and up matrices. Both kernels use
+request-local scratch.
 `fproject` assigns a warp to each packed row
 and expert or head slice. A single input uses the sliced projection
 kernels for dense and routed K matrices. For four prompt rows, `fq4x4`,
