@@ -237,7 +237,7 @@ int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
     seq.sampling=*sampling;
     seq.remaining=limit;
     const char *disable=getenv("CFLLM_GPT_NO_DRAFT");
-    cf_lookup_init(&seq.lookup,sampling,disable || getenv("CFLLM_GPT_SERIAL") ? 0 : 4);
+    cf_lookup_init_scored(&seq.lookup,sampling,disable || getenv("CFLLM_GPT_SERIAL") ? 0 : 4);
     seq.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
     int keep=0;
     // Replay the last prompt row even on a full match for fresh logits.
