@@ -1,8 +1,8 @@
 # ollama pull tev1:0.8b
 # ./cfllm etc/systemone.toml
-# POST http://127.0.0.1:8186/v1/systemone
+# POST http://127.0.0.1:8191/v1/systemone
 [server]
-port = 8186
+port = 8191
 workers = 4
 max_body_bytes = 8388608
 idle_seconds = 120

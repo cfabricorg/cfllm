@@ -19,6 +19,81 @@ Only [forwarding profiles](serving.md#forward-requests) accept
 `POST /v1/responses`. Proxied requests depend on the upstream provider's
 capabilities.
 
+## System One decisions
+
+Use `POST /v1/systemone` to choose among named options, estimate a
+probability, or score an ordered scale. A decision does not execute a
+tool or generate its arguments. Keep a chat model for those arguments
+and the final answer.
+
+For [Tev1](https://ollama.com/library/tev1), start Ollama on port 11434
+and run the [System One profile](../etc/systemone.toml).
+
+```sh
+ollama pull tev1:0.8b
+./cfllm etc/systemone.toml
+```
+
+In another terminal, try a tool decision.
+
+```sh
+curl -sS http://127.0.0.1:8191/v1/systemone \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "tev1:0.8b",
+    "state": "What is the weather in Madrid?",
+    "questions": {
+      "tool": {
+        "type": "choice",
+        "instructions": "Select the single tool needed next.",
+        "criteria": {"none": "No tool required", "weather": "Get the current weather for a city"}
+      }
+    }
+  }'
+```
+
+Read `answers.tool.choice`. Each question has a name, a `type`, and
+`instructions`. Multiple questions can use the same `state` string,
+object or array in one request. The response includes `usage.input_tokens`
+and `usage.output_tokens`.
+
+| Type | `criteria` | Result under `answers.<name>` |
+|---|---|---|
+| `choice` | Object with option names and descriptions | `choice`, `probabilities`, `confidence` |
+| `noul` | Optional object describing `"true"` and `"false"` | `noul` is the probability of true |
+| `score` | Ordered descriptions such as `["poor","fair","good"]` | `score` is the expected zero-based index, with `legend`, `probabilities` and `confidence` |
+
+Both the Ollama profile and [native Gemma 4](../etc/gemma4.toml)
+support `GET /api/tags` and `POST /api/show` for decision model discovery.
+For PMAI, keep your current chat provider and configure the tool selector.
+
+```text
+/provider add decisions http://127.0.0.1:8191 --kind systemone
+/model list decisions
+/model -tool decisions::tev1:0.8b
+/set tool.systemone true
+```
+
+For native inference, use port 8181 and model `gemma4:31b`. Gemma runs
+one prompt per question, reusing common prefix tiles. It computes a
+softmax over the candidate letters only. Confidence measures how
+concentrated that distribution is. These scores are uncalibrated.
+Evaluate them on your own data before using them for approval decisions.
+Input usage counts all rendered prompts including cached tokens. Output
+usage is zero. Native requests allow up to 64 KiB, 1–64 questions,
+2–26 choices or 2–10 score levels, without images or streaming.
+The Ollama profile passes the original body to the selected model,
+whose own limits apply.
+
+To time local REST calls with real models, run
+`python3 tests/systemone.py tev1:0.8b 30` or
+`python3 tests/systemone.py gemma4:31b 8` from the repository root.
+The Gemma benchmark needs CUDA. The test starts a temporary cfllm server,
+reports the first tool call separately, then measures sequential requests
+with varying inputs. An already resident Ollama model stays warm across
+cfllm restarts. Measure latency per request, since decisions can return
+zero generated tokens.
+
 ## Stream a reply
 
 Start [TinyStories on port 9000](getting-started.md#serve-the-same-model).

@@ -43,6 +43,13 @@ For Ollama, `./cfllm etc/gptoss-ollama.toml` uses the
 and forwards to Ollama on 11434. Use `./cfllm inspect etc/gptoss-ollama.toml`
 to inspect the [linked GPT-OSS weights](gpt-oss.md#build-and-link-the-model).
 
+For [System One decisions](api.md#system-one-decisions), run
+`./cfllm etc/systemone.toml` on port 8191. This profile relays decision
+requests and model discovery to local Ollama. To share a single API base
+between chat and decisions, run `./cfllm etc/auto.toml` on port 8180.
+Its [named backends](gemma-specialization.md) send `/v1/systemone`
+to Tev1 on Ollama and `/v1/chat/completions` to the configured chat workers.
+
 ## Server workers
 
 A direct GGUF server starts with one worker on port 8187. Flash uses

@@ -141,7 +141,8 @@ policy. Choose rules from your own held-out evaluation. To balance two
 replicas, give both the same eligibility rules and leave `fallback` off.
 
 Each `[[router.backends]]` table needs a unique `name`, the provider's
-`model` ID, and the API base `url` ending before `/chat/completions`.
+`model` ID, and the API base `url` ending before `/chat/completions` or
+`/systemone`.
 Use HTTPS for remote providers. Local HTTP workers use
 `http://127.0.0.1:PORT/v1` or `http://localhost:PORT/v1`. Set `key_env`
 to the name of an environment variable holding the provider's bearer
@@ -149,6 +150,13 @@ token. The router never forwards incoming credentials or follows redirects.
 Requests, including tool arguments, can reach every configured eligible
 provider on retry. Only configure providers allowed to receive that data.
 
+- Set `systemone = true` for a dedicated [decision backend](api.md#system-one-decisions).
+  Chat and decision requests have separate eligible backends, even when
+  pinned by name. Use separate entries if a server handles both. Only chat
+  entries accept `match`, `tools` and `drop_effort`. For decisions the
+  router checks each requested answer before delivering a successful
+  response. Missing answers, unknown choices and out-of-range numbers
+  can trigger fallback to another configured decision backend.
 - `max_bytes` bounds the original request body for automatic selection.
   `match` requires a case-sensitive substring in the last user's text.
   `tools = true` permits tool declarations and tool history. Direct aliases
