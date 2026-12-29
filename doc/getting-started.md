@@ -182,6 +182,32 @@ fit in device memory for a one-time upload. If the file or KV allocation
 is too large, [staged CUDA](gpu.md#memory-and-execution) uses GPU projections
 and host attention. Radeon uses this split with `make hip` and `--hip`.
 
+#### Convert a GGUF for the packed CUDA path
+
+`quantize` accepts a single GGUF path or model shortcut. It defaults to
+`q4_k`. Use `q6_k` to retain more precision when converting a higher
+precision source. Converting a low-bit source again can lose quality.
+Increasing its bit depth cannot recover information already discarded.
+
+```sh
+./cfllm quantize gemma4:31b --dry-run
+./cfllm quantize gemma4:31b build/models/gemma4-31b-q4_k.gguf q4_k
+./cfllm --cuda -n 16 run build/models/gemma4-31b-q4_k.gguf 'What is 2+2?'
+```
+
+The converter refuses existing destinations and unsupported tensor
+encodings. It converts matrix and expert tensors ending in `.weight`
+whose row width is a multiple of 256. It preserves normalization and
+router weights, vectors, incompatible widths and tensors already in the
+target format. It keeps the tokenizer and rebuilds the aligned offsets.
+The command supports the GGML formats cfllm can unpack. Model architecture
+support and shape requirements for inference still apply.
+
+For the pinned Gemma file, 55 tensors change from Q6_K to Q4_K.
+That saves 1,036,062,720 bytes. Compare task accuracy and decode speed
+before switching a server. To try the copy in the bundled server profile,
+set `weights = "../build/models/gemma4-31b-q4_k.gguf"` under `[gemma4]`.
+
 #### Choose a context size
 
 The default is 8,192 tokens. The model supports up to 262,144 tokens.

@@ -23,4 +23,5 @@ long gguf_bytes(const GgufTensor *t);
 int gguf_string(FILE *f,char *s,long capacity);
 int gguf_probe(const char *path,GgufInfo *info,int directory);
 int gguf_magic(const char *path);
+int gguf_quantize(const char *path,const char *dest,const char *format);
 #endif

@@ -462,6 +462,7 @@ static void show_usage(void) {
          "cfllm pull --list          Show model shortcuts, sizes and cache paths\n"
          "cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
          "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
+         "cfllm quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]\n"
          "cfllm inspect MODEL\n"
          "cfllm run gemma4:31b [--chat FILE | --chat-stream FILE | USER]\n"
          "cfllm [options] run etc/gpu/qwen3.toml [--chat FILE | --chat-stream FILE | USER]\n"
@@ -517,6 +518,16 @@ static void show_usage(void) {
 
 int main(int argc, char **argv) {
     if (argc>1 && !strcmp(argv[1],"inkling")) return ink_main(argc,argv);
+    if (argc>1 && !strcmp(argv[1],"quantize")) {
+        if (argc!=4 && argc!=5) {
+            fprintf(stderr,"Usage: cfllm quantize MODEL NEW.gguf|--dry-run [q4_k|q6_k]\n");
+            return 1;
+        }
+        char cache[1024];
+        const char *path=model_path(argv[2],cache);
+        return !path || gguf_quantize(path,!strcmp(argv[3],"--dry-run") ? NULL : argv[3],
+                                      argc==5 ? argv[4] : "q4_k");
+    }
     if (argc>1 && !strcmp(argv[1],"pull")) return pull_model(argc,argv);
     if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
     // Qwen3 has its own adapter and chat parser. Move leading run options

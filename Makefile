@@ -100,6 +100,7 @@ $(BUILD)/linear.ptx $(BUILD)/cuda.o: src/kernels/linear.h
 GEMMA4_SRC := src/models/gemma4.c src/models/g4token.c src/kernels/ggml.c
 GEMMA4_HEADERS := src/models/gemma4.h src/models/bpe.h src/models/gguf.h src/kernels/ggml.h
 SERVER += $(GEMMA4_SRC) src/models/g4run.c src/models/g4assistant.c src/models/g4chat.c src/models/g4cli.c
+SERVER += src/models/quantize.c src/kernels/requant.c
 cfllm: src/models/g4chat.h
 SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c
 cfllm: src/models/fsession.h src/models/freply.inc
@@ -139,6 +140,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/strata.py
 	python3 tests/profiles.py
 	python3 tests/pull.py
+	python3 tests/quantize.py
 	python3 tests/flash.py
 	./$(BUILD)/flash-token-test
 	./$(BUILD)/qindex-test
