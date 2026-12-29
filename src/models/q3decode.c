@@ -18,7 +18,7 @@ struct Q3State {
     const int *positions;
     float *cache,*scores;
     float angles[Q3_TILE*Q3_HEAD],freq[Q3_HEAD/2];
-    float x[Q3_TILE*Q3_D],h[Q3_TILE*Q3_D],q[Q3_TILE*Q3_D],a[Q3_TILE*Q3_D];
+    float x[Q3_TILE*Q3_D],h[Q3_TILE*Q3_D],q[Q3_TILE*(Q3_D+2*Q3_KV)],a[Q3_TILE*Q3_D];
     float gate[Q3_TILE*Q3_FF],up[Q3_TILE*Q3_FF];
 };
 
@@ -218,6 +218,10 @@ static int q3_project(Q3State *s,const Q3Linear *w,const float *x,float *out,int
     return s->model->linear(LINEAR_NVFP4,w->packed,w->scales,w->factor,w->rows,w->cols,x,out,n);
 }
 
+static LinearWeight projection(const Q3Linear *w) {
+    return (LinearWeight){LINEAR_NVFP4,w->packed,w->scales,w->factor};
+}
+
 // Supply the two raw rows only while replaying a block in reverse.
 static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     const Q3Block *b=s->model->layers+index;
@@ -225,8 +229,17 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     float *keys=s->cache+2*index*span;
     float *k=keys+s->pos*Q3_KV;
     norm(s->x,b->input,s->h,n);
-    if (q3_project(s,&b->q,s->h,s->q,n) || q3_project(s,&b->k,s->h,k,n) ||
-        q3_project(s,&b->v,s->h,k+span,n)) return 1;
+    int joined=0;
+    if (s->model->qkv) {
+        LinearWeight weights[]={projection(&b->q),projection(&b->k),projection(&b->v)};
+        joined=s->model->qkv(weights,Q3_D,Q3_KV,n,s->h,s->q);
+        if (joined<0) return 1;
+    }
+    if (joined) {
+        memcpy(k,s->q+n*Q3_D,n*Q3_KV*sizeof(float));
+        memcpy(k+span,s->q+n*(Q3_D+Q3_KV),n*Q3_KV*sizeof(float));
+    } else if (q3_project(s,&b->q,s->h,s->q,n) || q3_project(s,&b->k,s->h,k,n) ||
+               q3_project(s,&b->v,s->h,k+span,n)) return 1;
     adapters(s,index,s->h,s->q,k+span,n);
     if (raw_q) {
         memcpy(raw_q,s->q,n*Q3_D*sizeof(float));
@@ -260,12 +273,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     int fused=0;
     if (s->model->ffn && !raw_q) {
-        const Q3Linear *matrix[]={&b->gate,&b->up,&b->down};
-        LinearWeight weights[3];
-        for (int i=0;i<3;i++) {
-            const Q3Linear *w=matrix[i];
-            weights[i]=(LinearWeight){LINEAR_NVFP4,w->packed,w->scales,w->factor};
-        }
+        LinearWeight weights[]={projection(&b->gate),projection(&b->up),projection(&b->down)};
         fused=s->model->ffn(weights,Q3_D,Q3_FF,n,s->x,b->post,1,1e-6f,0,s->h);
         if (fused<0) return 1;
     }

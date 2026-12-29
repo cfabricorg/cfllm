@@ -27,6 +27,7 @@ typedef struct {
     Linear linear; // CPU by default. GPU for inference or frozen features.
     LinearAttention attend;
     LinearFfn ffn;
+    LinearQkv qkv;
     int tensor_cores;
 } Q3Model;
 

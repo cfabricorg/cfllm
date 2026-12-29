@@ -107,6 +107,38 @@ static Entry *resident(const void *weights,const unsigned char *sc,long bytes,lo
     return e;
 }
 
+// A resident attention block needs one input upload and one host
+// synchronization, even when the checkpoint stores three matrices.
+int linear_qkv(const LinearWeight *w,int width,int kv,int n,const float *x,float *out) {
+    LinearDriver *d=&state.driver;
+    if (!d->launch || n<1 || n>TILE || width<1 || width>WIDTH || width%16 ||
+        kv<1 || kv>(WIDTH-width)/2 || !w || !x || !out) return 0;
+    int result=-1;
+    Entry *entries[3];
+    pthread_mutex_lock(&lock);
+    if (d->activate()) goto done;
+    for (int i=0;i<3;i++) {
+        if (w[i].type!=LINEAR_NVFP4 || !w[i].data || !w[i].scales || !(w[i].factor>0)) goto done;
+        long cells=(long)width*(i ? kv : width);
+        entries[i]=resident(w[i].data,w[i].scales,cells/2,cells/16);
+        if (!entries[i]) goto done;
+        if (!entries[i]->host) { result=0; goto done; }
+    }
+    if (d->put(state.x,x,n*width*sizeof(float))) goto done;
+    Address dst=state.y;
+    for (int i=0;i<3;i++) {
+        Entry *e=entries[i];
+        int rows=i ? kv : width;
+        if (d->launch(w[i].type,e->device,e->scale_device,w[i].factor,rows,width,state.x,dst,n)) goto done;
+        dst+=n*rows*sizeof(float);
+    }
+    if (!d->get(out,state.y,dst-state.y)) result=1;
+done:
+    pthread_mutex_unlock(&lock);
+    if (result>0) for (int i=0;i<n*(width+2*kv);i++) if (!isfinite(out[i])) return -1;
+    return result;
+}
+
 // No scratch pointer escapes the lock. The up projection can overwrite
 // the unnormalized input once both branches have read the normalized row.
 int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,

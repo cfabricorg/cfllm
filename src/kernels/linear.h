@@ -40,6 +40,10 @@ typedef struct {
     const unsigned char *scales;
     float factor;
 } LinearWeight;
+// Three NVFP4 projections share the input and read back Q, K, V in
+// consecutive matrices. Returns 0 to use individual staged projections.
+typedef int (*LinearQkv)(const LinearWeight *,int,int,int,const float *,float *);
+int linear_qkv(const LinearWeight *w,int width,int kv,int n,const float *x,float *out);
 typedef int (*LinearFfn)(const LinearWeight *,int,int,int,const float *,const void *,int,float,int,float *);
 int linear_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
                const void *norm,int bf16,float eps,int gelu,float *out);

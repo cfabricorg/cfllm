@@ -104,6 +104,7 @@ int q3_enable_gpu(Q3Model *m,int device,int tensor_cores) {
     }
     m->tensor_cores=tensor_cores;
     m->ffn=linear_ffn;
+    m->qkv=linear_qkv;
     m->attend=linear_attention(Q3_LAYERS,Q3_KV,Q3_CONTEXT);
     if (!quiet) fprintf(stderr,"Qwen3 %s NVFP4 and BF16 projections on device 0%s\n",
                          device==DEVICE_HIP ? "HIP" : "CUDA",
