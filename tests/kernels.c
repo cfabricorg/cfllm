@@ -212,13 +212,30 @@ static int test_ple_residual(void) {
     for (int pass=0; pass<3; pass++) {
         for (int i=0; i<2049; i++) {
             z[i]=(i-1024)*(pass==2 ? 0.125f : 1.0f/4096);
-            a[i]=pass==1 ? 0 : (i%37-18)*0.03125f;
+            a[i]=pass==1 ? 0.0f : (i%37-18)*0.03125f;
             double y=z[i]/(1+exp(-z[i]));
             x[i]=pass==1 ? -y : (i%29-14)*0.125f;
             expected[i]=x[i]+(a[i]+y);
         }
         cf_ple_residual(x,a,z,2049);
         if (memcmp(x,expected,sizeof(x))) return 1;
+    }
+    // Test the adjacent FP32 values at both cutoffs, signed zero,
+    // subnormals and nonfinite inputs. NaN payloads may differ.
+    const unsigned bits[]={0x3dffffff,0x3e000000,0x3e000001,
+                           0xbdffffff,0xbe000000,0xbe000001,
+                           0,0x80000000,1,0x80000001,
+                           0x7f800000,0xff800000,0x7fc00000};
+    int n=sizeof(bits)/sizeof(bits[0]);
+    memcpy(z,bits,sizeof(bits));
+    for (int i=0; i<n; i++) {
+        x[i]=a[i]=-0.0f;
+        expected[i]=x[i]+(a[i]+z[i]/(1+exp(-z[i])));
+    }
+    cf_ple_residual(x,a,z,n);
+    for (int i=0; i<n; i++) {
+        if (isnan(expected[i]) && isnan(x[i])) continue;
+        if (memcmp(x+i,expected+i,sizeof(float))) return 1;
     }
     return 0;
 }
