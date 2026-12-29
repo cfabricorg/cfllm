@@ -9,6 +9,7 @@
 #include "../kernels/linear.h"
 #include "../kernels/ggml.h"
 #include "../timing.h"
+#include "../speculative.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
+    int ready[G4_TILE],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
     G4Cuda *gpu;
@@ -137,7 +139,7 @@ static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     return 0;
 }
 
-static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
+static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
     if (n<1 || n>G4_TILE || n>s->cap-s->pos) return 1;
     const G4Matrix *w=&m->embed;
     for (int r=0;r<n;r++) {
@@ -152,8 +154,9 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
         angles(s->global+512*r,512,s->pos+r,1000000,m->freq);
     }
     int sample=best && s->sampling.temperature>0 && s->sampling.top_k!=1;
+    if (outputs>1 && (sample || !s->gpu)) return 1;
     if (s->gpu) {
-        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? s->logits : NULL,best ? 1 : 0)) return 1;
+        if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? s->logits : NULL,outputs)) return 1;
     } else {
         float *kv=s->cache;
         for (int i=0;i<G4_LAYERS;i++) {
@@ -211,8 +214,9 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
             return 1;
         }
         if (s->gpu && !quiet)
-            fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 decode\n",
-                    cuda_g4_uses_mma(s->gpu) ? "FP16 Tensor Core / FP32 accumulation" : "FP32");
+            fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 single-token decode%s\n",
+                    cuda_g4_uses_mma(s->gpu) ? "FP16 Tensor Core / FP32 accumulation" : "FP32",
+                    cuda_g4_uses_mma(s->gpu) ? ", greedy prompt lookup" : "");
     }
     if (!s->gpu) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
@@ -238,7 +242,7 @@ static void release(State *s) {
     free(s);
 }
 
-static int prefill(const G4Model *m,State *s,const int *ids,int n,int *cached) {
+static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int *cached) {
     // Reuse only full, identical prompt tiles. Leave the final tile to
     // predict token one with the new request's sampling settings.
     int reuse=0;
@@ -250,12 +254,15 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int *cached) {
     s->count=0;
     s->pos=reuse;
     s->pending=0;
+    s->remaining=limit;
+    s->available=s->cursor=s->backoff=0;
     while (s->pos<n) {
         int count=n-s->pos;
         if (count>G4_TILE) count=G4_TILE;
         int contiguous=G4_RING-s->pos%G4_RING;
         if (count>contiguous) count=contiguous;
-        if (forward(m,s,ids+s->pos,count,s->pos+count==n ? &s->best : NULL)) return 1;
+        int last=s->pos+count==n;
+        if (forward(m,s,ids+s->pos,count,last ? &s->best : NULL,last)) return 1;
     }
     memcpy(s->prompt,ids,n*sizeof(int));
     s->count=n;
@@ -263,10 +270,38 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int *cached) {
 }
 
 static int next_token(const G4Model *m,State *s) {
-    if (s->pending && forward(m,s,&s->best,1,&s->best)) {
-        s->count=0;
-        return -1;
+    if (s->remaining<=0) return 0;
+    if (s->pending && s->cursor==s->available) {
+        int start=s->pos;
+        if (start>=s->cap) return -1;
+        int *ids=s->prompt+start;
+        ids[0]=s->best;
+        int rows=1;
+        int room=G4_RING-start%G4_RING;
+        if (room>G4_TILE) room=G4_TILE;
+        if (room>s->remaining) room=s->remaining;
+        if (room>s->cap-start) room=s->cap-start;
+        // Never speculate through a random draw. The history ends at
+        // the committed token, even after a partial match or a rewind.
+        if (s->backoff) s->backoff--;
+        else if (room>1 && cuda_g4_uses_mma(s->gpu) &&
+                 (s->sampling.temperature<=0 || s->sampling.top_k==1)) {
+            int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
+            rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
+        }
+        if (forward(m,s,ids,rows,s->ready,rows)) {
+            s->count=0;
+            return -1;
+        }
+        // Only matched inputs have valid K/V. Emit the target's first
+        // correction (or the bonus token) as the next unconsumed anchor.
+        s->available=cf_verified_rows(ids+1,s->ready,rows,1,106);
+        s->pos=start+s->available;
+        s->cursor=0;
+        if (rows>1 && s->available==1) s->backoff=4;
     }
+    if (s->pending) s->best=s->ready[s->cursor++];
+    s->remaining--;
     if (s->best==1 || s->best==106 || s->best==50) return 0;
     s->pending=1;
     return 1;
@@ -294,7 +329,7 @@ int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
     if (limit<1 || limit>worker->cap-chat->n+1) return -3;
     worker->sampling=chat->sampling;
     worker->rng=chat->sampling.seed<0 ? (unsigned)time(NULL) : (unsigned)chat->sampling.seed;
-    return prefill(&model,worker,chat->ids,chat->n,&chat->cached) ? -2 : chat->n;
+    return prefill(&model,worker,chat->ids,chat->n,limit,&chat->cached) ? -2 : chat->n;
 }
 
 int g4_begin(const char *json,int limit) {
@@ -313,7 +348,7 @@ int g4_next_id(void) {
 static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int device) {
     if (prepare(m,s,n+limit-1,device)) return 1;
     double start=seconds();
-    if (prefill(m,s,ids,n,NULL)) return 1;
+    if (prefill(m,s,ids,n,limit,NULL)) return 1;
     int generated=0;
     while (generated<limit) {
         int rc=next_token(m,s);

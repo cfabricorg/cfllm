@@ -5,6 +5,10 @@
 // Return the number of usable target rows, including any correction.
 int cf_verified_rows(const int *draft,const int *target,int rows,int stop,int alternate);
 
+// Bounded prompt lookup. history includes the anchor, draft excludes it.
+int gpt_draft(const int *history,int n,int *draft,int capacity);
+int cf_g4_rows(const int *ids,int proposals,int room,int vocab);
+
 // Count all committed target IDs, including corrections and bonuses.
 // On Thor, keep packed DFlash2 at 1.5 committed tokens per tile.
 // Marginal starts can recover before the next eight-tile check.

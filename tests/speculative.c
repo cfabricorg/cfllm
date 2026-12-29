@@ -36,6 +36,20 @@ static int check_fallback(void) {
 
 int main(void) {
     if (check_fallback()) return 6;
+    int tile[32];
+    for (int i=0;i<32;i++) tile[i]=200+i;
+    for (int n=1;n<=32;n++) {
+        int want=n>4 && n<8 ? 4 : n;
+        if (cf_g4_rows(tile,n-1,32,256)!=want || cf_g4_rows(tile,31,n,256)!=want) return 6;
+        if (n<32) {
+            int stop[]={-1,0,1,50,106,256};
+            for (int j=0;j<6;j++) {
+                tile[n]=stop[j];
+                if (cf_g4_rows(tile,31,32,256)!=want) return 6;
+            }
+            tile[n]=200+n;
+        }
+    }
     int cost[9]={0};
     if (cf_draft_delay(cost,1,1,20000) || cost[1]!=20000) return 5;
     // 30 ms buys one prediction after a miss but two on a hit.

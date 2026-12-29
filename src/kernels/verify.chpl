@@ -11,6 +11,25 @@ export proc cf_verified_rows(draft: c_ptrConst(int(32)), target: c_ptrConst(int(
     return rows;
 }
 
+// A Gemma tile consumes one verified anchor and up to 31 proposals.
+// Stay inside both the output budget and the contiguous KV ring segment.
+// Stop before any drafted end marker. The target will still score it.
+export proc cf_g4_rows(ids: c_ptrConst(int(32)), proposals: int(32),
+                       room: int(32), vocab: int(32)): int(32) {
+    var rows = 1;
+    const limit = min(room:int,proposals:int+1);
+    var valid = 1;
+    while rows < limit && valid == 1 {
+        const id = ids[rows];
+        if id <= 1 || id == 50 || id == 106 || id >= vocab then valid = 0;
+        else rows += 1;
+    }
+    // A second scalar warp group costs another weight read. Tensor
+    // Core verification starts at eight inputs.
+    if rows > 4 && rows < 8 then rows = 4;
+    return rows:int(32);
+}
+
 // One zeroed array per generation. Slot one tracks the time for a single
 // prediction. Other slots track excess cost in hundredths of that time
 // for each verification width. Count the correction as useful work.
