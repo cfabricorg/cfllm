@@ -554,12 +554,17 @@ output channels share a warp for up to 32 rows. A second set of FP32
 accumulators reuses the weights for tokens 17–32. Check the last partial
 tile on both sides of the 16-token boundary. In `g4long4` and `g4long6`
 each warp shares the activation registers between two groups of eight
-channels. A 128-thread block reserves 14 KiB for seven private four-float
-fragments per lane. One more fragment stays in registers. Compare all
-64 channels at 33–64 rows against two short grids, including every tail
-width and both weight formats. For combined prompt and learned reply
-batches, `g4call4` and `g4call6` handle 65–96 rows. A 64-thread block
-uses 11 KiB of shared memory for eleven private fragments per lane.
+channels. Compare all 64 channels at 33–64 rows against two short grids,
+including every tail width and both weight formats. For combined prompt
+and learned reply batches, `g4call4` and `g4call6` handle 65–96 rows.
+
+With `CF_CUDA_MMA_SLOTS >= 12`, each lane accumulates up to twelve
+independent FP32 fragments in registers. Check assembled register counts
+and spills for both projections. Earlier compilers use one register
+fragment and private shared memory for the others. A 128-thread block
+reserves 14 KiB at 33–64 rows and a 64-thread block reserves 11 KiB at
+65–96 rows. The single-token decoder uses neither layout.
+
 Check every width against three short grids. The output head scores
 only the final 64 rows at most. Keep the final prompt prediction in
 FP32 and discard every draft row after the first mismatch.

@@ -75,6 +75,15 @@ client policy in the system message. On this set Gemma 4 31B chose a
 search on four explicit edits without that policy. With the policy
 all 24 calls matched. Verified drafts preserve the target's choice.
 
+With the [register kernels](parallelism.md) from a build of CFabric
+with indexed MMA accumulators, the 18 new calls took 12.01 s for
+679 tokens (56.56 tokens/s) on Thor. The six examples took another
+6.58 s. A separate interleaved comparison on a busy GPU ran the same
+679 tokens twice per implementation. The register kernels took 15.97 s
+and 14.86 s, compared with 24.56 s and 22.71 s for the shared-memory
+fallback. Both versions returned the expected calls. Timing can vary
+even with identical answers, especially when another worker is active.
+
 ```sh
 ./cfllm --cuda --no-mtp -c 2048 --learn --learn-from tests/data/coding-tools.jsonl etc/gemma4.toml
 python3 tests/coding.py -p 8181 --instructions
