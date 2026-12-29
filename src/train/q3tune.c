@@ -184,11 +184,15 @@ static int collect(void *ctx,const QTokens *t,int start,long line,int turn) {
     return 0;
 }
 
+// A resumed optimizer must see the same projection reduction order.
+// Keep existing CPU identities. Device choice is independent at inference.
+Q3Id q3_training_seed(const Q3Model *m) {
+    return m->tensor_cores ? q3_hash(seed,"cuda-mma",8) :
+           m->linear ? q3_hash(seed,"cuda",4) : seed;
+}
+
 static int features(Samples *d,const Q3Model *m,const char *path) {
-    // A resumed optimizer must see the same projection reduction order.
-    // Keep old CPU identities and allow either adapter on either device.
-    d->data=m->tensor_cores ? q3_hash(seed,"cuda-mma",8) :
-            m->linear ? q3_hash(seed,"cuda",4) : seed;
+    d->data=q3_training_seed(m);
     d->s=q3_state(m,Q3_CONTEXT);
     int bad=!d->s || q3_dataset(path,collect,d) || flush_features(d);
     q3_free(d->s);
@@ -359,19 +363,19 @@ int q3_tune(int argc,char **argv) {
     if (threads>16 || epochs>MaxEpochs || (eval && !strcmp(eval,"-") && !strcmp(argv[4],"-"))) goto usage;
     if (tensor_cores && !cuda) goto usage;
     int qv=module ? !strcmp(module,"qv") : q3_is_qv(resume);
-    if (cuda && qv) { fprintf(stderr,"--cuda requires Qwen3 head training\n"); return 1; }
     if (!qv && (options.rank || options.layers || options.lr || options.alpha || options.accum)) goto usage;
     if (!access(argv[5],F_OK)) { fprintf(stderr,"Use a new Qwen3 adapter path\n"); return 1; }
     if (!epochs) epochs=1;
     q_threads(threads ? threads : 8);
     Q3Model m;
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     if (qv) {
         int rc=q3_fit_qv(&m,argv[3],argv[4],argv[5],eval,resume,epochs,&options);
+        if (cuda) linear_close();
         q3_close(&m);
         return rc;
     }
-    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     Q3Adapter *a=resume ? q3_adapter(resume,&m,argv[3]) : calloc(1,sizeof(Q3Adapter));
     Samples *train=calloc(1,sizeof(Samples)),*held=calloc(1,sizeof(Samples));
     int bad=1;
@@ -409,7 +413,7 @@ done:
     return bad;
 usage:
     fprintf(stderr,"cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda [--tensor-cores]] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
-                   "  [--lora head|qv]  CUDA supports head only. Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
+                   "  [--lora head|qv]  Q/V options include [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n");
     return 1;
 }
 
@@ -434,13 +438,13 @@ int q3_eval(int argc,char **argv) {
     q_threads(threads ? threads : 8);
     Q3Model m;
     if (q3_tokenizer(argv[3]) || q3_open(&m,argv[3])) return 1;
+    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     if (q3_is_qv(path)) {
-        if (cuda) { fprintf(stderr,"--cuda requires Qwen3 head evaluation\n"); q3_close(&m); return 1; }
         int rc=q3_eval_qv(&m,argv[3],argv[4],path);
+        if (cuda) linear_close();
         q3_close(&m);
         return rc;
     }
-    if (cuda && q3_enable_gpu(&m,DEVICE_CUDA,tensor_cores)) { q3_close(&m); return 1; }
     Q3Adapter *base=calloc(1,sizeof(Q3Adapter));
     Q3Adapter *a=path ? q3_adapter(path,&m,argv[3]) : NULL;
     Samples *d=calloc(1,sizeof(Samples));

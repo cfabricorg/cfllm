@@ -14,7 +14,7 @@ extern float cf_dot(const float *,const float *,int);
 struct Q3State {
     const Q3Model *model;
     Q3Lora lora;
-    int pos,cap,depth;
+    int pos,cap,depth,fused_layers;
     const int *positions;
     float *cache,*scores;
     float angles[Q3_TILE*Q3_HEAD],freq[Q3_HEAD/2];
@@ -37,6 +37,7 @@ Q3State *q3_state(const Q3Model *m,int capacity) {
     s->positions=NULL;
     memset(&s->lora,0,sizeof(s->lora));
     s->cap=capacity;
+    s->fused_layers=Q3_LAYERS;
     s->pos=0;
     s->depth=Q3_LAYERS;
     s->cache=malloc(sizeof(float)*capacity*Q3_KV*2*Q3_LAYERS);
@@ -250,6 +251,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     // Projections and the FFN share one weight pass. Attention visits
     // each causal segment separately, in order. A rewind moves its new
     // KV rows to the left only, so later inputs remain intact.
+    int fuse=index<s->fused_layers && !raw_q;
     for (int first=0;first<n;) {
         int pos=s->pos,count=n;
         if (s->positions) {
@@ -260,7 +262,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
             memmove(keys+pos*Q3_KV,k+first*Q3_KV,bytes);
             memmove(keys+span+pos*Q3_KV,k+span+first*Q3_KV,bytes);
         }
-        int handled=s->model->attend && !raw_q ?
+        int handled=s->model->attend && fuse ?
             s->model->attend(index,pos,count,s->q+first*Q3_D,keys,keys+span,s->a+first*Q3_D,NULL,0) : 0;
         if (handled<0) return 1;
         if (!handled) {
@@ -272,7 +274,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     if (q3_project(s,&b->o,s->a,s->h,n)) return 1;
     for (int j=0;j<n*Q3_D;j++) s->x[j]+=s->h[j];
     int fused=0;
-    if (s->model->ffn && !raw_q) {
+    if (s->model->ffn && fuse) {
         LinearWeight weights[]={q3_weight_view(&b->gate),q3_weight_view(&b->up),q3_weight_view(&b->down)};
         fused=s->model->ffn(weights,Q3_D,Q3_FF,n,s->x,b->post,1,1e-6f,0,s->h);
         if (fused<0) return 1;
@@ -520,6 +522,10 @@ int q3_objective(const Q3Model *m,const Q3Lora *lora,const int *ids,int count,in
     Tape *t=NULL;
     int bad=1;
     if (!s || !logits || (lora->weights && q3_attach(s,lora))) goto done;
+    // Backward recomputes softmax probabilities and raw gate/up values.
+    // In adapted blocks use the same host attention and activation
+    // arithmetic on both passes, retaining device matrix projections.
+    s->fused_layers=first;
     if (grad) {
         t=calloc(1,sizeof(Tape));
         if (!t) goto done;

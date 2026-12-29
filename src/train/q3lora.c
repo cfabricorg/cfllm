@@ -194,8 +194,8 @@ static int collect(void *ctx,const QTokens *tokens,int start,long line,int turn)
     return 0;
 }
 
-static int dataset(Dataset *d,const char *path) {
-    d->data=seed;
+static int dataset(Dataset *d,const Q3Model *m,const char *path) {
+    d->data=q3_training_seed(m);
     return q3_dataset(path,collect,d) || !d->targets;
 }
 
@@ -299,7 +299,7 @@ int q3_fit_qv(const Q3Model *m,const char *dir,const char *data,const char *outp
     float *grad=NULL;
     int bad=1;
     if (initialize(&a,m,dir,resume,options) || a.h.epochs+epochs>MaxEpochs ||
-        dataset(&d,data) || (eval && dataset(&held,eval))) goto done;
+        dataset(&d,m,data) || (eval && dataset(&held,m,eval))) goto done;
     const Q3Options *o=&a.h.opt;
     Q3Id batches=(d.turns+o->accum-1)/o->accum;
     if (resume && (a.h.data!=d.data || a.h.steps!=a.h.epochs*batches)) {
@@ -344,7 +344,7 @@ int q3_eval_qv(const Q3Model *m,const char *dir,const char *data,const char *pat
     Dataset d={0};
     Score base={0},adapted={0};
     int bad=1;
-    if (restore(&a,path,m,dir) || dataset(&d,data) || cache_prefix(m,&a,&d) ||
+    if (restore(&a,path,m,dir) || dataset(&d,m,data) || cache_prefix(m,&a,&d) ||
         pass(m,&a,&d,NULL,1,&base) ||
         pass(m,&a,&d,NULL,0,&adapted)) goto done;
     putchar('{');

@@ -551,7 +551,7 @@ static void show_usage(void) {
          "cfllm prepare qwen3 TOKENIZER_DIR INPUT.jsonl [--tokens|--prompt]\n"
          "cfllm eval qwen3 MODEL_DIR DATA.jsonl [--adapter FILE] [--threads N] [--cuda [--tensor-cores]]\n"
          "cfllm tune qwen3 MODEL_DIR TRAIN.jsonl NEW_ADAPTER [--cuda [--tensor-cores]] [--epochs N] [--threads N] [--eval FILE] [--resume FILE]\n"
-         "  [--lora head|qv]  CUDA supports head only. Q/V options: [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n"
+         "  [--lora head|qv]  Q/V options include [--layers N] [--rank N] [--alpha F] [--lr F] [--accum N]\n"
          "cfllm tune PROFILE TRAIN.jsonl NEW_ADAPTER [--epochs N] [--eval FILE] [--resume FILE]\n"
          "\n"
          "MODEL accepts a path, GGUF HTTP(S) URL, GitHub file link or model shortcut.\n"

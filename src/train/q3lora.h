@@ -5,6 +5,7 @@
 // Shared base and tokenizer fingerprint used by both local formats.
 typedef unsigned long long Q3Id;
 Q3Id q3_hash(Q3Id h,const void *ptr,size_t bytes);
+Q3Id q3_training_seed(const Q3Model *m);
 Q3Id q3_identity(const Q3Model *m,const char *dir);
 
 typedef struct {
