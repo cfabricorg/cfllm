@@ -42,6 +42,7 @@ __device__ __forceinline__ unsigned long long cf_cuda_unpack_e2m1x4(unsigned sho
 }
 #endif
 #define cf_cuda_lane() (threadIdx.x & 31u)
+#define cf_cuda_ballot(predicate) __ballot_sync(0xffffffffu, (predicate))
 #define cf_cuda_thread() threadIdx.x
 #define cf_cuda_block() blockIdx.x
 #define cf_cuda_block_size() blockDim.x
@@ -100,6 +101,8 @@ CASES = {
     "attention": ("attention", "", ["const float *", "const float *", "const float *",
                                     "const unsigned *", "float *", "unsigned", "unsigned"]),
     "pack": ("pack", "", ["const unsigned *", "unsigned long long *", "unsigned"]),
+    "ple": ("ple", "", ["float *", "const float *", "float *", "float *",
+                        "const float *", "unsigned *", "unsigned", "unsigned"]),
     "bf16": ("bf16", "", DENSE),
     "mtpbank": ("bf16", "MTP_BANK", DENSE[:3]+["const unsigned *", "unsigned"]),
     "prefill": ("prefill", "", DENSE),
