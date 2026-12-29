@@ -27,6 +27,7 @@ static int (*sync_gpu)(void);
 static int (*sync_stream)(void *);
 static int (*alloc_device)(unsigned long *,size_t);
 static int (*free_device)(unsigned long);
+static int (*g4_download)(void *,unsigned long,size_t);
 static int (*upload)(unsigned long,const void *,size_t);
 static int (*alloc_host)(void **,size_t,unsigned);
 static int (*free_host)(void *);
@@ -124,6 +125,7 @@ static int open_device(int host_weights) {
         if (!pageable || !tables) return CUDA_NEEDS_STAGING;
     } else {
         BIND(upload,"cuMemcpyHtoD_v2")
+        BIND(g4_download,"cuMemcpyDtoH_v2")
         BIND(ink_send,"cuMemcpyHtoDAsync_v2")
         BIND(ink_recv,"cuMemcpyDtoHAsync_v2")
         BIND(ink_memory,"cuMemGetInfo_v2")

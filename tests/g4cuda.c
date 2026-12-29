@@ -165,6 +165,22 @@ static int vocabulary(void *top) {
            !g4_winners(g.host,winners,G4_TILE);
 }
 
+static int activity(void) {
+    void *fn;
+    if (LOAD_KERNEL(fn,g4energy)) return 1;
+    for (int j=0;j<G4_FF;j++) {
+        cpu->y[j]=1;
+        for (int r=0;r<3;r++) cpu->x[r*G4_FF+j]=(j%11-5)*(r+1);
+    }
+    RUN(fn,G4_FF/256,256,ADDR(x),ADDR(y),G4_FF,3);
+    RUN(fn,G4_FF/256,256,ADDR(x),ADDR(y),G4_FF,1);
+    for (int j=0;j<G4_FF;j++) {
+        float v=cpu->x[j];
+        if (cpu->y[j]!=1+15*v*v) return 1;
+    }
+    return 0;
+}
+
 static int dense_rows(void *norm,void *act) {
     float row[G4_D];
     for (int i=0;i<G4_D;i++) cpu->w[i]=(i%17-8)/9.0f;
@@ -258,7 +274,7 @@ int main(void) {
     int bad=check(map_host(&address,host,0),"map test data");
     if (!bad) {
         gpu=(Data *)address;
-        bad=assistant_input(join) || vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
+        bad=activity() || assistant_input(join) || vocabulary(top) || separate_memory(q6) || separate_memory(mv6);
         int widths[]={256,7*256,13*256,G4_D,8192,16384,G4_FF};
         for (int i=0;i<sizeof(widths)/sizeof(widths[0]) && !bad;i++)
             bad=projection(q4,mv4,pack,mma4,GG_Q4_K,widths[i]) || projection(q6,mv6,pack,mma6,GG_Q6_K,widths[i]);

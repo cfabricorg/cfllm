@@ -1,6 +1,7 @@
 // One assistant object per request. A caller can append it and any tool
 // results to the next full history without restarting the decoder.
 #include "g4chat.h"
+#include "g4profile.h"
 #include "../timing.h"
 #include "../train/reader.h"
 #include <stdlib.h>
@@ -49,6 +50,7 @@ static int answer(const char *body,int limit) {
     bad=fflush(stdout) || ferror(stdout);
     report_rate("Gemma 4 chat including prompt",start,n);
 done:
+    if (prompt>0) g4_profile_flush();
     for (int i=0;i<c.calls;i++) free(calls[i]);
     free(text);
     g4_chat_free(&c);

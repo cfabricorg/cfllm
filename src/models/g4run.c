@@ -2,6 +2,7 @@
 // attends to all prior positions. Both use absolute positions for RoPE.
 #include "gemma4.h"
 #include "g4chat.h"
+#include "g4profile.h"
 #include "g4assistant.h"
 #include "qwen4.h"
 #include "../config.h"
@@ -27,6 +28,7 @@ typedef struct {
     Sampling sampling;
     unsigned rng;
     G4Cuda *gpu;
+    G4Profile *profile;
     Linear linear;
     float *cache;
     float x[G4_TILE*G4_D],h[G4_TILE*G4_D];
@@ -132,7 +134,7 @@ static int layer(State *s,const G4Layer *b,float *keys,float *values,int n) {
     normalize(s->h,b->post,s->h,n);
     for (int i=0;i<n*G4_D;i++) s->x[i]+=s->h[i];
     int fused=0;
-    if (s->linear) {
+    if (s->linear && !s->profile) {
         LinearWeight weights[]={{b->gate.type,b->gate.data,NULL,1},
                                 {b->up.type,b->up.data,NULL,1},
                                 {b->down.type,b->down.data,NULL,1}};
@@ -180,6 +182,12 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
             const G4Layer *b=m->layers+i;
             long span=g4_span(b,s->cap);
             if (layer(s,b,kv,kv+span,n)) return 1;
+            if (s->profile) {
+                for (int r=0;r<n;r++) for (int j=0;j<b->gate.rows;j++) {
+                    float v=s->gate[r*b->gate.rows+j];
+                    s->profile->energy[i][j]+=v*v;
+                }
+            }
             kv+=2*span;
         }
         normalize(s->x+(n-1)*G4_D,m->norm,s->h,1);
@@ -210,6 +218,10 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
             if (best[r]<0) return 1;
             if (r+1<outputs && best[r]!=ids[r+1]) break;
         }
+    }
+    if (s->profile) {
+        s->profile->rows+=n;
+        for (int r=0;r<n;r++) s->profile->tokens[ids[r]]++;
     }
     s->pos+=n;
     // Once local K/V wraps, an earlier prefix may no longer have its
@@ -261,12 +273,18 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
         if (!s->cache || !s->scores) return 1;
         for (int i=0;i<512;i++) s->ones[i]=1;
     }
+    const char *profile=getenv("CFLLM_G4_PROFILE");
+    if (profile && *profile) {
+        s->profile=g4_profile_read(m,profile,1);
+        if (!s->profile || (s->gpu && cuda_g4_profile(s->gpu,s->profile->energy[0]))) return 1;
+    }
     return 0;
 }
 
 static void release(State *s) {
     if (!s) return;
     if (s->linear) linear_close();
+    g4_profile_free(s->profile);
     cuda_g4_close(s->gpu);
     free(s->prompt);
     free(s->scores);
@@ -366,6 +384,19 @@ static int next_token(const G4Model *m,State *s) {
 static G4Model model;
 static State *worker;
 
+static int save_profile(State *s) {
+    if (!s->profile) return 0;
+    if ((s->gpu && cuda_g4_profile(s->gpu,s->profile->energy[0])) || g4_profile_store(s->profile)) {
+        fprintf(stderr,"Cannot save Gemma activity profile\n");
+        return 1;
+    }
+    return 0;
+}
+
+void g4_profile_flush(void) {
+    if (worker) save_profile(worker);
+}
+
 int g4_start(const char *path,int device,int cap) {
     if (g4_open(&model,path)) return 1;
     worker=calloc(1,sizeof(*worker));
@@ -416,7 +447,7 @@ static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int
     report_rate(s->gpu ? "Gemma 4 CUDA including prompt" :
                 device==DEVICE_CUDA ? "Gemma 4 staged CUDA including prompt" :
                 s->linear ? "Gemma 4 GPU projections including prompt" : "Gemma 4 CPU including prompt",start,generated);
-    return 0;
+    return save_profile(s);
 }
 
 int g4_run(const char *path,const char *prompt,int limit,int device,int cap) {

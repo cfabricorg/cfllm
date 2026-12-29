@@ -14,5 +14,6 @@ int cuda_g4_open(const G4Model *m,int cap,int tensor_cores,G4Cuda **result);
 int cuda_g4_uses_mma(const G4Cuda *g);
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best,float **scores,int outputs);
+int cuda_g4_profile(G4Cuda *g,float *energy);
 void cuda_g4_close(G4Cuda *g);
 #endif

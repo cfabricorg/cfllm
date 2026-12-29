@@ -59,3 +59,25 @@ Related approaches include [structured pruning](https://arxiv.org/abs/2305.11627
 [activation-based importance](https://arxiv.org/abs/2312.11983),
 [verified speculative decoding](https://proceedings.mlr.press/v202/leviathan23a.html)
 and [preference-based routing](https://arxiv.org/abs/2406.18665).
+
+## Collect calibration activity
+
+```sh
+CFLLM_G4_PROFILE=build/coding.stats ./cfllm --cuda etc/gemma4.toml
+# In another terminal, after representative requests
+python3 tools/gemma-activity.py build/coding.stats --keep 0.75
+```
+
+The same environment variable works with `run` and `--chat-stream`.
+Use a separate file per workload. The writer takes a lock, resumes a
+matching profile and atomically replaces the snapshot after each request.
+A size check and a SHA-256 digest of 1,024 sampled pages detect accidental
+checkpoint mix-ups. Use a full file digest for integrity checks.
+
+Each evaluated input row contributes one token count and the squared
+GeGLU value of each channel, including verification rows. Cached prefix
+rows contribute only when recomputed. The CUDA accumulator stays on the
+device until a request finishes. Profiling adds work and about 7 MB of disk
+writes per request. Leave the variable unset for production benchmarks.
+Protect the profile as workload data. Rare token counts can be identifying.
+Retained activity is a calibration statistic and cannot establish accuracy.

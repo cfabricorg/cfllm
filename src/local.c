@@ -1,6 +1,7 @@
 #include "models/inkling.h"
 #include "local.h"
 #include "models/g4chat.h"
+#include "models/g4profile.h"
 #include "models/gptrun.h"
 #include "models/qwen3.h"
 #include "guide.h"
@@ -361,6 +362,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         o.stream=req.stream;
         o.thinking=c.thinking;
         generate(&o,s,&g,&c,&gc,&req,prompt,start);
+        if (model==LOCAL_GEMMA4) g4_profile_flush();
         free(o.text.data);
         free(o.reason.data);
         free(o.calls.data);
