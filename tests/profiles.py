@@ -127,6 +127,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert "File replay requires Gemma 4" in log, log
             else:
                 assert "Invalid settings" in log, log
+        for value in ("true", "1", '""', '"training.jsonl"'):
+            profile.write_text(template.replace('device = "cuda"', 'device = "cuda"\nlearn_from = ' + value))
+            log = invoke("run", profile, "hi")
+            if value == '"training.jsonl"':
+                assert "require a local server" in log, log
+                assert "require a local server" not in invoke("--no-learn", "run", profile, "hi")
+            else:
+                assert "Invalid settings" in log, log
+        assert "require a local server" in invoke("--learn-from", "x", "run", path, "hi")
+    for option in ("--mtp", "--dflash", "--hip"):
+        log = invoke("--learn-from", "x", option, gpu/"qwen4.toml")
+        assert "Qwen4 learning requires CUDA without MTP or DFlash2" in log, log
+    assert "learning requires local CUDA or HIP" in invoke("--learn-from", "x", "--cpu", gpu/"gptoss.toml")
     for option in ("--mtp", "--dflash", "--hip"):
         log = invoke("--learn", option, gpu/"qwen4.toml")
         assert "Qwen4 learning requires CUDA without MTP or DFlash2" in log, log
