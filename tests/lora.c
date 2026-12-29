@@ -96,6 +96,30 @@ static int wide_rows(int rank) {
     return 0;
 }
 
+// Exact equivalence with ordered per-example accumulation, including
+// nonzero initial gradients and slices of unequal sizes.
+static int batch8(int n,int lanes) {
+    enum { R=43,C=35,K=8,N=32,P=(C+R)*K };
+    float x[N*C],w[P],z[N*K],dz[N*K],dy[N*R],expect[P],got[P];
+    for (int i=0;i<P;i++) {
+        w[i]=(i%13-6)*0.07f;
+        got[i]=expect[i]=(i%7-3)*0.11f;
+    }
+    for (int i=0;i<n*C;i++) x[i]=(i%37-18)*0.13f;
+    for (int i=0;i<n*R;i++) dy[i]=(i%17-8)*0.017f;
+    for (int i=0;i<n*K;i++) z[i]=(i%19-9)*0.19f;
+    for (int t=0;t<n;t++) {
+        cf_lora_backward(x+t*C,w,z+t*K,dy+t*R,expect,R,C,K);
+        cf_lora_dz8(w+C*K,dy+t*R,dz+t*K,R);
+    }
+    for (int i=0;i<lanes;i++) {
+        int row=R*i/lanes,col=C*i/lanes;
+        cf_lora_batch8(x+col,z,dy+row,dz,got+col,got+(C+row)*K,
+                       R,C,n,R*(i+1)/lanes-row,C*(i+1)/lanes-col);
+    }
+    return memcmp(expect,got,sizeof(got))!=0;
+}
+
 static int vocabulary(void) {
     // Each small term is below half an FP32 ulp at the leading one.
     // Discarding all of them would incorrectly report zero loss.
@@ -115,6 +139,7 @@ static int vocabulary(void) {
 int main(void) {
     for (int k=8;k<=32;k+=8) if (wide_rows(k)) return 7;
     if (wide_rows(33)) return 7;
+    if (batch8(1,1) || batch8(3,8) || batch8(31,3) || batch8(32,16)) return 8;
     if (vocabulary()) return 6;
     if (projection()) return 5;
     float w[Count],grad[Count]={0},m[Count]={0},v[Count]={0},z[Rank],y[Rows];

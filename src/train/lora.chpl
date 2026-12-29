@@ -109,6 +109,43 @@ export proc cf_lora_backward(x: c_ptrConst(real(32)), weights: c_ptrConst(real(3
     }
 }
 
+// Separate the reduction over vocabulary from the update over tokens.
+// Each score worker owns one dz. Each gradient worker owns a disjoint
+// column slice of A and a disjoint row slice of B for the entire batch.
+export proc cf_lora_dz8(b: c_ptrConst(real(32)), dy: c_ptrConst(real(32)),
+                        dz: c_ptr(real(32)), rows: int(32)) {
+    const D = {0..<8};
+    var sums: [D] real(32);
+    for j in 0..<rows {
+        const offset = j*8;
+        const g = dy[j];
+        foreach k in D do sums[k] += g*b[offset+k];
+    }
+    foreach k in D do dz[k] = sums[k];
+}
+
+export proc cf_lora_batch8(x: c_ptrConst(real(32)), z: c_ptrConst(real(32)),
+                           dy: c_ptrConst(real(32)), dz: c_ptrConst(real(32)),
+                           da: c_ptr(real(32)), db: c_ptr(real(32)),
+                           rows: int(32), cols: int(32), batch: int(32),
+                           height: int(32), width: int(32)) {
+    for t in 0..<batch {
+        const rankBase = t*8;
+        const inputBase = t*cols;
+        const outputBase = t*rows;
+        for k in 0..<8 {
+            const offset = k*cols;
+            const g = dz[rankBase+k];
+            foreach i in 0..<width do da[offset+i] += g*x[inputBase+i];
+        }
+        for j in 0..<height {
+            const offset = j*8;
+            const g = dy[outputBase+j];
+            foreach k in 0..<8 do db[offset+k] += g*z[rankBase+k];
+        }
+    }
+}
+
 // The host supplies the clipped gradient scale and inverse bias corrections.
 export proc cf_adamw(w: c_ptr(real(32)), m: c_ptr(real(32)), v: c_ptr(real(32)),
                      grad: c_ptrConst(real(32)), n: int(32), scale: real(32),

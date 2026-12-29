@@ -196,7 +196,7 @@ static int features(Samples *d,const Q3Model *m,const char *path) {
 }
 
 typedef struct {
-    float grad[Params],scores[Q3_TILE*Q3_VOCAB],z[Q3_TILE*Rank];
+    float grad[Params],scores[Q3_TILE*Q3_VOCAB],z[Q3_TILE*Rank],dz[Q3_TILE*Rank];
     double loss[Q3_TILE];
     int match[Q3_TILE];
 } Work;
@@ -206,7 +206,7 @@ typedef struct {
     const Q3Adapter *adapter;
     const Batch *batch;
     Work *work;
-    int measure;
+    int measure,train;
 } HeadPass;
 
 // Each lane owns complete vocabulary rows. Reuse the temporary logit
@@ -225,7 +225,17 @@ static void score_rows(void *arg,int lane,int lanes) {
             w->match[i]=best==b->labels[i];
         }
         w->loss[i]=cross_entropy(y,Q3_VOCAB,b->labels[i]);
+        if (job->train) cf_lora_dz8(job->adapter->w+Rank*Q3_D,y,w->dz+i*Rank,Q3_VOCAB);
     }
+}
+
+static void head_gradient(void *arg,int lane,int lanes) {
+    HeadPass *job=arg;
+    Work *w=job->work;
+    int row=Q3_VOCAB*lane/lanes,col=Q3_D*lane/lanes;
+    int height=Q3_VOCAB*(lane+1)/lanes-row,width=Q3_D*(lane+1)/lanes-col;
+    cf_lora_batch8(job->batch->hidden+col,w->z,w->scores+row,w->dz,
+                   w->grad+col,w->grad+(Q3_D+row)*Rank,Q3_VOCAB,Q3_D,job->batch->n,height,width);
 }
 
 static void update(Q3Adapter *a,float *grad,int n) {
@@ -249,7 +259,7 @@ static double pass(Q3Adapter *a,const Q3Model *m,Samples *d,Work *w,int train,Me
             if (index<CachedBatches) b->scores=malloc(sizeof(float)*b->n*Q3_VOCAB);
             if (q3_head(m,b->hidden,b->scores ? b->scores : w->scores,b->n)) return -1;
         }
-        HeadPass job={a,b,w,metrics!=NULL};
+        HeadPass job={a,b,w,metrics!=NULL,train};
         if (b->n==1) score_rows(&job,0,1);
         else q_parallel(score_rows,&job);
         // Accumulate in dataset order for deterministic losses and updates.
@@ -261,11 +271,12 @@ static double pass(Q3Adapter *a,const Q3Model *m,Samples *d,Work *w,int train,Me
                 match=1;
             }
             loss+=w->loss[i];
-            if (train) cf_lora_backward(b->hidden+i*Q3_D,a->w,w->z+i*Rank,
-                                       w->scores+i*Q3_VOCAB,w->grad,Q3_VOCAB,Q3_D,Rank);
         }
         if (!isfinite(loss)) return -1;
-        if (train) update(a,w->grad,b->n);
+        if (train) {
+            q_parallel(head_gradient,&job);
+            update(a,w->grad,b->n);
+        }
     }
     if (!d->targets) return 0.0;
     return loss/d->targets;

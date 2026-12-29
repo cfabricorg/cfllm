@@ -14,6 +14,11 @@ static double cross_entropy(float *logits,int rows,int target) {
 }
 void cf_lora_backward(const float *x,const float *weights,const float *z,
                       const float *dy,float *grad,int rows,int cols,int rank);
+// Rank-eight batch. Pass x and da at the first owned column, dy and db
+// at the first owned row. cols and rows are the original matrix strides.
+void cf_lora_dz8(const float *b,const float *dy,float *dz,int rows);
+void cf_lora_batch8(const float *x,const float *z,const float *dy,const float *dz,
+                    float *da,float *db,int rows,int cols,int batch,int height,int width);
 void cf_adamw(float *w,float *m,float *v,const float *grad,int n,float scale,
               float lr,float corr1,float corr2,float decay);
 
