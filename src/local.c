@@ -620,6 +620,14 @@ void diff_reply(int client,Diffusion *d,char *body,int chat) {
     if (json_get(&j,1,"tools") || json_get(&j,1,"response_format") || json_get(&j,1,"stop") ||
         json_get(&j,1,"top_p") || json_get(&j,1,"top_k")) goto invalid;
     double v;
+    int requested=flash_number(&j,"n",&v);
+    if (requested<0 || (requested && v!=1)) goto invalid;
+    requested=flash_number(&j,"steps",&v);
+    if (requested<0 || (requested && !(v>=1 && v<=DIFF_CONTEXT && v==(int)v))) goto invalid;
+    if (requested) opt.steps=v;
+    requested=flash_number(&j,"threshold",&v);
+    if (requested<0 || (requested && !(v>=0 && v<=1))) goto invalid;
+    if (requested) opt.threshold=v;
     const char *limit=json_get(&j,1,"max_tokens") ? "max_tokens" : "max_completion_tokens";
     if (json_get(&j,1,"max_tokens") && json_get(&j,1,"max_completion_tokens")) goto invalid;
     int has=flash_number(&j,limit,&v);
@@ -668,8 +676,10 @@ void diff_reply(int client,Diffusion *d,char *body,int chat) {
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
     if (o->stream && send_text(client,headers)) goto done;
     double start=seconds();
-    if (diff_generate(d,opt,prefix,suffix,diff_emit,&response) ||
-        flash_emit(o,"",response.tail,&response.pending,1)) {
+    d->client=client;
+    int bad=diff_generate(d,opt,prefix,suffix,diff_emit,&response);
+    d->client=-1;
+    if (bad || flash_emit(o,"",response.tail,&response.pending,1)) {
         if (!o->stream) fail(client,500,"Diffusion inference failed");
         goto done;
     }

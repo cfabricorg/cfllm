@@ -594,7 +594,7 @@ static int start_server(int story_gpu) {
 
 // A driver library alone does not imply a usable GPU. The embedded PTX
 // starts at SM 70. Packed BF16 projections additionally need SM 80.
-static int cuda_major(void) {
+int cli_cuda_major(void) {
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
     if (!lib) return 0;
     int (*init)(unsigned)=dlsym(lib,"cuInit");
@@ -622,7 +622,7 @@ static int hip_available(int model) {
 }
 
 int cli_auto_device(int model,int automatic) {
-    int major=cuda_major();
+    int major=cli_cuda_major();
     int device=model==LOCAL_GPT || model==LOCAL_STRATA ? DEVICE_AUTO : DEVICE_CPU;
     if (major>=7) device=DEVICE_CUDA;
     else if (hip_available(model)) device=DEVICE_HIP;

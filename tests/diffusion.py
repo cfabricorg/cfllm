@@ -56,6 +56,10 @@ def serve(model):
         assert r["usage"]["prompt_tokens"] == 3 and r["usage"]["completion_tokens"] == 5
         request(path, {"prompt": "x", "max_tokens": 256}, 400)
         request(path, {"prompt": "x", "temperature": -1}, 400)
+        for option in ({"steps": 0}, {"threshold": 1.1}, {"n": 2}):
+            request(path, {"prompt": "x", **option}, 400)
+        r = request(path, {"prompt": "x", "steps": 2, "threshold": .5})
+        assert r["choices"][0]["text"] == "xxxxx"
         request(path, {"prompt": "", "model": "absent"}, 404)
         request(path, {"prompt": "x", "max_completion_tokens": 2.5}, 400)
         events = request("/v1/chat/completions", {
@@ -97,6 +101,8 @@ with tempfile.TemporaryDirectory() as root:
         run("infill", model, invalid, fail=True)
     run("run", model, "€", fail=True)
     run("run", model, "x", "--steps", 0, fail=True)
+    run("run", model, "x", "--cuda", "--cpu", fail=True)
+    assert run("run", model, "x", "--auto", "-n", 4).stdout == "xxxx\n"
     run("run", model, "x", "--temperature", "nan", fail=True)
     run("run", model, "x", "--block-size", 257, fail=True)
     copy.write_bytes(model.read_bytes()[:-1])

@@ -7,6 +7,7 @@
 #include "../pull.h"
 #include "../timing.h"
 #include <math.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -69,6 +70,10 @@ int diff_turn(Diffusion *d,const char *role,const char *body,int n) {
 // Positions are relative to the current tile. Prefill (count=0) skips
 // the entire vocabulary head. Training and sampling request full scores.
 int diff_score(Diffusion *d,int pos,int n,int count,float time,int greedy) {
+    if (d->client>=0) {
+        struct pollfd ready={d->client,0,0};
+        if (poll(&ready,1,0)>0 && (ready.revents&(POLLERR|POLLHUP))) return 1;
+    }
     if (n<1 || n>DIFF_TILE || pos<0 || pos+n>d->context || count<0 || count>n ||
         (d->blocked && n>d->options.block) || (!d->blocked && pos)) return 1;
     for (int i=0;i<count;i++) if (d->positions[i]<0 || d->positions[i]>=n) return 1;
@@ -225,6 +230,7 @@ static int load(Diffusion *d,const char *name,int cuda,int mode,const char *adap
         fprintf(stderr,"Specify --mode mdlm or --mode block for an A2D directory\n");
         return 1;
     }
+    if (cuda<0) cuda=(directory || d->blocked) && cli_cuda_major()>=8 ? 2 : 0;
     if (directory || d->blocked) {
         if (!d->options.block) d->options.block=d->blocked ? 32 : 64;
         if (diff_qwen_open(d,path,cuda)) return 1;
@@ -300,7 +306,7 @@ int diffusion_command(int argc,char **argv) {
     const char *verb=argv[2],*args[3],*adapter=NULL,*eval=NULL;
     int train=!strcmp(verb,"train"),tune=!strcmp(verb,"tune"),test=!strcmp(verb,"eval");
     int serve=!strcmp(verb,"serve"),infill=!strcmp(verb,"infill"),generate=infill || !strcmp(verb,"run");
-    int cuda=0,mode=0,has_steps=0,threads=0,port=8181,repeat=1,count=0,epochs=1;
+    int cuda=0,device=0,automatic=0,mode=0,has_steps=0,threads=0,port=8181,repeat=1,count=0,epochs=1;
     int width=64,layers=2,batch=4;
     float lr=.001f;
     DiffOptions opt={.length=32,.steps=train ? 100 : 16,.seed=42};
@@ -308,10 +314,12 @@ int diffusion_command(int argc,char **argv) {
         const char *s=argv[i];
         if (!strcmp(s,"--") && i+1==argc-1 && count<3) args[count++]=argv[++i];
         else if (*s!='-' && count<3) args[count++]=s;
-        else if (!strcmp(s,"--cpu")) cuda=0;
-        else if (!strcmp(s,"--cuda") && !train) cuda=2;
-        else if (!strcmp(s,"--cuda-pack") && !train) cuda=2;
-        else if (!strcmp(s,"--cuda-compact") && !train) cuda=1;
+        else if (!strcmp(s,"--auto") && !train && !automatic) automatic=1;
+        else if (!strcmp(s,"--cpu") || (!train && (!strcmp(s,"--cuda") ||
+                 !strcmp(s,"--cuda-pack") || !strcmp(s,"--cuda-compact")))) {
+            if (device++) return cli_usage("diffusion");
+            cuda=!strcmp(s,"--cpu") ? 0 : !strcmp(s,"--cuda-compact") ? 1 : 2;
+        }
         else if (!strcmp(s,"--raw") && generate) opt.raw=1;
         else if (!strcmp(s,"-q")) quiet=1;
         else if (++i>=argc) return cli_usage("diffusion");
@@ -354,12 +362,14 @@ int diffusion_command(int argc,char **argv) {
     Diffusion *d=calloc(1,sizeof(*d));
     if (!d) return 1;
     d->options=opt;
+    d->client=-1;
     double start=seconds();
-    int bad=load(d,args[0],cuda,mode,adapter);
+    int bad=load(d,args[0],automatic && !device ? -1 : cuda,mode,adapter);
     if (bad) fprintf(stderr,"Cannot load diffusion model %s or adapter\n",args[0]);
     else {
         if (!quiet) fprintf(stderr,"%s %s block=%d device_bytes=%ld load_ms=%.3f\n",
-            d->causal ? "AR" : d->blocked ? "BD3LM" : "MDLM",cuda==2 ? "CUDA-packed" : cuda ? "CUDA-compact" : "CPU",
+            d->causal ? "AR" : d->blocked ? "BD3LM" : "MDLM",
+            !d->gpu ? "CPU" : cuda==1 ? "CUDA-compact" : "CUDA-packed",
             d->options.block,d->device_bytes,1000*(seconds()-start));
         if (serve) bad=diff_listen(d,port);
         else if (tune || test) bad=diff_tune(d,args[1],tune ? args[2] : NULL,epochs);

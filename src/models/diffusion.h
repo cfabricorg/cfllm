@@ -28,7 +28,7 @@ typedef struct {
     int ids[DIFF_CONTEXT],positions[DIFF_TILE];
     DiffChoice choices[DIFF_TILE];
     double first;
-    int generated,passes;
+    int generated,passes,client;
     long device_bytes;
 } Diffusion;
 
