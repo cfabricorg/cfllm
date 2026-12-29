@@ -1,6 +1,10 @@
 // Qwen3 RMS uses a direct scale, unlike the zero-centered Qwen4 weights.
 use CTypes;
 use Math;
+param headWidth = 128;
+param kvStride = 8 * headWidth;
+param scoreScale = 0.08838834764831845:real(32);
+
 extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
 
 export proc cf_q3_rms(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
@@ -27,18 +31,20 @@ export proc cf_q3_attend(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
                          y: c_ptr(real(32)), visible: int(32)) {
     var peak = -1e30:real(32);
     for t in 0..<visible {
-        const dot = + reduce [j in 0..<128] q[j]*k[t*1024+j];
-        scores[t] = dot * 0.08838834764831845:real(32);
+        const base = t*kvStride;
+        const dot = + reduce [j in 0..<headWidth] q[j]*k[base+j];
+        scores[t] = dot * scoreScale;
         peak = max(peak, scores[t]);
     }
     var mass: real(32);
-    for j in 0..<128 do y[j] = 0.0:real(32);
+    for j in 0..<headWidth do y[j] = 0.0:real(32);
     for t in 0..<visible {
+        const base = t*kvStride;
         const a = exp(scores[t]-peak);
         mass += a;
-        for j in 0..<128 do y[j] += a*v[t*1024+j];
+        for j in 0..<headWidth do y[j] += a*v[base+j];
     }
-    forall j in 0..<128 do y[j] /= mass;
+    forall j in 0..<headWidth do y[j] /= mass;
 }
 
 // Backward operations on FP32 activation rows. Compute the reductions
@@ -86,10 +92,11 @@ export proc cf_q3_attend_grad(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
                               p: c_ptr(real(32)), dp: c_ptr(real(32)), visible: int(32)) {
     var peak = -1e30:real(32);
     for t in 0..<visible {
-        const dot = + reduce [j in 0..<128] q[j]*k[t*1024+j];
-        p[t] = dot * 0.08838834764831845:real(32);
+        const base = t*kvStride;
+        const dot = + reduce [j in 0..<headWidth] q[j]*k[base+j];
+        p[t] = dot * scoreScale;
         peak = max(peak,p[t]);
-        dp[t] = + reduce [j in 0..<128] dy[j]*v[t*1024+j];
+        dp[t] = + reduce [j in 0..<headWidth] dy[j]*v[base+j];
     }
     var mass: real(32);
     var mean: real(32);
@@ -99,14 +106,15 @@ export proc cf_q3_attend_grad(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
         mean += p[t]*dp[t];
     }
     mean /= mass;
-    for j in 0..<128 do dq[j] = 0.0:real(32);
+    for j in 0..<headWidth do dq[j] = 0.0:real(32);
     for t in 0..<visible {
+        const base = t*kvStride;
         const prob = p[t]/mass;
-        const ds = prob*(dp[t]-mean)*0.08838834764831845:real(32);
-        forall j in 0..<128 {
-            dq[j] += ds*k[t*1024+j];
-            dk[t*1024+j] += ds*q[j];
-            dv[t*1024+j] += prob*dy[j];
-        }
+        const ds = prob*(dp[t]-mean)*scoreScale;
+        // The three destinations are disjoint. Expose one contiguous
+        // scaled addition per loop, keeping each head in prefix order.
+        foreach j in 0..<headWidth do dq[j] += ds*k[base+j];
+        foreach j in 0..<headWidth do dk[base+j] += ds*q[j];
+        foreach j in 0..<headWidth do dv[base+j] += prob*dy[j];
     }
 }
