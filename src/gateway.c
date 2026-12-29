@@ -877,7 +877,8 @@ int main(int argc, char **argv) {
                     fprintf(stderr,"Run ./cfllm pull gemma4:31b-assistant before using --mtp\n");
                     return 1;
                 }
-                g4_set_assistant(cfg.draft[0] ? cfg.draft : GEMMA_ASSISTANT_PATH);
+                g4_set_assistant(cfg.draft[0] ? cfg.draft : GEMMA_ASSISTANT_PATH,
+                                 mtp==1 || cfg.draft[0]);
             }
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort ||
                 reasoning_cap>=0 || dflash>=0 || expert_mass>=0 ||

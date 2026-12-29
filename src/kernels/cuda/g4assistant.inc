@@ -5,8 +5,12 @@ int cuda_g4_assistant(G4Cuda *g,const G4Assistant *weights) {
     if (!g || !weights || g->assistant || LOAD_KERNEL(g->join,g4draft) ||
         LOAD_KERNEL(g->bf,bf16) ||
         check(alloc_device(&addr,sizeof(*weights)),"allocate Gemma assistant")) return 1;
+    if (g4_upload(addr,(const unsigned char *)weights,sizeof(*weights))) {
+        check(free_device(addr),"free incomplete Gemma assistant");
+        return 1;
+    }
     g->assistant=(G4Assistant *)addr;
-    return g4_upload(addr,(const unsigned char *)weights,sizeof(*weights));
+    return 0;
 }
 
 static int g4a_linear(G4Cuda *g,const unsigned short *w,float *x,float *out,int rows,int cols) {

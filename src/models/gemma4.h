@@ -48,7 +48,7 @@ int g4_open(G4Model *m,const char *path);
 void g4_close(G4Model *m);
 int g4_chat_cli(const char *path,const char *input,int limit,int device,int stream,int cap);
 void g4_set_tensor_cores(int enabled);
-void g4_set_assistant(const char *path);
+void g4_set_assistant(const char *path,int required);
 int g4_run(const char *path,const char *prompt,int limit,int device,int cap);
 // One server worker reuses the weights and workspace across independent prompts.
 int g4_start(const char *path,int device,int cap);

@@ -23,7 +23,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
-    int draft_width;
+    int assistant,draft_width;
     int ready[G4_TILE],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
@@ -237,7 +237,11 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
 
 static int tensor_cores=-1;
 static const char *assistant_path;
-void g4_set_assistant(const char *path) { assistant_path=path; }
+static int assistant_required;
+void g4_set_assistant(const char *path,int required) {
+    assistant_path=path;
+    assistant_required=required;
+}
 
 void g4_set_tensor_cores(int enabled) { tensor_cores=enabled; }
 
@@ -255,11 +259,13 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
             return 1;
         }
         if (assistant_path) {
-            if (!cuda_g4_uses_mma(s->gpu) || g4_load_assistant(s->gpu,assistant_path)) {
+            s->assistant=cuda_g4_uses_mma(s->gpu) && !g4_load_assistant(s->gpu,assistant_path);
+            if (!s->assistant && assistant_required) {
                 fprintf(stderr,"Cannot load the Gemma 4 31B CUDA assistant from %s\n",assistant_path);
                 return 1;
             }
-            if (!quiet) fprintf(stderr,"Gemma 4 MTP assistant ready\n");
+            if (!quiet) fprintf(stderr,"Gemma 4 MTP assistant %s\n",
+                                s->assistant ? "ready" : "unavailable, continuing without it");
         }
         if (s->gpu && !quiet)
             fprintf(stderr,"Gemma 4 CUDA: 60 GPU layers, %s prefill, FP32 single-token decode%s\n",
@@ -358,10 +364,10 @@ static int next_token(const G4Model *m,State *s) {
         // The history ends at the committed token, even after a partial
         // match. Only enable sampled verification with an assistant.
         if (s->backoff) s->backoff--;
-        else if (room>1 && cuda_g4_uses_mma(s->gpu) && (!sample || assistant_path)) {
+        else if (room>1 && cuda_g4_uses_mma(s->gpu) && (!sample || s->assistant)) {
             int guesses=gpt_draft(s->prompt,start+1,ids+1,room-1);
             rows=cf_g4_rows(ids,guesses,room,G4_VOCAB);
-            if (assistant_path && rows<4) {
+            if (s->assistant && rows<4) {
                 rows=propose(m,s,ids,room);
                 if (rows<0) { s->count=0; return -1; }
                 mtp=1;
