@@ -138,25 +138,22 @@ OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STO
 # scalar Arm reduction order when converting the cache and scoring rows.
 HOSTCC ?= cc
 GGARCH := $(shell uname -m)
-ifneq ($(filter aarch64 arm64,$(GGARCH)),)
-GGFLAGS := -DCFLLM_NEON -ffp-contract=off
-endif
-ifneq ($(filter x86_64 aarch64 arm64,$(GGARCH)),)
+ifeq ($(GGARCH),x86_64)
 GGAVX := $(BUILD)/ggavx.o
 $(BUILD)/ggavx.o: src/kernels/ggavx.c src/kernels/ggml.h | $(BUILD)
-	$(HOSTCC) -O3 -std=c99 -Wall -Wextra $(GGFLAGS) -c -o $@ src/kernels/ggavx.c
+	$(HOSTCC) -O3 -std=c99 -Wall -Wextra -c -o $@ src/kernels/ggavx.c
 else
 GGAVX := src/kernels/ggavx.c
 endif
-# Use the host compiler for the optional Arm dot product intrinsics.
+# Only the Arm intrinsics need the host compiler on aarch64.
 ifneq ($(filter aarch64 arm64,$(GGARCH)),)
-GGTERNARY := $(BUILD)/ggternary.o
-$(BUILD)/ggternary.o: src/kernels/ggternary.c src/kernels/ggdot.h | $(BUILD)
+GGARM := $(BUILD)/ggarm.o
+$(BUILD)/ggarm.o: src/kernels/ggarm.c src/kernels/ggdot.h | $(BUILD)
 	$(HOSTCC) -O3 -std=c99 -Wall -Wextra -DCFLLM_NEON -c -o $@ $<
 else
-GGTERNARY := src/kernels/ggternary.c
+GGARM := src/kernels/ggarm.c
 endif
-OBJECTS += $(GGAVX) $(GGTERNARY)
+OBJECTS += $(GGAVX) $(GGARM)
 cfllm: src/train/q3tune.h src/train/head.h src/models/q3ops.h src/models/qwen3.h src/train/lora.h src/train/tune.h src/train/qwen3.h src/train/reader.h src/train/chat.h
 cfllm: src/models/inkling.h src/models/ink-layout.h src/guide.h src/speculative.h src/vocab.h src/kernels/exuo.h
 cfllm: $(HIP_HEADERS) src/kernels/qscore-metal.h src/models/gptoss.h $(SERVER) src/models/dflash.h src/models/qgenerate.h src/models/qroute.h src/models/qtopk.h src/models/qtoken.h src/models/qindex.h src/models/qchat.h src/models/qwen4.h src/models/safetensors.h src/timing.h src/sampling.h src/models/formats.h src/config.h src/local.h src/models/stories.h $(OBJECTS)
@@ -825,7 +822,7 @@ $(BUILD)/flashcuda-test: tests/flashcuda.c $(BUILD)/device.h src/kernels/cuda.c 
 $(BUILD)/flash-token-test: tests/flash-token.c src/models/flash.c src/models/ftoken.c src/models/gguf.c src/models/formats.c src/kernels/ggml.c src/models/flash.h src/models/ftoken.h src/models/bpe.h | $(BUILD)
 	$(CF) --grow-buffers --link -o $@ $(filter %.c,$^)
 
-$(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggdot.h $(GGAVX) $(GGTERNARY) src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
+$(BUILD)/flash-parity-test: tests/flash-parity.c src/models/flash.c src/models/fdecode.c src/models/gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggdot.h $(GGAVX) $(GGARM) src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4) $(DENSE) $(SHORTLIST) $(VERIFY) src/models/flash.h src/models/fdecode.h src/kernels/fcuda.h $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/cuda/vision.inc
 	$(CF) -I$(LSP) -I$(BUILD) -DFLASH_OBSERVE --grow-buffers --link -o $@ $(filter-out %.h %.inc src/kernels/cuda.c,$^)
 
 .PHONY: check-flash-cpu

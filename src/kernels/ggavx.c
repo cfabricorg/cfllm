@@ -1,7 +1,11 @@
 // AVX2/FMA fused dequantize-and-dot kernels for packed GGML rows.
 //
-// The host compiler handles x86 intrinsics and Arm NEON expansion.
-// CFabric can also compile this file directly for scalar fallbacks.
+// This translation unit is compiled by the host C compiler on x86_64
+// (see the Makefile rule for build/ggavx.o) because it needs intrinsics
+// and per-function target attributes; CFabric's linker accepts the
+// resulting object. Everywhere else (and whenever CFabric compiles
+// this file from source, e.g. arm64 macOS) it falls back to stubs that
+// report AVX2 unavailable, and ggdot.c runs its portable scalar loops.
 //
 // The arithmetic mirrors gg_unpack() in ggml.c: per K-block group the
 // packed nibbles are expanded in registers, scaled by the group's
@@ -9,6 +13,7 @@
 // product. No FP32 row is materialized.
 
 #include "ggml.h"
+#include "ggdot.h"
 
 #if defined(__x86_64__) && !defined(__CFABRIC__) && (defined(__GNUC__) || defined(__clang__))
 
@@ -435,10 +440,6 @@ void gg_avx512_dot8_q6k(const unsigned char *src, const float *x, int cols, floa
 
 #else
 
-#ifdef CFLLM_NEON
-#include <arm_neon.h>
-#endif
-
 int gg_avx2_available(void) { return 0; }
 int gg_avx512_available(void) { return 0; }
 void gg_avx512_dot8_q4k(const unsigned char *src, const float *x, int cols, float out[8]) {
@@ -460,23 +461,7 @@ void gg_fmadd_into(float *y, const float *x, float sy, float w, int n) {
     for (int i=0;i<n;i++) y[i]=y[i]*sy+w*x[i];
 }
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16) {
-#ifdef CFLLM_NEON
-    if (width%8) return 0;
-    for (int i=0;i<width;i+=8,src+=16) {
-        uint16x8_t w=vreinterpretq_u16_u8(vld1q_u8(src));
-        if (bf16) {
-            vst1q_f32(out+i,vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(w),16)));
-            vst1q_f32(out+i+4,vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(w),16)));
-        } else {
-            float16x8_t h=vreinterpretq_f16_u16(w);
-            vst1q_f32(out+i,vcvt_f32_f16(vget_low_f16(h)));
-            vst1q_f32(out+i+4,vcvt_f32_f16(vget_high_f16(h)));
-        }
-    }
-    return 1;
-#else
-    (void)src; (void)out; (void)width; (void)bf16; return 0;
-#endif
+    return gg_neon_expand(src,out,width,bf16);
 }
 float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols) {
     (void)src; (void)x; (void)cols; return 0.0f;

@@ -22,6 +22,7 @@ void gg_dot8(const unsigned char *src, int type, const float *x, int cols, float
 // Vectorized F16/BF16 row expansion (F16C or Arm NEON where available).
 // Returns 1 when handled, 0 when the caller should use gg_unpack().
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16);
+int gg_neon_expand(const unsigned char *src, float *out, int width, int bf16);
 // FP32->F16 row pack via F16C (round-to-nearest-even). Returns 1 when
 // handled, 0 when the caller should use its scalar conversion.
 int gg_f16_pack(const float *src, unsigned short *dst, int n);

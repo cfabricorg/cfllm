@@ -1,11 +1,37 @@
+// Arm NEON routines with portable fallbacks. Keep the floating point
+// reductions in CFabric so vectorizing weight conversion leaves the
+// order of arithmetic in attention and the vocabulary head unchanged.
+#include "ggdot.h"
+#ifdef CFLLM_NEON
+#include <arm_neon.h>
+#endif
+
+int gg_neon_expand(const unsigned char *src, float *out, int width, int bf16) {
+#ifdef CFLLM_NEON
+    if (width%8) return 0;
+    for (int i=0;i<width;i+=8,src+=16) {
+        uint16x8_t w=vreinterpretq_u16_u8(vld1q_u8(src));
+        if (bf16) {
+            vst1q_f32(out+i,vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(w),16)));
+            vst1q_f32(out+i+4,vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(w),16)));
+        } else {
+            float16x8_t h=vreinterpretq_f16_u16(w);
+            vst1q_f32(out+i,vcvt_f32_f16(vget_low_f16(h)));
+            vst1q_f32(out+i+4,vcvt_f32_f16(vget_high_f16(h)));
+        }
+    }
+    return 1;
+#else
+    (void)src; (void)out; (void)width; (void)bf16; return 0;
+#endif
+}
+
 // I2_S maps 32 packed bytes to four groups of 32 signed coefficients.
 // Each coefficient is the two-bit code minus one. For SDOT, subtract
 // the sum of input activations once per row instead of unbiasing every
 // unpacked vector. Integer accumulation and the final FP32 scale match
 // the scalar path for both single requests and four-row verification.
-#include "ggdot.h"
 #if defined(CFLLM_NEON) && (defined(__ARM_FEATURE_DOTPROD) || defined(__linux__))
-#include <arm_neon.h>
 #ifndef __ARM_FEATURE_DOTPROD
 #include <sys/auxv.h>
 #include <asm/hwcap.h>
