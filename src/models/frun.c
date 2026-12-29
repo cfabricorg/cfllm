@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
+int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int device,
               const char *image,const char *projector,const Sampling *defaults) {
     double start=seconds();
     FlashEngine e;
@@ -12,7 +12,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
         fprintf(stderr,"Invalid Flash context or completion limit\n");
         return 1;
     }
-    if (fs_load(&e,path,context,cuda,budget,1)) return 1;
+    if (fs_load(&e,path,context,device,budget,1)) return 1;
     FlashSession q={0};
     int bad=1;
     float *embeddings=NULL;
@@ -43,7 +43,7 @@ int flash_run(const char *path,const char *user,int limit,int context,int think,
     for (int i=0;i<n;i++) q.prompt[i]=ids[i];
     double ready=seconds();
     if (!quiet) fprintf(stderr,"%s %s %d prompt tokens, estimated %ld bytes at context %d\n",
-        e.model.shape->name,cuda ? "CUDA" : "CPU",n,e.estimate,context);
+        e.model.shape->name,e.backend,n,e.estimate,context);
     Sampling sampling={0};
     if (fs_begin(&q,n,defaults ? defaults : &sampling,-1)) goto done;
     double first=seconds(),end=first;

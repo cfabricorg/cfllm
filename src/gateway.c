@@ -433,7 +433,7 @@ static int start_server(int story_gpu) {
 }
 
 static int serve_flash(const char *path,int warmup) {
-    if (fs_load(&flash_engine,path,cfg.context,cfg.device==DEVICE_CUDA,cfg.memory_bytes,cfg.workers)) return 1;
+    if (fs_load(&flash_engine,path,cfg.context,cfg.device,cfg.memory_bytes,cfg.workers)) return 1;
     int n=0,rc=1;
     while (n<cfg.workers) {
         FlashSession *q=flash_workers+n;
@@ -446,7 +446,7 @@ static int serve_flash(const char *path,int warmup) {
         }
     }
     if (!quiet) fprintf(stderr,"%s Flash server on %s, estimated %ld bytes for %d worker(s)\n",
-        flash_engine.model.shape->name,cfg.device==DEVICE_CUDA ? "CUDA" : "CPU",flash_engine.estimate,n);
+        flash_engine.model.shape->name,flash_engine.backend,flash_engine.estimate,n);
     rc=start_server(0);
 done:
     while (n>0) fs_free(flash_workers+--n);
@@ -795,12 +795,12 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (flash_candidate(&info)) {
-            if (device>DEVICE_CUDA || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+            if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
                 mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
             }
-            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device==DEVICE_CUDA,image,projector,NULL);
+            return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device,image,projector,NULL);
         }
         if (!strcmp(info.arch,"gemma4")) {
             if (context>G4_CONTEXT) {
@@ -853,7 +853,7 @@ int main(int argc, char **argv) {
         if (context) cfg.context=context;
         if (thinking>=0) cfg.thinking=thinking;
         if (flash_budget) cfg.memory_bytes=flash_budget;
-        if (cfg.device>DEVICE_CUDA || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
+        if ((cfg.device>DEVICE_CUDA && cfg.device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
             mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
             fprintf(stderr,"Unsupported option for Flash profile\n");
             return 1;
@@ -861,7 +861,7 @@ int main(int argc, char **argv) {
         if (!(path=model_path(cfg.weights,cache))) return 1;
         if (inspect) return flash_inspect(path,cfg.context);
         if (run) return flash_run(path,argv[3],limit ? limit : 64,cfg.context,cfg.thinking,
-                                  cfg.memory_bytes,cfg.device==DEVICE_CUDA,NULL,NULL,&cfg.sampling);
+                                  cfg.memory_bytes,cfg.device,NULL,NULL,&cfg.sampling);
         return serve_flash(path,warmup>=0 ? warmup : cfg.warmup);
     }
     if (thinking>=0 || flash_budget) {

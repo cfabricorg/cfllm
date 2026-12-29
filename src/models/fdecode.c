@@ -48,6 +48,20 @@ static void project(FlashState *s,const FlashMatrix *m,const float *x,float *out
         }
         return;
     }
+    if (s->linear) {
+        // Here n counts different matrix slices, not prompt rows.
+        for (int i=0;i<n;i++) {
+            int slice=routed ? s->w->ids[i] : i;
+            if (s->failed || slice<0 || slice>=m->slices ||
+                s->linear(m->type,m->data+(long)slice*m->rows*m->stride,NULL,1,
+                          m->rows,m->cols,x+i*step,out+i*m->rows,1)) {
+                s->failed=1;
+                memset(out,0,n*m->rows*sizeof(float));
+                break;
+            }
+        }
+        return;
+    }
     Rows r={m,x,out,routed ? s->w->ids : NULL,n,step};
     q_parallel(rows,&r);
 }
@@ -144,7 +158,7 @@ static void gated_rows(void *arg,int lane,int lanes) {
 
 static void gated(FlashState *s,const FlashMatrix *gate,const FlashMatrix *up,int n) {
     FlashWork *w=s->w;
-    if (s->gpu) {
+    if (s->gpu || s->linear) {
         project(s,gate,w->h,w->gate,n,0,n>1);
         project(s,up,w->h,w->up,n,0,n>1);
         activate(s,w->gate,w->up,gate->rows*n);
@@ -372,6 +386,7 @@ int flash_step(FlashState *s,int token,int *best) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;
     FlashWork *w=s->w;
+    s->failed=0;
     if (token<0 || token>=p->vocab || s->pos>=s->cap) return 1;
     const unsigned char *embed=m->embed.data+(long)token*m->embed.stride;
     float input[6144];
@@ -400,10 +415,12 @@ int flash_step(FlashState *s,int token,int *best) {
             attention(s,b,cache);
             cache+=(long)s->cap*(p->family==FLASH_GLM ? 576 : 2*p->kv*p->head);
         }
+        if (s->failed) return 1;
         if (b->post.data) norm(s,w->out,&b->post,w->out,1,0);
         add(s,w->x,w->out,p->width);
         norm(s,w->x,&b->ffn,w->h,1,0);
         feed(s,b);
+        if (s->failed) return 1;
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,1,0);
         add(s,w->x,w->out,p->width);
 #ifdef FLASH_OBSERVE
@@ -415,5 +432,6 @@ int flash_step(FlashState *s,int token,int *best) {
     if (!best) return s->gpu ? fg_finish(s,NULL) : 0;
     norm(s,w->x,&m->final,w->h,1,0);
     project(s,&m->out,w->h,w->logits,1,0,0);
+    if (s->failed) return 1;
     return s->gpu ? fg_finish(s,best) : choose(s,best);
 }

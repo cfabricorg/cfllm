@@ -1,6 +1,7 @@
 #ifndef CFLLM_FDECODE_H
 #define CFLLM_FDECODE_H
 #include "flash.h"
+#include "../kernels/linear.h"
 
 // One request owns its scratch, cache and stream. All row lengths and
 // slice counts have been checked against the shape table before entry.
@@ -22,6 +23,8 @@ typedef struct {
     float *angles,*partial;
     int parts;
     struct FlashGpu *gpu;
+    Linear linear;
+    int failed;
 } FlashState;
 int flash_step(FlashState *s,int token,int *best);
 void flash_route(float *scores,const float *bias,int *ids,float *prob,int n,int count);

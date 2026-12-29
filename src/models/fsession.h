@@ -8,6 +8,8 @@ typedef struct {
     Flash model;
     FlashTokens *tokens;
     int cap,cuda,workers;
+    Linear linear;
+    const char *backend;
     long estimate;
 } FlashEngine;
 
@@ -20,10 +22,10 @@ typedef struct {
     Sampling sampling;
 } FlashSession;
 
-int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int cuda,
+int flash_run(const char *path,const char *user,int limit,int context,int think,long budget,int device,
               const char *image,const char *projector,const Sampling *defaults);
 float *flash_image(FlashEngine *e,const char *path,const char *projector,long budget);
-int fs_load(FlashEngine *e,const char *path,int cap,int cuda,long budget,int workers);
+int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int workers);
 void fs_unload(FlashEngine *e);
 int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer);
 void fs_free(FlashSession *q);

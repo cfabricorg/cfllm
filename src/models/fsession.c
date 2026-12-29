@@ -1,6 +1,7 @@
 #include "fsession.h"
 #include "../kernels/fcuda.h"
 #include "../guide.h"
+#include "../config.h"
 #include "qwen4.h"
 #include <math.h>
 #include <poll.h>
@@ -9,17 +10,22 @@
 #include <unistd.h>
 
 void fs_unload(FlashEngine *e) {
+    if (e->linear) linear_close();
+    e->linear=NULL;
     ft_close(e->tokens);
     flash_close(&e->model);
     e->tokens=NULL;
 }
 
-int fs_load(FlashEngine *e,const char *path,int cap,int cuda,long budget,int workers) {
+int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int workers) {
     memset(e,0,sizeof(*e));
     Flash *m=&e->model;
     if (flash_open(m,path)) return 1;
     e->cap=cap ? cap : 8192;
-    e->cuda=cuda;
+    const char *staged=getenv("CFLLM_CUDA_STAGED");
+    e->cuda=device==DEVICE_CUDA && !(staged && !strcmp(staged,"1"));
+    e->backend=e->cuda ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" :
+        device==DEVICE_HIP ? "HIP" : "CPU";
     e->workers=workers;
     if (e->cap>m->context || e->cap<1 || workers<1 || workers>64) {
         fprintf(stderr,"Invalid Flash context or workers (maximum context %d)\n",m->context);
@@ -35,6 +41,10 @@ int fs_load(FlashEngine *e,const char *path,int cap,int cuda,long budget,int wor
         fprintf(stderr,"Flash estimated %ld bytes exceeds budget %ld (weights %ld, cache %ld x %d, reserve 4000000000)\n",
                 e->estimate,budget,m->size,cache,workers);
         goto fail;
+    }
+    if (!e->cuda && (device==DEVICE_HIP || device==DEVICE_CUDA)) {
+        e->linear=linear_open(device,0);
+        if (!e->linear) goto fail;
     }
     e->tokens=ft_open(m);
     if (e->tokens) return 0;
@@ -57,6 +67,7 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     q->engine=e;
     FlashState *s=&q->state;
     s->model=&e->model;
+    s->linear=e->linear;
     s->cap=cap;
     long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
     q->prompt=malloc(cap*sizeof(int));
