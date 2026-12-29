@@ -340,6 +340,12 @@ showed no gain. Inspect exponential lowering before tuning its loop width.
 
 ## Shared CUDA and HIP projections
 
+[`kvattend`](../src/kernels/cuda/kvattend.c) assigns one warp to each
+causal query head. Qwen3 uses 128 channels per head and GPT-OSS uses
+64 with an attention sink. Both share eight KV heads. A lane keeps its
+value sums in registers as the warp updates the online softmax. Check
+the first visible key and the causal end for each row in a prompt tile.
+
 The [linear](../src/kernels/cuda/linear.c) grid uses four 32-lane
 groups per block. Each group reduces one input and weight row in FP32.
 The input is a contiguous tile of 1–32 rows. NVFP4 stores adjacent pairs,
@@ -457,12 +463,20 @@ per 256-column block. Q4_K loads aligned words, Q6_K loads halfwords
 because its blocks are 210 bytes. Each token has its own FP32 dot product
 and full-warp reduction. The last group reads only live inputs.
 
+For Tensor Core prompt tiles, `g4pack` packs FP16 input pairs in
+16 × 16 fragments and zeroes inactive rows. `g4mma4` and `g4mma6`
+decode Q4_K and Q6_K weights in the warp that consumes them. Eight
+output channels share a warp. A second set of FP32 accumulators reuses
+the weights for tokens 17–32. Check the last partial tile on both sides
+of the 16-token boundary.
+
 `g4norm` reduces one 5,376-channel row per block before updating the
 residual. `g4rope` owns one query or KV head and reads the entire raw
 projection before rotating pairs in place. Global heads use raw K for V.
-`g4attend` uses one block per query head and 1,024 shared scores. Each
-warp visits every eighth position through the current token. The block
-finishes reading the maximum before replacing scores with weights.
+`g4attend` assigns a block to each query head and key span, with space
+for 1,024 shared scores. Each warp visits every eighth position. Sliding
+heads read the visible window from a ring. Long global heads split the
+prefix into spans and use `fmerge` to combine partial softmax results.
 `geglu` uses the same Chapel `cf_geglu` loop as the CPU.
 
 The GPU uses FP32 accumulation with FMA, parallel reductions and device
