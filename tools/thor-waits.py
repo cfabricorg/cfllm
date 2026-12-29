@@ -68,6 +68,25 @@ def attention_intervals(rows):
             start = None
 
 
+def ple_intervals(rows):
+    """Include the optional convolution grid and both host gaps up to the mixer."""
+    for i, (_, end, name, grid) in enumerate(rows):
+        # 8192 key and 2048 value channels. Split8 covers each strip twice.
+        if name == "cf_split8":
+            if grid != 5120:
+                continue
+        elif grid != 2560 or (name not in ("cf_split4", "cf_bf16") and not name.startswith("cf_prefill")):
+            continue
+        next_grid = i + 1
+        busy = 0
+        if next_grid < len(rows) and rows[next_grid][2] == "cf_ple":
+            start, stop = rows[next_grid][:2]
+            busy = stop - start
+            next_grid += 1
+        if next_grid < len(rows) and rows[next_grid][2] in ("cf_hcdown", "cf_hcdown8", "cf_hcfull"):
+            yield rows[next_grid][0] - end, busy
+
+
 def report(rows, limit, waits=None, launches=None):
     busy = collections.Counter()
     gaps = collections.Counter()
@@ -114,11 +133,14 @@ def report(rows, limit, waits=None, launches=None):
         last, end = name, b
     print(f"{len(rows)} kernels, {(end-start)/1e6:.3f} ms span, "
           f"{sum(busy.values())/1e6:.3f} ms running, {sum(gaps.values())/1e6:.3f} ms between kernels")
-    intervals = list(attention_intervals(rows))
-    if intervals:
+    for label, collect in (("target QKV to attention", attention_intervals),
+                           ("PLE projection to mixer", ple_intervals)):
+        intervals = list(collect(rows))
+        if not intervals:
+            continue
         elapsed = sum(total for total, _ in intervals)
         active = sum(work for _, work in intervals)
-        print(f"{len(intervals)} target QKV to attention intervals, {elapsed/1e6:.3f} ms total, "
+        print(f"{len(intervals)} {label} intervals, {elapsed/1e6:.3f} ms total, "
               f"{active/1e6:.3f} ms running, {(elapsed-active)/1e6:.3f} ms between kernels")
     for name, ns in busy.most_common(limit):
         print(f"{ns/1e6:9.3f} ms  {name}")
@@ -159,6 +181,10 @@ def main():
                                 FROM CUPTI_ACTIVITY_KIND_KERNEL""").fetchall()
         if len(streams) != 1:
             parser.error("profile one worker on a single CUDA stream")
+        if "PROCESSES" in tables:
+            process = db.execute("SELECT pid FROM PROCESSES WHERE globalPid=?", (streams[0][0],)).fetchone()
+            if process:
+                print(f"CUDA process PID {process[0]}")
         rows = db.execute("""SELECT k.start,k.end,s.value,k.gridX FROM CUPTI_ACTIVITY_KIND_KERNEL k
                              JOIN StringIds s ON k.shortName=s.id ORDER BY k.start""").fetchall()
         if "CUPTI_ACTIVITY_KIND_SYNCHRONIZATION" in tables:

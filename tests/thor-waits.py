@@ -21,6 +21,18 @@ rows = [
     (101, 102, "cf_attention", 16), (103, 105, "cf_prefill", 2336),
 ]
 assert list(tools["attention_intervals"](rows)) == [(15, 0), (10, 5), (20, 11), (1, 0)]
+# Start at the end of the PLE key/value grid. Count a CPU-only update
+# and a CUDA update including the wait and any host retries. Exclude
+# interrupted chains, wrong grid sizes and incomplete captures.
+ple = [
+    (0, 2, "cf_split4", 2560), (9, 10, "cf_hcdown", 260),
+    (11, 12, "cf_split8", 5120), (16, 18, "cf_ple", 64), (21, 22, "cf_hcfull", 130),
+    (23, 24, "cf_prefill6", 2560), (25, 27, "cf_ple", 64), (28, 29, "cf_hcdown8", 260),
+    (30, 31, "cf_split8", 2560), (32, 33, "cf_hcfull", 130),
+    (34, 35, "cf_bf16", 2560), (36, 37, "cf_gate", 8), (38, 39, "cf_hcdown", 260),
+    (40, 41, "cf_split8", 5120), (42, 43, "cf_ple", 64),
+]
+assert list(tools["ple_intervals"](ple)) == [(7, 0), (9, 2), (4, 2)]
 # Paired four-token grids keep four channels per block. Eight-token
 # grids cover the same channels twice, once per group of four tokens.
 for kernel, grid, small in (("cf_split4", 2336, 16), ("cf_split8", 4672, 64)):
