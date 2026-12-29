@@ -432,6 +432,25 @@ static int start_server(int story_gpu) {
     return 0;
 }
 
+// A driver library can be installed on a host with no accessible GPU.
+// Probe actual device counts, and require the HIP plugin for Radeon.
+static int auto_device(int gpt) {
+    int count=0;
+    void *lib=dlopen("libcuda.so.1",RTLD_NOW);
+    if (lib) {
+        int (*init)(unsigned)=dlsym(lib,"cuInit");
+        int (*devices)(int *)=dlsym(lib,"cuDeviceGetCount");
+        int ok=init && devices && !init(0) && !devices(&count) && count>0;
+        dlclose(lib);
+        if (ok) return DEVICE_CUDA;
+    }
+    if (hip_plugin_present() && (lib=hip_library())) {
+        int (*devices)(int *)=dlsym(lib,"hipGetDeviceCount");
+        if (devices && !devices(&count) && count>0) return DEVICE_HIP;
+    }
+    return gpt ? DEVICE_METAL : DEVICE_CPU;
+}
+
 static int serve_flash(const char *path,int warmup) {
     if (fs_load(&flash_engine,path,cfg.context,cfg.device,cfg.memory_bytes,cfg.workers)) return 1;
     int n=0,rc=1;
@@ -455,7 +474,7 @@ done:
 }
 
 static void show_usage(void) {
-    puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml]\n"
+    puts("cfllm [options] [-p PORT] [-j COUNT] [config.toml | model.gguf]\n"
          "cfllm [options] [-n COUNT] run MODEL PROMPT\n"
          "cfllm inkling [--cpu|--hip|--cuda] [-n COUNT] MODEL PROMPT\n"
          "cfllm inkling [--cpu|--hip|--cuda] --port PORT MODEL\n"
@@ -726,7 +745,7 @@ int main(int argc, char **argv) {
     const char *ext = strrchr(path,'.');
     int packaged=!strcmp(path,"inkling:sq15");
     int inkling=packaged || (ext && !strcmp(ext,".strata"));
-    int gguf=(ext && !strcmp(ext,".gguf")) || ((run || inspect) && gguf_magic(path));
+    int gguf=(ext && !strcmp(ext,".gguf")) || gguf_magic(path);
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     if (!inkling && !gguf && !story_file) {
         if (read_config(path,&cfg)) return 1;
@@ -798,10 +817,6 @@ int main(int argc, char **argv) {
         return inkling_launch(packaged ? NULL : path,device,run ? argv[3] : NULL,limit,context,port,dflash,inspect);
     }
     if (gguf) {
-        if (!run && !inspect && cfg.profile!=PROFILE_GEMMA4) {
-            fprintf(stderr,"Use run or inspect with a GGUF file\n");
-            return 1;
-        }
         GgufInfo info;
         if (gguf_probe(path,&info,0)) return 1;
         if ((chat_mode || cfg.profile==PROFILE_GEMMA4) && strcmp(info.arch,"gemma4")) {
@@ -814,11 +829,28 @@ int main(int argc, char **argv) {
             if (flash_candidate(&info)) return flash_inspect(path,context ? context : 8192);
             return 0;
         }
+        int gpt=!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss");
+        if (device<0 && (flash_candidate(&info) || gpt || !strcmp(info.arch,"gemma4")))
+            device=auto_device(gpt);
+        if (!run && !cfg.profile) {
+            cfg.port=port ? port : 8187;
+            cfg.workers=workers ? workers : 1;
+            cfg.max_body=8388608;
+            cfg.idle=120;
+            if (device>=0) cfg.device=device;
+        }
         if (flash_candidate(&info)) {
             if ((device>DEVICE_CUDA && device!=DEVICE_HIP) || adapter || vocab || draft_vocab || effort || reasoning_cap>=0 ||
                 mtp>=0 || dflash>=0 || expert_mass>=0 || tensor_cores>=0) {
                 fprintf(stderr,"Unsupported option for Flash text generation\n");
                 return 1;
+            }
+            if (!run) {
+                cfg.flash=1;
+                cfg.context=context ? context : 8192;
+                cfg.memory_bytes=flash_budget;
+                cfg.thinking=thinking>0;
+                return serve_flash(path,warmup>0);
             }
             return flash_run(path,argv[3],limit ? limit : 64,context,thinking>0,flash_budget,device,image,projector,NULL);
         }
@@ -856,6 +888,9 @@ int main(int argc, char **argv) {
             if (chat_mode) return g4_chat_cli(path,argv[3],limit ? limit : 128,
                                             device<0 ? DEVICE_CPU : device,chat_mode==2,cfg.context);
             if (run) return g4_run(path,argv[3],limit ? limit : 64,device<0 ? DEVICE_CPU : device,cfg.context);
+            if (cfg.workers!=1) { fprintf(stderr,"Gemma 4 requires one worker\n"); return 1; }
+            cfg.profile=PROFILE_GEMMA4;
+            cfg.device=device;
             if (g4_start(path,device,cfg.context)) return 1;
             const char *hello="{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}";
             if ((warmup>=0 ? warmup : cfg.warmup) && g4_begin(hello,1)<0) {
@@ -864,7 +899,7 @@ int main(int argc, char **argv) {
             }
             return start_server(0);
         }
-        if (!strcmp(info.arch,"gptoss") || !strcmp(info.arch,"gpt-oss")) {
+        if (gpt) {
             cfg.gptoss=1;
             cfg.context=131072;
             cfg.max_reasoning_tokens=-1;
@@ -887,6 +922,7 @@ int main(int argc, char **argv) {
     if (workers) cfg.workers=workers;
     if (cfg.flash) {
         if (device>=0) cfg.device=device;
+        if (cfg.device==DEVICE_AUTO && !inspect) cfg.device=auto_device(0);
         if (port) cfg.port=port;
         if (context) cfg.context=context;
         if (thinking>=0) cfg.thinking=thinking;
