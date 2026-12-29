@@ -131,6 +131,11 @@ tables. Gemma switches to staged projections when its full CUDA workspace
 or packed weights cannot be allocated. Force this mode for either model
 with `CFLLM_CUDA_STAGED=1`. The startup log identifies the active path.
 
+GPT-OSS processes prompt tiles of up to 32 tokens, groups rows routed to
+the same expert and retains one exact token prefix for subsequent turns.
+It replays the last matched prompt token when sampling a fresh response.
+The KV allocation grows on demand up to the configured context.
+
 The shared projection cache holds immutable packed matrices up to half
 the free memory measured at startup. Qwen4 HIP reserves separate budgets
 for its grouped BF16 projections and the shared kernels. Uncached rows

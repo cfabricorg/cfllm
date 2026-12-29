@@ -290,7 +290,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (qwen) q_report(g,label);
     else if (!gemma) report_rate(label,start,generated);
     GenerationTiming timing;
-    generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : gemma ? gc->cached : 0,generated,0,start,
+    generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : gpt ? gpt_cached() : gemma ? gc->cached : 0,generated,0,start,
                       qwen ? g->first : first,qwen ? g->last : last);
     if (gemma && !quiet)
         fprintf(stderr,"Gemma 4 prompt: %d new, %d cached in %.3f s; decode: %d tokens in %.3f s (%.2f tok/s)\n",
@@ -365,7 +365,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         free(o.reason.data);
         free(o.calls.data);
         free(o.function.data);
-        if (model==LOCAL_GPT) gpt_end();
+        if (model==LOCAL_GPT) gpt_finish();
         else if (model==LOCAL_QWEN) q_end(&g);
     }
     if (model==LOCAL_GEMMA4) g4_chat_free(&gc);

@@ -14,45 +14,66 @@
 #include <string.h>
 #include <time.h>
 
-enum { D=GPT_WIDTH, KV=512, QUERY=4096, WINDOW=128 };
+enum { D=GPT_WIDTH, KV=512, QUERY=4096, WINDOW=128, TILE=32 };
 static GptWeights weights;
 static Linear project;
 static int capacity,vocab;
 static struct {
-    int pos,cap,next,pending;
+    int pos,cap,next,pending,cached;
+    int tokens[131072];
     unsigned rng;
     Sampling sampling;
     float *kv,*scores;
-    float x[D],norm[D],query[QUERY],mix[QUERY],gate[D],up[D],out[D],logits[GPT_VOCAB];
+    float x[TILE*D],norm[TILE*D],query[TILE*QUERY],mix[TILE*QUERY],out[TILE*D];
+    float batch[TILE*D],gate[TILE*D],up[TILE*D],routed[TILE*GPT_TOP*D];
+    float logits[GPT_VOCAB];
 } seq;
 
-static int experts(const GptMoe *m) {
-    int ids[GPT_TOP];
-    float scores[GPT_TOP];
-    gpt_route(m,seq.x,seq.norm,ids,scores);
-    for (int k=0;k<GPT_TOP;k++) {
-        int base=ids[k]*D;
-        long offset=(long)base*GPT_ROW;
-        if (project(LINEAR_MXFP4,m->gate+offset,NULL,1,D,D,seq.norm,seq.gate,1) ||
-            project(LINEAR_MXFP4,m->up+offset,NULL,1,D,D,seq.norm,seq.up,1)) return 1;
-        for (int j=0;j<D;j++) {
-            float gate=fminf(seq.gate[j]+m->gate_bias[base+j],7);
-            float up=fmaxf(-7,fminf(7,seq.up[j]+m->up_bias[base+j]));
-            seq.gate[j]=(up+1)*gate/(1+expf(-1.702f*gate));
-        }
-        if (project(LINEAR_MXFP4,m->down+offset,NULL,1,D,D,seq.gate,seq.out,1)) return 1;
-        for (int j=0;j<D;j++) seq.x[j]+=scores[k]*(seq.out[j]+m->down_bias[base+j]);
+// Each expert appears at most once per token. Gather its prompt rows into
+// a single projection, then add contributions in the original top-k order.
+static int experts(const GptMoe *m,int n) {
+    int ids[TILE*GPT_TOP],slots[TILE],used[GPT_EXPERTS]={0};
+    float scores[TILE*GPT_TOP];
+    for (int i=0;i<n;i++) {
+        gpt_route(m,seq.x+i*D,seq.norm+i*D,ids+i*GPT_TOP,scores+i*GPT_TOP);
+        for (int k=0;k<GPT_TOP;k++) used[ids[i*GPT_TOP+k]]=1;
     }
+    for (int e=0;e<GPT_EXPERTS;e++) {
+        if (!used[e]) continue;
+        int count=0,base=e*D;
+        long offset=(long)base*GPT_ROW;
+        for (int k=0;k<n*GPT_TOP;k++) if (ids[k]==e) {
+            if (n>1) memcpy(seq.batch+count*D,seq.norm+(k/GPT_TOP)*D,D*sizeof(float));
+            slots[count++]=k;
+        }
+        const float *input=n==1 ? seq.norm : seq.batch;
+        if (project(LINEAR_MXFP4,m->gate+offset,NULL,1,D,D,input,seq.gate,count) ||
+            project(LINEAR_MXFP4,m->up+offset,NULL,1,D,D,input,seq.up,count)) return 1;
+        for (int i=0;i<count;i++) for (int j=0;j<D;j++) {
+            int at=i*D+j;
+            float gate=fminf(seq.gate[at]+m->gate_bias[base+j],7);
+            float up=fmaxf(-7,fminf(7,seq.up[at]+m->up_bias[base+j]));
+            seq.gate[at]=(up+1)*gate/(1+expf(-1.702f*gate));
+        }
+        if (project(LINEAR_MXFP4,m->down+offset,NULL,1,D,D,seq.gate,seq.out,count)) return 1;
+        for (int i=0;i<count;i++) {
+            int k=slots[i];
+            for (int j=0;j<D;j++)
+                seq.routed[k*D+j]=scores[k]*(seq.out[i*D+j]+m->down_bias[base+j]);
+        }
+    }
+    for (int k=0;k<n*GPT_TOP;k++) for (int j=0;j<D;j++)
+        seq.x[(k/GPT_TOP)*D+j]+=seq.routed[k*D+j];
     return 0;
 }
 
 // A sink contributes to the denominator but carries no value vector.
-static void attend(const GptAttention *a,const float *keys,const float *values,int first) {
+static void attend(const GptAttention *a,const float *keys,const float *values,int first,int pos,int row) {
     for (int h=0;h<64;h++) {
-        float *q=seq.query+h*64,*out=seq.mix+h*64;
+        float *q=seq.query+row*QUERY+h*64,*out=seq.mix+row*QUERY+h*64;
         int offset=(h/8)*64;
         float high=a->sinks[h];
-        for (int t=first;t<=seq.pos;t++) {
+        for (int t=first;t<=pos;t++) {
             const float *k=keys+t*KV+offset;
             float dot=0;
             for (int j=0;j<64;j++) dot+=q[j]*k[j];
@@ -61,7 +82,7 @@ static void attend(const GptAttention *a,const float *keys,const float *values,i
         }
         float mass=expf(a->sinks[h]-high);
         memset(out,0,64*sizeof(float));
-        for (int t=first;t<=seq.pos;t++) {
+        for (int t=first;t<=pos;t++) {
             float weight=expf(seq.scores[t]-high);
             mass+=weight;
             const float *v=values+t*KV+offset;
@@ -71,37 +92,46 @@ static void attend(const GptAttention *a,const float *keys,const float *values,i
     }
 }
 
-static int forward(int token) {
-    if (seq.pos>=seq.cap || token<0 || token>=GPT_VOCAB) return 1;
-    const unsigned short *row=weights.embedding+(long)token*D;
-    for (int j=0;j<D;j++) seq.x[j]=__builtin_cfabric_bf16(row[j]);
-    float angles[64];
-    for (int j=0;j<32;j++) {
-        float ramp=fminf(1,fmaxf(0,(j-8)*0.1f));
-        float angle=seq.pos*powf(150000,-j/32.0f)*(1-ramp*31/32);
-        angles[j]=cosf(angle)*1.34657359f;
-        angles[32+j]=sinf(angle)*1.34657359f;
+static int forward(const int *tokens,int n) {
+    if (n<1 || n>TILE || seq.pos>seq.cap-n) return 1;
+    float angles[TILE*64];
+    for (int i=0;i<n;i++) {
+        if (tokens[i]<0 || tokens[i]>=GPT_VOCAB) return 1;
+        const unsigned short *row=weights.embedding+(long)tokens[i]*D;
+        for (int j=0;j<D;j++) seq.x[i*D+j]=__builtin_cfabric_bf16(row[j]);
+        for (int j=0;j<32;j++) {
+            float ramp=fminf(1,fmaxf(0,(j-8)*0.1f));
+            float angle=(seq.pos+i)*powf(150000,-j/32.0f)*(1-ramp*31/32);
+            angles[i*64+j]=cosf(angle)*1.34657359f;
+            angles[i*64+32+j]=sinf(angle)*1.34657359f;
+        }
     }
     long span=(long)seq.cap*KV;
     for (int l=0;l<GPT_LAYERS;l++) {
         const GptAttention *a=weights.attn+l;
         float *keys=seq.kv+l*2*span,*values=keys+span;
         float *k=keys+seq.pos*KV, *v=values+seq.pos*KV;
-        cf_rms_row(seq.x,a->norm,seq.norm,D,1e-5f);
-        if (project(LINEAR_BF16,a->q,NULL,1,QUERY,D,seq.norm,seq.query,1) ||
-            project(LINEAR_BF16,a->k,NULL,1,KV,D,seq.norm,k,1) ||
-            project(LINEAR_BF16,a->v,NULL,1,KV,D,seq.norm,v,1)) return 1;
-        for (int j=0;j<QUERY;j++) seq.query[j]+=a->qb[j];
-        for (int j=0;j<KV;j++) { k[j]+=a->kb[j]; v[j]+=a->vb[j]; }
-        for (int j=0;j<QUERY;j+=64) cf_rotate_halves(seq.query+j,angles,32);
-        for (int j=0;j<KV;j+=64) cf_rotate_halves(k+j,angles,32);
-        int first=!(l%2) && seq.pos>=WINDOW ? seq.pos-WINDOW+1 : 0;
-        attend(a,keys,values,first);
-        if (project(LINEAR_BF16,a->out,NULL,1,D,QUERY,seq.mix,seq.out,1)) return 1;
-        for (int j=0;j<D;j++) seq.x[j]+=seq.out[j]+a->ob[j];
-        if (experts(weights.layers+l)) return 1;
+        for (int i=0;i<n;i++) cf_rms_row(seq.x+i*D,a->norm,seq.norm+i*D,D,1e-5f);
+        if (project(LINEAR_BF16,a->q,NULL,1,QUERY,D,seq.norm,seq.query,n) ||
+            project(LINEAR_BF16,a->k,NULL,1,KV,D,seq.norm,k,n) ||
+            project(LINEAR_BF16,a->v,NULL,1,KV,D,seq.norm,v,n)) return 1;
+        for (int i=0;i<n;i++) {
+            float *q=seq.query+i*QUERY;
+            for (int j=0;j<QUERY;j++) q[j]+=a->qb[j];
+            for (int j=0;j<KV;j++) { k[i*KV+j]+=a->kb[j]; v[i*KV+j]+=a->vb[j]; }
+            for (int j=0;j<QUERY;j+=64) cf_rotate_halves(q+j,angles+i*64,32);
+            for (int j=0;j<KV;j+=64) cf_rotate_halves(k+i*KV+j,angles+i*64,32);
+            int pos=seq.pos+i;
+            int first=!(l%2) && pos>=WINDOW ? pos-WINDOW+1 : 0;
+            attend(a,keys,values,first,pos,i);
+        }
+        if (project(LINEAR_BF16,a->out,NULL,1,D,QUERY,seq.mix,seq.out,n)) return 1;
+        for (int i=0;i<n;i++) for (int j=0;j<D;j++) seq.x[i*D+j]+=seq.out[i*D+j]+a->ob[j];
+        if (experts(weights.layers+l,n)) return 1;
     }
-    seq.pos++;
+    if (n>1) memcpy(seq.x,seq.x+(n-1)*D,D*sizeof(float));
+    memcpy(seq.tokens+seq.pos,tokens,n*sizeof(int));
+    seq.pos+=n;
     return 0;
 }
 
@@ -147,6 +177,33 @@ void gpt_end(void) {
     free(seq.kv);
     free(seq.scores);
     seq.kv=seq.scores=NULL;
+    seq.pos=seq.cap=seq.cached=0;
+    seq.sampling.guide=NULL;
+}
+
+int gpt_cached(void) { return seq.cached; }
+
+// Keep a single exact token prefix between requests. Grow each layer's
+// stride from the back so unread cache rows survive a moving realloc.
+static int reserve(int need,int keep) {
+    if (need<=seq.cap) return 0;
+    int cap=seq.cap ? 2*seq.cap : 256;
+    if (cap<need) cap=need;
+    if (cap>capacity) cap=capacity;
+    float *kv=realloc(seq.kv,(long)cap*2*GPT_LAYERS*KV*sizeof(float));
+    if (!kv) return 1;
+    seq.kv=kv;
+    if (!seq.scores) seq.scores=malloc(capacity*sizeof(float));
+    if (!seq.scores) return 1;
+    if (keep) for (long i=2*GPT_LAYERS-1;i>0;i--)
+        memmove(kv+i*cap*KV,kv+i*seq.cap*KV,keep*KV*sizeof(float));
+    seq.cap=cap;
+    return 0;
+}
+
+void gpt_finish(void) {
+    seq.sampling.guide=NULL;
+    seq.pending=0;
 }
 
 // The gateway turns tool history into text before rendering. Keep Harmony
@@ -168,14 +225,17 @@ int gpt_begin(const char *input,int chat,int limit,const Sampling *sampling) {
         limit<1 || limit>capacity-t.count+1) goto done;
     seq.sampling=*sampling;
     seq.rng=sampling->seed<0 ? (unsigned)time(NULL) : (unsigned)sampling->seed;
-    seq.pos=0;
+    int keep=0;
+    // Replay the last prompt row even on a full match for fresh logits.
+    while (keep<seq.pos && keep<t.count-1 && seq.tokens[keep]==t.ids[keep]) keep++;
     seq.pending=0;
-    seq.cap=t.count+limit-1;
-    seq.kv=malloc((long)seq.cap*2*GPT_LAYERS*KV*sizeof(float));
-    seq.scores=malloc(seq.cap*sizeof(float));
     result=-2;
-    if (!seq.kv || !seq.scores) goto done;
-    for (int i=0;i<t.count;i++) if (forward(t.ids[i])) goto done;
+    if (reserve(t.count+limit-1,keep)) goto done;
+    seq.cached=seq.pos=keep;
+    while (seq.pos<t.count) {
+        int n=t.count-seq.pos;
+        if (forward(t.ids+seq.pos,n>TILE ? TILE : n)) goto done;
+    }
     if (!predict()) result=t.count;
 done:
     q_tokens_free(&t);
@@ -184,7 +244,10 @@ done:
 }
 
 int gpt_next(const char **piece) {
-    if (seq.pending && (forward(seq.next) || predict())) return -1;
+    if (seq.pending && (forward(&seq.next,1) || predict())) {
+        gpt_end();
+        return -1;
+    }
     int id=seq.next;
     if (id>=199998) return 0;
     *piece=q_piece(id);
