@@ -50,7 +50,7 @@ static int answer(const char *body,int limit) {
     bad=fflush(stdout) || ferror(stdout);
     report_rate("Gemma 4 chat including prompt",start,n);
 done:
-    if (!bad) g4_learn_finish();
+    if (!bad) bad=g4_learn_finish();
     if (prompt>0) g4_profile_flush();
     for (int i=0;i<c.calls;i++) free(calls[i]);
     free(text);

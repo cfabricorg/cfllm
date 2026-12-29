@@ -477,9 +477,10 @@ static int save_profile(State *s) {
     return 0;
 }
 
-void g4_learn_finish(void) {
-    if (worker && g4_learn_save(worker->learn,worker->prompt,worker->count,worker->emitted))
-        fprintf(stderr,"Cannot save Gemma learning data\n");
+int g4_learn_finish(void) {
+    if (!worker || !g4_learn_save(worker->learn,worker->prompt,worker->count,worker->emitted)) return 0;
+    fprintf(stderr,"Cannot save Gemma learning data\n");
+    return 1;
 }
 
 void g4_profile_flush(void) {

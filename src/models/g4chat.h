@@ -31,5 +31,5 @@ int g4_chat_token(G4Chat *c,int token,int http,int stream,char **call);
 int g4_chat_complete(const G4Chat *c);
 int g4_begin_chat(G4Chat *c,const char *body,int limit);
 int g4_next_id(void);
-void g4_learn_finish(void);
+int g4_learn_finish(void);
 #endif

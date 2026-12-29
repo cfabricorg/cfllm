@@ -44,4 +44,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("learn = false")[0] == expected
     assert not (work/"env").exists()
     assert run("")[0] == expected and (work/"env").is_file()
-print("Gemma replay precedence, in-memory drafts and restart passed")
+
+    # Simulate failure after a successful open. The old replay must stay
+    # intact and a CLI collecting a dataset must report the failed write.
+    previous = replay.read_bytes()
+    with subprocess.Popen([root/"cfllm", "-n", "32", "--learn=" + str(replay), "run",
+                           profile, "--chat-stream", "-"], cwd=root, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        Path(f"{replay}.{proc.pid}.tmp").touch()
+        try:
+            _, error = proc.communicate(json.dumps(prompt)+"\n", timeout=600)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        assert proc.returncode and "Cannot save Gemma learning data" in error, error
+    assert replay.read_bytes() == previous
+print("Gemma replay precedence, in-memory drafts, restart and failed save passed")

@@ -143,7 +143,7 @@ static int end_call(Output *o,QChat *chat,long id,int complete) {
     return bad;
 }
 
-static void finish_reply(Output *o,int prompt,int generated,int reasoning,const char *finish,
+static int finish_reply(Output *o,int prompt,int generated,int reasoning,const char *finish,
         int usage,const GenerationTiming *t) {
     char counts[512];
     snprintf(counts,sizeof(counts),"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,"
@@ -154,22 +154,21 @@ static void finish_reply(Output *o,int prompt,int generated,int reasoning,const 
              t->predicted_n,t->predicted_ms,t->predicted_per_second);
     int fd=o->fd;
     if (o->stream) {
-        if (event(o,o->chat ? "\"content\":" : "\"text\":","\"\"",finish)) return;
+        if (event(o,o->chat ? "\"content\":" : "\"text\":","\"\"",finish)) return 1;
         if (usage && (send_text(fd,"data: ") || send_text(fd,o->header) || send_text(fd,"\"choices\":[],") ||
-                      send_text(fd,counts) || send_text(fd,"\n\n"))) return;
-        send_text(fd,"data: [DONE]\n\n");
-        return;
+                      send_text(fd,counts) || send_text(fd,"\n\n"))) return 1;
+        return send_text(fd,"data: [DONE]\n\n");
     }
     if (send_text(fd,o->header) || send_text(fd,"\"choices\":[{\"index\":0,") ||
         send_text(fd,o->chat ? "\"message\":{\"role\":\"assistant\",\"content\":\"" : "\"text\":\"") ||
-        send_text(fd,o->text.data ? o->text.data : "") || send_text(fd,"\"")) return;
+        send_text(fd,o->text.data ? o->text.data : "") || send_text(fd,"\"")) return 1;
     if (o->reason.used && (send_text(fd,",\"reasoning_content\":\"") ||
-        send_text(fd,o->reason.data) || send_text(fd,"\""))) return;
+        send_text(fd,o->reason.data) || send_text(fd,"\""))) return 1;
     if (o->count && (send_text(fd,",\"tool_calls\":[") || send_text(fd,o->calls.data) ||
-        send_text(fd,"]"))) return;
+        send_text(fd,"]"))) return 1;
     if ((o->chat && send_text(fd,"}")) || send_text(fd,",\"finish_reason\":") ||
-        send_text(fd,finish) || send_text(fd,"}],") || send_text(fd,counts)) return;
-    send_text(fd,"\n");
+        send_text(fd,finish) || send_text(fd,"}],") || send_text(fd,counts)) return 1;
+    return send_text(fd,"\n");
 }
 
 static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Request *req,int prompt,double start) {
@@ -298,7 +297,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
                 timing.prompt_n,gc->cached,timing.prompt_ms/1000,timing.predicted_n,
                 timing.predicted_ms/1000,timing.predicted_per_second);
     if (deferred && send_text(o->fd,headers)) return;
-    finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
+    if (finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing)) return;
     if (gemma && g4_chat_complete(gc)) g4_learn_finish();
 }
 
