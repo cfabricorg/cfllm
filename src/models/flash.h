@@ -59,6 +59,7 @@ typedef struct {
 } FlashVision;
 int flash_vision_open(FlashVision *v,const char *path);
 int flash_candidate(const GgufInfo *info);
+int flash_diffusion_open(Flash *m,const char *path);
 int flash_open(Flash *m,const char *path);
 void flash_close(Flash *m);
 long flash_cache(const FlashShape *s,int context);

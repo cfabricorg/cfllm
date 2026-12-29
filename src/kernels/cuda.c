@@ -1221,13 +1221,14 @@ static int linear_launch(int type,Address w,Address s,float factor,int rows,int 
     return enqueue_values(fn,args,(warps+3)/4,128,NULL);
 }
 
-static void *nv_mma,*nv_pack,*bf_mma;
+static void *nv_mma,*nv_pack,*bf_mma,*diff_mma;
 static Address nv_scratch;
 
 static int tensor_launch(int type,Address w,Address s,float factor,int rows,int cols,
                          Address x,Address y,int n) {
     int bf16=type==LINEAR_BF16;
-    if ((!bf16 && type!=LINEAR_NVFP4) || n<4 || rows%32 || cols%128)
+    int q4=type==LINEAR_Q4_0 && diff_mma;
+    if ((!bf16 && !q4 && type!=LINEAR_NVFP4) || (n<4 && !diff_mma) || rows%32 || cols%128)
         return linear_launch(type,w,s,factor,rows,cols,x,y,n);
     unsigned bits;
     if (bf16) factor=1;
@@ -1239,7 +1240,7 @@ static int tensor_launch(int type,Address w,Address s,float factor,int rows,int 
     Address pack[]={x,nv_scratch,cols,n,bf16};
     Address args[]={w,s,bits,rows,cols,nv_scratch,y,n};
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
-        enqueue_values(bf16 ? bf_mma : nv_mma,args,groups*(rows/32),128,NULL);
+        enqueue_values(q4 ? diff_mma : bf16 ? bf_mma : nv_mma,args,groups*(rows/32),128,NULL);
 }
 
 int cuda_linear_tensor(LinearDriver *d,Address scratch) {
@@ -1346,4 +1347,48 @@ int cuda_linear_driver(LinearDriver *d) {
         (!linear_params && linear_alloc(&linear_params,9*sizeof(Address)))) return 1;
     *d=(LinearDriver){available,linear_activate,linear_alloc,linear_release,linear_upload,linear_read,linear_launch,linear_attend,linear_peaks,linear_ffstage,linear_wide_launch};
     return 0;
+}
+
+// A diffusion session owns the linear driver and its default stream.
+// Only ID and score copies cross the host boundary between iterations.
+static void *diff_grid[3],*diff_pack,*diff_project,*diff_sum,*diff_norm;
+int cuda_diff_start(LinearDriver *driver,Address scratch) {
+    return cuda_linear_tensor(driver,scratch) || LOAD_KERNEL(diff_mma,diffmma) ||
+        LOAD_KERNEL(diff_sum,diffsum) || LOAD_KERNEL(diff_norm,diffnorm) ||
+        LOAD_KERNEL(diff_pack,diffpack) || LOAD_KERNEL(diff_project,diffproject) ||
+        LOAD_KERNEL(diff_grid[DIFF_POINT],diffpoint) || LOAD_KERNEL(diff_grid[DIFF_ATTEND],diffattend) ||
+        LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
+}
+
+int cuda_diff_grid(int op,Address *args,int threads) {
+    int width=op==DIFF_PICK ? 256 : 128;
+    if (op<0 || op>DIFF_PICK || threads<=0 || threads%width) return 1;
+    return enqueue_values(diff_grid[op],args,threads/width,width,NULL);
+}
+
+int cuda_diff_wait(void) { return check(sync_stream(NULL),"drain diffusion stream"); }
+
+int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type) {
+    Address args[]={w,packed,cols,type};
+    return enqueue_values(diff_pack,args,rows*cols/1024,256,NULL);
+}
+
+int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16) {
+    Address pack[]={x,nv_scratch,cols,n,bf16};
+    int parts=rows>3072 ? 1 : 8;
+    Address partial=nv_scratch+4L*((n+15)/16)*16*3072;
+    Address args[]={packed,nv_scratch,parts==1 ? y : partial,rows,cols,n,bf16,parts};
+    Address sum[]={partial,y,rows*n};
+    int tiles=(n+15)/16,groups=tiles;
+#if CFLLM_MMA_SLOTS >= 2
+    groups=(tiles+1)/2;
+#endif
+    return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
+        enqueue_values(diff_project,args,parts*groups*(rows/32),128,NULL) ||
+        (parts>1 && enqueue_values(diff_sum,sum,rows*n/128,128,NULL));
+}
+
+int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16) {
+    Address args[]={x,w,y,bf16};
+    return enqueue_values(diff_norm,args,n,256,NULL);
 }

@@ -53,7 +53,29 @@ void nvmma(const unsigned char *w,const unsigned char *scales,float factor,
     MMA(FRAG(x+offset+128*(J)),fragment); \
     NEXT(J,MMA); \
 } while(0)
-#ifdef NV_BF16
+#ifdef DIFF_Q4
+    // Each lane reads one half of a 32-value Q4_0 block. Decode
+    // nibbles directly into FP16 MMA fragments without expanding W.
+    w+=(unsigned long)row*(cols/32*18)+(i/2)*18;
+    for (unsigned j=0;j<cols;j+=128) {
+#define QGROUP(G) do { \
+        const unsigned char *p=w+(G)*36; \
+        float scale=cf_cuda_from_f16(*(const unsigned short *)p); \
+        const unsigned short *z=(const unsigned short *)(p+2); \
+        unsigned shift=(i%2)*4; \
+        QSTEP(G,0) QSTEP(G,1) QSTEP(G,2) QSTEP(G,3) \
+    } while (0)
+#define QVAL(F) (scale*((int)((bits>>(F))&15)-8))
+#define QSTEP(G,J) { \
+        unsigned bits=(z[(J)*2]|((unsigned)z[(J)*2+1]<<16))>>shift; \
+        unsigned lo=cf_cuda_pack_f16(QVAL(0),QVAL(8)); \
+        unsigned hi=cf_cuda_pack_f16(QVAL(16),QVAL(24)); \
+        STEP(4*(G)+(J),lo|((unsigned long)hi<<32),cf_cuda_mma_accum_f16); \
+    }
+        QGROUP(0); QGROUP(1);
+        w+=72; x+=1024;
+    }
+#elif defined(NV_BF16)
     const unsigned short *head=(const unsigned short *)w+(unsigned long)row*cols+i*16;
 #define HEAD(J) STEP(J,LOAD(head,((J)/4)*64+((J)%4)*4),cf_cuda_mma_accum_bf16)
     for (unsigned j=0;j<cols;j+=128) {

@@ -1,0 +1,334 @@
+// A2D Qwen3 0.6B. A block reads the immutable KV prefix plus all its
+// own rows. A completed block must be encoded again with its final IDs.
+#include "diffusion.h"
+#include "qtoken.h"
+#include "../kernels/linear.h"
+#include "qwen4.h"
+#include "../kernels/ggml.h"
+#include "../kernels/ggdot.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+void cf_diff_project(const float *,const float *,float *,int,int,int,int);
+typedef struct { const FlashMatrix *w; const float *x; float *y; int n; } Project;
+
+static void band(void *arg,int lane,int lanes) {
+    Project *p=arg;
+    const FlashMatrix *w=p->w;
+    int rows=w->rows,cols=w->cols,lo=rows*lane/lanes,hi=rows*(lane+1)/lanes;
+    if (w->type==GG_F32) {
+        cf_diff_project((const float *)w->data+lo*cols,p->x,p->y+lo,hi-lo,cols,rows,p->n);
+        return;
+    }
+    float temp[3072];
+    for (int j=lo;j<hi;j++) {
+        const unsigned char *src=w->data+(long)j*w->stride;
+        if (w->type==GG_BF16 || p->n>1) {
+            if (w->type!=GG_BF16 || !gg_f16_expand(src,temp,cols,1)) gg_unpack(src,w->type,temp,cols);
+            cf_diff_project(temp,p->x,p->y+j,1,cols,rows,p->n);
+        } else p->y[j]=gg_dot(src,w->type,p->x,cols);
+    }
+}
+
+void diff_project(const FlashMatrix *w,const float *x,float *y,int n) {
+    Project p={w,x,y,n};
+    if ((long)n*w->cols*w->rows>=262144) q_parallel(band,&p);
+    else band(&p,0,1);
+}
+
+static int bind_weight(TensorFile *file,FlashMatrix *w,int layer,const char *name,int rows,int cols) {
+    char key[128];
+    if (layer<0) snprintf(key,sizeof(key),"%s.weight",name);
+    else snprintf(key,sizeof(key),"model.layers.%d.%s.weight",layer,name);
+    Tensor t;
+    if (tensor_get(file,key,&t) || strcmp(t.dtype,"BF16") || (unsigned long)t.data%4 ||
+        t.rank!=(rows ? 2 : 1) || t.shape[t.rank-1]!=cols || (rows && t.shape[0]!=rows)) {
+        fprintf(stderr,"Invalid A2D tensor %s\n",key);
+        return 1;
+    }
+    *w=(FlashMatrix){(const unsigned char *)t.data,GG_BF16,cols,rows ? rows : 1,1,cols*2};
+    return 0;
+}
+
+static int a2d(Diffusion *d,const char *path) {
+    Flash *m=&d->model;
+    char file[1200];
+    if (strlen(path)>1100) return 1;
+    snprintf(file,sizeof(file),"%s/config.json",path);
+    TensorFile cfg;
+    if (tensor_open(&cfg,file,1)) return 1;
+    Json *j=&cfg.json;
+    char *type=json_string(j,json_get(j,1,"model_type"));
+#define DIM(name) json_integer(j,json_get(j,1,name))
+    size_t eps=json_get(j,1,"rms_norm_eps");
+    char *end,*act=json_string(j,json_get(j,1,"hidden_act"));
+    int ok=eps && strtod(j->text+j->tokens[eps].start,&end)==1e-6 && end==j->text+j->tokens[eps].end &&
+        act && !strcmp(act,"silu") && DIM("rope_theta")==1000000 && json_is(j,json_get(j,1,"rope_scaling"),'n') &&
+        json_is(j,json_get(j,1,"attention_bias"),'f') && json_is(j,json_get(j,1,"use_sliding_window"),'f') &&
+        type && !strcmp(type,"a2d-qwen3") && DIM("hidden_size")==1024 &&
+        DIM("num_attention_heads")==16 && DIM("num_key_value_heads")==8 &&
+        DIM("num_hidden_layers")==28 && DIM("head_dim")==128 && DIM("vocab_size")==DIFF_QVOCAB &&
+        DIM("intermediate_size")==3072 && DIM("eos_token_id")==151645;
+#undef DIM
+    free(act); free(type);
+    tensor_close(&cfg);
+    snprintf(file,sizeof(file),"%s/model.safetensors",path);
+    if (!ok || tensor_open(&d->file,file,0)) return 1;
+    m->map=d->file.data;
+    m->size=d->file.size;
+    m->dense=(FlashShape){"a2d-qwen3","Qwen3 A2D","qwen2",FLASH_Q3,28,1024,3072,16,8,128,
+                          128,DIFF_QVOCAB,151645,1e6f,1e-6f,311};
+    m->shape=&m->dense;
+    if (bind_weight(&d->file,&m->embed,-1,"model.embed_tokens",DIFF_QVOCAB,1024) ||
+        bind_weight(&d->file,&m->final,-1,"model.norm",0,1024)) return 1;
+    if (d->file.count==310) m->out=m->embed;
+    else if (d->file.count!=311 || bind_weight(&d->file,&m->out,-1,"lm_head",DIFF_QVOCAB,1024)) return 1;
+    for (int l=0;l<28;l++) {
+        FlashLayer *w=m->layer+l;
+#define W(dst,key,r,c) if (bind_weight(&d->file,&w->dst,l,key,r,c)) return 1
+        W(norm,"input_layernorm",0,1024);
+        W(q,"self_attn.q_proj",2048,1024);
+        W(k,"self_attn.k_proj",1024,1024);
+        W(v,"self_attn.v_proj",1024,1024);
+        W(qn,"self_attn.q_norm",0,128);
+        W(kn,"self_attn.k_norm",0,128);
+        W(o,"self_attn.o_proj",1024,2048);
+        W(ffn,"post_attention_layernorm",0,1024);
+        W(gate,"mlp.gate_proj",3072,1024);
+        W(up,"mlp.up_proj",3072,1024);
+        W(down,"mlp.down_proj",1024,3072);
+#undef W
+    }
+    return qtoken_load(path,DIFF_QVOCAB,151643) ||
+        strcmp(q_piece(151644),"<|im_start|>") || strcmp(q_piece(151645),"<|im_end|>") ||
+        strcmp(q_piece(151667),"<think>") || strcmp(q_piece(151668),"</think>") ||
+        strcmp(q_piece(DIFF_QMASK),"<|mask|>");
+}
+
+int diff_qwen_open(Diffusion *d,const char *path,int cuda) {
+    if (gguf_magic(path)) {
+        if (!d->blocked || flash_diffusion_open(&d->model,path) || !(d->tokens=ft_open(&d->model))) return 1;
+    } else if (a2d(d,path)) return 1;
+    d->context=d->blocked ? DIFF_CONTEXT : DIFF_TILE;
+    d->dim=1024;
+    d->mask=DIFF_QMASK;
+    d->vocab=DIFF_QVOCAB;
+    d->work=malloc((DIFF_TILE*12288+128*d->context)*sizeof(float));
+    if (!d->work) return 1;
+    for (int t=0;t<d->context;t++) for (int i=0;i<64;i++) {
+        double angle=t*pow(1e6,-i/64.);
+        d->work[128*t+i]=cos(angle);
+        d->work[128*t+i+64]=sin(angle);
+    }
+    if (cuda) return diff_cuda_open(d,cuda);
+    d->kv=malloc(2L*28*d->context*1024*sizeof(float));
+    return !d->kv;
+}
+
+static void norm(const FlashMatrix *w,float *x,float *y,int n) {
+    float weights[1024];
+    if (w->type==GG_F32) memcpy(weights,w->data,w->cols*sizeof(float));
+    else gg_unpack(w->data,w->type,weights,w->cols);
+    for (int t=0;t<n;t++,x+=w->cols,y+=w->cols) {
+        float ss=0;
+        for (int j=0;j<w->cols;j++) ss+=x[j]*x[j];
+        float inv=1/sqrtf(ss/w->cols+1e-6f);
+        for (int j=0;j<w->cols;j++) y[j]=x[j]*inv*weights[j];
+    }
+}
+
+static void rope(float *x,const float *angles,int n,int heads) {
+    for (int t=0;t<n;t++,angles+=128) for (int h=0;h<heads;h++,x+=128)
+        for (int j=0;j<64;j++) {
+            float a=x[j],b=x[j+64];
+            x[j]=a*angles[j]-b*angles[j+64];
+            x[j+64]=a*angles[j+64]+b*angles[j];
+        }
+}
+
+typedef struct { float *q,*k,*v,*y; int n,end; } Context;
+static void context(void *arg,int lane,int lanes) {
+    Context *c=arg;
+    float scores[DIFF_CONTEXT];
+    for (int i=lane;i<c->n*16;i+=lanes) {
+        float *q=c->q+i*128,*y=c->y+i*128;
+        int offset=i%16/2*128;
+        float peak=-3.4e38f,sum=0;
+        for (int j=0;j<c->end;j++) {
+            scores[j]=gg_f32_dot(q,c->k+j*1024+offset,128)*.08838834765f;
+            if (scores[j]>peak) peak=scores[j];
+        }
+        memset(y,0,128*sizeof(float));
+        for (int j=0;j<c->end;j++) {
+            float a=expf(scores[j]-peak);
+            sum+=a;
+            gg_fmadd_into(y,c->v+j*1024+offset,1,a,128);
+        }
+        for (int j=0;j<128;j++) y[j]/=sum;
+    }
+}
+
+int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy) {
+    if (d->gpu) return diff_cuda_forward(d,pos,n,count,greedy);
+    Flash *m=&d->model;
+    float *x=d->work+128*d->context,*a=x+1024*n,*q=a+1024*n,*mix=q+2048*n;
+    float *gate=q,*up=q+3072*n;
+    for (int i=0;i<n;i++)
+        if (gg_unpack(m->embed.data+(long)d->ids[pos+i]*m->embed.stride,m->embed.type,x+1024*i,1024)) return 1;
+    for (int l=0;l<28;l++) {
+        FlashLayer *w=m->layer+l;
+        float *keys=d->kv+l*2*d->context*1024,*values=keys+d->context*1024;
+        float *k=keys+pos*1024;
+        norm(&w->norm,x,a,n);
+        diff_project(&w->q,a,q,n);
+        diff_project(&w->k,a,k,n);
+        diff_project(&w->v,a,values+pos*1024,n);
+        norm(&w->qn,q,q,n*16);
+        norm(&w->kn,k,k,n*8);
+        rope(q,d->work+128*pos,n,16);
+        rope(k,d->work+128*pos,n,8);
+        Context c={q,keys,values,mix,n,pos+n};
+        q_parallel(context,&c);
+        diff_project(&w->o,mix,a,n);
+        for (int i=0;i<n*1024;i++) x[i]+=a[i];
+        norm(&w->ffn,x,a,n);
+        diff_project(&w->gate,a,gate,n);
+        diff_project(&w->up,a,up,n);
+        for (int i=0;i<n*3072;i++) gate[i]=gate[i]/(1+expf(-gate[i]))*up[i];
+        diff_project(&w->down,gate,a,n);
+        for (int i=0;i<n*1024;i++) x[i]+=a[i];
+    }
+    if (count) {
+        for (int i=0;i<count;i++) memcpy(a+i*1024,x+d->positions[i]*1024,4096);
+        norm(&m->final,a,d->hidden,count);
+        diff_project(&m->out,d->hidden,d->logits,count);
+    }
+    return 0;
+}
+
+
+struct DiffCuda {
+    LinearDriver driver;
+    Address weights,arena,angles,ids,kv,x,a,q,mix,logits,selected;
+    Address packed,tiles[28*7+1];
+};
+
+void diff_cuda_close(DiffCuda *g) {
+    if (!g) return;
+    if (g->arena || g->weights) cuda_diff_wait();
+    if (g->arena) g->driver.release(g->arena);
+    if (g->packed) g->driver.release(g->packed);
+    if (g->weights) g->driver.release(g->weights);
+    free(g);
+}
+
+int diff_cuda_open(Diffusion *d,int cuda) {
+    DiffCuda *g=d->gpu=calloc(1,sizeof(*g));
+    Flash *m=&d->model;
+    if (!g || cuda_linear_driver(&g->driver)) return 1;
+    LinearDriver *drv=&g->driver;
+    int cap=d->context;
+    int tile=d->blocked ? d->options.block : cap;
+    int pitch=((tile+15)/16)*16;
+    int pack_words=cuda==1 ? 3072 : 9*3072;
+    long words=cap*(128+2*28*1024)+pitch*(pack_words+2+8192+DIFF_QVOCAB+2);
+    if (drv->alloc(&g->weights,m->size) || drv->alloc(&g->arena,4*words) ||
+        drv->put(g->weights,m->map,m->size) || cuda_diff_start(drv,g->arena)) return 1;
+    g->angles=g->arena+4L*pitch*pack_words;
+    g->ids=g->angles+4L*128*cap;
+    g->kv=g->ids+4L*pitch*2;
+    g->x=g->kv+4L*2*28*1024*cap;
+    g->a=g->x+4L*pitch*1024;
+    g->q=g->a+4L*pitch*1024;
+    g->mix=g->q+4L*pitch*2048;
+    g->logits=g->q+4L*pitch*6144;
+    g->selected=g->logits+4L*pitch*DIFF_QVOCAB;
+    if (drv->put(g->angles,d->work,4L*128*cap)) return 1;
+    if (cuda==1) return 0;
+    FlashMatrix *matrices[28*7+1];
+    int count=0;
+    for (int l=0;l<28;l++) {
+        FlashLayer *w=m->layer+l;
+        matrices[count++]=&w->q;
+        matrices[count++]=&w->k;
+        matrices[count++]=&w->v;
+        matrices[count++]=&w->o;
+        matrices[count++]=&w->gate;
+        matrices[count++]=&w->up;
+        matrices[count++]=&w->down;
+    }
+    matrices[count++]=&m->out;
+    long bytes=0;
+    for (int i=0;i<count;i++) bytes+=2L*matrices[i]->cols*matrices[i]->rows;
+    if (drv->alloc(&g->packed,bytes)) return 1;
+    Address dest=g->packed;
+    for (int i=0;i<count;i++) {
+        FlashMatrix *w=matrices[i];
+        g->tiles[i]=dest;
+        Address src=g->weights+(w->data-(const unsigned char *)m->map);
+        if (cuda_diff_pack(src,dest,w->rows,w->cols,w->type)) return 1;
+        dest+=2L*w->cols*w->rows;
+    }
+    return cuda_diff_wait();
+}
+
+static Address weight(Diffusion *d,FlashMatrix *w) {
+    return d->gpu->weights+(w->data-(const unsigned char *)d->model.map);
+}
+
+static int product(Diffusion *d,FlashMatrix *w,Address x,Address y,int n,int index) {
+    if (d->gpu->packed) return cuda_diff_project(d->gpu->tiles[index],x,y,w->rows,w->cols,n,w->type==GG_BF16);
+    return d->gpu->driver.launch(w->type,weight(d,w),0,1,w->rows,w->cols,x,y,n);
+}
+
+static int point(Address dst,Address src,Address ids,int type,int op,Address angles,int heads,int threads) {
+    Address args[]={dst,src,ids,type,op,angles,heads};
+    return cuda_diff_grid(DIFF_POINT,args,threads);
+}
+
+int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
+    DiffCuda *g=d->gpu;
+    LinearDriver *r=&g->driver;
+    Flash *m=&d->model;
+    int type=m->embed.type,bf=type==GG_BF16;
+    Address x=g->x,a=g->a,q=g->q,up=q+4L*n*3072,angle=g->angles+4L*128*pos;
+    int indices[DIFF_TILE*2];
+    memcpy(indices,d->ids+pos,4*n);
+    memcpy(indices+n,d->positions,4*count);
+    if (r->put(g->ids,indices,4*(n+count)) ||
+        point(x,weight(d,&m->embed),g->ids,type,0,0,0,n*1024)) return 1;
+    for (int l=0;l<28;l++) {
+        FlashLayer *w=m->layer+l;
+        Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
+        Address k=keys+4096L*pos;
+        Address attention[]={q,keys,values,g->mix,pos+n};
+        if (cuda_diff_norm(x,weight(d,&w->norm),a,n,bf) ||
+            product(d,&w->q,a,q,n,l*7+0) || product(d,&w->k,a,k,n,l*7+1) ||
+            product(d,&w->v,a,values+4096L*pos,n,l*7+2) ||
+            point(q,weight(d,&w->qn),0,type,3,angle,16,n*16*32) ||
+            point(k,weight(d,&w->kn),0,type,3,angle,8,n*8*32) ||
+            cuda_diff_grid(DIFF_ATTEND,attention,n*16*32) ||
+            product(d,&w->o,g->mix,a,n,l*7+3) || point(x,a,0,0,1,0,0,n*1024) ||
+            cuda_diff_norm(x,weight(d,&w->ffn),a,n,bf) ||
+            product(d,&w->gate,a,q,n,l*7+4) || product(d,&w->up,a,up,n,l*7+5) ||
+            r->stage(q,up,q,3072,n,2,0) || product(d,&w->down,q,a,n,l*7+6) ||
+            point(x,a,0,0,1,0,0,n*1024)) return 1;
+    }
+    if (!count) return 0;
+    if (point(a,x,g->ids+4*n,0,2,0,0,count*1024) ||
+        cuda_diff_norm(a,weight(d,&m->final),q,count,bf) ||
+        product(d,&m->out,q,g->logits,count,196)) return 1;
+    if (!greedy) return r->get(d->hidden,q,4096L*count) ||
+        r->get(d->logits,g->logits,4L*DIFF_QVOCAB*count);
+    Address args[]={g->logits,g->selected,greedy==1};
+    float result[DIFF_TILE*2];
+    if (cuda_diff_grid(DIFF_PICK,args,count*256) ||
+        r->get(result,g->selected,8*count)) return 1;
+    for (int i=0;i<count;i++) {
+        float id=result[2*i],p=result[2*i+1];
+        if (!(id>=0 && id<=151645 && p>0 && p<=1)) return 1;
+        d->choices[i]=(DiffChoice){(int)id,d->positions[i],p};
+    }
+    return 0;
+}

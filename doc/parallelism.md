@@ -704,3 +704,26 @@ patch channel per warp. `vgrid` reorders channels or rotates one pair
 per lane. `vlinear` computes eight patches by 16 channels per warp on
 FP16 Tensor Cores. `vattend` uses one warp per patch and head with a
 bidirectional softmax. `vpost` normalizes one merged patch per warp.
+
+## Text diffusion
+
+Each worker owns one canvas. A block reads a frozen prefix and all live
+positions in that block. Only finalized blocks enter the prefix. Full
+attention recomputes every position on each pass. The CPU pool splits
+FP32 output rows in `cf_diff_project`, reusing each weight across four
+tokens before a scalar tail. `cf_diff_norm` normalizes independent rows.
+`cf_diff_grad` assigns disjoint input columns of both gradient matrices
+to lanes. Each lane accumulates examples in order.
+
+Qwen3 CUDA uses `diffpoint` for lookups, gathers, residuals and per-head
+normalization with rotary embeddings. `diffnorm` reduces one 1024-wide
+row per block. `diffattend` assigns a query head to a warp with online
+softmax over the prefix and current block. `diffmma` unpacks Q4_0 weights
+into FP16 fragments in registers. Alternatively, `diffpack` prepares
+aligned 8 by 16 FP16 or BF16 weight fragments once. `diffproject` splits
+the inner dimension into eight independent sums for transformer layers.
+`diffsum` combines these FP32 partials in fixed order. The vocabulary
+projection already has enough independent rows for one partition.
+`diffpick` reduces a masked position across eight warps, choosing the
+lowest ID on ties. Greedy generation returns just an ID and confidence
+per hole. Sampling and head adapters retrieve full scores.

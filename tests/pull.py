@@ -45,6 +45,8 @@ with tempfile.TemporaryDirectory() as tmp, mock(Download) as http:
     listing = cli("pull", "--list", offline=True)
     rows = {line.split()[0]: line.split()[1:] for line in listing.splitlines()[1:]}
     assert rows["gemma4:31b-assistant"][1].endswith("/model.safetensors")
+    assert rows["mdlm:11m"][1].endswith("/model.safetensors")
+    assert rows["qwen3-diffusion:0.6b"][1].endswith("/qwen3-bd3lm-q4_0.gguf")
     assert rows["inkling:sq15"][0] == "14.35"
     cli("pull", "inkling:sq15", "--check", ok=False, offline=True)
     cli("pull", "inkling:sq15", "--unknown", ok=False, offline=True)

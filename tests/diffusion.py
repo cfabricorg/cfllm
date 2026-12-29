@@ -1,0 +1,110 @@
+"""Offline end-to-end checks for the native masked denoiser."""
+import http.client
+import json
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+
+
+def run(*args, fail=False):
+    p = subprocess.run(["./cfllm", "diffusion", *map(str, args)], capture_output=True,
+                       text=True, timeout=30)
+    assert (p.returncode > 0 if fail else p.returncode == 0), (args, p)
+    return p
+
+
+def serve(model):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    proc = subprocess.Popen(["./cfllm", "diffusion", "serve", model, "-p", str(port),
+                             "-n", "5", "--steps", "4", "-q"])
+
+    def request(path, data=None, status=200):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            if data is None:
+                c.request("GET", path)
+            else:
+                c.request("POST", path, json.dumps({"model": "diffusion", **data}))
+            r = c.getresponse()
+            body = r.read().decode()
+            assert r.status == status, (r.status, body)
+            if r.getheader("Content-Type") == "text/event-stream":
+                lines = [s[6:] for s in body.splitlines() if s.startswith("data: ")]
+                assert lines.pop() == "[DONE]"
+                return list(map(json.loads, lines))
+            return json.loads(body)
+        finally:
+            c.close()
+
+    try:
+        for _ in range(100):
+            assert proc.poll() is None
+            try:
+                assert request("/health")["gateway"] == "ready"
+                break
+            except ConnectionRefusedError:
+                time.sleep(.02)
+        assert request("/v1/models")["data"][0]["id"] == "diffusion"
+        path = "/v1/completions"
+        r = request(path, {"prompt": "xt", "suffix": "y"})
+        assert r["choices"][0]["text"] == "xxxxx"
+        assert r["usage"]["prompt_tokens"] == 3 and r["usage"]["completion_tokens"] == 5
+        request(path, {"prompt": "x", "max_tokens": 256}, 400)
+        request(path, {"prompt": "x", "temperature": -1}, 400)
+        request(path, {"prompt": "", "model": "absent"}, 404)
+        request(path, {"prompt": "x", "max_completion_tokens": 2.5}, 400)
+        events = request("/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "x"}],
+            "max_tokens": 7, "stream": True, "stream_options": {"include_usage": True}})
+        parts = [c for e in events for c in e["choices"]]
+        assert "".join(c["delta"].get("content", "") for c in parts) == "xxxxxxx"
+        assert parts[-1]["finish_reason"] == "length"
+        assert events[-1]["usage"]["completion_tokens"] == 7
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+with tempfile.TemporaryDirectory() as root:
+    base = Path(root)
+    text, model = base / "train.txt", base / "tiny.safetensors"
+    chat, adapter = base / "chat.jsonl", base / "out.adapter"
+    text.write_text("x" * 512)
+    opts = ["--dim", 32, "--layers", 1, "--batch", 4, "--steps", 60, "-n", 8]
+    p = run("train", text, model, *opts, "--eval", text)
+    before, after = map(float, re.findall(r"eval_loss=([\d.]+)", p.stderr))
+    assert 4 < before < 5 and 0 < after < 1.5
+    copy = base / "copy"
+    run("train", text, copy, *opts)
+    assert model.read_bytes() == copy.read_bytes()
+    run("train", text, model, *opts, fail=True)
+    assert model.read_bytes() == copy.read_bytes()
+    p = run("run", model, "x", "-n", 5, "--steps", 4, "--repeat", 2)
+    assert p.stdout == "xxxxx\n" and p.stderr.count("generated=5 passes=4 ") == 2
+    p = run("run", model, "", "-n", 9, "--steps", 20, "--block-size", 4, "--threshold", .01)
+    assert "generated=9 passes=3 " in p.stderr
+    assert run("infill", model, "xy<mask>z", "-n", 7).stdout == "xxxxxxx\n"
+    opts = ["run", model, "x", "--temperature", 1, "--seed", 82, "-n", 21]
+    assert run(*opts).stdout == run(*opts).stdout
+    for invalid in ("hole", "<mask><mask>", "x" * 250 + "<mask>", "x<mask>" + "x" * 250):
+        run("infill", model, invalid, fail=True)
+    run("run", model, "€", fail=True)
+    run("run", model, "x", "--steps", 0, fail=True)
+    run("run", model, "x", "--temperature", "nan", fail=True)
+    run("run", model, "x", "--block-size", 257, fail=True)
+    copy.write_bytes(model.read_bytes()[:-1])
+    run("run", copy, "x", fail=True)
+    chat.write_text(json.dumps({"messages": [{"role": "user", "content": "A"},
+                                             {"role": "assistant", "content": "xx"}]}) + "\n")
+    run("tune", model, chat, adapter, "--epochs", 3)
+    assert "masked=2 " in run("eval", model, chat, "--adapter", adapter).stderr
+    run("run", model, "x", "--adapter", adapter, "-n", 3)
+    adapter.write_bytes(adapter.read_bytes()[:-4])
+    run("eval", model, chat, "--adapter", adapter, fail=True)
+    serve(model)
+print("Diffusion training, sampling, adapters and HTTP passed")

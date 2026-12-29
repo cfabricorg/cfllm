@@ -26,6 +26,7 @@ EXUO := $(BUILD)/exuo.o
 STORIES := $(BUILD)/stories.o
 QWEN3_OPS := $(BUILD)/qwen3.o
 LORA := $(BUILD)/lora.o
+DIFF := $(BUILD)/diffusion.o
 JSON := $(BUILD)/json.o
 TOML := $(BUILD)/toml.o
 ROUTE := $(BUILD)/route.o
@@ -43,8 +44,9 @@ EXUO := src/kernels/exuo.chpl
 STORIES := src/models/stories.chpl
 QWEN3_OPS := src/models/qwen3.chpl
 LORA := src/train/lora.chpl
+DIFF := src/kernels/diffusion.chpl
 # Standalone tests also need an output directory when no objects are built.
-$(QWEN4) $(DENSE) $(VERIFY) $(GPT_DRAFT) $(SHORTLIST) $(EXUO) $(STORIES) $(QWEN3_OPS) $(LORA): | $(BUILD)
+$(QWEN4) $(DENSE) $(VERIFY) $(GPT_DRAFT) $(SHORTLIST) $(EXUO) $(STORIES) $(QWEN3_OPS) $(LORA) $(DIFF): | $(BUILD)
 JSON := $(LSP)/json.c $(LSP)/json.h
 TOML := $(CFPKG)/toml.c
 ROUTE := src/route.c
@@ -90,6 +92,8 @@ HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $
 SERVER := src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/head.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
+SERVER += src/models/diffusion.c src/models/diffqwen.c src/train/diffusion.c src/train/difftune.c
+cfllm: src/models/diffusion.h
 cfllm: src/train/q3lora.h src/train/fhead.h
 SERVER += src/train/fhead.c src/train/ftune.c
 cfllm: src/train/ftune.h
@@ -124,7 +128,7 @@ cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/expert_reports.
 SERVER += src/capabilities.c
 SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c src/list.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
-OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(GPT_DRAFT)
+OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(DIFF) $(GPT_DRAFT)
 
 # Use the host compiler for the x86 and Arm intrinsics. Preserve the
 # scalar Arm reduction order when converting the cache and scoring rows.
@@ -158,6 +162,9 @@ $(BUILD)/effort-test: tests/effort.c src/effort.c $(ROUTE) $(JSON)
 $(BUILD)/guide-test: tests/guide.c src/guide.c src/guide.h src/sampling.h src/models/qtopk.h $(JSON) | $(BUILD)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
+$(BUILD)/diffusion.o: src/kernels/diffusion.chpl $(CF) | $(BUILD)
+	$(CF) -c -o $@ $<
+
 $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
@@ -180,6 +187,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	./tests/split.sh
 	./tests/qcontext.sh
 	./tests/workers.sh
+	python3 tests/diffusion.py
 	python3 tests/chat.py
 	python3 tests/vocabulary.py
 	python3 tests/capabilities.py
@@ -344,7 +352,7 @@ clean:
 	rm -f $(BUILD)/batch.hip.inc $(BUILD)/gfx1030.h $(BUILD)/gfx1030.hsaco $(BUILD)/embed-hsaco $(BUILD)/hip-test $(BUILD)/hip-wave $(BUILD)/hip-cache $(BUILD)/gfx1030.s $(BUILD)/gfx1030-native.s
 	rm -f $(BUILD)/linear-test $(BUILD)/project-*.so $(BUILD)/project.so
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test
-	rm -f $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
+	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/bench-chapel $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
@@ -443,6 +451,13 @@ $(BUILD)/nvmma.ptx $(BUILD)/nvmma110.ptx $(BUILD)/bfmma.ptx: src/kernels/cuda/nv
 $(BUILD)/linear.ptx $(NV_PTX): src/kernels/cuda/nvfp4.h
 $(NV_PTX): src/kernels/cuda/nvfp4.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(if $(findstring nvone,$@),-DNV_SINGLE) $(if $(findstring 110.ptx,$@),-DNV_NATIVE --gpu-sm=110a) $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvfp4 src/kernels/cuda/nvfp4.c -o $@
+DIFF_PTX := $(addprefix $(BUILD)/,diffpoint.ptx diffattend.ptx diffpick.ptx diffmma.ptx diffpack.ptx diffproject.ptx diffsum.ptx diffnorm.ptx)
+PTX += $(DIFF_PTX)
+$(BUILD)/diffpack.ptx $(BUILD)/diffpoint.ptx: src/kernels/cuda/ggvalue.h src/kernels/ggml.h
+$(BUILD)/diffnorm.ptx $(BUILD)/diffpick.ptx: src/kernels/cuda/scratch.h
+$(BUILD)/diffmma.ptx: src/kernels/cuda/nvmma.c src/kernels/cuda/nvfp4.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include -DDIFF_Q4 $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvmma $< -o $@
+
 ifneq ($(wildcard $(dir $(CF))include/cf_cuda_route.h),)
 PTX += $(BUILD)/qroute.ptx
 $(BUILD)/qroute.ptx: $(dir $(CF))include/cf_cuda_route.h
@@ -492,7 +507,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx split4.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx split4.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 

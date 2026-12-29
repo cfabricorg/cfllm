@@ -253,8 +253,18 @@ static const FlashShape *gemma3_shape(Flash *m,Directory *d) {
     return &m->dense;
 }
 
-static int identify(Flash *m,Directory *d) {
+static int identify(Flash *m,Directory *d,int diffusion) {
     const char *a=m->info.arch;
+    if (diffusion) {
+        // This export has no pre-tokenizer or context field. Accept only the
+        // known block model, and never route it through causal Flash decode.
+        if (strcmp(a,"qwen3-dllm") || strcmp(d->model,"qwen3") || m->info.vocab!=151936 ||
+            m->info.tensors!=310 || m->info.pairs!=151387 || !m->info.merges || !m->info.tokens ||
+            field(d,a,"attention.key_length")!=128 || field(d,a,"embedding_length")!=1024 ||
+            field(d,"tokenizer.ggml","eos_token_id")!=151645) return 1;
+        m->dense=(FlashShape){a,"Qwen3 BD3LM","qwen2",FLASH_Q3,28,1024,3072,16,8,128,128,
+            151936,151645,1e6f,1e-6f,310};
+    }
     int per=dense_qwen(&m->info);
     const FlashShape *s=per ? qwen_shape(m,d,per) : NULL;
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
@@ -263,7 +273,8 @@ static int identify(Flash *m,Directory *d) {
     if (!strcmp(a,"llama") && m->info.vocab==128256) s=llama3_shape(m,d);
     if (!strcmp(a,"gemma3")) s=gemma3_shape(m,d);
     if (!strcmp(a,"qwen3moe")) s=moe_shape(m,d);
-    if (!s || (s->family!=FLASH_GEMMA3 && (strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
+    if (diffusion) s=&m->dense;
+    if (!s || (!diffusion && s->family!=FLASH_GEMMA3 && (strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
         !m->info.tokens || !m->info.merges || m->info.pairs<1 || m->info.pairs>480000 ||
         field(d,"tokenizer.ggml","eos_token_id")!=s->eos))) return 1;
     m->shape=s;
@@ -290,6 +301,7 @@ static int identify(Flash *m,Directory *d) {
         EXPECT("rope.dimension_count",s->rot)
     }
     double ctx=field(d,a,"context_length");
+    if (diffusion && ctx<0) ctx=40960;
     if (!(ctx>=1 && ctx<=1048576)) return 1;
     m->context=ctx;
     if (s->family==FLASH_GLM) {
@@ -307,7 +319,7 @@ static int identify(Flash *m,Directory *d) {
         if (m->info.pairs!=321649) return 1;
     } else if (field(d,a,"attention.key_length")>=0 || field(d,a,"attention.value_length")>=0) {
         EXPECT("attention.key_length",s->head)
-        EXPECT("attention.value_length",s->head)
+        if (!diffusion || field(d,a,"attention.value_length")>=0) { EXPECT("attention.value_length",s->head) }
     }
     if (!strcmp(a,"qwen3moe") && (field(d,a,"expert_shared_count")>0 ||
         field(d,a,"leading_dense_block_count")>0 || field(d,a,"attention.sliding_window")>0)) return 1;
@@ -516,7 +528,7 @@ static long tensor_bytes(const Flash *m,const GgufTensor *t) {
     return t->dim[0]/4*t->dim[1]+32;
 }
 
-static int open_file(Flash *m,const char *path,FlashVision *vision) {
+static int open_file(Flash *m,const char *path,FlashVision *vision,int diffusion) {
     memset(m,0,sizeof(*m));
     FILE *f=fopen(path,"rb");
     if (!f) { perror(path); return 1; }
@@ -525,10 +537,11 @@ static int open_file(Flash *m,const char *path,FlashVision *vision) {
     GgufInfo *g=&m->info;
     int bad=1;
     if (!d || gguf_header(f,g,meta,d) || g->alignment<4 ||
-        g->tensors<1 || g->tensors>1536 || (!vision && identify(m,d))) goto done;
+        g->tensors<1 || g->tensors>1536 || (!vision && identify(m,d,diffusion))) goto done;
     for (int i=0;i<g->tensors;i++) {
         GgufTensor *t=d->t+i;
         if (gguf_tensor(f,g->alignment,t)) goto done;
+        if (diffusion && t->type!=(t->rank==1 ? GG_F32 : GG_Q4_0)) goto done;
         long bytes=tensor_bytes(m,t);
         if (bytes<=0) {
             fprintf(stderr,"Unsupported or invalid type %u in %s\n",t->type,t->name);
@@ -565,11 +578,13 @@ done:
     return bad;
 }
 
-int flash_open(Flash *m,const char *path) { return open_file(m,path,NULL); }
+int flash_diffusion_open(Flash *m,const char *path) { return open_file(m,path,NULL,1); }
+
+int flash_open(Flash *m,const char *path) { return open_file(m,path,NULL,0); }
 
 int flash_vision_open(FlashVision *v,const char *path) {
     memset(v,0,sizeof(*v));
-    return open_file(&v->file,path,v);
+    return open_file(&v->file,path,v,0);
 }
 
 long flash_cache(const FlashShape *s,int context) {

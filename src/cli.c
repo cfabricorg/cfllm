@@ -9,6 +9,7 @@
 #include "router.h"
 #include "pull.h"
 #include "models/gguf.h"
+#include "models/diffusion.h"
 #include "models/g4profile.h"
 #include "models/inkling.h"
 #include "models/qwen3.h"
@@ -153,6 +154,17 @@ typedef struct {
 } Command;
 
 static const Command commands[]={
+    {"diffusion","Train and run masked or block diffusion models","diffusion run MODEL PROMPT [-n N] [--steps N] [--block-size N] [--raw]\n"
+        "  cfllm diffusion infill MODEL 'left <mask> right' [-n N]\n"
+        "  cfllm diffusion serve MODEL [-p PORT] [-n N] [--steps N]\n"
+        "  cfllm diffusion train TEXT NEW.safetensors [-n N] [--dim N] [--layers N]\n"
+        "      [--batch N] [--lr F] [--steps N] [--eval TEXT] [--seed N]\n"
+        "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
+        "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
+        "  MODEL is a character SafeTensors file, qwen3-diffusion:0.6b or A2D directory\n"
+        "  (use --mode mdlm|block for directories). Qwen3 accepts --cuda or --cuda-pack.\n"
+        "  Generation supports --threshold F, --temperature F, --seed N, --adapter FILE.\n"
+        "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_command},
     {"chat","Chat with a local model","[options] chat MODEL [MESSAGE]\n"
         "  cfllm [options] chat qwen3 MODEL_DIR [MESSAGE]\n"
         "  cfllm chat --system 'Keep replies short.' sophon:4b\n"
@@ -304,10 +316,9 @@ static void command_help(const Command *c) {
 
 int cli_help(const char *topic) {
     if (!topic) {
-        puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]");
+        puts("Usage: cfllm [options] [COMMAND ... | config.toml | model.gguf]   See cfllm help COMMAND, options, env or all.");
         for (const Command *c=commands;c->name;c++) printf("  %-10s %s\n",c->name,c->summary);
-        puts("  -p PORT -j N -n N -c N -q --json --system TEXT --learn[=FILE] --auto --cpu --cuda --hip --metal\n"
-             "Run cfllm alone to start a server. See cfllm help COMMAND, options, env or all.");
+        puts("  -p PORT -j N -n N -c N -q --json --system TEXT --learn[=FILE] --auto --cpu --cuda --hip --metal");
         environment(1);
         return 0;
     }

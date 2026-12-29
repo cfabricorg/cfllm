@@ -35,7 +35,12 @@ static const struct { const char *name,*sha; } tokenizer[]={
     "04ecd36faef74e696f0a7b6b3c119264442a6234/Inkling-2-Mini-DFlash2-mix.safetensors"
 #define DRAFT_SHA "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
 
+#define SHAKESPEARE_URL "https://huggingface.co/ashishk1331/MDLM-TinyShakespeare/resolve/c094914df5acdca1a4de8315e88b193affc0107e/model.safetensors"
 static const ModelPin pins[]={
+    {"mdlm:11m",SHAKESPEARE_URL,
+     "4fcf400e82b1fcb1765102fdce1d9dd7dd77b33ede37aa9d6885a470a601b467",45596464L},
+    {"qwen3-diffusion:0.6b","https://huggingface.co/RemydreScarlet/qwen3-0.6b-diffusion-bd3lm-GGUF/resolve/fd3fb1978befe31cff16ab6cfcd4d5184cca0e9b/qwen3-bd3lm-q4_0.gguf",
+     "0f13278bde4d700118c8cf13d293af897a8974e74293de887aa383c567352a8e",342059424L},
     {"gemma4:31b",GEMMA_URL,GEMMA_SHA,18323733440L},
     {"gemma4:31b-assistant",ASSISTANT_URL,
      "9f80df6099fa1fd7db71220ec9ee864d5ecff769878697dd5763e4285b15a1da",939042560L},
@@ -149,6 +154,7 @@ static int normalize(const char *source,char url[8192]) {
 }
 
 static void cache_path(const char *url,char *path) {
+    if (!strcmp(url,SHAKESPEARE_URL)) { strcpy(path,"build/models/mdlm-11m.safetensors"); return; }
     if (!strcmp(url,ASSISTANT_URL)) { strcpy(path,GEMMA_ASSISTANT_PATH); return; }
     char key[65];
     sha_text(url,key);
@@ -225,12 +231,12 @@ static int download(const char *source,const char *sha,char *path) {
         fprintf(stderr,"Digest differs from pinned %s\n",pins[idx].name);
         return 1;
     }
-    // Only the pinned assistant is SafeTensors. Require the exact digest
+    // Require the exact digest for pinned SafeTensors models
     // even on a cache hit, before bypassing the GGUF metadata probe.
-    int assistant=idx>=0 && !strcmp(url,ASSISTANT_URL);
-    if (assistant) sha=pins[idx].sha;
+    int safe=idx>=0 && (!strcmp(url,ASSISTANT_URL) || !strcmp(url,SHAKESPEARE_URL));
+    if (safe) sha=pins[idx].sha;
     cache_path(url,path);
-    return fetch(url,path,sha,idx>=0 ? pins[idx].sha : NULL,!assistant);
+    return fetch(url,path,sha,idx>=0 ? pins[idx].sha : NULL,!safe);
 }
 
 static int inkling(int argc,char **argv) {

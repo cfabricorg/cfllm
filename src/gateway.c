@@ -8,6 +8,7 @@
 #include "pull.h"
 #include "models/gguf.h"
 #include "models/fsession.h"
+#include "models/diffusion.h"
 #include "models/gemma4.h"
 #include "models/g4profile.h"
 #include "train/tune.h"
@@ -46,6 +47,7 @@ extern int cf_route(int sequence, int count);
 static Config cfg;
 static const char *worker_examples;
 static int ink_context;
+static Diffusion *diffusion;
 static int decision_bridge;
 static int (*metal_chat)(int,const char *,int,Guide *);
 static int (*metal_console)(const char *,int,char **);
@@ -278,6 +280,16 @@ static void serve(int client, Story *state) {
         fail(client, 400, "Invalid request length");
         return;
     }
+    if (diffusion && (tags || decision || show)) { fail(client,404,"Unsupported diffusion route"); return; }
+    if (diffusion && get) {
+        char models[384];
+        int n=snprintf(models,sizeof(models),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+            "{\"object\":\"list\",\"data\":[{\"id\":\"diffusion\",\"object\":\"model\","
+            "\"owned_by\":\"cfllm\",\"max_model_len\":%d}]}\n",diffusion->context);
+        send_all(client,models,n);
+        return;
+    }
     if (cfg.strategy && get) { providers_list(client,&cfg,metrics); return; }
     int qwen3=cfg.profile==PROFILE_QWEN3;
     int model=cfg.flash ? LOCAL_FLASH : ink_context ? LOCAL_INK : qwen3 ? LOCAL_QWEN3 : gemma ? LOCAL_GEMMA4 : cfg.gptoss ? LOCAL_GPT : cfg.snapshot ? LOCAL_QWEN : LOCAL_STORY;
@@ -315,6 +327,13 @@ static void serve(int client, Story *state) {
             have += n;
         }
         chat[length] = 0;
+        if (diffusion) {
+            if (memchr(chat,0,length)) fail(client,400,"Invalid JSON body");
+            else if (!is_chat && strcmp(buf,"POST /v1/completions HTTP/1.1")) fail(client,404,"Unsupported diffusion route");
+            else diff_reply(client,diffusion,chat,is_chat);
+            free(chat);
+            return;
+        }
         if (decision && decision_bridge) {
             provider_decision(client,choose_port(),cfg.idle,chat,length);
             free(chat);
@@ -481,7 +500,7 @@ static void *worker(void *gpu) {
         int model=cfg.gptoss ? LOCAL_GPT : cfg.flash ? LOCAL_FLASH : LOCAL_QWEN;
         if (local_learn(model,flash_session,cfg.learn[0]!=0,worker_examples)) exit(1);
     }
-    int story=!ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && !cfg.profile;
+    int story=!diffusion && !ink_context && !cfg.flash && !cfg.count && !cfg.snapshot && !cfg.gptoss && !cfg.profile;
     Story *state = story ? calloc(1,sizeof(Story)) : NULL;
     if (story && !state) exit(1);
     if (state && gpu) {
@@ -514,6 +533,18 @@ static void *worker(void *gpu) {
         }
     }
     return NULL;
+}
+
+int diff_listen(Diffusion *d,int port) {
+    diffusion=d;
+    cfg.port=port;
+    cfg.workers=1;
+    cfg.idle=60;
+    cfg.max_body=1048576;
+    listener=local_socket(port,1);
+    if (listener<0) { perror("bind"); return 1; }
+    worker(NULL);
+    return 0;
 }
 
 int ink_listen(int port,int context) {

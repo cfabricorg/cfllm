@@ -198,6 +198,11 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
     long off=m->info.tokens;
     for (int i=0;i<t->s->vocab;i++) {
         if (read_word(m,&off,word)) return 1;
+        if (i>=151643 && !strcmp(m->info.arch,"qwen3-dllm") &&
+            ((i==151643 && strcmp(word,"<|endoftext|>")) ||
+             (i==151644 && strcmp(word,"<|im_start|>")) || (i==151645 && strcmp(word,"<|im_end|>")) ||
+             (i==151667 && strcmp(word,"<think>")) || (i==151668 && strcmp(word,"</think>")) ||
+             (i==151669 && strcmp(word,"<|mask|>")))) return 1;
         if (t->s->family==FLASH_FALCON && i<524) {
             if ((i==11 && strcmp(word,"<|end_of_text|>")) ||
                 (i==227 && strcmp(word,"<|im_start|>")) ||

@@ -70,6 +70,13 @@ int linear_greedy(int type,const void *weights,int rows,int cols,const float *x,
 // Returns -1 for fallback (staged weights or HIP), 0 on success or 1 on error.
 int linear_greedy_rows(int type,const void *weights,int rows,int cols,const float *x,int *best,int n);
 int cuda_linear_peaks(Address scores,Address winners,int rows,int n);
+enum { DIFF_POINT,DIFF_ATTEND,DIFF_PICK };
+int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16);
+int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type);
+int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16);
+int cuda_diff_start(LinearDriver *driver,Address scratch);
+int cuda_diff_grid(int op,Address *args,int threads);
+int cuda_diff_wait(void);
 int cuda_linear_driver(LinearDriver *driver);
 int cuda_linear_mapped(void);
 int cuda_linear_tensor(LinearDriver *driver,Address scratch);

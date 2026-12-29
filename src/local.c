@@ -1,3 +1,4 @@
+#include "models/diffusion.h"
 #include "models/inkling.h"
 #include "local.h"
 #include "prediction.h"
@@ -586,4 +587,100 @@ int local_decision(void *context,const char *prompt,int choices,float *logits) {
     else if (n>0 && !guide_done(sampling.guide)) n=-2;
     guide_free(sampling.guide);
     return n;
+}
+
+
+typedef struct {
+    Output out;
+    char tail[129];
+    int pending;
+} DiffOutput;
+
+static int diff_emit(void *arg,const char *piece) {
+    DiffOutput *o=arg;
+    return flash_emit(&o->out,piece,o->tail,&o->pending,0);
+}
+
+void diff_reply(int client,Diffusion *d,char *body,int chat) {
+    DiffOutput response={0};
+    Output *o=&response.out;
+    o->fd=client;
+    o->chat=chat;
+    DiffOptions opt=d->options;
+    Json j={0};
+    if (!json_parse(&j,body) || !json_is(&j,1,'{')) goto invalid;
+    char *model=json_string(&j,json_get(&j,1,"model"));
+    int ok=model && !strcmp(model,"diffusion");
+    free(model);
+    if (!ok) { fail(client,404,"This model is served as diffusion"); goto done; }
+    size_t stream=json_get(&j,1,"stream");
+    if (stream && !json_is(&j,stream,'t') && !json_is(&j,stream,'f')) goto invalid;
+    o->stream=json_is(&j,stream,'t');
+    int usage=json_is(&j,json_get(&j,json_get(&j,1,"stream_options"),"include_usage"),'t');
+    if (json_get(&j,1,"tools") || json_get(&j,1,"response_format") || json_get(&j,1,"stop") ||
+        json_get(&j,1,"top_p") || json_get(&j,1,"top_k")) goto invalid;
+    double v;
+    const char *limit=json_get(&j,1,"max_tokens") ? "max_tokens" : "max_completion_tokens";
+    if (json_get(&j,1,"max_tokens") && json_get(&j,1,"max_completion_tokens")) goto invalid;
+    int has=flash_number(&j,limit,&v);
+    if (has<0 || (has && !(v>=1 && v<=d->context && v==(int)v))) goto invalid;
+    if (has) opt.length=v;
+    has=flash_number(&j,"temperature",&v);
+    if (has<0 || (has && !(v>=0 && v<=2))) goto invalid;
+    if (has) opt.temperature=v;
+    has=flash_number(&j,"seed",&v);
+    if (has<0 || (has && !(v>=0 && v<=2147483647 && v==(int)v))) goto invalid;
+    if (has) opt.seed=v;
+    int prefix=0,suffix=0;
+    if (chat) {
+        size_t messages=json_get(&j,1,"messages");
+        if (!json_is(&j,messages,'[') || !json_first(&j,messages)) goto invalid;
+        for (size_t i=json_first(&j,messages);i;i=json_next(&j,messages,i)) {
+            char *role=json_string(&j,json_get(&j,i,"role"));
+            char *text=json_string(&j,json_get(&j,i,"content"));
+            ok=role && text && (!strcmp(role,"user") || (!d->tiny &&
+                (!strcmp(role,"assistant") || !strcmp(role,"system"))));
+            if (ok) prefix=diff_turn(d,role,text,prefix);
+            free(role); free(text);
+            if (!ok || prefix<0 || (d->tiny && json_next(&j,messages,i))) goto invalid;
+        }
+        prefix=diff_turn(d,"assistant",NULL,prefix);
+    } else {
+        char *text=json_string(&j,json_get(&j,1,"prompt"));
+        if (!text) goto invalid;
+        prefix=diff_encode(d,text,d->ids,d->context);
+        free(text);
+        if (json_get(&j,1,"suffix")) {
+            if (d->blocked || prefix<0 || prefix+opt.length>d->context) goto invalid;
+            char *s=json_string(&j,json_get(&j,1,"suffix"));
+            if (!s) goto invalid;
+            suffix=diff_encode(d,s,d->ids+prefix+opt.length,d->context-prefix-opt.length);
+            free(s);
+        }
+    }
+    if (prefix<0 || suffix<0 || prefix+suffix+opt.length>d->context) goto invalid;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME,&now);
+    snprintf(o->header,sizeof(o->header),"{\"id\":\"cmpl-%ld-%ld\",\"object\":\"%s\",\"created\":%ld,\"model\":\"diffusion\",",
+             now.tv_sec,now.tv_nsec,chat ? (o->stream ? "chat.completion.chunk" : "chat.completion") : "text_completion",now.tv_sec);
+    const char *headers=o->stream ?
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nCache-Control: no-cache\r\n\r\n" :
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    if (o->stream && send_text(client,headers)) goto done;
+    double start=seconds();
+    if (diff_generate(d,opt,prefix,suffix,diff_emit,&response) ||
+        flash_emit(o,"",response.tail,&response.pending,1)) {
+        if (!o->stream) fail(client,500,"Diffusion inference failed");
+        goto done;
+    }
+    if (!o->stream && send_text(client,headers)) goto done;
+    GenerationTiming timing;
+    generation_timing(&timing,prefix+suffix,0,d->generated,0,start,d->first ? d->first : seconds(),seconds());
+    finish_reply(o,prefix+suffix,d->generated,0,d->generated==opt.length ? "\"length\"" : "\"stop\"",usage,&timing);
+    goto done;
+invalid:
+    fail(client,400,"Invalid diffusion request, unsupported option or context exceeded");
+done:
+    free(o->text.data);
+    json_free(&j);
 }
