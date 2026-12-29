@@ -8,7 +8,7 @@ struct FlashTokens {
     Pair *pairs;
     int bytes[256],ordinary;
     char **pieces,**encoded;
-    int *index,start,end;
+    int *index,start,end,chatml,chat_bos,think_tags;
     void *lib,*pattern;
     void *(*create)(void *,void *);
     void (*release)(void *),(*destroy)(void *);
@@ -195,7 +195,13 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
     long off=m->info.tokens;
     for (int i=0;i<t->s->vocab;i++) {
         if (read_word(m,&off,word)) return 1;
-        if (t->s->family==FLASH_LLAMA3 &&
+        if (t->chatml && i>=t->ordinary) {
+            if (!strcmp(word,"<|im_start|>")) t->start=i;
+            if (!strcmp(word,"<|im_end|>")) t->end=i;
+            if ((i==128000 && strcmp(word,"<|begin_of_text|>")) ||
+                (i==128001 && strcmp(word,"<|end_of_text|>"))) return 1;
+        }
+        if (t->s->family==FLASH_LLAMA3 && !t->chatml &&
             ((i==128000 && strcmp(word,"<|begin_of_text|>")) || (i==128001 && strcmp(word,"<|end_of_text|>")) ||
              (i==128006 && strcmp(word,"<|start_header_id|>")) || (i==128007 && strcmp(word,"<|end_header_id|>")) ||
              (i==128009 && strcmp(word,"<|eot_id|>")))) return 1;
@@ -204,6 +210,8 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
         if (*slot || !(t->pieces[i]=strdup(word))) return 1;
         *slot=i+1;
     }
+    if (t->chatml && (!t->start || !t->end ||
+        (t->s->eos!=128001 && t->s->eos!=128009 && t->s->eos!=t->end))) return 1;
     off=m->info.merges;
     for (int i=0;i<m->info.pairs;i++) {
         if (read_word(m,&off,word)) return 1;
@@ -261,6 +269,7 @@ FlashTokens *ft_open(const Flash *m) {
     FlashTokens *t=calloc(1,sizeof(FlashTokens));
     if (!t) return NULL;
     t->s=m->shape;
+    t->chatml=m->chatml; t->think_tags=m->think_tags; t->chat_bos=m->chat_bos;
     int f=t->s->family;
     t->ordinary=f==FLASH_LLAMA3 ? 128000 : f==FLASH_REKA ? 100256 : f==FLASH_HYBRID ? 248044 : f<=FLASH_V ? t->s->eos : 151643;
     if (f==FLASH_GEMMA3) t->ordinary=t->s->vocab;
@@ -286,6 +295,7 @@ FlashTokens *ft_open(const Flash *m) {
 int ft_stop(const FlashTokens *t,int id) {
     if (t->s->family==FLASH_GEMMA3) return id==1 || id==t->end;
     if (id==t->s->eos) return 1;
+    if (t->chatml) return id==128001 || id==t->end;
     if (t->s->family==FLASH_LLAMA3) return id==128001 || id==128008 || id==128009;
     if (t->s->family<=FLASH_V) return id==t->ordinary+7 || id==t->ordinary+9;
     if (t->s->family==FLASH_REKA) return 0;
@@ -350,7 +360,7 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
 #define ID(x) do { if (n>=cap) goto fail; ids[n++]=(x); } while (0)
 #define TEXT(x) do { if (text(t,match,x,ids,&n,cap)) goto fail; } while (0)
     if (f==FLASH_GEMMA3) ID(2);
-    if (f==FLASH_LLAMA3) ID(128000);
+    if (f==FLASH_LLAMA3 && t->chat_bos) ID(128000);
     if (f<=FLASH_V) { ID(b+2); ID(b+4); }
     if (f==FLASH_SKY && strcmp(messages[0].role,"system")) {
         ID(b+1); TEXT("system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.");
@@ -370,6 +380,9 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
                 system=!strcmp(role,"system") || !strcmp(role,"developer");
                 if (!system && strcmp(role,"user")) goto fail;
             }
+            TEXT(body); ID(t->end); TEXT("\n");
+        } else if (t->chatml) {
+            ID(t->start); TEXT(system ? "system\n" : assistant ? "assistant\n" : "user\n");
             TEXT(body); ID(t->end); TEXT("\n");
         } else if (f==FLASH_LLAMA3) {
             ID(128006); TEXT(system ? "system" : assistant ? "assistant" : "user");
@@ -414,6 +427,8 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     }
     if (f==FLASH_GEMMA3) {
         ID(t->start); TEXT("model\n");
+    } else if (t->chatml) {
+        ID(t->start); TEXT("assistant\n");
     } else if (f==FLASH_LLAMA3) {
         ID(128006); TEXT("assistant"); ID(128007); TEXT("\n\n");
     } else if (f<=FLASH_V) {
@@ -425,7 +440,7 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     } else if (f==FLASH_REKA) TEXT(" assistant:");
     else {
         ID(b+1); TEXT("assistant\n");
-        if ((f==FLASH_Q3 || !strcmp(t->s->arch,"qwen3moe") || f==FLASH_HYBRID) && !think) {
+        if (t->think_tags && !think) {
             ID(b+24); TEXT("\n\n"); ID(b+25); TEXT("\n\n");
         } else if (f==FLASH_HYBRID) { ID(b+24); TEXT("\n"); }
     }

@@ -48,7 +48,7 @@ typedef struct {
     int count;
     char pre[64],model[64],projector[64];
     FlashVision *vision;
-    int stats,scaled;
+    int stats,scaled,chatml,think_tags;
     GgufTensor t[1536];
     int used[1536];
     long base,scores,types,nscores,ntypes;
@@ -56,6 +56,19 @@ typedef struct {
 
 static int meta(FILE *f,const char *key,unsigned type,void *arg) {
     Directory *d=arg;
+    // Recognize control markers only. Never execute templates from a file.
+    if (!strcmp(key,"tokenizer.chat_template") && type==8) {
+        long n;
+        if (fread(&n,8,1,f)!=1 || n<0 || n>1048576) return -1;
+        char *format=malloc(n+1);
+        if (!format || fread(format,1,n,f)!=n) { free(format); return -1; }
+        format[n]=0;
+        d->chatml=strstr(format,"<|im_start|>") && strstr(format,"<|im_end|>") &&
+                  !strstr(format,"<|start_header_id|>");
+        d->think_tags=strstr(format,"enable_thinking") || strstr(format,"<think>");
+        free(format);
+        return 1;
+    }
     if (!strcmp(key,"tokenizer.ggml.scores") || !strcmp(key,"tokenizer.ggml.token_type")) {
         int scores=!strcmp(key,"tokenizer.ggml.scores");
         unsigned kind;
@@ -178,7 +191,8 @@ static const FlashShape *llama3_shape(Flash *m,Directory *d) {
     if (m->info.vocab!=128256 || !width || !layers || !ff || ff%32 ||
         !heads || !kv || heads%kv || width%heads ||
         (width/heads!=64 && width/heads!=128) || field(d,"tokenizer.ggml","bos_token_id")!=128000 ||
-        (eos!=128001 && eos!=128009) || !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) ||
+        ((eos!=128001 && eos!=128009) && !(d->chatml && eos>=128000 && eos<128256 && eos==(int)eos)) ||
+        !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) ||
         field(d,a,"attention.sliding_window")>0 || field(d,a,"expert_count")>0) return NULL;
     m->dense=(FlashShape){a,"Llama 3","llama-bpe",FLASH_LLAMA3,layers,width,ff,heads,kv,
         width/heads,width/heads,128256,(int)eos,base,eps,m->info.tensors};
@@ -232,6 +246,14 @@ static int identify(Flash *m,Directory *d) {
         !m->info.tokens || !m->info.merges || m->info.pairs<1 || m->info.pairs>480000 ||
         field(d,"tokenizer.ggml","eos_token_id")!=s->eos))) return 1;
     m->shape=s;
+    m->chatml=s->family==FLASH_LLAMA3 && d->chatml;
+    m->chat_bos=!m->chatml || field(d,"tokenizer.ggml","add_bos_token")==1;
+    m->think_tags=s->family==FLASH_HYBRID ||
+        ((s->family==FLASH_Q3 || !strcmp(a,"qwen3moe")) && (!d->chatml || d->think_tags));
+    m->chat=s->family==FLASH_GEMMA3 ? "gemma-turn" :
+            s->family==FLASH_LLAMA3 && !m->chatml ? "llama-header" :
+            s->family==FLASH_REKA ? "reka" : s->family<=FLASH_V ? "glm" :
+            m->think_tags ? "chatml-thinking" : "chatml";
 #define EXPECT(key,value) if (field(d,a,key)!=(value)) { fprintf(stderr,"Incompatible %s.%s\n",a,key); return 1; }
     EXPECT("block_count",s->layers)
     EXPECT("feed_forward_length",s->ff)
@@ -520,6 +542,7 @@ int flash_inspect(const char *path,int context) {
     long cache=flash_cache(m.shape,context);
     printf("family=%s layers=%d context=%d weights=%ld cache[%d]=%ld estimated_bytes=%ld\n",
            m.shape->name,m.shape->layers,m.context,m.size,context,cache,m.size+cache+4000000000L);
+    printf("tokenizer=%s chat=%s\n",m.scores ? "sentencepiece-bpe" : m.shape->pre,m.chat);
     for (int i=0;i<31;i++) if (m.hist[i]) printf("%s=%d ",names[i],m.hist[i]);
     putchar('\n');
     flash_close(&m);

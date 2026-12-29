@@ -34,6 +34,8 @@ typedef struct {
     FlashMatrix freqs;
     long scores,types;
     int window,period,expert_ff;
+    int chatml,think_tags,chat_bos;
+    const char *chat;
     float local_base,rope_scale;
 } Flash;
 // GLM-4.6V native grid. Patch groups contain four contiguous patches.
