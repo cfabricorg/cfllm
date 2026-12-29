@@ -249,11 +249,13 @@ the caller runs the approved tool and sends its result back to Gemma.
 ## Model files
 
 See the [CUDA and HIP profiles](gpu.md) for Qwen3, Qwen4, Gemma 4,
-GPT-OSS, TinyStories and the local Strata launcher for Inkling.
+GPT-OSS, TinyStories and the native and Strata engines for Inkling.
 
 | Input | Native support |
 |---|---|
 | GGUF | Inspect v2/v3 metadata. Run [Gemma 4 31B on CPU, CUDA or HIP](#gemma-4-31b), GPT-OSS 20B on [Metal](gpt-oss.md) or [CUDA and HIP](gpu.md), or the FP32 [stories260K fixture](https://huggingface.co/ggml-org/models/tree/main/tinyllamas). |
+| Dense Qwen GGUF | Use [Flash](flash.md) for supported Qwen2 and Qwen3 layouts. For serving, set the local path in [qwen3-gguf.toml](../etc/gpu/qwen3-gguf.toml). |
+| Inkling SQ15 | Use the [native profile](../etc/gpu/inkling-native.toml) with the SC117 pack and adjacent `strata-tokenizer/` directory. |
 | SafeTensors | Inspect individual files. Run FP32 Stories with HF Llama names, split rotary pairs, tied output and adjacent `tok512.bin`. |
 | Original TinyStories | `make fetch-stories` downloads the pinned checkpoint and tokenizer. Run `etc/stories.toml` or pass `build/models/stories260K.bin` directly with `tok512.bin` in the same directory. |
 | Qwen4 NVFP4 | [Generate text](qwen4.md) through all 40 layers on CPU or NVIDIA Thor, or offload projections to CUDA or HIP. Verify greedy proposals from DFlash2 or the full target’s MTP layer. |

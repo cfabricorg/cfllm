@@ -15,7 +15,9 @@ include [GPT-OSS 20B on Apple M1 Max](doc/gpt-oss.md) and
 Qwen4, Gemma 4, GPT-OSS and Inkling SQ15. Try
 `./cfllm --cuda -n 8 run etc/gpu/qwen4.toml 'The capital of France is'`
 or build with `make hip` and use `--hip` for AMD.
-All six profiles support [OpenAI tool calls](doc/gpu.md#tool-calls).
+The profiles support [OpenAI tool calls](doc/gpu.md#tool-calls), including
+[dense Qwen3 GGUF](etc/gpu/qwen3-gguf.toml) and
+[native Inkling](etc/gpu/inkling-native.toml).
 See [Radeon RX 6800 experiments](doc/radeon.md) for hardware checks.
 
 Run SC117 Inkling 2 Mini SQ15 directly with `./cfllm inkling --cuda MODEL PROMPT`
@@ -57,7 +59,8 @@ for AMD or omit the flag to run on CPU.
 ./cfllm --cuda -n 4 run gemma4:31b 'What is the capital of France? Reply with one word.'
 ```
 
-[GLM-4.7-Flash and other Flash GGUFs](doc/flash.md) run on CPU and CUDA.
+[GLM-4.7-Flash and other Flash GGUFs](doc/flash.md) support text generation
+on CPU, CUDA and Radeon HIP.
 The default memory estimate limit is 32 GB. The GLM shortcut downloads
 18.31 GB on first use. Try `sophon:4b` for a 2.50 GB download.
 

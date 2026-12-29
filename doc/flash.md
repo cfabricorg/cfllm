@@ -35,7 +35,8 @@ The loader checks the architecture, tokenizer, dimensions, quantization,
 named tensors and file boundaries. An arbitrary GGUF can be downloaded
 and inspected. Execution requires a supported layout. The text decoders
 use PCRE2 for byte-level BPE. Select CUDA explicitly on NVIDIA systems.
-The normal CPU path is available on machines without a CUDA device.
+For Radeon text inference, build the [HIP plugin](gpu.md) and pass
+`--hip`. Use `--cpu` for the CPU path.
 
 ## Server and images
 

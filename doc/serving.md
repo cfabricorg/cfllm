@@ -16,9 +16,11 @@ never forwards a prompt.
 
 The [GPU profiles](gpu.md) for TinyStories, Qwen4 and GPT-OSS use
 these same ports. They default to CUDA and accept `--hip` for AMD.
-The Inkling GPU profile starts a local Strata engine and forwards
-through port 8181. The Qwen3 and Gemma 4 GPU profiles listen on 8183
-and 8186 respectively. All six support [tool calls](gpu.md#tool-calls).
+[Native Inkling](../etc/gpu/inkling-native.toml) and
+[Inkling via Strata](../etc/gpu/inkling.toml) both default to 8181.
+The Qwen3 NVFP4 and Gemma 4 GPU profiles listen on 8183 and 8186.
+[Dense Qwen3 GGUF](../etc/gpu/qwen3-gguf.toml) listens on 8187 and
+uses model ID `flash`. All support [tool calls](gpu.md#tool-calls).
 
 Use `-p PORT` to change the listening port for one launch. For example,
 after [downloading TinyStories](getting-started.md#generate-a-story),
