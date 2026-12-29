@@ -26,7 +26,7 @@ static int splitter(FlashTokens *t) {
     t->match=dlsym(t->lib,"pcre2_match_8");
     t->range=dlsym(t->lib,"pcre2_get_ovector_pointer_8");
     if (!compile || !t->create || !t->release || !t->destroy || !t->match || !t->range) return 1;
-    const char *re=t->s->family<=FLASH_REKA ?
+    const char *re=t->s->family<=FLASH_REKA || t->s->family==FLASH_LLAMA3 ?
         "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+" :
         "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
     size_t at;
@@ -60,6 +60,10 @@ static int vocab(FlashTokens *t,const Flash *m,int *table) {
     long off=m->info.tokens;
     for (int i=0;i<t->s->vocab;i++) {
         if (read_word(m,&off,word)) return 1;
+        if (t->s->family==FLASH_LLAMA3 &&
+            ((i==128000 && strcmp(word,"<|begin_of_text|>")) || (i==128001 && strcmp(word,"<|end_of_text|>")) ||
+             (i==128006 && strcmp(word,"<|start_header_id|>")) || (i==128007 && strcmp(word,"<|end_header_id|>")) ||
+             (i==128009 && strcmp(word,"<|eot_id|>")))) return 1;
         if (i>=t->ordinary) continue;
         int *slot=lookup(t,table,word);
         if (*slot || !(t->pieces[i]=strdup(word))) return 1;
@@ -120,7 +124,7 @@ FlashTokens *ft_open(const Flash *m) {
     if (!t) return NULL;
     t->s=m->shape;
     int f=t->s->family;
-    t->ordinary=f==FLASH_REKA ? 100256 : f==FLASH_HYBRID ? 248044 : f<=FLASH_V ? t->s->eos : 151643;
+    t->ordinary=f==FLASH_LLAMA3 ? 128000 : f==FLASH_REKA ? 100256 : f==FLASH_HYBRID ? 248044 : f<=FLASH_V ? t->s->eos : 151643;
     int *table=calloc(MASK+1,sizeof(int));
     t->pairs=calloc(MASK+1,sizeof(Pair));
     t->pieces=calloc(t->ordinary,sizeof(char *));
@@ -136,6 +140,7 @@ FlashTokens *ft_open(const Flash *m) {
 
 int ft_stop(const FlashTokens *t,int id) {
     if (id==t->s->eos) return 1;
+    if (t->s->family==FLASH_LLAMA3) return id==128001 || id==128008 || id==128009;
     if (t->s->family<=FLASH_V) return id==t->ordinary+7 || id==t->ordinary+9;
     if (t->s->family==FLASH_REKA) return 0;
     return id==t->ordinary || id==t->ordinary+2;
@@ -192,6 +197,7 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
     int f=t->s->family,n=0,b=t->ordinary;
 #define ID(x) do { if (n>=cap) goto fail; ids[n++]=(x); } while (0)
 #define TEXT(x) do { if (text(t,match,x,ids,&n,cap)) goto fail; } while (0)
+    if (f==FLASH_LLAMA3) ID(128000);
     if (f<=FLASH_V) { ID(b+2); ID(b+4); }
     if (f==FLASH_SKY && strcmp(messages[0].role,"system")) {
         ID(b+1); TEXT("system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.");
@@ -202,7 +208,10 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
         int system=!strcmp(role,"system") || !strcmp(role,"developer");
         int assistant=!strcmp(role,"assistant");
         if (!system && !assistant && strcmp(role,"user")) goto fail;
-        if (f<=FLASH_V) {
+        if (f==FLASH_LLAMA3) {
+            ID(128006); TEXT(system ? "system" : assistant ? "assistant" : "user");
+            ID(128007); TEXT("\n\n"); TEXT(body); ID(128009);
+        } else if (f<=FLASH_V) {
             ID(b+(system ? 6 : assistant ? 8 : 7));
             if (f==FLASH_V) TEXT("\n");
             if (assistant) { ID(b+21); ID(b+22); }
@@ -240,7 +249,9 @@ int ft_messages(FlashTokens *t,const FlashMessage *messages,int count,int think,
             TEXT(body); ID(b+2); TEXT("\n");
         }
     }
-    if (f<=FLASH_V) {
+    if (f==FLASH_LLAMA3) {
+        ID(128006); TEXT("assistant"); ID(128007); TEXT("\n\n");
+    } else if (f<=FLASH_V) {
         ID(b+8);
         if (f==FLASH_V) {
             TEXT("\n");
@@ -271,6 +282,7 @@ int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
     void *match=t->create(t->pattern,NULL);
     if (!match) return -1;
     int n=0;
+    if (t->s->family==FLASH_LLAMA3 && cap>0) ids[n++]=128000;
     int bad=text(t,match,prompt,ids,&n,cap);
     t->release(match);
     return bad ? -1 : n;
@@ -278,7 +290,7 @@ int ft_raw(FlashTokens *t,const char *prompt,int *ids,int cap) {
 
 int ft_think(const FlashTokens *t,int id) {
     int f=t->s->family;
-    if (f==FLASH_REKA || f==FLASH_SKY) return 0;
+    if (f==FLASH_REKA || f==FLASH_SKY || f==FLASH_LLAMA3) return 0;
     int first=t->ordinary+(f<=FLASH_V ? 21 : 24);
     return id==first ? 1 : id==first+1 ? -1 : 0;
 }

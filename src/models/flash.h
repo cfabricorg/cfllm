@@ -3,7 +3,7 @@
 #include "gguf.h"
 
 enum { FLASH_GLM, FLASH_V, FLASH_REKA, FLASH_SKY, FLASH_Q3, FLASH_VL,
-       FLASH_MOE, FLASH_HYBRID };
+       FLASH_MOE, FLASH_HYBRID, FLASH_LLAMA3 };
 typedef struct {
     const char *arch,*name,*pre;
     int family,layers,width,ff,heads,kv,head,rot,vocab,eos;
@@ -30,7 +30,8 @@ typedef struct {
     void *map;
     int context,hist[31];
     FlashMatrix embed,final,out;
-    FlashLayer layer[64];
+    FlashLayer layer[80];
+    FlashMatrix freqs;
 } Flash;
 // GLM-4.6V native grid. Patch groups contain four contiguous patches.
 enum { FV_SIDE=336, FV_PATCHES=576, FV_TOKENS=144, FV_WIDTH=4096 };

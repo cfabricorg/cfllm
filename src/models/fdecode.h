@@ -6,9 +6,9 @@
 // One request owns its scratch, cache and stream. All row lengths and
 // slice counts have been checked against the shape table before entry.
 typedef struct {
-    float x[6144],h[6144],out[6144],q[16384],k[2048],v[2048];
+    float x[8192],h[8192],out[8192],q[16384],k[2048],v[2048];
     float tmp[12288],a[12288],heads[8192];
-    float gate[27648],up[27648],experts[16384],scores[128],prob[8];
+    float gate[32768],up[32768],experts[16384],scores[128],prob[8];
     int ids[8];
     float logits[248320];
     unsigned short cache[];

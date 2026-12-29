@@ -20,7 +20,7 @@ typedef struct {
 static void rows(void *arg,int lane,int lanes) {
     Rows *r=arg;
     const FlashMatrix *m=r->m;
-    float row[27648];
+    float row[32768];
     int count=m->rows*r->n;
     for (int i=count*lane/lanes;i<count*(lane+1)/lanes;i++) {
         int j=i/m->rows, slice=r->ids ? r->ids[j] : j;
@@ -327,8 +327,8 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
             norm(s,w->q,&b->qn,w->q,p->heads,step);
             norm(s,w->k,&b->kn,w->k,p->kv,p->head);
         }
-        rotate(s,w->q,p->heads,step,p->family==FLASH_REKA);
-        rotate(s,w->k,p->kv,p->head,p->family==FLASH_REKA);
+        rotate(s,w->q,p->heads,step,p->family==FLASH_REKA || p->family==FLASH_LLAMA3);
+        rotate(s,w->k,p->kv,p->head,p->family==FLASH_REKA || p->family==FLASH_LLAMA3);
         attend(s,cache);
         project(s,&b->o,w->a,w->out,1,0,0);
     }
@@ -520,7 +520,7 @@ int flash_step(FlashState *s,int token,int *best) {
     s->failed=0;
     if (token<0 || token>=p->vocab || s->pos>=s->cap) return 1;
     const unsigned char *embed=m->embed.data+(long)token*m->embed.stride;
-    float input[6144];
+    float input[8192];
     float *x=s->gpu ? input : w->x;
     int patch=s->pos-s->image_start;
     int visual=s->image && patch>=0 && patch<FV_TOKENS;
@@ -532,6 +532,7 @@ int flash_step(FlashState *s,int token,int *best) {
         if (visual) pos=s->image_start+(i<8 ? 0 : i<20 ? patch/12 : patch%12);
         else if (s->image && patch>=FV_TOKENS) pos-=FV_TOKENS-12;
         double a=pos*pow(p->base,-2.0*i/p->rot);
+        if (m->freqs.data) a/=((const float *)m->freqs.data)[i];
         s->angle[i]=cos(a); s->angle[i+p->rot/2]=sin(a);
     }
     if (s->gpu) fg_begin(s,x);
