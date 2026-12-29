@@ -40,6 +40,29 @@ static int packed(void) {
     return 0;
 }
 
+static int roundtrip(int type) {
+    unsigned char buf[211];
+    long end=gg_row_bytes(type,256);
+    float x[256],y[256];
+    for (int k=0;k<6;k++) {
+        for (int i=0;i<256;i++) {
+            float v=((i*173)%307-153)*(1+i/32)/2048.0f;
+            x[i]=k==0 ? 0 : k==1 ? -1 : k==2 ? 1 : k==3 ? v*0x1p-8f : k==4 ? v : v*1024;
+        }
+        for (int i=0;i<=end;i++) buf[i]=213;
+        if (gg_pack_k(x,type,buf) || buf[end]!=213 || gg_unpack(buf,type,y,256)) return 1;
+        double err=0,norm=0;
+        for (int i=0;i<256;i++) {
+            double diff=x[i]-y[i];
+            err+=diff*diff;
+            norm+=x[i]*x[i];
+        }
+        if (!(err<=norm*(type==GG_Q6_K ? 0.0007 : 0.006))) return 1;
+    }
+    x[255]=NAN;
+    return !gg_pack_k(x,type,buf);
+}
+
 static int mixed(void) {
     unsigned char q8[204]={0},q5[44]={0},k[352]={0},h[]={0,60,0,188};
     float out[512];
@@ -87,7 +110,7 @@ static int dense(int n) {
 }
 
 int main(void) {
-    if (packed() || mixed()) { puts("Packed row mismatch"); return 1; }
+    if (packed() || mixed() || roundtrip(GG_Q4_K) || roundtrip(GG_Q6_K)) { puts("Packed row mismatch"); return 1; }
     if (dense(256) || dense(512)) { puts("Dense kernel mismatch"); return 1; }
     puts("GGML mixed quantization and dense FP32 rows passed");
     return 0;

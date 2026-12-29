@@ -36,4 +36,6 @@ float iq4_level(unsigned i) {
 }
 
 int gg_unpack(const unsigned char *src,int type,float *out,int width);
+// Encode exactly 256 values into one Q4_K or Q6_K block.
+int gg_pack_k(const float *x,int type,unsigned char *dst);
 #endif

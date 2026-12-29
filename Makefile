@@ -71,7 +71,7 @@ $(BUILD)/kernel-test: tests/kernels.c src/kernels/qwen4.c src/kernels/qwen4.h $(
 $(BUILD)/dense.o: src/kernels/dense.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/dense-test: tests/dense.c src/kernels/ggml.c src/kernels/ggml.h src/kernels/dense.h $(DENSE)
+$(BUILD)/dense-test: tests/dense.c src/kernels/ggml.c src/kernels/requant.c src/kernels/ggml.h src/kernels/dense.h $(DENSE)
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 kernels: $(BUILD)/kernel-test $(BUILD)/exuo-test $(BUILD)/dense-test
