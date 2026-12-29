@@ -24,6 +24,7 @@ typedef struct {
 } FlashLayer;
 typedef struct {
     const FlashShape *shape;
+    FlashShape dense;
     GgufInfo info;
     long size;
     void *map;

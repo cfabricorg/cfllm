@@ -123,6 +123,10 @@ void flash_reply(int client,FlashSession *q,char *body,int chat,int think,const 
     double v;
     int has=flash_number(&j,"max_tokens",&v);
     if (has<0 || json_get(&j,1,"stop")) goto invalid;
+    if (json_get(&j,1,"max_completion_tokens")) {
+        if (has || flash_number(&j,"max_completion_tokens",&v)!=1) goto invalid;
+        has=1;
+    }
     if (has) {
         if (!(v>=1 && v<cap && v==(int)v)) goto invalid;
         limit=v;

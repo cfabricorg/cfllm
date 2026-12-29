@@ -11,15 +11,23 @@ static const FlashShape shapes[]={
     {"deepseek2","GLM-4.7-Flash","glm4",FLASH_GLM,47,2048,10240,20,1,256,64,154880,154820,1e6f,1e-5f,844},
     {"glm4","GLM-4.6V-Flash","glm4",FLASH_V,40,4096,13696,32,2,128,64,151552,151329,5e5f,1e-5f,523},
     {"llama","Reka-Flash-3","dbrx",FLASH_REKA,44,6144,19648,64,8,96,96,100352,100257,8e6f,1e-5f,399},
-    {"qwen2","Sky-T1-Flash","qwen2",FLASH_SKY,64,5120,27648,40,8,128,128,152064,151643,1e6f,1e-6f,771},
-    {"qwen3","Sophon-4B","qwen2",FLASH_Q3,36,2560,9728,32,8,128,128,151936,151645,1e6f,1e-6f,398},
     {"qwen3vl","Sophon-32B","qwen2",FLASH_VL,64,5120,25600,64,8,128,128,151936,151645,5e6f,1e-6f,707},
     {"qwen3vlmoe","Salience-Flash","qwen2",FLASH_MOE,48,2048,6144,32,4,128,128,151936,151645,5e6f,1e-6f,579},
     {"qwen35","CoPaw-Flash","qwen35",FLASH_HYBRID,32,4096,12288,16,4,256,64,248320,248046,1e7f,1e-6f,427},
     {"qwen35","Micius-Flash","qwen35",FLASH_HYBRID,64,5120,17408,24,4,256,64,248320,248046,1e7f,1e-6f,755}
 };
 
+// Dense Qwen2 has Q/K/V biases and Qwen3 has Q/K norms. Each export
+// may either tie the output to token_embd or store an output matrix.
+static int dense_qwen(const GgufInfo *g) {
+    int per=!strcmp(g->arch,"qwen3") ? 11 : !strcmp(g->arch,"qwen2") ? 12 : 0;
+    if (!per || (g->vocab!=151936 && g->vocab!=152064)) return 0;
+    long n=g->tensors-2;
+    return n>=per && n<=64*per+1 && n%per<=1 ? per : 0;
+}
+
 int flash_candidate(const GgufInfo *info) {
+    if (dense_qwen(info)) return 1;
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
         if (!strcmp(info->arch,shapes[i].arch) && info->vocab==shapes[i].vocab &&
             // Other exports reuse the same tokenizer. Keep generic
@@ -38,7 +46,7 @@ typedef struct {
     int count;
     char pre[64],model[64],projector[64];
     FlashVision *vision;
-    int stats;
+    int stats,scaled;
     GgufTensor t[1536];
     int used[1536];
     long base;
@@ -46,6 +54,12 @@ typedef struct {
 
 static int meta(FILE *f,const char *key,unsigned type,void *arg) {
     Directory *d=arg;
+    if (!strcmp(key,"qwen3.rope.scaling.type") || !strcmp(key,"qwen2.rope.scaling.type")) {
+        char scaling[64];
+        if (type!=8 || gguf_string(f,scaling,sizeof(scaling))) return -1;
+        if (strcmp(scaling,"none")) d->scaled=1;
+        return 1;
+    }
     if (d->vision && !strcmp(key,"clip.projector_type"))
         return type!=8 || *d->projector || gguf_string(f,d->projector,64) ? -1 : 1;
     if (d->vision && (!strcmp(key,"clip.vision.image_mean") || !strcmp(key,"clip.vision.image_std"))) {
@@ -82,9 +96,39 @@ static double field(Directory *d,const char *arch,const char *name) {
     return -1;
 }
 
+static int dimension(double value,int limit) {
+    return value>=1 && value<=limit && value==(int)value ? (int)value : 0;
+}
+
+// Stay within FlashWork and the host/GPU attention kernels. All projection
+// and normalization extents are checked again against the tensor directory.
+static const FlashShape *qwen_shape(Flash *m,Directory *d,int per) {
+    const char *a=m->info.arch;
+    int layers=(m->info.tensors-2)/per;
+    int width=dimension(field(d,a,"embedding_length"),6144);
+    int ff=dimension(field(d,a,"feed_forward_length"),27648);
+    int heads=dimension(field(d,a,"attention.head_count"),64);
+    int kv=dimension(field(d,a,"attention.head_count_kv"),16);
+    double key=field(d,a,"attention.key_length");
+    int head=key<0 ? 128 : dimension(key,128);
+    double eos=field(d,"tokenizer.ggml","eos_token_id");
+    double base=field(d,a,"rope.freq_base"),eps=field(d,a,"attention.layer_norm_rms_epsilon");
+    if (!width || width%32 || !ff || ff%32 || !heads || !kv || heads%kv ||
+        (head!=64 && head!=128) || (per==12 && heads*head!=width) ||
+        (eos!=151643 && eos!=151645) || !(base>=1 && base<=1e9) || !(eps>0 && eps<=0.01) ||
+        d->scaled || field(d,a,"attention.sliding_window")>0) return NULL;
+    const char *name=per==11 ? "Qwen3" : "Qwen2";
+    if (per==11 && width==2560 && layers==36 && ff==9728 && m->info.tensors==398) name="Sophon-4B";
+    if (per==12 && width==5120 && layers==64 && ff==27648 && m->info.tensors==771) name="Sky-T1-Flash";
+    m->dense=(FlashShape){a,name,"qwen2",per==11 ? FLASH_Q3 : FLASH_SKY,
+        layers,width,ff,heads,kv,head,head,m->info.vocab,(int)eos,base,eps,m->info.tensors};
+    return &m->dense;
+}
+
 static int identify(Flash *m,Directory *d) {
     const char *a=m->info.arch;
-    const FlashShape *s=NULL;
+    int per=dense_qwen(&m->info);
+    const FlashShape *s=per ? qwen_shape(m,d,per) : NULL;
     for (int i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
         if (!strcmp(a,shapes[i].arch) && field(d,a,"embedding_length")==shapes[i].width) s=shapes+i;
     if (!s || strcmp(d->model,"gpt2") || strcmp(d->pre,s->pre) || m->info.vocab!=s->vocab ||
@@ -165,7 +209,8 @@ static int bind_model(Flash *m,Directory *d) {
     int f=s->family,x=s->width,h=s->heads*s->head,k=s->kv*s->head;
     if (bind_view(m,d,&m->embed,-1,"token_embd.weight",x,s->vocab,0) ||
         bind_view(m,d,&m->final,-1,"output_norm.weight",x,0,0)) return 1;
-    if (f==FLASH_Q3) m->out=m->embed;
+    int tied=(f==FLASH_Q3 || f==FLASH_SKY) && m->info.tensors==2+s->layers*(f==FLASH_Q3 ? 11 : 12);
+    if (tied) m->out=m->embed;
     else if (bind_view(m,d,&m->out,-1,"output.weight",x,s->vocab,0)) return 1;
     for (int l=0;l<s->layers;l++) {
         FlashLayer *b=m->layer+l;

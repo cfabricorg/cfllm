@@ -122,7 +122,7 @@ cannot establish the cost of the full checkpoint.
 - [GGUF bindings](../src/models/flash.c) validate dimensions and disjoint
   mapped views before device allocation. [CPU](../src/kernels/ggml.c)
   and [CUDA](../src/kernels/cuda/flash.inc) paths consume F32, F16, BF16,
-  Q4_K, Q5_K, Q6_K, Q8_0 and Q5_0. Weight storage stays packed. Thor
+  Q4_K, Q5_K, Q6_K, Q8_0, Q4_0, Q4_1, Q5_0 and Q5_1. Weight storage stays packed. Thor
   reads the mapped file through unified addressing. Devices without
   host page table access use an uploaded device copy, so also check
   available VRAM and host file cache pressure.
@@ -135,6 +135,12 @@ cannot establish the cost of the full checkpoint.
   shared expert. Bias affects only top-four selection. The resulting
   sigmoid scores are normalized and scaled by 1.8. See the [config][config]
   and [reference model][ref].
+- Dense Qwen2 and Qwen3 GGUF files can have tied or separate output
+  weights. The metadata selects up to 64 layers, width 6,144, FFN width
+  27,648, 64 query heads and 16 KV heads of 64 or 128 channels. These
+  are full-attention models with unscaled RoPE, Qwen2 BPE and 151,936
+  or 152,064 vocabulary entries. See the [GPU profile](../etc/gpu/qwen3-gguf.toml).
+  HIP and staged CUDA execute matrix projections with host attention.
 - The same decoder supports dense grouped-query attention, GLM-4.6V
   partial rotary positions and post-normalization, Qwen3-VL text and
   top-eight routing, and the separate and fused Qwen3.5 recurrent
