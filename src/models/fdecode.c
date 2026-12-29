@@ -39,7 +39,10 @@ static void project_gpu(FlashState *s,const FlashMatrix *m,const float *x,float 
     if (m->type==GG_Q8_0 || m->type==GG_Q4_K || m->type==GG_Q5_K || m->type==GG_Q6_K) {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->rows,m->cols,n,(FAddr)ids,step};
         int op=m->type==GG_Q8_0 ? FQ8 : m->type==GG_Q4_K ? FSQ4 : m->type==GG_Q5_K ? FSQ5 : FSQ6;
-        fg_launch(s,op,(m->rows*n+3)/4,128,a,sizeof(a));
+        if (op==FSQ4 && !(m->rows%8) && m->rows*n>=4096 &&
+            (n==1 || m->rows==1536 || m->rows==2048)) {
+            fg_launch(s,FDUAL,m->rows*n/8,128,a,sizeof(a));
+        } else fg_launch(s,op,(m->rows*n+3)/4,128,a,sizeof(a));
     } else {
         FAddr a[]={data,(FAddr)x,(FAddr)out,m->type,m->rows,m->cols,m->stride,step,n,
                    (FAddr)ids};

@@ -4,7 +4,7 @@
 
 typedef struct {
     FAddr args[12];
-    unsigned char weights[8*10240];
+    unsigned char weights[3*2048*144];
     float x[4*10240],y[10240],bias[128],prob[16];
     int ids[16];
     unsigned short cache[576*3];
@@ -90,6 +90,27 @@ static int four_rows(void) {
             fprintf(stderr,"Four-row projection mismatch for type %d cols %d\n",type,d);
             return 1;
         }
+    }
+    return 0;
+}
+
+static int adjacent_rows(void) {
+    void *single,*pair;
+    if (LOAD_KERNEL(single,fsq4) || LOAD_KERNEL(pair,fdual)) return 1;
+    for (int i=0;i<3*2048*144;i++) cpu->weights[i]=i*79+i/11;
+    for (int i=0;i<3*2048*144;i+=144) {
+        cpu->weights[i+1]=0x18;
+        cpu->weights[i+3]=0x10;
+    }
+    for (int i=0;i<1024;i++) cpu->x[i]=(i%37-18)/55.8f;
+    cpu->ids[0]=1; cpu->ids[1]=0; cpu->ids[2]=2; cpu->ids[3]=1;
+    for (int i=0;i<3;i++) {
+        int n=i ? 4 : 1, rows=i==1 ? 1536 : i==2 ? 2048 : 4096;
+        int step=i==2 ? 256 : 0;
+        FAddr ids=i ? ADDR(ids) : 0;
+        GRID(single,rows*n/4,128,ADDR(weights),ADDR(x),ADDR(y),rows,256,n,ids,step);
+        GRID(pair,rows*n/8,128,ADDR(weights),ADDR(x),ADDR(packed),rows,256,n,ids,step);
+        if (memcmp(cpu->y,cpu->packed,rows*n*sizeof(float))) return 1;
     }
     return 0;
 }
@@ -229,7 +250,7 @@ int main(void) {
     gpu=(Data *)ptr;
     int types[]={GG_F32,GG_F16,GG_BF16,GG_Q5_0,GG_Q8_0,GG_Q4_K,GG_Q5_K,GG_Q6_K};
     for (int i=0;i<8;i++) if (projections(proj,types[i],i==4 ? 192 : 512)) return 1;
-    if (four_rows() || router_rows(proj) || latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
+    if (adjacent_rows() || four_rows() || router_rows(proj) || latent(att) || routing(router) || recurrence() || vision() || free_host(host)) return 1;
     puts("Flash CUDA packed slices, compact attention biased routing and recurrent state passed");
     return 0;
 }

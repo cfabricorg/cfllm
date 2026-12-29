@@ -512,6 +512,8 @@ and expert or head slice. A single input uses the sliced projection
 kernels for dense and routed K matrices. For four prompt rows, `fq4x4`,
 `fq5x4`, `fq6x4` and `fbq8` share a decoded block across four accumulators.
 The K kernels load pairs of adjacent activations and omit tail checks.
+For large Q4_K grids, `fdual` reuses four activation pairs across two
+neighboring output channels within the same expert or dense matrix.
 The Q8 kernel also handles one independent input and matrix per head.
 GLM groups four prompt positions when dense weights support these kernels
 and both per-head matrices use Q8. Each layer stores four latent keys
