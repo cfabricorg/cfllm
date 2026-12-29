@@ -90,7 +90,7 @@ copy, bounded prompt tiles and no draft model.
 | [CoPaw Flash 9B][copaw] | 5.91 | 10.23 | `copaw-flash:9b`, CUDA text test |
 | [Micius Flash][micius] | 17.14 | 21.83 | `micius-flash`, CUDA fused Qwen3.5 test |
 | [Sophon Realtime 32B Flash][s32] | 19.76 | 25.91 | Qwen3-VL text, directory checked |
-| [Salience 1.5 Flash][salience] | 18.70 | 23.51 | Qwen3-VL MoE text, directory checked |
+| [Salience 1.5 Flash][salience] | 18.70 | 23.51 | `salience-flash`, CUDA Qwen3-VL MoE test |
 
 The secondary targets use Q4_K_M. For conventional grouped-query
 attention, the FP16 cache costs `layers × KV heads × (key width + value
