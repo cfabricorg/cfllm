@@ -22,6 +22,11 @@ void hctiled(const float *low,const unsigned *packed,const float *x,float *out,u
     unsigned g=lane/4, pair=lane%4;
     const unsigned *a=packed+(head*128+tile)*2048+lane;
     const float *b=low+(g<n ? g : 0)*256+2*pair;
+    // Fetch the four streams while the warp works on its gates.
+    // Inactive threads borrow a valid row until the block barrier.
+    unsigned token=thread/16, channel=tile*16+thread%16;
+    const float *row=x+(token<n ? token : 0)*8192+channel;
+    float a0=row[0], a1=row[2048], a2=row[4096], a3=row[6144];
     cf_cuda_mma_zero();
     FOUR(0); FOUR(64); FOUR(128); FOUR(192);
 
@@ -35,12 +40,13 @@ void hctiled(const float *low,const unsigned *packed,const float *x,float *out,u
     gates[base+24]=cf_cuda_mma_read(3);
     cf_cuda_barrier();
 
-    // Consume gates in the same order as hcmix, including partial tiles.
-    unsigned token=thread/16, channel=tile*16+thread%16;
     if (token>=n) return;
-    unsigned index=thread+8*(thread/32);
+    // Preserve the FP32 addition order of hcmix.
+    gates+=thread+8*head;
     float sum=0;
-    for (unsigned j=0; j<4; j++)
-        sum+=x[token*8192+channel+j*2048]/(1.0f+cf_cuda_exp2(-1.44269504f*gates[j*160+index]));
+    sum+=a0/(1.0f+cf_cuda_exp2(-1.44269504f*gates[0]));
+    sum+=a1/(1.0f+cf_cuda_exp2(-1.44269504f*gates[160]));
+    sum+=a2/(1.0f+cf_cuda_exp2(-1.44269504f*gates[320]));
+    sum+=a3/(1.0f+cf_cuda_exp2(-1.44269504f*gates[480]));
     out[token*2048+channel]=sum*0.25f;
 }
