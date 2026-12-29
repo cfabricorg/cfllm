@@ -352,7 +352,7 @@ static void release(State *s) {
 
 // In a quoted Gemma argument a word does not include the space that
 // often precedes it in a sentence. Only the template supplies control IDs.
-static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity) {
+static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity,int lower) {
     char text[8*G4_PIECE];
     int used=0;
     for (int i=0;i<n;i++) {
@@ -361,6 +361,8 @@ static int literal(const void *tokenizer,const int *ids,int n,int *out,int capac
         if (len<=0) return 0;
         used+=len;
     }
+    if (lower) for (int i=0;i<used;i++)
+        if (text[i]>='A' && text[i]<='Z') text[i]+='a'-'A';
     int skip=text[0]==' ';
     return g4_text(tokenizer,text+skip,used-skip,out,capacity);
 }

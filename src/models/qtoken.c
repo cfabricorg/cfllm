@@ -241,7 +241,7 @@ int qtoken_load(const char *dir,int count,int eos) {
 // Re-tokenize a literal without the preceding space from the user
 // sentence. The same word can occupy several different BPE tokens in
 // quoted JSON. Never manufacture control IDs from user text.
-int q_literal(const void *unused,const int *ids,int n,int *out,int capacity) {
+int q_literal(const void *unused,const int *ids,int n,int *out,int capacity,int lower) {
     char text[256];
     int used=0;
     for (int i=0;i<n;i++) {
@@ -249,7 +249,7 @@ int q_literal(const void *unused,const int *ids,int n,int *out,int capacity) {
         if (!i && *p==' ') p++;
         for (;*p;p++) {
             if (used>=sizeof(text)-1 || (unsigned char)*p<32 || *p=='"' || *p=='\\') return 0;
-            text[used++]=*p;
+            text[used++]=lower && *p>='A' && *p<='Z' ? *p+'a'-'A' : *p;
         }
     }
     text[used]=0;

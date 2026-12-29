@@ -73,13 +73,12 @@ export proc cf_draft_delay(cost: c_ptr(int(32)), rows: int(32),
     return 0:int(32);
 }
 
-// Align one short changing value between matching token runs. Tool
-// templates often encode the same literal differently in prose and JSON.
-// Return the two starting positions and lengths, leaving re-encoding
-// to the active tokenizer. Prefer the shortest replacement.
-export proc cf_copy_span(stored: c_ptrConst(int(32)), n: int(32),
-                         live: c_ptrConst(int(32)), m: int(32),
-                         span: c_ptr(int(32))): int(32) {
+// Work back from an eight-token suffix in the chat template. Prefer
+// the shortest pair of changing spans. Two matching tokens separate
+// adjacent fields and eight matching tokens anchor the whole edit.
+export proc cf_copy_spans(stored: c_ptrConst(int(32)), n: int(32),
+                          live: c_ptrConst(int(32)), m: int(32),
+                          spans: c_ptr(int(32)), capacity: int(32)): int(32) {
     var a = n:int;
     var b = m:int;
     while a > 0 && b > 0 && stored[a-1] == live[b-1] {
@@ -87,24 +86,39 @@ export proc cf_copy_span(stored: c_ptrConst(int(32)), n: int(32),
         b -= 1;
     }
     if a == 0 && b == 0 then return -1:int(32);
-    if n-a < 8 || a <= 8 || b <= 8 then return 0:int(32);
-    for total in 2..16 {
-        for left in max(1,total-8)..min(8,total-1) {
-            const right = total-left;
-            const x = a-left;
-            const y = b-right;
-            if x >= 8 && y >= 8 {
-                var j = 0;
-                while j < 8 && stored[x-j-1] == live[y-j-1] do j += 1;
-                if j == 8 {
-                    span[0] = x:int(32);
-                    span[1] = left:int(32);
-                    span[2] = y:int(32);
-                    span[3] = right:int(32);
-                    return 1:int(32);
+    if n-a < 8 then return 0:int(32);
+    for field in 0..<capacity {
+        if a <= 8 || b <= 8 then return 0:int(32);
+        var x = 0;
+        var y = 0;
+        var total = 2;
+        while x == 0 && total <= 16 {
+            var left = max(1,total-8);
+            while x == 0 && left <= min(8,total-1) {
+                const right = total-left;
+                const i = a-left;
+                const j = b-right;
+                if i >= 8 && j >= 8 && stored[i-1] == live[j-1] &&
+                    stored[i-2] == live[j-2] {
+                    x = i;
+                    y = j;
                 }
+                left += 1;
             }
+            total += 1;
         }
+        if x == 0 then return 0:int(32);
+        spans[4*field] = x:int(32);
+        spans[4*field+1] = (a-x):int(32);
+        spans[4*field+2] = y:int(32);
+        spans[4*field+3] = (b-y):int(32);
+        a = x;
+        b = y;
+        while a > 0 && b > 0 && stored[a-1] == live[b-1] {
+            a -= 1;
+            b -= 1;
+        }
+        if x-a >= 8 then return (field+1):int(32);
     }
     return 0:int(32);
 }

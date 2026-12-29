@@ -134,9 +134,9 @@ static int check_seed(void) {
     return 0;
 }
 
-static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity) {
+static int literal(const void *tokenizer,const int *ids,int n,int *out,int capacity,int lower) {
     if (n>capacity) return 0;
-    for (int i=0;i<n;i++) out[i]=ids[i];
+    for (int i=0;i<n;i++) out[i]=lower && ids[i]>=65 && ids[i]<=90 ? ids[i]+32 : ids[i];
     return n;
 }
 
@@ -144,9 +144,9 @@ static int check_copy(void) {
     int e[]={1,2,3,4,5,6,7,8,90,11,12,13,14,15,16,17,18,40,90,41};
     int q[]={1,2,3,4,5,6,7,8,22,23,11,12,13,14,15,16,17,18,40,22,23,41};
     int span[4];
-    if (cf_copy_span(e,17,e,17,span)!=-1 ||
-        cf_copy_span(e,17,q,18,span)!=1 || span[0]!=8 || span[1]!=1 ||
-        span[2]!=8 || span[3]!=2 || cf_copy_span(e,16,q,17,span)!=0) return 1;
+    if (cf_copy_spans(e,17,e,17,span,1)!=-1 ||
+        cf_copy_spans(e,17,q,18,span,1)!=1 || span[0]!=8 || span[1]!=1 ||
+        span[2]!=8 || span[3]!=2 || cf_copy_spans(e,16,q,17,span,1)!=0) return 1;
     CfMemory *m=cf_memory_open(0);
     if (!m) return 1;
     CfLookup d;
@@ -200,6 +200,43 @@ static int check_copy(void) {
     cf_lookup_copy(&d,q,18,&f);
     if (d.copy.count) return 1;
     cf_memory_close(m);
+    return 0;
+}
+
+static int check_fields(void) {
+    // Change a name to two tokens, a number to another number and an
+    // uppercase unit to a lowercase argument. The reply reorders them.
+    int old[]={1,2,3,4,5,6,7,8,90,11,12,13,33,15,16,67,17,18,19,20,21,22,23,24,
+               40,99,42,90,43,33,41};
+    int now[]={1,2,3,4,5,6,7,8,55,56,11,12,13,34,15,16,70,17,18,19,20,21,22,23,24};
+    int span[13]={0};
+    span[12]=333;
+    if (cf_copy_spans(old,24,now,25,span,2) || cf_copy_spans(old,24,now,25,span,3)!=3 ||
+        span[12]!=333 || span[0]!=15 || span[4]!=12 || span[8]!=8 || span[11]!=2) return 1;
+    CfReplay *r=calloc(1,sizeof(CfReplay));
+    if (!r) return 1;
+    CfToolDraft d={0};
+    CfToolFormat f={40,41,literal,NULL};
+    cf_replay_append(r,old,24,7);
+    old[8]=old[27]=91;
+    cf_replay_append(r,old,24,7);
+    cf_tool_copy(&d,r,now,25,&f,0);
+    int expected[]={40,102,42,55,56,43,34,41};
+    if (d.count!=8 || memcmp(d.ids,expected,sizeof(expected))) return 1;
+    // The replacement cannot recursively consume another replacement.
+    now[8]=33;
+    cf_tool_copy(&d,r,now,25,&f,0);
+    if (d.count!=8 || d.ids[3]!=33 || d.ids[6]!=34) return 1;
+    // The observed number occurs twice in the reply.
+    r->examples[1].ids[26]=33;
+    cf_tool_copy(&d,r,now,25,&f,0);
+    if (d.count) return 1;
+    // Two changes target the same token in the observed call.
+    r->examples[1].ids[26]=42;
+    r->examples[1].ids[12]=91;
+    cf_tool_copy(&d,r,now,25,&f,0);
+    if (d.count) return 1;
+    free(r);
     return 0;
 }
 
@@ -262,7 +299,7 @@ static int check_fallback(void) {
 }
 
 int main(void) {
-    if (check_lookup() || check_seed() || check_copy()) return 8;
+    if (check_lookup() || check_seed() || check_copy() || check_fields()) return 8;
     CfMemory *m=cf_memory_open(1);
     if (!m || check_learning(m)) return 9;
     cf_memory_close(m);

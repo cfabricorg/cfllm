@@ -7,7 +7,7 @@
 // storage and must rewind to start + committed before another target call.
 // Prompt-only matches can be weak. Allow a full tile only for
 // continuations supported by the learned history.
-enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128 };
+enum { CF_LOOKUP_ROWS=8, CF_LEARN_ROWS=32, CF_TOOL_TOKENS=128, CF_TOOL_EDITS=3 };
 typedef struct {
     // A longer call is consumed in independently verified tiles.
     int start,count,ids[CF_TOOL_TOKENS];
@@ -16,7 +16,7 @@ typedef struct {
 typedef struct {
     int begin,end;
     // Convert a short prompt span to literal tokens inside a call.
-    int (*literal)(const void *tokenizer,const int *ids,int n,int *out,int capacity);
+    int (*literal)(const void *tokenizer,const int *ids,int n,int *out,int capacity,int lower);
     const void *tokenizer;
 } CfToolFormat;
 
@@ -42,7 +42,8 @@ CfMemory *cf_memory_open(int online);
 void cf_memory_seed(CfMemory *m,const int *ids,int prompt,int generated);
 void cf_memory_close(CfMemory *m);
 void cf_lookup_begin(CfLookup *d,CfMemory *m,const int *ids,int prompt);
-int cf_copy_span(const int *stored,int n,const int *live,int m,int *span);
+// Up to capacity edits, four integers per edit (old and new start and length).
+int cf_copy_spans(const int *stored,int n,const int *live,int m,int *spans,int capacity);
 void cf_tool_copy(CfToolDraft *d,const CfReplay *r,const int *ids,int prompt,
                   const CfToolFormat *format,int trace);
 int cf_tool_extend(const CfToolDraft *d,const int *history,int n,int *out,int room);
