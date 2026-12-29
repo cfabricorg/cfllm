@@ -24,6 +24,8 @@ static int check_lookup(void) {
     if (cf_lookup_plan(&d,history,4,8,32,14,-1)!=1 ||
         cf_lookup_plan(&d,history,4,8,32,-1,15)!=2 ||
         cf_lookup_plan(&d,history,4,8,16,-1,-1)!=3) return 1;
+    int weak[]={21,27,41,97,21,27};
+    if (cf_lookup_plan(&d,weak,6,8,128,-1,-1)!=1) return 1;
     d.ready[0]=14;
     cf_lookup_commit(&d,3,14,-1);
     s.temperature=0.7;

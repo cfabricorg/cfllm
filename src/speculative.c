@@ -23,7 +23,11 @@ int cf_lookup_plan(CfLookup *d,const int *history,int n,int room,int vocab,int s
     if (room>d->width) room=d->width;
     if (room<2 || n<4 || !history || d->cursor<d->available) return 1;
     d->ids[0]=history[n-1];
-    int guesses=gpt_draft(history,n,d->ids+1,room-1);
+    // The proposer signals weak suffix matches by returning a single ID.
+    // Ask at full width before trimming a confident run to the final slots.
+    int guesses=gpt_draft(history,n,d->ids+1,d->width-1);
+    if (guesses==1 && d->width>2) return 1;
+    if (guesses>=room) guesses=room-1;
     for (int i=1;i<=guesses;i++) {
         int id=d->ids[i];
         if (id<0 || id>=vocab || id==stop || id==alt) return i;
