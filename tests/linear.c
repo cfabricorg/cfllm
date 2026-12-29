@@ -298,9 +298,69 @@ static int greedy_rows(void) {
     return rejected!=1;
 }
 
+// Qwen3 and GPT-OSS share this mirror. Check a causal tile against a
+// double-precision reference and then replay its rows one at a time.
+static int attention_tile(int device,int stride) {
+    enum { length=2051, width=4096, tile=32 };
+    int d=stride/8,heads=width/d;
+    float *k=malloc(length*stride*sizeof(float)),*v=malloc(length*stride*sizeof(float));
+    float *q=malloc(tile*width*sizeof(float)),*a=malloc((tile*width+2)*sizeof(float));
+    float sinks[64],row[width];
+    if (!k || !v || !q || !a || !linear_open(device,0)) return 1;
+    LinearAttention run=linear_attention(1,stride,length);
+    if (!run || linear_attention_capacity()!=length) return 1;
+    for (int i=0;i<length*stride;i++) {
+        k[i]=(i*97U%523-261.0f)*.006f;
+        v[i]=(i*707U%383-191.0f)*.01f;
+    }
+    for (int i=0;i<tile*width;i++) q[i]=(i*8677U%419-209.0f)*.009f;
+    for (int h=0;h<64;h++) sinks[h]=h*.18f-6;
+    const float *sink=d==64 ? sinks : NULL;
+    if (run(0,0,1,q,k,v,a,sink,0) || run(0,length,1,q,k,v,a,sink,0)) return 1;
+    int cases[][3]={{63,1,0},{113,32,0},{510,5,0},{length-2,2,0},{124,9,128},{133,1,1}};
+    for (int t=0;t<sizeof(cases)/sizeof(cases[0]);t++) {
+        int pos=cases[t][0],n=cases[t][1],window=cases[t][2];
+        a[0]=a[1+n*width]=123;
+        // A replaced suffix after a rewind must overwrite the old device rows.
+        for (int i=pos*stride;i<(pos+n)*stride;i++) v[i]+=1;
+        if (run(0,pos,n,q,k,v,a+1,sink,window)!=1 || a[0]!=123 || a[1+n*width]!=123) return 1;
+        for (int r=0;r<n;r++) {
+            int end=pos+r+1,first=window && end>window ? end-window : 0;
+            const float *actual=a+1+r*width;
+            if (run(0,end-1,1,q+r*width,k,v,row,sink,window)!=1 ||
+                memcmp(row,actual,sizeof(row))) return 1;
+            for (int h=0;h<heads;h++) {
+                int offset=(h/(heads/8))*d;
+                double sum[128]={0},mass=sink ? exp(sink[h]) : 0;
+                for (int i=first;i<end;i++) {
+                    int base=i*stride+offset;
+                    double dot=0;
+                    for (int j=0;j<d;j++) dot+=(double)q[r*width+h*d+j]*k[base+j];
+                    double w=exp(dot/sqrt(d));
+                    mass+=w;
+                    for (int j=0;j<d;j++) sum[j]+=w*v[base+j];
+                }
+                for (int j=0;j<d;j++) {
+                    float y=actual[h*d+j];
+                    if (!isfinite(y) || fabs(y-sum[j]/mass)>3e-5) {
+                        fprintf(stderr,"KV stride %d pos %d head %d column %d: %g vs %g\n",
+                                stride,end-1,h,j,y,sum[j]/mass);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    free(a); free(q); free(v); free(k);
+    linear_close();
+    return 0;
+}
+
 int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--cuda") && strcmp(argv[1],"--hip"))) return 1;
-    Linear project=linear_open(!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA,0);
+    int device=!strcmp(argv[1],"--hip") ? DEVICE_HIP : DEVICE_CUDA;
+    if (attention_tile(device,1024) || attention_tile(device,512)) return 1;
+    Linear project=linear_open(device,0);
     if (!project || test(project) || packed_tiles(project) || joined_qkv(project)) return 1;
     if (!strcmp(argv[1],"--cuda")) {
         if (gradients() || wide_head(project) || greedy_rows() || tensor_tiles(project) ||
@@ -318,6 +378,6 @@ int main(int argc,char **argv) {
     state.page=0;
     if (stream_rows(project)) return 1;
     linear_close();
-    printf("BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
+    printf("KV attention, BF16, NVFP4, MXFP4, Q4_K and Q6_K passed (%s)\n",argv[1]);
     return 0;
 }
