@@ -61,7 +61,14 @@ GRID void linear(const unsigned char *w,const unsigned char *scales,float factor
             unsigned pair=w[j], s=scales[j/8], e=s>>3;
             float scale=e ? cf_cuda_uint_as_float(((e+120)<<23)|((s&7)<<20)) : s*(1.0f/512);
             if (s>=127) scale=cf_cuda_uint_as_float(0x7fc00000u);
+#ifdef CFLLM_HIP_KERNELS
             float lo=fp4_value(pair),hi=fp4_value(pair>>4);
+#else
+            // E2M1 fits in binary16 exactly. CFabric decodes the pair
+            // with byte permutations or the native Blackwell converter.
+            unsigned long long v=cf_cuda_unpack_e2m1x4(pair);
+            float lo=cf_cuda_from_f16(v),hi=cf_cuda_from_f16(v>>16);
+#endif
 #define NV(v) (scale*nv_pair((v)+2*j,lo,hi))
             ACCUMULATE(NV);
 #undef NV
