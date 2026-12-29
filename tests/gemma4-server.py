@@ -25,7 +25,12 @@ with server(device, "--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")
                max_tokens=11, temperature=0.6, seed=13, top_k=16, top_p=0.9)
     first = json.loads(request(chat, seq))
     assert first["usage"]["completion_tokens"] == 11, first
-    assert json.loads(request(chat, seq))["choices"] == first["choices"]
+    again = json.loads(request(chat, seq))
+    assert again["choices"] == first["choices"]
+    if metal:
+        # Resume inside the final partial prompt tile, even when sampling.
+        assert again["timings"]["prompt_n"] == 1
+        assert again["usage"]["prompt_tokens_details"]["cached_tokens"] == first["usage"]["prompt_tokens"] - 1
     request("/v1/completions", body, 404)
     reply = json.loads(request(chat, body))
     assert reply["model"] == model["id"]
@@ -53,4 +58,13 @@ with server(device, "--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")
     assert repeated["timings"]["prompt_n"] == (1 if metal else 2)
     assert repeated["choices"] == fresh["choices"]
     assert fresh["choices"] == reply["choices"]
+    if metal:
+        # Only the four template tokens match. The 15 remaining tokens
+        # exercise overlapping 8-token fragments on the prompt path.
+        short = dict(body, messages=[dict(role="user", content="Explain how a compiler works.")])
+        initial = json.loads(request(chat, short))
+        assert initial["timings"]["prompt_n"] == 15
+        resumed = json.loads(request(chat, short))
+        assert resumed["timings"]["prompt_n"] == 1
+        assert resumed["choices"] == initial["choices"]
     print(f"Gemma 4 {device} warmup, chat, history, streaming and request validation passed")

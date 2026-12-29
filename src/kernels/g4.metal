@@ -36,10 +36,11 @@ kernel void g4_prepare(device float *qkv [[buffer(0)]],device float *cache [[buf
 }
 
 // One threadgroup per query head. Merge four online softmax reductions.
+constant uint headWidth [[function_constant(1)]];
 kernel void g4_attention(device const float4 *q [[buffer(0)]],device const float4 *cache [[buffer(1)]],
     device float4 *out [[buffer(2)]],constant uint4 &cfg [[buffer(3)]],
     uint head [[threadgroup_position_in_grid]],uint local [[thread_position_in_threadgroup]]) {
-    uint width=cfg.x/4,stride=cfg.y/4,end=cfg.z+head/32+1;
+    uint width=headWidth/4,stride=cfg.y/4,end=cfg.z+head/32+1;
     uint first=width==64 && end>1024 ? end-1024 : 0;
     uint lane=local%32,part=local/32,base=(head%32)/(32*width/stride)*width+lane;
     float4 query[4],acc[4]={};
@@ -147,17 +148,19 @@ kernel void g4_q4(device const uchar *w [[buffer(0)]],device const float4 *x [[b
     if (!lane) out[row/4]=total;
 }
 
-// Full prompt tile. Reuse each packed byte and its two scale/min pairs
-// across both 32-column groups and three 8-token matrix fragments.
+// Reuse each packed byte and its two scale/min pairs across both
+// 32-column groups. The final fragment overlaps the preceding one
+// for partial tiles. Store only its new tokens.
+constant uint fragments [[function_constant(0)]];
 kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float *x [[buffer(1)]],
-    device float *out [[buffer(2)]],constant uint2 &shape [[buffer(3)]],
+    device float *out [[buffer(2)]],constant uint4 &shape [[buffer(3)]],
     uint tid [[thread_position_in_grid]]) {
     uint row=tid/32*8,lane=tid%32,cols=shape.x,rows=shape.y;
     uint r=(lane/16)*4+((lane/4)%2)*2+(lane%4)/2;
     uint c=((lane/8)%2)*4+(lane%2)*2;
     w+=(row+r)*(cols/256*144);
     simdgroup_float8x8 acc[3];
-    for (uint t=0;t<3;t++) acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
+    for (uint t=0;t<fragments;t++) acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
     for (uint col=0;col<cols;col+=64) {
         uint pair=col/64%4;
         device const uchar *p=w+col/256*144;
@@ -169,14 +172,17 @@ kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float 
                 simdgroup_float8x8 b;
                 b.thread_elements()[0]=v.x;
                 b.thread_elements()[1]=v.y;
-                for (uint t=0;t<3;t++) {
+                for (uint t=0;t<fragments;t++) {
                     simdgroup_float8x8 act;
-                    simdgroup_load(act,x+8*t*cols+col+32*high+8*j,cols,ulong2(0),true);
+                    simdgroup_load(act,x+min(8*t,shape.z-8)*cols+col+32*high+8*j,cols,ulong2(0),true);
                     simdgroup_multiply_accumulate(acc[t],b,act,acc[t]);
                 }
             }
         }
     }
-    for (uint t=0;t<3;t++) for (uint j=0;j<2;j++)
-        out[(8*t+c+j)*rows+row+r]=acc[t].thread_elements()[j];
+    for (uint t=0;t<fragments;t++) {
+        uint token=min(8*t,shape.z-8)+c;
+        for (uint j=0;j<2;j++) if (token+j>=8*t)
+            out[(token+j)*rows+row+r]=acc[t].thread_elements()[j];
+    }
 }

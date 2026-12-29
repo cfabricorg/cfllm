@@ -477,7 +477,9 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         reuse=n;
         s->best=first;
     } else if (wide) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_WINDOW);
-    else reuse-=reuse%(s->metal ? G4_METAL_TILE : G4_TILE);
+    // Metal stores independent KV rows even for partial tiles. Replay
+    // the final token for fresh logits and keep the live common prefix.
+    else if (!s->metal) reuse-=reuse%G4_TILE;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
     if (cached) *cached=reuse;

@@ -99,7 +99,14 @@ static int directory(FILE *f,G4Model *m,Directory *d,unsigned align) {
                 (prev->t.offset<t->offset+bytes && t->offset<prev->t.offset+prev->bytes)) return 1;
         }
     }
-    void *p=mmap(NULL,m->size,PROT_READ,MAP_PRIVATE,fileno(f),0);
+    // Metal wires the entire no-copy buffer on first use. Share the
+    // read-only file pages so the driver need not make private copies.
+#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
+    int flags=MAP_SHARED;
+#else
+    int flags=MAP_PRIVATE;
+#endif
+    void *p=mmap(NULL,m->size,PROT_READ,flags,fileno(f),0);
     if (p==MAP_FAILED) return 1;
     m->mapping=p;
     d->base=(const unsigned char *)p+pos+pad;
