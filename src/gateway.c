@@ -419,6 +419,47 @@ static void worker_ready(void) {
     pthread_mutex_unlock(&lock);
 }
 
+// A sequential client normally wants the decoder that just finished.
+// Keep one idle worker in accept and hand sockets to the most recently
+// available peer. When all peers are busy the acceptor serves directly.
+// No scheduling lock is held during accept, socket I/O or inference.
+typedef struct IdleWorker {
+    struct IdleWorker *next;
+    pthread_cond_t ready;
+    int client;
+} IdleWorker;
+
+static int accept_local(IdleWorker *self) {
+    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    static IdleWorker *idle;
+    static int accepting;
+    pthread_mutex_lock(&lock);
+    if (accepting) {
+        self->client=-1;
+        self->next=idle;
+        idle=self;
+        while (self->client<0) pthread_cond_wait(&self->ready,&lock);
+        pthread_mutex_unlock(&lock);
+        return self->client;
+    }
+    accepting=1;
+    pthread_mutex_unlock(&lock);
+    for (;;) {
+        int client=accept(listener,NULL,NULL);
+        pthread_mutex_lock(&lock);
+        if (!idle || client<0) {
+            accepting=0;
+            pthread_mutex_unlock(&lock);
+            return client;
+        }
+        IdleWorker *peer=idle;
+        idle=peer->next;
+        peer->client=client;
+        pthread_cond_signal(&peer->ready);
+        pthread_mutex_unlock(&lock);
+    }
+}
+
 static void *worker(void *gpu) {
     if (cfg.snapshot) {
         if (q_worker_start(gpu)) exit(1);
@@ -439,6 +480,9 @@ static void *worker(void *gpu) {
         state->cuda=cuda_story_open();
         if (!state->cuda) exit(1);
     }
+    IdleWorker self={NULL,PTHREAD_COND_INITIALIZER,-1};
+    int affinity=cfg.workers>1 && (cfg.snapshot || cfg.flash ||
+                                  (story && cfg.device!=DEVICE_HYBRID));
     worker_ready();
     for (;;) {
         // A residency request expires quickly on an idle Metal queue.
@@ -447,7 +491,7 @@ static void *worker(void *gpu) {
             struct pollfd ready={listener,POLLIN,0};
             while (poll(&ready,1,500)==0 && keep_warm(cfg.idle)) {}
         }
-        int client = accept(listener, NULL, NULL);
+        int client=affinity ? accept_local(&self) : accept(listener,NULL,NULL);
         if (client < 0) { sleep(1); continue; }
         serve(client,state);
         close(client);
