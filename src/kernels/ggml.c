@@ -31,16 +31,20 @@ static void q45_block(const unsigned char *p,float *out,int high) {
 
 static void q6_block(const unsigned char *p,float *out) {
     float scale=half(p+208);
-    const signed char *s=(const signed char *)(p+192);
-    for (int g=0;g<16;g++) {
-        // Four planes of 32 share the same high-bit bytes.
-        const unsigned char *lo=p+64*(g/8)+16*(g%4);
-        const unsigned char *hi=p+128+32*(g/8)+16*(g%2);
-        int low_shift=4*((g/4)%2),high_shift=2*((g/2)%4);
-        float d=scale*s[g];
+    // Each high byte completes four weights spaced 32 columns apart.
+    // Decode those together so both packed nibbles and all four pairs
+    // of high bits are consumed without reloading or variable shifts.
+    for (int g=0;g<4;g++) {
+        const unsigned char *lo=p+64*(g/2)+16*(g%2),*hi=p+128+16*g;
+        const signed char *s=(const signed char *)(p+192)+8*(g/2)+g%2;
+        float *y=out+128*(g/2)+16*(g%2);
+        float d0=scale*s[0],d1=scale*s[2],d2=scale*s[4],d3=scale*s[6];
         for (int j=0;j<16;j++) {
-            int v=((lo[j]>>low_shift)&15) | (((hi[j]>>high_shift)&3)<<4);
-            out[g*16+j]=d*(v-32);
+            int a=lo[j],b=lo[32+j],c=hi[j];
+            y[j]=d0*(((a&15)|((c&3)<<4))-32);
+            y[j+32]=d1*(((b&15)|((c&12)<<2))-32);
+            y[j+64]=d2*(((a>>4)|(c&48))-32);
+            y[j+96]=d3*(((b>>4)|((c&192)>>2))-32);
         }
     }
 }
