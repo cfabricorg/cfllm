@@ -56,6 +56,23 @@ int main(int argc,char **argv) {
         flash_close(&m);
         return bad;
     }
+    // Both GLM templates keep the non-thinking generation prefix in
+    // history and trim the assistant's outer whitespace.
+    if (t && (m.shape->family==FLASH_GLM || m.shape->family==FLASH_V)) {
+        FlashMessage history[]={{"user","hi"},{"assistant"," \nabc\t"},{"user","next"}};
+        int prefix[64],full[64];
+        int n=ft_prompt(t,"hi",0,prefix,64);
+        int k=n>0 ? ft_continuation(t,"abc",prefix+n,64-n) : -1;
+        int all=ft_messages(t,history,3,0,full,64);
+        if (n<1 || k<1 || all<=n+k || memcmp(full,prefix,(n+k)*sizeof(int)) ||
+            full[n+k]!=m.shape->eos+7 || ft_messages(t,history,3,0,full,all-1)>=0) return 1;
+        if (m.shape->family==FLASH_V) {
+            ft_close(t);
+            flash_close(&m);
+            puts("GLM-4.6V assistant prefix passed");
+            return 0;
+        }
+    }
     int expected[]={154822,154824,154827,2507,504,220,16,311,220,20,1667,75994,13,154828,154842};
     int raw[]={102169,197,21873,2303,151581,81959,76478,91,29,220,108714,100461};
     const char *question="Count from 1 to 5 using commas.";
@@ -71,8 +88,8 @@ int main(int argc,char **argv) {
         // Isolate control IDs from BPE merges, including the reasoning
         // delimiters on a preceding assistant turn.
         FlashMessage chat[]={{"system",""},{"user",""},{"assistant",""},{"user",""}};
-        int roles[]={154822,154824,154826,154827,154828,154841,154842,154827,154828,154842};
-        if (ft_messages(t,chat,4,0,ids,16)!=10 || memcmp(ids,roles,sizeof(roles))) bad=1;
+        int roles[]={154822,154824,154826,154827,154828,154842,154827,154828,154842};
+        if (ft_messages(t,chat,4,0,ids,16)!=9 || memcmp(ids,roles,sizeof(roles))) bad=1;
         if (ft_raw(t,mixed,ids,16)!=12 || memcmp(ids,raw,sizeof(raw))) bad=1;
         if (!ft_stop(t,154820) || !ft_stop(t,154827) || !ft_stop(t,154829) || ft_stop(t,154828)) bad=1;
     }

@@ -353,14 +353,8 @@ const char *ft_reka_turn(FlashTurn *turn,const char *piece) {
     return text;
 }
 
-static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap) {
-    if (t->s->family==FLASH_GEMMA3) {
-        int count=gemma_text(t,s,ids+*n,cap-*n);
-        if (count<0) return 1;
-        *n+=count;
-        return 0;
-    }
-    size_t len=strlen(s),pos=0;
+static int bpe_span(FlashTokens *t,void *match,const char *s,size_t len,int *ids,int *n,int cap) {
+    size_t pos=0;
     if (len>512L*(cap-*n)) return 1;
     while (pos<len) {
         if (t->match(t->pattern,s,len,pos,pos ? 0xc0000000u : 0x80000000u,match,NULL)<1) return 1;
@@ -372,6 +366,16 @@ static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap
         pos=r[1];
     }
     return 0;
+}
+
+static int text(FlashTokens *t,void *match,const char *s,int *ids,int *n,int cap) {
+    if (t->s->family==FLASH_GEMMA3) {
+        int count=gemma_text(t,s,ids+*n,cap-*n);
+        if (count<0) return 1;
+        *n+=count;
+        return 0;
+    }
+    return bpe_span(t,match,s,strlen(s),ids,n,cap);
 }
 
 // Literal control strings in user content are always byte-pair encoded.
@@ -432,8 +436,18 @@ int ft_chat(FlashTokens *t,const FlashMessage *messages,int count,int think,int 
             else if (assistant) ID(b+8);
             else ID(b+7);
             if (f==FLASH_V) TEXT("\n");
-            if (assistant) { ID(b+21); ID(b+22); }
-            TEXT(body);
+            if (assistant) {
+                // Render completed turns with the model's empty reasoning
+                // prefix so the next request can reuse the decoded KV.
+                if (f==FLASH_V) ID(b+21);
+                ID(b+22);
+                const char *spaces=" \t\n\r\f\v";
+                body+=strspn(body,spaces);
+                size_t len=strlen(body);
+                while (len && strchr(spaces,body[len-1])) len--;
+                if (f==FLASH_V && len) TEXT("\n");
+                if (bpe_span(t,match,body,len,ids,&n,cap)) goto fail;
+            } else TEXT(body);
             if (f==FLASH_V && !think && !system && !assistant) {
                 size_t len=strlen(body);
                 if (len<8 || strcmp(body+len-8,"/nothink")) ID(b+31);
