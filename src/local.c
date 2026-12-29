@@ -210,6 +210,7 @@ static int finish_reply(Output *o,int prompt,int generated,int reasoning,const c
         if (bench_stats) {
             bench_stats->generated=generated;
             bench_stats->timing=*t;
+            bench_stats->cached=prompt-t->prompt_n;
         }
         if (!o->text.used) {
             fprintf(stderr,"No visible reply. Try increasing -n.\n");
@@ -372,6 +373,14 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     if (o->count) finish="\"tool_calls\"";
     const char *label=o->chat ? "chat" : "completion";
     if (s && s->cuda) label=o->chat ? "chat (CUDA)" : "completion (CUDA)";
+    if (qwen && o->answer && bench_stats) {
+        // Lookup proposals already go through bench_verify. DFlash2 and
+        // MTP record their own draft blocks in the live generation.
+        bench_stats->proposed+=g->proposals;
+        bench_stats->accepted+=g->hits;
+        bench_stats->mtp=g->mtp;
+        bench_stats->dflash=g->draft!=NULL;
+    }
     if (qwen) q_report(g,label);
     else if (!gemma) report_rate(label,start,generated);
     GenerationTiming timing;

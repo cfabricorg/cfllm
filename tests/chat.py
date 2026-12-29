@@ -91,7 +91,20 @@ with tempfile.TemporaryDirectory() as tmp:
     profile.write_text(settings)
     lines = chat("-j", profile, text="x\nx\n").stdout.splitlines()
     assert [json.loads(s) for s in lines] == [{"role": "assistant", "content": "xxx"}]*2
-    for prompt in ("x", "-j", "--json"):
+    lines = chat("--json", "--timings", profile, text="x\nx\n").stdout.splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        row = json.loads(line)
+        assert row["content"] == "xxx"
+        timing = row["timings"]
+        assert timing["generated"] == 3 and timing["predicted_n"] == 2
+        assert timing["prompt_n"] > 0 and timing["cached_n"] >= 0
+        assert timing["wall_ms"] >= timing["predicted_ms"] >= 0
+        assert timing["proposed"] == timing["accepted"] == 0
+    chat("--timings", profile, text="x", ok=False)
+    chat("--json", "--timings", "--timings", profile, text="x", ok=False)
+    cli("--json", "--timings", "run", profile, "x", ok=False)
+    for prompt in ("x", "-j", "--json", "--timings"):
         args = ("-q", "-n", "3", "run", profile, prompt)
         assert json.loads(cli("--json", *args).stdout) == dict(status=0, output=cli(*args).stdout)
     assert "Usage:" in json.loads(cli("-j", "help").stdout)["output"]

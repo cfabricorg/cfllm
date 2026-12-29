@@ -1,5 +1,6 @@
 #include "cli.h"
 #include "output.h"
+#include "timing.h"
 #include "vocabulary.h"
 #include "capabilities.h"
 #include "experts.h"
@@ -125,6 +126,7 @@ static const Command commands[]={
         "  cfllm chat --system 'Keep replies short.' sophon:4b\n"
         "  Each line starts a turn. Use /clear, /system TEXT, /help or /bye.\n"
         "  Use -n to limit each reply and -q to hide timings.\n"
+        "  Add --json --timings for token counts, cache hits and draft statistics per turn.\n"
         "  The model supplies the message template. Set system under [chat] in a profile.",inference},
     {"run","Generate text","[options] run MODEL PROMPT\n"
         "  cfllm [options] run MODEL (--chat FILE | --chat-stream FILE)\n"
@@ -345,10 +347,14 @@ int main(int argc,char **argv) {
     }
     // Only scan options, never reinterpret a literal run prompt or the
     // value of --system as an output flag. Numeric -j keeps its old meaning.
-    int cmd=0;
+    int cmd=0,timings=0;
     for (int i=1;i<argc;i++) {
         const char *s=argv[i];
-        if (json_flag(s)) {
+        if (!strcmp(s,"--timings")) {
+            timings++;
+            memmove(argv+i,argv+i+1,(argc-i)*sizeof(*argv));
+            argc--; i--;
+        } else if (json_flag(s)) {
             if (!strcmp(s,"-j") && (!cmd || strcmp(argv[cmd],"inspect")) &&
                 i+1<argc && argv[i+1][0]>='0' && argv[i+1][0]<='9') { i++; continue; }
             if (cli_json) { fprintf(stderr,"Specify -j or --json once\n"); return 1; }
@@ -365,6 +371,15 @@ int main(int argc,char **argv) {
                  !strcmp(s,"--prompt") || !strcmp(s,"--file") || !strcmp(s,"--chat") || !strcmp(s,"--image") || !strcmp(s,"--mmproj") || !strcmp(s,"--memory-bytes")) i++;
         else if (cmd && (!strcmp(argv[cmd],"inspect") || !strcmp(argv[cmd],"list"))) continue;
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
+    }
+    if (timings) {
+        if (timings>1 || !cli_json || !cmd || strcmp(argv[cmd],"chat")) {
+            fprintf(stderr,"Use --timings once with chat --json\n");
+            return 1;
+        }
+        // The Metal plugin registers the accumulator while loading.
+        static BenchStats turns;
+        bench_stats=&turns;
     }
     if (cmd==1 && !strcmp(argv[1],"inspect")) {
         for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert") ||

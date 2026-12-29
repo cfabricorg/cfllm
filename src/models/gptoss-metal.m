@@ -1057,6 +1057,7 @@ static int generate(int fd,NSArray *messages,int limit,BOOL stream,BOOL usage,NS
     if (benchmarkStats) {
         benchmarkStats->generated=generated;
         benchmarkStats->timing=timing;
+        benchmarkStats->cached=cached;
     }
     if (reply && (putchar('\n')==EOF || fflush(stdout))) return 500;
     if (!silent && replay) fprintf(stderr,"Metal: %d verified completion tokens replayed\n",replay);

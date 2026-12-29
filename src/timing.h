@@ -21,8 +21,8 @@ static inline void generation_timing(GenerationTiming *t,int prompt,int cached,
     t->predicted_per_second=t->predicted_ms>0 ? t->predicted_n*1000.0/t->predicted_ms : 0;
 }
 
-// Only the isolated, single-request benchmark process collects these counters.
-// Normal CLI runs and concurrent server workers leave the pointer unset.
+// Only isolated benchmarks and the single interactive chat loop collect
+// these counters. Concurrent server workers leave the pointer unset.
 typedef struct {
     int calls,useful,skipped;
     double us;
@@ -34,6 +34,7 @@ typedef struct {
     double load_s;
     long estimate;
     Verification widths[BENCH_ROWS+1];
+    int cached,mtp,dflash;
 } BenchStats;
 extern BenchStats *bench_stats;
 

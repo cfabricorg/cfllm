@@ -1,6 +1,7 @@
 // One model per process. Keep only completed user/assistant pairs in memory.
 #include "local.h"
 #include "output.h"
+#include "timing.h"
 #include "models/fsession.h"
 #include "json.h"
 #include <stdio.h>
@@ -78,6 +79,17 @@ static void clear(Turn *history,int count) {
     }
 }
 
+static void write_timings(FILE *out,const BenchStats *s,double elapsed) {
+    const GenerationTiming *t=&s->timing;
+    const char *draft=s->mtp ? "mtp" : s->dflash ? "dflash2" : s->proposed ? "other" : "none";
+    fprintf(out,",\"timings\":{\"prompt_n\":%d,\"cached_n\":%d,\"generated\":%d,"
+            "\"predicted_n\":%d,\"prompt_ms\":%.6f,\"predicted_ms\":%.6f,"
+            "\"predicted_per_second\":%.6f,\"wall_ms\":%.6f,"
+            "\"draft\":\"%s\",\"proposed\":%d,\"accepted\":%d}",
+            t->prompt_n,s->cached,s->generated,t->predicted_n,t->prompt_ms,t->predicted_ms,
+            t->predicted_per_second,elapsed*1000,draft,s->proposed,s->accepted);
+}
+
 int console_chat(const Console *c) {
     int tty=c->interactive && isatty(0);
     int count=0,capacity=0,rc=0;
@@ -133,7 +145,10 @@ int console_chat(const Console *c) {
         }
         char *body=request(c,system,history,count,user);
         if (!body) { rc=1; break; }
+        if (bench_stats) memset(bench_stats,0,sizeof(*bench_stats));
+        double start=bench_stats ? seconds() : 0;
         char *answer=respond(c,body);
+        double elapsed=bench_stats ? seconds()-start : 0;
         free(body);
         if (!answer) {
             fprintf(stderr,tty ? "Turn failed. Try a shorter prompt or /clear to reset the conversation.\n" :
@@ -144,6 +159,7 @@ int console_chat(const Console *c) {
         if (out) {
             fputs("{\"role\":\"assistant\",\"content\":",out);
             quote_output(out,answer,strlen(answer));
+            if (bench_stats) write_timings(out,bench_stats,elapsed);
             fputs("}\n",out);
             if (fflush(out) || ferror(out)) { free(answer); rc=1; break; }
         }

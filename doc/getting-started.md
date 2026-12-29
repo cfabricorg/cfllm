@@ -61,6 +61,19 @@ Chat emits one JSON object with `role` and `content` per completed reply.
 Benchmarks already produce JSON Lines. Diagnostics stay on stderr.
 A numeric `-j N` still sets server workers or benchmark clients.
 
+Add `--timings` to JSON chat to measure a whole conversation in one process.
+
+```sh
+printf '%s\n' 'Once upon a time' 'Then Lily said' | ./cfllm chat --json --timings -n 16 etc/gguf.toml
+```
+
+Each `timings` object separates new prompt tokens (`prompt_n`) from reused
+tokens (`cached_n`). `predicted_per_second` is the terminal decode rate
+after the first token or verified prefix. `wall_ms` covers the turn,
+including prompt processing. `proposed` and `accepted` count draft tokens
+on this turn. `draft` identifies Qwen4 MTP or DFlash2, other proposals or
+no proposals. The plain JSON chat format stays unchanged without this flag.
+
 ## Chat in the terminal
 
 Run `./cfllm -n 32 chat etc/gguf.toml` and type `Once upon a time`.
