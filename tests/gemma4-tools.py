@@ -65,7 +65,8 @@ def server():
         def request(data, status=200):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
             try:
-                payload = dict(data, model="gemma4:31b", temperature=0)
+                payload = dict(model="gemma4:31b", temperature=0)
+                payload.update(data)
                 client.request("POST", "/v1/chat/completions", json.dumps(payload),
                                {"Content-Type": "application/json"})
                 response = client.getresponse()
@@ -86,7 +87,14 @@ def server():
         next_turn = followup(choice["message"], True)
         result = request(next_turn)["choices"][0]
         assert "17" in result["message"]["content"] and result["finish_reason"] == "stop", result
-        events = request(dict(body, tool_choice=named, stream=True))
+        # PMAI may remove tools on the final turn and split a result into text parts.
+        messages = next_turn["messages"]
+        parts = [{"type": "text", "text": "Paris weather"}, {"type": "text", "text": "17 degrees Celsius."}]
+        retired = [*messages[:-1], dict(messages[-1], content=parts)]
+        result = request(dict(model="gemma4", messages=retired))["choices"][0]
+        assert "17" in result["message"]["content"] and result["finish_reason"] == "stop", result
+        assert "tool_calls" not in result["message"], result
+        events = request(dict(body, tool_choice=named, stream=True, temperature=0.1, top_k=16, seed=42))
         assert events[-1]["finish_reason"] == "tool_calls", events
         call, = [c for e in events for c in e["delta"].get("tool_calls", [])]
         assert call["index"] == 0
