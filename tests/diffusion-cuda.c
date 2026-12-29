@@ -64,6 +64,11 @@ static int exercise(LinearDriver *d,Address arena) {
             verify(d,partial,out,DIFF_GLU,0,3072,n) ||
             cuda_diff_project(packed,input,partial,1024,COLS,n,1,8) ||
             verify(d,partial,out,DIFF_ADD,0,1024,n)) return 1;
+        // The vocabulary projection writes unsplit logits. Include both
+        // row groups of the last warp and the last partial token tile.
+        if (cuda_diff_project(packed,input,out,ROWS,COLS,n,1,1) ||
+            d->get(y,out,4L*n*ROWS)) return 1;
+        for (int j=0;j<n*ROWS;j++) if (y[j]!=dot(j/ROWS,j%ROWS)) return 1;
     }
     return 0;
 }

@@ -1377,12 +1377,12 @@ int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type) {
 int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int parts) {
     Address pack[]={x,nv_scratch,cols,n,bf16};
     Address args[]={packed,nv_scratch,y,rows,cols,n,bf16,parts};
-    int tiles=(n+15)/16,groups=tiles;
-#if CFLLM_MMA_SLOTS >= 2
-    groups=(tiles+1)/2;
+    int tiles=(n+15)/16,blocks=tiles*(rows/32);
+#if CFLLM_MMA_SLOTS >= 4
+    blocks=((tiles+1)/2)*(rows/64);
 #endif
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
-        enqueue_values(diff_project,args,parts*groups*(rows/32),128,NULL);
+        enqueue_values(diff_project,args,parts*blocks,128,NULL);
 }
 
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16) {

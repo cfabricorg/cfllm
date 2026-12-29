@@ -737,6 +737,10 @@ softmax over the prefix and current block. `diffmma` unpacks Q4_0 weights
 into FP16 fragments in registers. Alternatively, `diffpack` prepares
 aligned 8 by 16 FP16 or BF16 weight fragments once. `diffproject` splits
 the inner dimension into eight independent sums for transformer layers.
+With at least four CFabric MMA slots, a warp covers 32 tokens by 16
+channels. Two neighboring weight fragments share each activation load
+and adjacent warps read the same partition. The single-slot path covers
+16 tokens by eight channels. Both paths mask stores on partial tiles.
 Q/K/V share a launch, as do gate/up. Each matrix owns eight consecutive
 FP32 planes of its original token stride. They borrow the unused logits
 buffer on the same stream until the final projection. The Chapel CUDA
