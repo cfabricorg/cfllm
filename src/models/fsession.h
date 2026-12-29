@@ -12,6 +12,7 @@ typedef struct {
     const char *backend;
     long estimate;
     struct FlashPrefix *prefix;
+    struct FlashBatch *batch;
 } FlashEngine;
 
 typedef struct {

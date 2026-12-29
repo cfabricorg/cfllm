@@ -6,9 +6,122 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+// Admit one row at a time from each active HTTP worker. Only the oldest
+// pending worker dispatches. A matrix mismatch stays queued for its own
+// turn so independently advancing conversations never block on a barrier.
+enum { BATCH_ROWS=32, BATCH_FLOATS=BATCH_ROWS*32768 };
+typedef struct BatchRow {
+    const LinearWeight *w;
+    const float *x;
+    const void *norm;
+    float *out;
+    int width,rows,hidden,gelu;
+    float eps;
+    int done,rc;
+    struct BatchRow *next;
+} BatchRow;
+
+typedef struct FlashBatch {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    Linear project;
+    BatchRow *first;
+    int busy,active;
+    float x[BATCH_FLOATS],out[BATCH_FLOATS];
+} FlashBatch;
+
+static _Thread_local FlashBatch *bound_batch;
+
+static int same_operation(const BatchRow *a,const BatchRow *b) {
+    if (a->width!=b->width || a->rows!=b->rows || a->hidden!=b->hidden ||
+        a->norm!=b->norm || a->eps!=b->eps || a->gelu!=b->gelu) return 0;
+    for (int i=0;i<(a->hidden ? 3 : 1);i++) {
+        const LinearWeight *x=a->w+i,*y=b->w+i;
+        if (x->data!=y->data || x->type!=y->type || x->scales!=y->scales || x->factor!=y->factor) return 0;
+    }
+    return 1;
+}
+
+static int dispatch(FlashBatch *b,BatchRow *row) {
+    if (!b || row->width<1 || row->width>32768 || row->rows<1 || row->rows>BATCH_FLOATS)
+        return row->hidden ? -1 : 1;
+    pthread_mutex_lock(&b->lock);
+    BatchRow **tail=&b->first;
+    while (*tail) tail=&(*tail)->next;
+    *tail=row;
+    pthread_cond_broadcast(&b->changed);
+    while (!row->done && (b->busy || b->first!=row))
+        pthread_cond_wait(&b->changed,&b->lock);
+    if (!row->done) {
+        b->busy=1;
+        // Never delay an isolated request. With peers in flight, allow
+        // a short window for rows arriving from host normalization.
+        if (b->active>1 && !row->next) {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME,&until);
+            until.tv_nsec+=50000;
+            if (until.tv_nsec>=1000000000) { until.tv_nsec-=1000000000; until.tv_sec++; }
+            pthread_cond_timedwait(&b->changed,&b->lock,&until);
+        }
+        BatchRow *group[BATCH_ROWS];
+        int n=0,limit=BATCH_FLOATS/row->rows;
+        if (limit>BATCH_ROWS) limit=BATCH_ROWS;
+        BatchRow **link=&b->first;
+        while (*link && n<limit) {
+            BatchRow *p=*link;
+            if (p==row || same_operation(row,p)) {
+                group[n++]=p;
+                *link=p->next;
+            } else link=&p->next;
+        }
+        pthread_mutex_unlock(&b->lock);
+        if (n>1) for (int i=0;i<n;i++)
+            memcpy(b->x+i*row->width,group[i]->x,row->width*sizeof(float));
+        const float *x=n>1 ? b->x : row->x;
+        float *out=n>1 ? b->out : row->out;
+        const LinearWeight *w=row->w;
+        int rc=row->hidden ?
+            linear_ffn(w,row->width,row->hidden,n,x,row->norm,0,row->eps,row->gelu,out) :
+            b->project(w->type,w->data,w->scales,w->factor,row->rows,row->width,x,out,n);
+        if (n>1 && rc==(row->hidden ? 1 : 0)) for (int i=0;i<n;i++)
+            memcpy(group[i]->out,out+i*row->rows,row->rows*sizeof(float));
+        pthread_mutex_lock(&b->lock);
+        for (int i=0;i<n;i++) { group[i]->rc=rc; group[i]->done=1; }
+        b->busy=0;
+        pthread_cond_broadcast(&b->changed);
+    }
+    pthread_mutex_unlock(&b->lock);
+    return row->rc;
+}
+
+static int batch_project(int type,const void *data,const unsigned char *scales,float factor,
+                         int rows,int cols,const float *x,float *out,int n) {
+    if (n!=1) return 1;
+    LinearWeight w={type,data,scales,factor};
+    BatchRow row={.w=&w,.x=x,.out=out,.width=cols,.rows=rows};
+    return dispatch(bound_batch,&row);
+}
+
+static int batch_ffn(const LinearWeight *w,int width,int hidden,int n,const float *x,
+                     const void *norm,int bf16,float eps,int gelu,float *out) {
+    if (n!=1 || bf16) return 0;
+    BatchRow row={.w=w,.x=x,.norm=norm,.out=out,.width=width,.rows=width,
+                  .hidden=hidden,.gelu=gelu,.eps=eps};
+    return dispatch(bound_batch,&row);
+}
+
+static void active(FlashSession *q,int delta) {
+    FlashBatch *b=q->engine->batch;
+    if (!b) return;
+    pthread_mutex_lock(&b->lock);
+    b->active+=delta;
+    pthread_mutex_unlock(&b->lock);
+}
 
 // One immutable snapshot between publications. Only prompt positions are
 // shared. Recurrent state cannot be restored by copying a KV prefix.
@@ -65,6 +178,13 @@ static void prefix_publish(FlashSession *q,int n) {
 }
 
 void fs_unload(FlashEngine *e) {
+    if (e->batch) {
+        pthread_mutex_destroy(&e->batch->lock);
+        pthread_cond_destroy(&e->batch->changed);
+        free(e->batch);
+        e->batch=NULL;
+        bound_batch=NULL;
+    }
     if (e->prefix) {
         pthread_mutex_destroy(&e->prefix->lock);
         free(e->prefix);
@@ -105,6 +225,18 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
     if (!e->cuda && (device==DEVICE_HIP || device==DEVICE_CUDA)) {
         e->linear=linear_open(device,0);
         if (!e->linear) goto fail;
+    }
+    if (workers>1 && e->linear && budget-e->estimate>=(long)sizeof(FlashBatch)) {
+        FlashBatch *b=calloc(1,sizeof(*b));
+        if (!b || pthread_mutex_init(&b->lock,NULL)) { free(b); goto fail; }
+        if (pthread_cond_init(&b->changed,NULL)) {
+            pthread_mutex_destroy(&b->lock);
+            free(b);
+            goto fail;
+        }
+        b->project=e->linear;
+        e->batch=b;
+        e->estimate+=sizeof(*b);
     }
     if (workers>1 && m->shape->family!=FLASH_HYBRID) {
         long spare=budget-e->estimate-sizeof(FlashPrefix);
@@ -147,6 +279,10 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     s->linear=e->linear;
     if (s->linear) s->greedy=linear_greedy;
     if (s->linear) s->ffn=linear_ffn;
+    if (e->batch) {
+        s->linear=batch_project;
+        s->ffn=batch_ffn;
+    }
     s->cap=cap;
     long bytes=sizeof(FlashWork)+flash_cache(e->model.shape,cap);
     q->prompt=malloc(cap*sizeof(int));
@@ -161,6 +297,7 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
 }
 
 int fs_bind(FlashSession *q) {
+    bound_batch=q->engine->batch;
     if (q->state.gpu) return fg_bind();
     long cpus=sysconf(_SC_NPROCESSORS_ONLN)/q->engine->workers;
     q_threads(cpus>16 ? 16 : cpus>0 ? cpus : 1);
@@ -190,7 +327,7 @@ static int advance(FlashSession *q,int token,int predict) {
 
 // At least the final prompt token is replayed to obtain fresh logits.
 // Recurrent layers may continue a prefix but cannot roll back their state.
-int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
+static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
     FlashState *s=&q->state;
     if (n<1 || n>s->cap) return 1;
     q->sampling=*sampling;
@@ -221,8 +358,18 @@ int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
     return 0;
 }
 
+int fs_begin(FlashSession *q,int n,const Sampling *sampling,int client) {
+    active(q,1);
+    int rc=prefill(q,n,sampling,client);
+    active(q,-1);
+    return rc;
+}
+
 int fs_next(FlashSession *q) {
-    if (!advance(q,q->token,1)) return 0;
+    active(q,1);
+    int rc=advance(q,q->token,1);
+    active(q,-1);
+    if (!rc) return 0;
     q->state.pos=0;
     return 1;
 }
