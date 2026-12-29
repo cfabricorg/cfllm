@@ -1,0 +1,46 @@
+# ./cfllm router --supervise etc/router.toml
+# Omit --supervise to attach to the servers on the profiles' own ports.
+[server]
+port = 8180
+workers = 32
+max_body_bytes = 4194304
+
+[provider.local]
+type = "cfllm"
+autoload = false
+models = [
+  { profile = "gemma4.toml", memory_mb = 24576 },
+  { profile = "qwen4-exuo.toml", memory_mb = 28672 },
+]
+
+[provider.ollama]
+url = "http://127.0.0.1:11434/v1"
+discover = true
+# Keep discovered models available by name. Only use Tev1 automatically.
+auto = false
+
+# [provider.openai]
+# url = "https://api.openai.com/v1"
+# key_env = "OPENAI_API_KEY"
+# discover = true
+# auto = false
+
+[workers]
+# Estimates in MiB. Adjust for your checkpoint, context and KV cache.
+max_loaded = 1
+memory_mb = 32768
+idle_seconds = 900
+start_seconds = 600
+
+[router]
+strategy = "adaptive"
+default = "local::gemma4:31b"
+decision = "ollama::tev1:0.8b"
+auto_remote = false
+refresh_seconds = 60
+# history = "../build/router/stats.sqlite"
+
+[[router.tasks]]
+name = "coding"
+description = "Write, review or debug software"
+models = ["local::qwen4", "local::gemma4:31b"]

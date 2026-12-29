@@ -2,6 +2,7 @@
 #include "config.h"
 #include "environment.h"
 #include "providers.h"
+#include "router.h"
 #include "systemone.h"
 #include "pull.h"
 #include "models/gguf.h"
@@ -652,6 +653,8 @@ int main(int argc, char **argv) {
     }
     if (argc>1 && !strcmp(argv[1],"pull")) return pull_model(argc,argv);
     if (argc==4 && !strcmp(argv[1],"inspect") && !strcmp(argv[2],"qwen3")) return q3_inspect(argv[3]);
+    if (argc>1 && (!strcmp(argv[1],"router") || !strcmp(argv[1],"serve")))
+        return router_command(argc,argv);
     // Qwen3 has its own adapter and chat parser. Move leading run options
     // behind the model directory while leaving the prompt untouched.
     int first=1;

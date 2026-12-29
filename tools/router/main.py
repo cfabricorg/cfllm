@@ -1,0 +1,303 @@
+"""Loopback HTTP catalog and routing service. Inference stays in cfllm workers."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import sys
+import threading
+import time
+import tomllib
+import uuid
+
+from catalog import Catalog, NETWORK_ERRORS, number, profile_path, read_json, require, table
+from decision import score
+from policy import History, Policy, Refused
+from workers import Busy, Workers
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON field")
+    return obj
+
+
+def valid(route, body, result):
+    if "error" in result:
+        return False
+    if route == "systemone":
+        answers = result.get("answers")
+        return isinstance(answers, dict) and answers.keys() == body["questions"].keys()
+    if route == "responses":
+        return isinstance(result.get("output"), list)
+    items = result.get("choices")
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        return False
+    if route == "completions":
+        return isinstance(items[0].get("text"), str)
+    msg = items[0].get("message")
+    return isinstance(msg, dict) and any(msg.get(k) for k in (
+        "content", "tool_calls", "reasoning", "reasoning_content", "refusal"))
+
+
+class Router:
+    def __init__(self, args):
+        self.binary = args.binary
+        with args.config.open("rb") as f:
+            config = table(tomllib.load(f), "server provider router workers")
+        base = args.config.resolve().parent
+        server = table(config.get("server", {}), "port max_body_bytes workers idle_seconds")
+        settings = config.get("router", {})
+        self.port = number(args.port if args.port is not None else server.get("port", 8180), 1, 65535)
+        self.max_body = number(server.get("max_body_bytes", 4 << 20), 1, 64 << 20)
+        self.limit = threading.BoundedSemaphore(number(server.get("workers", 32), 1, 256))
+        self.idle = number(server.get("idle_seconds", 120), 1, 3600)
+        self.timeout = number(settings.get("timeout_seconds", 300), 1, 3600)
+        self.decision_timeout = number(settings.get("decision_timeout_seconds", 5), 1, 3600)
+        self.interval = number(settings.get("refresh_seconds", 60), 0)
+        self.catalog = Catalog(config["provider"], base, self.port, args.supervise)
+        self.pool = Workers(self.catalog.models, self.binary, args.supervise, config.get("workers", {}))
+        path = base / settings["history"] if "history" in settings and not args.check else None
+        self.history = History(path)
+        self.policy = Policy(settings, self.catalog, self.pool, self.history)
+
+    def classify(self, judge, payload):
+        start = time.monotonic()
+        try:
+            with self.pool.acquire(judge, wait=False) as endpoint:
+                status, result = score(self.binary, endpoint, judge, payload, self.decision_timeout)
+                if status == 200:
+                    choice = result["answers"]["route"]["choice"]
+                    if isinstance(choice, str) and choice in payload["questions"]["route"]["criteria"]:
+                        self.history.observe(judge.name, "classifier", start)
+                        return choice
+        except Busy:
+            return None
+        except (*NETWORK_ERRORS, KeyError, TypeError):
+            pass
+        self.history.observe(judge.name, "classifier", start, failed=True)
+        return None
+
+    def refresh(self):
+        while self.interval and not self.pool.closed.wait(self.interval):
+            self.catalog.refresh()
+
+    def run(self):
+        with Server(("127.0.0.1", self.port), Handler) as server:
+            server.router = self
+            signal.signal(signal.SIGTERM, lambda *_: self.pool.closed.set())
+            signal.signal(signal.SIGINT, lambda *_: self.pool.closed.set())
+            server.timeout = .2
+            try:
+                self.catalog.refresh()
+                threading.Thread(target=self.refresh, daemon=True).start()
+                threading.Thread(target=self.pool.maintain, daemon=True).start()
+                print(f"cfllm router listening on http://127.0.0.1:{self.port}/v1", flush=True)
+                while not self.pool.closed.is_set():
+                    server.handle_request()
+            finally:
+                self.pool.close()
+
+
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
+    def process_request(self, request, address):
+        if not self.router.limit.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Busy\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.router.limit.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            request.settimeout(self.router.idle)
+            super().process_request_thread(request, address)
+        finally:
+            self.router.limit.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    started = False
+
+    def log_message(self, *args):
+        pass
+
+    def begin(self, status, headers, size=None):
+        self.started = True
+        self.close_connection = True
+        self.send_response(status)
+        self.send_header("Connection", "close")
+        if size is None:
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+        else:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(size))
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+
+    def send(self, body, status=200, **headers):
+        data = json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
+        self.begin(status, headers, len(data))
+        self.wfile.write(data)
+
+    def error(self, code, message):
+        if not self.started:
+            self.send({"error": {"message": message}}, code)
+
+    def do_GET(self):
+        r = self.server.router
+        if self.path == "/health":
+            self.send({"gateway": "ready", "discovery_errors": r.catalog.errors()})
+        elif self.path == "/v1/router/stats":
+            self.send(dict(data=r.history.snapshot(), workers=r.pool.snapshot(),
+                           discovery_errors=r.catalog.errors(), history_error=r.history.error))
+        elif self.path in ("/v1/models", "/api/tags"):
+            data = [dict(id=name, object="model", owned_by="cfllm",
+                         capabilities=["completion", "tools", "decision"]) for name in ("auto", "cfllm-auto")]
+            data.extend(m.info() for m in r.catalog.models.values())
+            if self.path == "/api/tags":
+                self.send(dict(models=[dict(name=m["id"], model=m["id"], capabilities=m["capabilities"])
+                                       for m in data]))
+            else:
+                self.send(dict(object="list", data=data))
+        else:
+            self.error(404, "unknown route")
+
+    def read_body(self, r):
+        lengths = self.headers.get_all("Content-Length", [])
+        require(not self.headers.get("Transfer-Encoding") and len(lengths) == 1
+                and lengths[0].isdecimal(), "expected Content-Length")
+        n = int(lengths[0])
+        if n > r.max_body:
+            raise Refused(413, "request too large")
+        if n == 0 and self.path == "/v1/router/refresh":
+            return {}
+        data = self.rfile.read(n)
+        require(len(data) == n, "incomplete body")
+        body = json.loads(data, object_pairs_hook=unique)
+        require(isinstance(body, dict) and isinstance(body.get("model", "auto"), str)
+                and isinstance(body.get("stream", False), bool), "invalid request")
+        json.dumps(body, allow_nan=False)
+        return body
+
+    def do_POST(self):
+        r = self.server.router
+        try:
+            body = self.read_body(r)
+            if self.path == "/v1/router/refresh":
+                return self.send(dict(discovery_errors=r.catalog.refresh()))
+            if self.path == "/v1/router/feedback":
+                return self.send(r.history.rate(body))
+            if self.path == "/api/show":
+                name = body.get("model", body.get("name"))
+                if name in ("auto", "cfllm-auto"):
+                    return self.send(dict(capabilities=["completion", "tools", "decision"]))
+                model = r.catalog.models.get(name)
+                return self.send(model.info()) if model else self.error(404, "unknown model")
+            if self.path not in ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/systemone"):
+                raise Refused(404, "unknown route")
+            route = self.path[4:]
+            if route == "chat/completions":
+                require(isinstance(body.get("messages"), list) and body["messages"], "missing messages")
+            if route == "systemone":
+                require(isinstance(body.get("questions"), dict) and body["questions"] and
+                        body.get("state") and not body.get("stream"), "invalid decision request")
+            private = body.pop("local_only", False)
+            header = self.headers.get_all("X-CFLLM-Local-Only", ["false"])
+            require(type(private) is bool and len(header) == 1 and
+                    header[0].lower() in ("1", "true", "0", "false"), "invalid privacy option")
+            self.forward(r, route, body, private or header[0].lower() in ("1", "true"))
+        except Refused as e:
+            self.error(e.status, str(e))
+        except (ValueError, RecursionError, TypeError):
+            self.error(400, "invalid request")
+        except OSError:
+            self.close_connection = True
+
+    def stream(self, response, headers):
+        require(response.status == 200 and response.headers.get_content_type() == "text/event-stream",
+                "expected a stream")
+        chunk = response.read1(65536)
+        require(chunk, "empty stream")
+        self.begin(200, headers)
+        while chunk:
+            self.wfile.write(chunk)
+            chunk = response.read1(65536)
+
+    def forward(self, r, route, body, private):
+        task, models, pinned = r.policy.routes(route, body, private, r.classify)
+        request_id = uuid.uuid4().hex
+        failure = (503, {"error": {"message": "worker unavailable or busy"}})
+        for i, model in enumerate(models):
+            headers = {"X-CFLLM-Backend": model.name, "X-CFLLM-Request-ID": request_id, "X-CFLLM-Task": task}
+            start = time.monotonic()
+            try:
+                with r.pool.acquire(model, wait=i == len(models) - 1) as endpoint:
+                    if route == "systemone":
+                        status, result = score(r.binary, endpoint, model, body, r.timeout)
+                    else:
+                        with endpoint.request(route, r.timeout, dict(body, model=model.upstream)) as response:
+                            status = response.status
+                            if status == 200 and body.get("stream"):
+                                self.stream(response, headers)
+                                r.history.observe(model.name, task, start, request_id=request_id)
+                                return
+                            result = read_json(response)
+                    if status == 200 and valid(route, body, result):
+                        r.history.observe(model.name, task, start, request_id=request_id)
+                        return self.send(result, **headers)
+                    if 400 <= status < 500 and status not in (408, 429):
+                        return self.send(result, status, **headers)
+                    if status >= 400:
+                        failure = status, result
+                    else:
+                        raise ValueError("unusable reply")
+            except Busy:
+                continue
+            except NETWORK_ERRORS:
+                failure = 502, {"error": {"message": "no usable response from " + model.name}}
+            r.history.observe(model.name, task, start, failed=True)
+            if self.started:
+                return
+        self.send(failure[1], failure[0])
+
+
+def main():
+    binary, command, *args = sys.argv[1:]
+    parser = argparse.ArgumentParser(prog="cfllm " + command)
+    if command == "serve":
+        parser.add_argument("profile", help="local TOML profile or model shortcut")
+        opts, flags = parser.parse_known_args(args)
+        profile = profile_path(opts.profile, Path.cwd())
+        os.execv(binary, [binary, *flags, profile])
+    parser.add_argument("config", type=Path)
+    parser.add_argument("-p", "--port", type=int)
+    parser.add_argument("--supervise", action="store_true", help="manage local profile processes")
+    parser.add_argument("--check", action="store_true", help="validate offline and exit")
+    opts = parser.parse_args(args)
+    opts.binary = binary
+    router = Router(opts)
+    if opts.check:
+        print("Static models:", *router.catalog.models)
+        return
+    router.run()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as e:
+        sys.exit(f"cfllm router: {e}")
