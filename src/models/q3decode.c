@@ -391,6 +391,17 @@ static void residual(const float *x,const unsigned short *w,float *dy,float *dx,
     }
 }
 
+static int pullback(Q3State *s,const Q3Linear *w,const unsigned short *head,
+                    const float *dy,float *dx,int n) {
+    if (s->model->grad) {
+        LinearWeight matrix={LINEAR_BF16,head,NULL,1};
+        if (w) matrix=q3_weight_view(w);
+        int handled=s->model->grad(&matrix,w ? w->rows : Q3_VOCAB,w ? w->cols : Q3_D,dy,dx,n);
+        if (handled) return handled<0;
+    }
+    return transpose(w,head,dy,dx,n);
+}
+
 // For a tile at [pos,pos+n), all later queries have already added their
 // contributions to dk,dv. Earlier queries cannot see these positions.
 static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,float *dw) {
@@ -406,14 +417,14 @@ static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,fl
 
     // dx is the residual skip and also the gradient at the down projection.
     memset(t->ff,0,n*Q3_FF*sizeof(float));
-    if (transpose(&b->down,NULL,dx,t->ff,n)) return 1;
+    if (pullback(s,&b->down,NULL,dx,t->ff,n)) return 1;
     cf_q3_swiglu_grad(s->gate,s->up,t->ff,n*Q3_FF);
     memset(s->h,0,n*Q3_D*sizeof(float));
-    if (transpose(&b->gate,NULL,s->gate,s->h,n) || transpose(&b->up,NULL,s->up,s->h,n)) return 1;
+    if (pullback(s,&b->gate,NULL,s->gate,s->h,n) || pullback(s,&b->up,NULL,s->up,s->h,n)) return 1;
     residual(s->x,b->post,s->h,dx,n);
 
     memset(s->a,0,n*Q3_D*sizeof(float));
-    if (transpose(&b->o,NULL,dx,s->a,n)) return 1;
+    if (pullback(s,&b->o,NULL,dx,s->a,n)) return 1;
     Reverse job={s,t,k,k+span,n};
     q_parallel(attention_back,&job);
     unrotate(s,t->raw_q,b->qnorm,t->dq,32,n);
@@ -430,8 +441,8 @@ static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,fl
         cf_lora_pullback(x,w+2*Q3_D*rank,dv+i*Q3_KV,dw+2*Q3_D*rank,dh,Q3_KV,Q3_D,rank,l->scale);
     }
     if (index>l->first) {
-        if (transpose(&b->q,NULL,t->dq,s->h,n) || transpose(&b->k,NULL,dk,s->h,n) ||
-            transpose(&b->v,NULL,dv,s->h,n)) return 1;
+        if (pullback(s,&b->q,NULL,t->dq,s->h,n) || pullback(s,&b->k,NULL,dk,s->h,n) ||
+            pullback(s,&b->v,NULL,dv,s->h,n)) return 1;
         residual(input,b->input,s->h,dx,n);
     }
     return 0;
@@ -504,7 +515,7 @@ static int objective_tile(Q3State *s,const int *ids,int length,int start,const f
     if (!isfinite(*loss)) return 1;
     if (t) {
         float *dx=t->dx+pos*Q3_D;
-        if (transpose(NULL,s->model->head,logits,dx,n)) return 1;
+        if (pullback(s,NULL,s->model->head,logits,dx,n)) return 1;
         for (int i=0;i<n;i++)
             cf_q3_rms_grad(x+i*Q3_D,s->model->norm,dx+i*Q3_D,dx+i*Q3_D,Q3_D);
     }

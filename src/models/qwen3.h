@@ -28,6 +28,7 @@ typedef struct {
     LinearAttention attend;
     LinearFfn ffn;
     LinearQkv qkv;
+    LinearGrad grad;
     int tensor_cores;
 } Q3Model;
 
