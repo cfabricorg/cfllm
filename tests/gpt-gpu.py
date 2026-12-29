@@ -5,6 +5,11 @@ from support import events, request, server
 
 device = sys.argv[1]
 assert device in ("--cuda", "--hip")
+# The default profile must find a usable GPU without a device flag.
+with server("etc/gptoss.toml") as port:
+    model = json.loads(request(port, "/v1/models"))["data"][0]
+    assert model["id"] == "gpt-oss:20b" and model["max_model_len"] == 131072
+
 with server(device, "-c", "2048", "etc/gptoss.toml") as port:
     models = json.loads(request(port, "/v1/models"))["data"]
     assert models[0]["id"] == "gpt-oss:20b" and models[0]["max_model_len"] == 2048

@@ -1,4 +1,4 @@
-# Native GPT-OSS 20B on Apple Metal. No upstream.
+# Native GPT-OSS 20B. Detect CUDA, HIP or macOS Metal. No upstream.
 [server]
 port = 8184
 workers = 1
@@ -8,6 +8,6 @@ idle_seconds = 120
 [gptoss]
 weights = "../build/models/gpt-oss-20b.gguf"
 context = 131072
-# Defaults for native requests that omit these fields. Zero skips reasoning.
+# Metal reasoning defaults. CUDA and HIP use the final channel directly.
 # reasoning_effort = "low"
 # max_reasoning_tokens = 128

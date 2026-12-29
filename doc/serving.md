@@ -21,7 +21,7 @@ curl -sS http://127.0.0.1:9000/v1/models
 | [etc/gemma4.toml](../etc/gemma4.toml) | `gemma4:31b` | 8181 | 1 | CUDA | [Full GGUF](getting-started.md#gemma-4-31b) |
 | [etc/gemma4-code.toml](../etc/gemma4-code.toml) | `gemma4:31b` | 8182 | 1 | CUDA | [Build the compact candidate first](gemma-specialization.md#build-and-run-a-smaller-gguf) |
 | [etc/glm-flash.toml](../etc/glm-flash.toml) or [etc/sophon-flash.toml](../etc/sophon-flash.toml) | `flash` | 8183 | 1 | CUDA | [Flash GGUF](flash.md) |
-| [etc/gptoss.toml](../etc/gptoss.toml) | `gpt-oss:20b` | 8184 | 1 | Metal | [Link the checkpoint](gpt-oss.md#build-and-link-the-model) |
+| [etc/gptoss.toml](../etc/gptoss.toml) | `gpt-oss:20b` | 8184 | 1 | Auto (CUDA, HIP, macOS Metal) | [Link the checkpoint](gpt-oss.md#build-and-link-the-model) |
 | [etc/qwen4-exuo.toml](../etc/qwen4-exuo.toml) or [etc/qwen4.toml](../etc/qwen4.toml) | `qwen4` | 9999 | 4 | CUDA | [Exuo or full snapshots](qwen4.md#check-the-model-files) |
 
 For `etc/gpu/` see the [GPU profile table](gpu.md#choose-a-profile).

@@ -508,7 +508,7 @@ static int start_server(int story_gpu) {
 
 // A driver library can be installed on a host with no accessible GPU.
 // Probe actual device counts, and require the HIP plugin for Radeon.
-static int auto_device(int gpt) {
+static int auto_device(int fallback) {
     int count=0;
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
     if (lib) {
@@ -522,7 +522,7 @@ static int auto_device(int gpt) {
         int (*devices)(int *)=dlsym(lib,"hipGetDeviceCount");
         if (dlsym(lib,"cfllm_hip_linear_v4") && devices && !devices(&count) && count>0) return DEVICE_HIP;
     }
-    return gpt ? DEVICE_METAL : DEVICE_CPU;
+    return fallback;
 }
 
 static int memory_override(const char *learn) {
@@ -996,8 +996,8 @@ int inference(int argc,char **argv) {
             if (flash_candidate(&info)) return flash_inspect(path,context);
             return 0;
         }
-        if (device<0 && (flash_candidate(&info) || gpt || !strcmp(info.arch,"gemma4")))
-            device=auto_device(gpt);
+        if (device<0 && (flash_candidate(&info) || !strcmp(info.arch,"gemma4")))
+            device=auto_device(DEVICE_CPU);
         if (!run && !cfg.profile) {
             cfg.port=port ? port : 8187;
             cfg.workers=workers ? workers : 1;
@@ -1075,6 +1075,7 @@ int inference(int argc,char **argv) {
         }
         if (gpt) {
             cfg.gptoss=1;
+            cfg.device=DEVICE_AUTO;
             cfg.context=131072;
             cfg.max_reasoning_tokens=-1;
         } else if (strcmp(info.arch,"llama") || (info.tensors!=47 && info.tensors!=48)) {
@@ -1097,7 +1098,7 @@ int inference(int argc,char **argv) {
     if ((cfg.gptoss || cfg.snapshot || cfg.flash) && learn && memory_override(learn)) return 1;
     if (cfg.flash) {
         if (device>=0) cfg.device=device;
-        if (cfg.device==DEVICE_AUTO && !inspect) cfg.device=auto_device(0);
+        if (cfg.device==DEVICE_AUTO && !inspect) cfg.device=auto_device(DEVICE_CPU);
         if (port) cfg.port=port;
         if (context) cfg.context=context;
         if (thinking>=0) cfg.thinking=thinking;
@@ -1153,6 +1154,21 @@ int inference(int argc,char **argv) {
         return 1;
     }
     if (device>=0) cfg.device=device;
+    if (cfg.gptoss && !inspect && (run || !cfg.count)) {
+#if defined(__APPLE__) || defined(__CF_TARGET_DARWIN__)
+        if (cfg.device==DEVICE_AUTO) cfg.device=auto_device(DEVICE_METAL);
+#else
+        if (cfg.device==DEVICE_METAL) {
+            fprintf(stderr,"GPT-OSS Metal requires macOS. Use --cuda or --hip on this platform.\n");
+            return 1;
+        }
+        if (cfg.device==DEVICE_AUTO) cfg.device=auto_device(DEVICE_AUTO);
+        if (cfg.device==DEVICE_AUTO) {
+            fprintf(stderr,"No CUDA or HIP GPU detected for GPT-OSS. Check GPU access and run make hip for Radeon.\n");
+            return 1;
+        }
+#endif
+    }
     if (cfg.gptoss && (cfg.learn[0] || worker_examples) && !inspect &&
         (cfg.count || (cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HIP))) {
         fprintf(stderr,"GPT-OSS learning requires local CUDA or HIP generation\n");
@@ -1301,7 +1317,7 @@ int inference(int argc,char **argv) {
         if (expert_policy.active && cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HIP) {
             fprintf(stderr,"Expert selection on GPT-OSS requires CUDA or HIP\n"); return 1;
         }
-        if (!cfg.count && (cfg.device==DEVICE_HIP || cfg.device==DEVICE_CUDA)) {
+        if ((run || !cfg.count) && (cfg.device==DEVICE_HIP || cfg.device==DEVICE_CUDA)) {
             if ((!run && cfg.workers!=1) || (cfg.reasoning_effort[0] &&
                 strcmp(cfg.reasoning_effort,"none") && strcmp(cfg.reasoning_effort,"off")) ||
                 cfg.max_reasoning_tokens>0) {
@@ -1312,8 +1328,8 @@ int inference(int argc,char **argv) {
             if (console) return converse(console,LOCAL_GPT,512);
             if (run) return gpt_run(argv[3],limit ? limit : 512,&cfg.sampling);
         } else if (run || !cfg.count) {
-            if ((device>=0 && device!=DEVICE_METAL) || (!run && cfg.workers!=1)) {
-                fprintf(stderr,"Native GPT-OSS requires Metal and one worker\n");
+            if (cfg.device!=DEVICE_METAL || (!run && cfg.workers!=1)) {
+                fprintf(stderr,"Native GPT-OSS requires CUDA, HIP or Metal and one worker\n");
                 return 1;
             }
             if (metal_open(warmup,vocab)) return 1;

@@ -303,6 +303,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (!name || len!=strlen(name)) return 1;
         if (!strcmp(name,"cuda")) cfg->device=DEVICE_CUDA;
         else if (!strcmp(name,"hip")) cfg->device=DEVICE_HIP;
+        else if (gptoss && !strcmp(name,"auto")) cfg->device=DEVICE_AUTO;
         else if ((snapshot || gptoss) && !strcmp(name,"metal")) cfg->device=DEVICE_METAL;
         else if (local && !strcmp(name,"hybrid")) cfg->device=DEVICE_HYBRID;
         else if (gptoss || strcmp(name,"cpu")) return 1;
@@ -362,6 +363,7 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (gptoss->kind != CFPKG_TOML_TABLE ||
             file_path(gptoss,"weights",cfg->weights,config)) return 1;
         cfg->gptoss = 1;
+        if (!device) cfg->device=DEVICE_AUTO;
         CfPkgTomlValue *ctx=cfpkg_toml_table_get(gptoss,"context");
         cfg->context=ctx ? number(ctx,131072) : 131072;
         if (!cfg->context) return 1;

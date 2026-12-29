@@ -33,8 +33,11 @@ Ollama can be stopped. Keep the model in its store while the link is in use.
 ./cfllm etc/gptoss.toml
 ```
 
-The profile selects Metal automatically. Look for `Native GPT-OSS 20B on Metal`
-in the startup message.
+With `device` omitted or set to `"auto"`, CFLLM checks for CUDA, then HIP
+with the plugin installed, then Metal on macOS. On Apple silicon, look for
+`Native GPT-OSS 20B on Metal` in the startup message. [CUDA and HIP](gpu.md#choose-a-profile)
+go straight to the final answer and do not support the reasoning options below.
+
 Send a chat request from another terminal.
 
 ```sh

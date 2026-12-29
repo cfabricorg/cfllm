@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
@@ -172,4 +173,14 @@ with tempfile.TemporaryDirectory() as tmp:
         source = (gpu/(name+".toml")).read_text().replace("../../build/models/", "missing/")
         profile.write_text(source.replace('"cuda"', '"hip"'))
         assert "missing/" in invoke("run", profile, "hi")
+
+    if sys.platform == "linux":
+        env.update(CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1", ROCR_VISIBLE_DEVICES="-1")
+        source = (root/"etc/gptoss.toml").read_text().replace("../build/models/", "missing/")
+        for setting in ("", 'device = "auto"'):
+            profile.write_text(source + "\n" + setting + "\n")
+            log = invoke(profile)
+            assert "No CUDA or HIP GPU" in log and "dylib" not in log, log
+            assert "missing/" in invoke("--cuda", profile)
+        assert "requires macOS" in invoke("--metal", profile)
 print("GPU profiles, relative weights, device overrides and launcher arguments passed")
