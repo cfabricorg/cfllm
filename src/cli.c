@@ -123,6 +123,7 @@ static const Command commands[]={
         "  cfllm inspect --vocab [SPEC] MODEL [--limit N]   List tokens and protected IDs\n"
         "  SPEC combines IDs, ranges and scripts, e.g. 0-127,latin,han or all,!cyrillic\n"
         "  cfllm inspect --experts MODEL   Show routed expert IDs per layer\n"
+        "  cfllm inspect --expert-trace MODEL --prompt TEXT   Ranked routes by position\n"
         "  cfllm inspect --experts MODEL --prompt TEXT [--layer N] [--expert N] [--limit N]\n"
         "  Use --expert-vocab for a multilingual sample or --file PATH for a corpus.\n"
         "  cfllm inspect --experts MODEL --ids 32-35,42   Probe exact IDs including controls\n"
@@ -307,7 +308,8 @@ int main(int argc,char **argv) {
         else if (*s!='-' || (cmd && strcmp(argv[cmd],"run") && strcmp(argv[cmd],"chat"))) break;
     }
     if (cmd==1 && !strcmp(argv[1],"inspect")) {
-        for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert-vocab"))
+        for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert-vocab") ||
+                                   !strcmp(argv[i],"--expert-trace"))
             return inspect_experts(argc,argv);
         for (int i=2;i<argc;i++)
             if (!strcmp(argv[i],"--special") || !strcmp(argv[i],"--special-tokens") ||

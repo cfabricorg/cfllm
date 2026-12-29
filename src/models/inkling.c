@@ -575,7 +575,11 @@ static int forward(Model *m,int token,int predict_next,Model *peer,int guess) {
             fprintf(stderr,"Inkling failed at position %d visit %d\n",m->pos,v);
             return -1;
         }
-        if (expert_probe) expert_probe(m->layer,token,m->top,m->routes);
+        if (expert_probe) {
+            float weights[8];
+            for (int i=0;i<m->routes;i++) weights[i]=m->prob[m->top[i]];
+            expert_probe(m->pos,m->layer,token,m->top,weights,m->routes);
+        }
     }
     m->pos++;
     return predict_next ? predict(m) : 0;

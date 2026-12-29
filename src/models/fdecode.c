@@ -1230,7 +1230,7 @@ int flash_step(FlashState *s,int token,int *best) {
             norm(s,w->x,&b->ffn,w->h,1,0);
             feed(s,b);
             if (expert_probe && b->router.data && !s->failed && !s->gpu)
-                expert_probe(l,token,w->ids,expert_policy.top ? expert_policy.top : b->bias.data ? 4 : 8);
+                expert_probe(s->pos,l,token,w->ids,w->prob,expert_policy.top ? expert_policy.top : b->bias.data ? 4 : 8);
         }
         if (s->failed) return 1;
         if (b->postff.data) norm(s,w->out,&b->postff,w->out,1,0);

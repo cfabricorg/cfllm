@@ -201,3 +201,22 @@ Surviving experts receive contiguous IDs within each layer.
 `experts.json` maps each new ID back to its original one, including after
 another export. Generate a fresh exclusion list for the new checkpoint.
 Compare its output with the original on the same tasks before deploying it.
+
+## Trace individual routing decisions
+
+```sh
+./cfllm inspect --expert-trace etc/qwen4.toml --prompt 'Hello мир' --layer 2
+./cfllm -j inspect --experts --trace etc/qwen4.toml --ids 32-35 --expert 240
+```
+
+Each row shows one routed layer at one token position. Positions and
+visits start at zero. Visits follow execution order within the position,
+including repeated Inkling layers. Experts are listed in router selection
+order. Weights are fractions of the selected routed block, excluding any
+shared block. The text view shows percentages. JSON weights sum to one
+up to rounding. Selection biases can put a smaller weight first.
+
+`--expert N` shows complete decisions containing N, so the other choices
+remain visible. Use `--layer N` to focus on one physical layer and
+`--limit N` to restrict the number of rows. JSON includes the total
+number of matching decisions before the display limit.

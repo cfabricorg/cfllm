@@ -1,6 +1,7 @@
 // Inventory reads only model metadata. Token associations come from actual
 // routing decisions in a forward pass, never from a guessed expert label.
 #include "experts.h"
+#include "expert_reports.h"
 #include "cli.h"
 #include "config.h"
 #include "output.h"
@@ -17,7 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-enum { LAYERS=256, EXPERTS=256, CONTEXT=8192 };
+enum { LAYERS=EXPERT_LAYERS, EXPERTS=EXPERT_WIDTH, CONTEXT=EXPERT_CONTEXT };
 typedef struct {
     int width[LAYERS], k, snapshot, gpt, ink;
     char path[1024], tokenizer[1024];
@@ -109,31 +110,10 @@ static int layout(Layout *m,const char *source) {
 
 typedef struct { int key,token; } Hit;
 typedef struct { int token,count; } Frequency;
-static struct {
-    const Layout *model;
-    const Vocabulary *vocab;
-    Hit *hits;
-    int n,capacity,bad;
-} trace;
+static ExpertLog trace;
 
-static void observe(int layer,int token,const int *ids,int count) {
-    if (trace.bad) return;
-    if (layer<0 || layer>=LAYERS || count<1 || count>trace.model->width[layer] ||
-        token<0 || token>=trace.vocab->size || !trace.vocab->words[token].spelling) {
-        trace.bad=1;
-        return;
-    }
-    if (trace.n+count>trace.capacity) {
-        int n=trace.capacity ? 2*trace.capacity : 4096;
-        Hit *p=n<=16777216 ? realloc(trace.hits,n*sizeof(Hit)) : NULL;
-        if (!p) { trace.bad=1; return; }
-        trace.hits=p; trace.capacity=n;
-    }
-    for (int j=0;j<count;j++) {
-        int id=ids[j];
-        if (id<0 || id>=trace.model->width[layer]) { trace.bad=1; return; }
-        trace.hits[trace.n++]=(Hit){layer*EXPERTS+id,token};
-    }
+static void observe(int position,int layer,int token,const int *ids,const float *weights,int count) {
+    expert_record(&trace,position,layer,token,ids,weights,count);
 }
 
 // An explicit probe is a sequence. Preserve duplicates and ordering,
@@ -219,11 +199,11 @@ static int by_count(const void *a,const void *b) {
     return x->count!=y->count ? y->count-x->count : x->token-y->token;
 }
 
-static void row(int layer,int expert,int start,int end,int limit,Frequency *freq) {
+static void row(const Hit *hits,int layer,int expert,int start,int end,int limit,Frequency *freq) {
     int groups[64]={0},distinct=0,selected=0;
     for (int i=start;i<end;) {
-        int token=trace.hits[i].token,j=i+1;
-        while (j<end && trace.hits[j].token==token) j++;
+        int token=hits[i].token,j=i+1;
+        while (j<end && hits[j].token==token) j++;
         const Word *w=trace.vocab->words+token;
         groups[w->group]+=j-i;
         if (w->selected) selected+=j-i;
@@ -258,11 +238,20 @@ static void row(int layer,int expert,int start,int end,int limit,Frequency *freq
 
 static int report(const Layout *m,int layer,int expert,int limit,int measured) {
     Frequency *freq=NULL;
+    Hit *hits=NULL;
+    int total=0;
     if (measured) {
-        if (trace.bad || !trace.n) return 1;
-        qsort(trace.hits,trace.n,sizeof(Hit),by_expert);
-        freq=malloc(trace.vocab->size*sizeof(Frequency));
-        if (!freq) return 1;
+        hits=malloc((size_t)trace.count*EXPERT_K*sizeof(Hit));
+        if (!hits) return 1;
+        for (int i=0;i<trace.count;i++) {
+            const ExpertRoute *r=trace.routes+i;
+            if (layer>=0 && layer!=r->layer) continue;
+            for (int j=0;j<r->count;j++) if (expert<0 || expert==r->ids[j])
+                hits[total++]=(Hit){r->layer*EXPERTS+r->ids[j],trace.tokens[r->position]};
+        }
+        qsort(hits,total,sizeof(Hit),by_expert);
+        freq=malloc(trace.positions*sizeof(Frequency));
+        if (!freq) { free(hits); return 1; }
     }
     if (cli_json) printf("{\"top_k\":%d,\"%s\":[",m->k,measured ? "experts" : "layers");
     else if (measured) puts("LAYER  EXPERT    HITS    KEPT  SCRIPT COUNTS  TOKEN ID=TEXT");
@@ -283,14 +272,15 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
         for (int e=0;e<width;e++) {
             if (expert>=0 && expert!=e) continue;
             int key=l*EXPERTS+e;
-            while (pos<trace.n && trace.hits[pos].key<key) pos++;
+            while (pos<total && hits[pos].key<key) pos++;
             int start=pos;
-            while (pos<trace.n && trace.hits[pos].key==key) pos++;
+            while (pos<total && hits[pos].key==key) pos++;
             if (cli_json && printed) putchar(',');
-            row(l,e,start,pos,limit,freq);
+            row(hits,l,e,start,pos,limit,freq);
             printed++;
         }
     }
+    free(hits);
     free(freq);
     if (cli_json) puts("]}");
     return !printed || ferror(stdout);
@@ -299,13 +289,17 @@ static int report(const Layout *m,int layer,int expert,int limit,int measured) {
 // A single retained token (including a control token) vetoes an exclusion.
 // Lack of observations never counts as evidence for removing an expert.
 static int suggest(const Layout *m,int layer,int expert,int minimum) {
-    if (trace.bad || !trace.n || !m->k) return 1;
+    if (!m->k) return 1;
     int *counts=calloc(LAYERS*EXPERTS,sizeof(int));
     if (!counts) return 1;
-    for (int i=0;i<trace.n;i++) {
-        Hit h=trace.hits[i];
-        if (trace.vocab->words[h.token].selected) counts[h.key]=-1;
-        else if (counts[h.key]>=0) counts[h.key]++;
+    for (int i=0;i<trace.count;i++) {
+        const ExpertRoute *r=trace.routes+i;
+        int keep=trace.vocab->words[trace.tokens[r->position]].selected;
+        for (int j=0;j<r->count;j++) {
+            int key=r->layer*EXPERTS+r->ids[j];
+            if (keep) counts[key]=-1;
+            else if (counts[key]>=0) counts[key]++;
+        }
     }
     if (cli_json) fputs("{\"drop_experts\":\"",stdout);
     int n=0;
@@ -412,13 +406,14 @@ int expert_configure(const char *source,const char *drop,const char *top) {
 }
 
 int inspect_experts(int argc,char **argv) {
-    int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1;
+    int layer=-1,expert=-1,limit=-1,device=-1,sample=0,minimum=-1,timeline=0;
     const char *drop=NULL,*top=NULL;
     const char *source=NULL,*prompt=NULL,*file=NULL,*spec=NULL,*input=NULL;
     for (int i=2;i<argc;i++) {
         const char *s=argv[i];
         if (!strcmp(s,"--experts")) continue;
         if (!strcmp(s,"--expert-vocab")) sample=1;
+        else if (!strcmp(s,"--expert-trace") || !strcmp(s,"--trace")) timeline=1;
         else if (!strcmp(s,"--drop-experts") && !drop && i+1<argc) drop=argv[++i];
         else if (!strcmp(s,"--expert-top") && !top && i+1<argc) top=argv[++i];
         else if (!strcmp(s,"--prompt") && !file && !prompt && i+1<argc) prompt=argv[++i];
@@ -440,7 +435,7 @@ int inspect_experts(int argc,char **argv) {
         else goto usage;
     }
     if (!source || (input && (prompt || file))) goto usage;
-    if (minimum>=0 && (!minimum || !spec || (!file && !prompt && !input) || top || drop || limit>=0)) goto usage;
+    if (minimum>=0 && (!minimum || !spec || (!file && !prompt && !input) || top || drop || timeline || limit>=0)) goto usage;
     Layout model={0};
     if (layout(&model,source)) {
         fprintf(stderr,"No supported routed experts in %s\n",source);
@@ -451,21 +446,24 @@ int inspect_experts(int argc,char **argv) {
     }
     if (policy(&model,drop,top)) return 1;
     if (expert_policy.top) model.k=expert_policy.top;
-    if (!input && !prompt && !file && (sample || expert>=0 || spec || top || drop))
+    if (!input && !prompt && !file && (sample || timeline || expert>=0 || spec || top || drop))
         prompt="Hello world. 你好世界。 Привет мир. नमस्ते दुनिया। বাংলা ভাষা। தமிழ் மொழி. 日本語です。 def add(a, b): return a + b";
     if (!input && !prompt && !file) return report(&model,layer,expert,0,0);
     char *text=file ? corpus(file) : NULL;
     if (file) prompt=text;
     Vocabulary v={0};
-    trace.model=&model;
+    trace.width=model.width;
+    trace.k=model.k;
     trace.vocab=&v;
     expert_probe=observe;
     int bad=(!input && (!prompt || !*prompt)) || vocabulary_load(&v,source) || vocabulary_select(&v,spec) ||
-        probe(&model,prompt,input,device);
-    if (!bad) bad=minimum>0 ? suggest(&model,layer,expert,minimum) :
+        probe(&model,prompt,input,device) || trace.bad || !trace.count;
+    ExpertFilter filter={layer,expert,limit<0 ? 0 : limit};
+    if (!bad && timeline) bad=expert_timeline(&trace,&filter);
+    else if (!bad) bad=minimum>0 ? suggest(&model,layer,expert,minimum) :
         report(&model,layer,expert,limit>=0 ? limit : cli_json ? 0 : 6,1);
     expert_probe=NULL;
-    free(trace.hits);
+    free(trace.routes);
     free(text);
     vocabulary_free(&v);
     if (bad) fprintf(stderr,"Cannot collect expert routes. Check the device, tokenizer and prompt length.\n");

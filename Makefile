@@ -126,8 +126,8 @@ cfllm: src/models/fdecode.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h
 G4_CUDA_HEADERS := src/kernels/cuda/peaks.h src/models/g4assistant.h src/kernels/cuda/g4assistant.inc src/kernels/g4cuda.h src/kernels/cuda/gemma4.inc $(GEMMA4_HEADERS)
 cfllm: $(G4_CUDA_HEADERS) src/kernels/dense.h
-cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/digest.h
-SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/bench.c src/pull.c $(CFPKG)/sha256.c
+cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/expert_reports.h src/digest.h
+SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c $(CFPKG)/sha256.c
 cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(BUILD)/gpt-draft.o
 
@@ -162,6 +162,10 @@ $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
 
+$(BUILD)/expert-reports-test: tests/expert-reports.c src/expert_reports.c src/expert_reports.h src/experts.h src/output.h src/vocabulary.h $(CF) | $(BUILD)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter %.c,$^)
+
+check: $(BUILD)/expert-reports-test
 check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test $(BUILD)/flash-token-test
 	./$(BUILD)/lora-test
 	./$(BUILD)/q3decode-test
@@ -173,6 +177,7 @@ check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-te
 	python3 tests/chat.py
 	python3 tests/vocabulary.py
 	python3 tests/experts.py
+	python3 tests/expert-reports.py $(BUILD)/expert-reports-test
 	python3 tests/compact_experts.py
 	python3 tests/bench.py
 	python3 tests/bench-gpt-decode.py

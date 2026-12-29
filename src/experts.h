@@ -2,7 +2,7 @@
 #define CFLLM_EXPERTS_H
 // Only installed for one offline prompt. The observer consumes the ID
 // slice before the decoder reuses the current row or device workspace.
-typedef void (*ExpertProbe)(int layer,int token,const int *ids,int count);
+typedef void (*ExpertProbe)(int position,int layer,int token,const int *ids,const float *weights,int count);
 extern ExpertProbe expert_probe;
 typedef struct {
     int active,top;

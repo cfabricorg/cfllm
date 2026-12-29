@@ -285,6 +285,7 @@ typedef struct {
     ExpertWork *queued;
     AttentionWork *attention;
     const int *tokens;
+    int position;
 } Layer;
 
 static Index model;
@@ -790,7 +791,8 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
         if (expert_policy.masked[f->number] && keep && !isfinite(row[top[keep-1]])) return 1;
         if (!keep) return 1;
         widths[t]=keep;
-        if (expert_probe && f->tokens) expert_probe(f->number,f->tokens[t],top,keep);
+        if (expert_probe && f->tokens)
+            expert_probe(f->position+t,f->number,f->tokens[t],top,weights+t*8,keep);
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
         if (!gpu && !offload) {
             Experts experts;
@@ -929,7 +931,7 @@ static int moe(int n, Layer *f, float *x, float *out) {
             if (normalize_route(r.weights+8*t,r.widths[t])) return 1;
         }
         if (expert_probe && f->tokens) for (int t=0;t<n;t++)
-            expert_probe(f->number,f->tokens[t],r.ids+8*t,r.widths[t]);
+            expert_probe(f->position+t,f->number,f->tokens[t],r.ids+8*t,r.weights+8*t,r.widths[t]);
         return gpu_routed(n,f,x,out,down.data,r.ids,r.widths,r.weights,r.hidden,NULL,r.gate);
     }
     float scores[Q_TILE*256], local[Q_TILE*512], b[Q_TILE*512], gates[Q_TILE];
@@ -1846,6 +1848,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     CudaMixer mixer={NULL,NULL,NULL,normalized,NULL,NULL};
     Layer layer={NULL,0,gpu ? &mixer : NULL,normalized};
     layer.tokens=ids;
+    layer.position=s->pos;
     ExpertWork next;
 #ifdef __aarch64__
     if (gpu && s->pos) layer.attention=&decoder->attention;

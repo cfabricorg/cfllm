@@ -45,7 +45,7 @@ static int experts(const GptMoe *m,int n,const int *tokens) {
     const unsigned char *drop=expert_policy.masked[layer] ? expert_policy.drop[layer] : NULL;
     for (int i=0;i<n;i++) {
         gpt_route_selected(m,seq.x+i*D,seq.norm+i*D,ids+i*top,scores+i*top,top,drop);
-        if (expert_probe) expert_probe(m-weights.layers,tokens[i],ids+i*top,top);
+        if (expert_probe) expert_probe(seq.pos+i,layer,tokens[i],ids+i*top,scores+i*top,top);
         for (int k=0;k<top;k++) used[ids[i*top+k]]=1;
     }
     for (int e=0;e<GPT_EXPERTS;e++) {
