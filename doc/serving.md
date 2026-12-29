@@ -47,8 +47,10 @@ For [System One decisions](api.md#system-one-decisions), run
 `./cfllm etc/systemone.toml` on port 8191. This profile relays decision
 requests and model discovery to local Ollama. To share a single API base
 between chat and decisions, run `./cfllm etc/auto.toml` on port 8180.
-Its [named backends](gemma-specialization.md) send `/v1/systemone`
-to Tev1 on Ollama and `/v1/chat/completions` to the configured chat workers.
+Its [named backends](gemma-specialization.md) send automatic decisions to
+Tev1 on Ollama and automatic chat to the configured chat workers. Use
+`model: "full"` or `model: "code"` to send a decision directly to one
+of the same Gemma workers.
 
 ## Server workers
 

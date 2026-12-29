@@ -150,13 +150,21 @@ token. The router never forwards incoming credentials or follows redirects.
 Requests, including tool arguments, can reach every configured eligible
 provider on retry. Only configure providers allowed to receive that data.
 
-- Set `systemone = true` for a dedicated [decision backend](api.md#system-one-decisions).
-  Chat and decision requests have separate eligible backends, even when
-  pinned by name. Use separate entries if a server handles both. Only chat
-  entries accept `match`, `tools` and `drop_effort`. For decisions the
-  router checks each requested answer before delivering a successful
-  response. Missing answers, unknown choices and out-of-range numbers
-  can trigger fallback to another configured decision backend.
+Choose how [System One](api.md#system-one-decisions) requests reach each backend.
+
+| `systemone` setting | Chat | Explicit decision alias | Automatic decisions |
+|---|---|---|---|
+| Omitted | Yes | Try `/systemone`, then adapt chat if unsupported | No |
+| `false` | Yes | No | No |
+| `true` | No | Use `/systemone` | Yes |
+| `"chat"` | Yes | Adapt `/chat/completions` | Yes |
+
+The router checks each requested answer before delivering a successful
+response. Missing answers, unknown choices and out-of-range numbers can
+trigger fallback to another eligible decision backend. Chat filters
+(`match`, `tools`, `drop_effort`) apply to chat requests only. A dedicated
+decision backend rejects these configuration keys.
+
 - `max_bytes` bounds the original request body for automatic selection.
   `match` requires a case-sensitive substring in the last user's text.
   `tools = true` permits tool declarations and tool history. Direct aliases

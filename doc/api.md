@@ -26,6 +26,24 @@ probability, or score an ordered scale. A decision does not execute a
 tool or generate its arguments. Keep a chat model for those arguments
 and the final answer.
 
+Every native text server accepts this endpoint alongside chat. Use the
+same base URL and model ID as for chat. No decision checkpoint, training
+step, or server flag is required.
+
+| Server profile | Port | Request `model` |
+|---|---:|---|
+| [Native Inkling SQ15](../etc/gpu/inkling-native.toml) | 8181 | `inkling-2-mini-sq-15-abliterated` |
+| [Qwen4 Exuo](../etc/qwen4-exuo.toml) | 9999 | `qwen4` |
+| [Qwen3 NVFP4](../etc/gpu/qwen3.toml) | 8183 | `qwen3-8b` |
+| [Gemma 4](../etc/gemma4.toml) | 8181 | `gemma4:31b` |
+| [GPT-OSS](../etc/gpu/gptoss.toml) | 8184 | `gpt-oss:20b` |
+| [Flash GGUF](../etc/gpu/qwen3-gguf.toml) | 8187 | `flash` |
+| [TinyStories](../etc/gguf.toml) | 8182 | `stories260K` |
+
+Use `-p PORT` when two profiles share a port. Allow time for prompt
+processing, especially for native Inkling. A cold request can take
+several minutes on a busy machine.
+
 For [Tev1](https://ollama.com/library/tev1), start Ollama on port 11434
 and run the [System One profile](../etc/systemone.toml).
 
@@ -54,8 +72,8 @@ curl -sS http://127.0.0.1:8191/v1/systemone \
 
 Read `answers.tool.choice`. Each question has a name, a `type`, and
 `instructions`. Multiple questions can use the same `state` string,
-object or array in one request. The response includes `usage.input_tokens`
-and `usage.output_tokens`.
+object or array in one request. Native models report `usage.input_tokens`
+and `usage.output_tokens`. Forwarded responses depend on provider usage data.
 
 | Type | `criteria` | Result under `answers.<name>` |
 |---|---|---|
@@ -63,8 +81,10 @@ and `usage.output_tokens`.
 | `noul` | Optional object describing `"true"` and `"false"` | `noul` is the probability of true |
 | `score` | Ordered descriptions such as `["poor","fair","good"]` | `score` is the expected zero-based index, with `legend`, `probabilities` and `confidence` |
 
-Both the Ollama profile and [native Gemma 4](../etc/gemma4.toml)
-support `GET /api/tags` and `POST /api/show` for decision model discovery.
+Native servers advertise `decision` in `GET /v1/models`, `GET /api/tags`
+and `POST /api/show`. The Ollama profile relays its upstream catalog.
+Clients filtering for local GGUF decision models may hide other formats
+or regular chat models. Use the explicit model ID in that case.
 For PMAI, keep your current chat provider and configure the tool selector.
 
 ```text
@@ -74,16 +94,42 @@ For PMAI, keep your current chat provider and configure the tool selector.
 /set tool.systemone true
 ```
 
-For native inference, use port 8181 and model `gemma4:31b`. Gemma runs
-one prompt per question, reusing common prefix tiles. It computes a
-softmax over the candidate letters only. Confidence measures how
-concentrated that distribution is. These scores are uncalibrated.
-Evaluate them on your own data before using them for approval decisions.
+### Where decision scores come from
+
+Native servers process one non-thinking prompt per question and apply
+softmax to the candidate letters before sampling. The shared decoder
+combines single tokens such as `A` and ` A` that represent the same
+answer. Gemma 4 reads just the requested letter rows from its tied
+output weights. A missing label with a reduced vocabulary produces a
+400 error. Increase `--vocab` or use the full vocabulary.
+
 Input usage counts all rendered prompts including cached tokens. Output
 usage is zero. Native requests allow up to 64 KiB, 1–64 questions,
 2–26 choices or 2–10 score levels, without images or streaming.
-The Ollama profile passes the original body to the selected model,
-whose own limits apply.
+
+The loopback relay tries the upstream decision API first. When that
+server reports an unsupported endpoint or decision model, cfllm can
+adapt the same server's chat API using libcurl. This also works for an
+explicit [router alias](gemma-specialization.md). Check the response's
+`scoring` field for the method used by the adapter.
+
+| `scoring` | How cfllm obtains the distribution |
+|---|---|
+| `top_logprobs` | Requests one token per question and checks the top 20 token scores for every candidate letter. |
+| `model_reported` | If the list is incomplete, a question has more than 20 options, or the provider lacks log probabilities, requests numeric ratings in JSON and normalizes them per question. |
+
+The adapter tries a JSON schema, then plain JSON if the provider rejects
+the schema. Incomplete, all-zero, or out-of-range ratings fail. The
+adapter can make several calls within the upstream timeout and includes
+reported token usage across successful calls. Treat model-reported
+ratings as estimates. Confidence measures concentration, and even a
+confident model can be wrong. Evaluate your model on representative
+examples before relying on it for tool approvals.
+
+To check a local server with real weights, run
+`python3 tests/systemone.py --profile etc/qwen4-exuo.toml -j 1 --no-warmup`
+or substitute another profile. This checks discovery, decisions and
+ordinary chat on the same worker.
 
 To time local REST calls with real models, run
 `python3 tests/systemone.py tev1:0.8b 30` or
