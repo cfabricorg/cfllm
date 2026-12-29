@@ -884,7 +884,7 @@ int flash_verify4(FlashState *s,const int *tokens,int *best) {
     const FlashShape *p=s->model->shape;
     if (!best || !flash_can_verify(s) || s->pos>s->cap-4 ||
         (s->image && s->pos<s->image_start+FV_TOKENS) ||
-        fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4)) return 1;
+        (s->gpu && fg_schedule(p,s->pos+1)!=fg_schedule(p,s->pos+4))) return 1;
     return glm_tile(s) ? tile4(s,tokens,best) : dense_verify(s,tokens,best);
 }
 

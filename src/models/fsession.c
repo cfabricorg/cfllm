@@ -402,8 +402,9 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
         struct pollfd fd={client,0,0};
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) return fg_drain(s) ? 1 : 2;
         // Preserve the last position for prediction. A tile never
-        // crosses the switch to split attention, including on prefix hits.
-        if (tile && n-i>4 && fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+4)) {
+        // crosses a CUDA attention schedule change, even on prefix hits.
+        if (tile && n-i>4 &&
+            (!s->gpu || fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+4))) {
             memcpy(q->history+i,q->prompt+i,4*sizeof(int));
             if (flash_prompt4(s,q->prompt+i)) { fg_drain(s); s->pos=0; return 1; }
             i+=4;
@@ -436,7 +437,8 @@ static int next_verified(FlashSession *q,int remaining) {
     if (id>=0) { q->token=id; return 0; }
     int start=s->pos;
     const FlashShape *p=s->model->shape;
-    if (remaining<4 || start>s->cap-4 || fg_schedule(p,start+1)!=fg_schedule(p,start+4))
+    if (remaining<4 || start>s->cap-4 ||
+        (s->gpu && fg_schedule(p,start+1)!=fg_schedule(p,start+4)))
         return advance(q,q->token,1);
     q->history[start]=q->token;
     // Image placeholders share an ID but carry different embeddings.
