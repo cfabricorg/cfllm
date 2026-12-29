@@ -7,12 +7,17 @@ inline float fp16_at(device const uchar *p) {
     return float(*(device const half *)p);
 }
 
-// Four bytes supply both halves of a 64-column Q4_K group.
-inline float4 q4(device const uchar *p,uint g,uchar4 values) {
-    device const uchar *s=p+4;
-    uint a=g<4 ? s[g]&63 : (s[g+4]&15)|((s[g-4]>>6)<<4);
-    uint b=g<4 ? s[g+4]&63 : (s[g+4]>>4)|((s[g]>>6)<<4);
-    return fp16_at(p)*a*float4(values)-fp16_at(p+2)*b;
+// Each adjacent pair of Q4_K groups shares 32 packed bytes. Decode both
+// scale/min pairs with aligned 16-bit reads from the superblock header.
+inline float2x4 q4_pair(device const uchar *p,uint lane) {
+    device const ushort *s=(device const ushort *)(p+4)+((lane/8)&1);
+    ushort a=s[0], b=s[2], c=s[4];
+    ushort scale=lane<16 ? a&0x3f3f : (c&0x0f0f)|((a&0xc0c0)>>2);
+    ushort bias=lane<16 ? b&0x3f3f : ((c>>4)&0x0f0f)|((b&0xc0c0)>>2);
+    float2 d=float2(*(device const half2 *)p);
+    float2 lo=d*float2(scale&255,bias&255), hi=d*float2(scale>>8,bias>>8);
+    uchar4 pair=*(device const uchar4 *)(p+16+4*lane);
+    return float2x4(float4(pair&15)*lo.x-lo.y,float4(pair>>4)*hi.x-hi.y);
 }
 
 constant uint format [[function_constant(0)]];
@@ -52,14 +57,10 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     if (format==12) {
         uint g=2*(lane/8);
         for (uint col=0;col<shape.y;col+=256,w+=144) {
-            device const uchar *other=w+shape.z;
-            uchar4 pair=*(device const packed_uchar4 *)(w+16+4*lane);
-            uchar4 pair2=*(device const packed_uchar4 *)(other+16+4*lane);
-            float4 a=q4(w,g,pair&15), b=q4(w,g+1,pair>>4);
-            float4 c=q4(other,g,pair2&15), d=q4(other,g+1,pair2>>4);
+            float2x4 a=q4_pair(w,lane), b=q4_pair(w+shape.z,lane);
             for (uint t=0;t<batch;t++) {
                 device const float4 *v=(device const float4 *)(x+t*shape.y+col+32*g)+lane%8;
-                sum[t]+=float2(dot(a,v[0])+dot(b,v[8]),dot(c,v[0])+dot(d,v[8]));
+                sum[t]+=float2(dot(a[0],v[0])+dot(a[1],v[8]),dot(b[0],v[0])+dot(b[1],v[8]));
             }
         }
     } else {
