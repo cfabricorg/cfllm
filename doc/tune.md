@@ -5,6 +5,7 @@
 | Check the training loop on CPU | [TinyStories](#tinystories) | A small adapter and optimizer state |
 | Collect examples from a teacher | [`distill`](#distill-a-chat-teacher-into-a-smaller-model) | Private chat JSONL for review |
 | Reuse completed replies | [`--learn` or `--learn-from FILE`](#learn-from-completed-server-replies) | Verified proposals in one worker. Base weights stay fixed. |
+| Adapt a smaller GGUF | [Flash students](#train-a-flash-gguf-student) | A rank-eight output adapter trained on CPU or CUDA |
 | Train Qwen3-8B | [Query and value projections](#tune-qwen3-query-and-value-projections) or [output head](#tune-a-qwen3-output-adapter) | A LoRA adapter that can change answers |
 
 For custom data, [merge conversations](#merge-chat-sources), [split related
@@ -79,6 +80,75 @@ and five held-out rows, a four-epoch Qwen3 output adapter reduced
 held-out loss from 0.0454 to 0.0252 nats per target token. The student
 matched all five answers before and after tuning. This checks the
 pipeline on a small task where the student already knew the answers.
+
+## Train a Flash GGUF student
+
+Use `tune flash` to adapt a local Flash-family GGUF, for example Falcon-E
+1B or BitNet 2B. The [collector](#distill-a-chat-teacher-into-a-smaller-model)
+can use any local Chat Completions teacher. Only the reviewed messages and
+tool declarations cross between models. The student applies its own chat
+template and tokenizer. No teacher weights or tokenizer are needed during
+training.
+
+These commands reuse the training and held-out files created above.
+
+```sh
+./cfllm pull falcon-e:1b
+./cfllm tune flash falcon-e:1b build/student/train.jsonl build/student/falcon.adapter \
+  --cpu --threads 8 --epochs 4 --eval build/student/dev.jsonl
+./cfllm eval flash falcon-e:1b build/student/dev.jsonl \
+  --cpu --threads 8 --adapter build/student/falcon.adapter
+./cfllm --cpu --adapter build/student/falcon.adapter chat falcon-e:1b
+```
+
+For NVIDIA, replace `--cpu` with `--cuda`. The frozen model computes
+hidden vectors and scores on the selected backend. The CPU trains a
+rank-eight output projection with AdamW. The trainer caches up to 512 MiB
+of frozen features across both splits. Larger splits run in batches of
+up to 32 targets and recompute features across epochs. Keep enough memory
+for the model, KV cache, scores and optimizer as well.
+
+`eval` reports mean loss per assistant target in nats. An exact turn
+requires every target to rank first given the known prefix. Text targets
+include the end of the reply. A tool target ends when the guided JSON
+object is complete. Compare held-out loss, exact turns and exact call
+turns against the unadapted model. Also run the student on new prompts.
+A correct tool name without the right arguments will fail an actual task.
+
+To continue training, supply the same base GGUF, examples in the same
+order and the original backend. `--epochs` counts additional passes.
+A new file stores the adapter and optimizer state. Changing the GGUF
+or its tokenizer invalidates the checkpoint.
+
+```sh
+./cfllm tune flash falcon-e:1b build/student/train.jsonl build/student/falcon-more.adapter \
+  --cpu --threads 8 --epochs 2 --resume build/student/falcon.adapter \
+  --eval build/student/dev.jsonl
+```
+
+For a tool training example use the reviewed
+[coding requests](../tests/data/coding-tools.jsonl). Each assistant call
+supplies a single declared function and an argument object. The trainer
+checks the target with the same guide used during serving. The trainer
+does not run any tools.
+
+```sh
+./cfllm tune flash falcon-e:1b tests/data/coding-tools.jsonl build/student/tools.adapter \
+  --cpu --threads 8 --epochs 3
+./cfllm --cpu --adapter build/student/tools.adapter -p 8184 -j 1 etc/falcon-e-1b.toml
+```
+
+On the Jetson AGX Thor CPU, four epochs on the 15 Gemma answers above
+reduced held-out loss from 3.49 to 3.26 nats per target token. Falcon-E
+1B matched none of the five held-out answers exactly, before or after
+training. Qwen3 8B matched all five. Three epochs on the six coding
+requests lowered Falcon-E training loss from 0.57 to 0.37, but a live
+read request still returned a file range as text. Use a held-out tool
+suite to decide whether to switch models.
+
+To test a local Falcon-E 1B file, run `python3 tests/flash-tune.py /path/to/falcon.gguf`.
+Add `--cuda` for the NVIDIA path. This exercises training, checkpoint
+resume, corruption handling, chat, HTTP and tool targets.
 
 ## TinyStories
 

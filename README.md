@@ -235,6 +235,24 @@ checkpoint and [query/value LoRA](doc/tune.md#tune-qwen3-query-and-value-project
 The [project test example](doc/coding.md#train-the-student-to-choose-a-project-test)
 uses `--teacher-system` to give only the teacher a repository-specific test map.
 
+### Try the same answers on a 1B student
+
+After splitting the teacher replies, you can skip Qwen3 and use a
+[small GGUF student](doc/tune.md#train-a-flash-gguf-student) on CPU.
+The student uses its own tokenizer. Only the output adapter is trained.
+Keep the same GGUF when loading it.
+
+```sh
+./cfllm pull falcon-e:1b
+./cfllm tune flash falcon-e:1b "$work/train.jsonl" "$work/small.adapter" \
+  --cpu --epochs 4 --eval "$work/dev.jsonl"
+./cfllm eval flash falcon-e:1b "$work/dev.jsonl" --cpu --adapter "$work/small.adapter"
+./cfllm --cpu --adapter "$work/small.adapter" chat falcon-e:1b
+```
+
+You can also use `--cuda`. Test on unseen coding and tool requests before
+deploying a smaller model.
+
 ## Train from live traffic
 
 The [training router](doc/router.md#automatically-train-and-roll-back-a-qwen3-adapter)
