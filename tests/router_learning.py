@@ -88,8 +88,81 @@ def grading():
         assert answer(body, result) is None
 
 
+def training():
+    import json
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    def row(prompt, label):
+        return json.dumps(dict(messages=[dict(role="user",content=prompt),
+                                         dict(role="assistant",content=label)])) + "\n"
+
+    with TemporaryDirectory() as d:
+        folder = Path(d)
+        args = Namespace(binary=binary, config=folder/"router.toml", check=True, supervise=True, port=None)
+        args.config.write_text('''[provider.local]
+type="cfllm"
+models=["gemma4:31b","qwen3-8b"]
+[[distill]]
+teacher="local::gemma4:31b"
+student="local::qwen3-8b"
+path="examples.jsonl"
+batch=1
+shadow_percent=100
+min_checks=2
+[distill.train]
+validation="valid.jsonl"
+directory="private"
+''')
+        examples = folder/"examples.jsonl"
+        examples.write_text(row("two", "2") + row("three", "3") + row("four", "4"))
+        examples.chmod(0o600)
+        (folder/"valid.jsonl").write_text(row("one", "1"))
+
+        def trainer():
+            return Router(args).lessons["chat"].trainer
+
+        job = trainer()
+        metrics = dict(loss=2, exact_turns=1, exact_call_turns=0)
+        improved = dict(metrics, loss=1)
+
+        def command(verb, *args):
+            if verb == "tune":
+                assert b'"one"' not in args[2].read_bytes()
+                args[3].write_bytes(b"test adapter")
+                return {}
+            assert verb == "eval"
+            return dict(base=metrics, adapter=improved)
+
+        # The candidate must beat the prior adapter and preserve each held-out answer.
+        with patch.object(job, "command", side_effect=command), patch.object(
+                job, "benchmark", side_effect=[([True], 1), ([False], .8),
+                                               ([True], 1), ([True], 3),
+                                               ([True], 1), ([True], 1)]):
+            job.fit(1)
+            assert job.state["rejected"] == 1 and not job.active()
+            job.fit(2)
+            assert job.state["rejected"] == 2 and not job.active()
+            job.fit(3)
+            assert job.active().read_bytes() == b"test adapter"
+            assert job.active().stat().st_mode & 0o777 == 0o600
+        assert trainer().active() == job.active()
+        assert job.pool.adapters[job.model.name] == job.active()
+        job.lesson.shadow.results.extend([(True, 1), (False, 1)])
+        assert job.rollback() and not job.active()
+        assert not trainer().active() and job.state["rollbacks"] == 1
+        examples.write_text(row("one", "wrong"))
+        try:
+            trainer()
+        except ValueError as e:
+            assert "overlap" in str(e)
+        else:
+            raise AssertionError("validation overlap allowed")
+
+
 if __name__ == "__main__":
     scheduling()
     reservations()
     grading()
-    print("router scheduling passed")
+    training()
+    print("router scheduling, automatic grading, promotion and rollback passed")
