@@ -962,7 +962,7 @@ static int dense_verify(FlashState *s,const int *tokens,int *best) {
     return bad;
 }
 
-// CPU prompt prefill in chunks of up to 16 positions: every weight
+// CPU prompt prefill in chunks of up to 256 positions: every weight
 // matrix is streamed once per chunk (activations grouped through
 // gg_dot4 inside project_n), instead of once per token. Restricted to
 // dense single-slice layouts whose tile forms are fully batched here;
@@ -1020,7 +1020,7 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
     int d=p->width,h=p->heads*p->head,k=p->kv*p->head;
     int gemma=p->family==FLASH_GEMMA3;
     ChunkWs ws;
-    if (n<1 || n>16 || !chunk_ws(s,&ws,16)) return 1;
+    if (n<1 || n>256 || !chunk_ws(s,&ws,256)) return 1;
     s->failed=0;
     int start=s->pos;
     for (int i=0;i<n;i++) {

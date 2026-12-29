@@ -420,7 +420,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client) {
         // crosses a CUDA attention schedule change, even on prefix hits.
         if (chunk_ok && n-i>1) {
             int cnt=n-i-1;
-            if (cnt>16) cnt=16;
+            if (cnt>256) cnt=256;
             if (fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+cnt)) {
                 memcpy(q->history+i,q->prompt+i,cnt*sizeof(int));
                 if (flash_prefill_chunk(s,q->prompt+i,cnt)) { fg_drain(s); s->pos=0; return 1; }
