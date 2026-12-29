@@ -193,8 +193,18 @@ LinearAttention linear_attention(int layers,int stride,int context) {
     if (!d->attend || state.kv || layers<1 || layers>64 || (stride!=512 && stride!=1024) ||
         (enabled && !strcmp(enabled,"0"))) return NULL;
     unsigned long row=2UL*layers*stride*sizeof(float);
-    unsigned long limit=d->available/16/row;
-    int cap=context<4096 ? context : 4096;
+    // Budget all layers together. Keep the mirror separate from the
+    // immutable weight cache and leave space for the staging buffers.
+    unsigned long budget=d->available/16;
+    const char *mb=getenv("CFLLM_GPU_KV_MIB");
+    if (mb && *mb) {
+        char *end;
+        unsigned long value=strtoul(mb,&end,10);
+        if (*end || value>d->available/(4UL<<20)) return NULL;
+        budget=value<<20;
+    }
+    unsigned long limit=budget/row;
+    int cap=context;
     if (limit<cap) cap=limit;
     Address kv;
     if (cap<64 || d->alloc(&kv,row*cap)) return NULL;
