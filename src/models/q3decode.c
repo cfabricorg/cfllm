@@ -269,8 +269,13 @@ static void activate(Q3State *s,const float *dy,int n) {
     else activate_rows(&a,0,1);
 }
 
-// Supply the two raw rows only while replaying a block in reverse.
-static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
+// Backward needs the raw heads, the residual before the FFN and both
+// inputs to SwiGLU. A replay writes only the raw heads to scratch.
+typedef struct {
+    float *q,*k,*residual,*gate,*up;
+} BlockRows;
+
+static int block(Q3State *s,int index,int n,BlockRows *rows) {
     const Q3Block *b=s->model->layers+index;
     long span=(long)s->cap*Q3_KV;
     float *keys=s->cache+2*index*span;
@@ -288,16 +293,16 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     } else if (q3_project(s,&b->q,s->h,s->q,n) || q3_project(s,&b->k,s->h,k,n) ||
                q3_project(s,&b->v,s->h,k+span,n)) return 1;
     adapters(s,index,s->h,s->q,k+span,n);
-    if (raw_q) {
-        memcpy(raw_q,s->q,n*Q3_D*sizeof(float));
-        memcpy(raw_k,k,n*Q3_KV*sizeof(float));
+    if (rows) {
+        memcpy(rows->q,s->q,n*Q3_D*sizeof(float));
+        memcpy(rows->k,k,n*Q3_KV*sizeof(float));
     }
     rotate(s,s->q,b->qnorm,32,n);
     rotate(s,k,b->knorm,8,n);
     // Projections and the FFN share one weight pass. Attention visits
     // each causal segment separately, in order. A rewind moves its new
     // KV rows to the left only, so later inputs remain intact.
-    int fuse=index<s->fused_layers && !raw_q;
+    int fuse=index<s->fused_layers && !rows;
     for (int first=0;first<n;) {
         int pos=s->pos,count=n;
         if (s->positions) {
@@ -328,7 +333,12 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
     if (!fused) {
         norm(s->x,b->post,s->h,n);
         if (q3_project(s,&b->gate,s->h,s->gate,n) || q3_project(s,&b->up,s->h,s->up,n)) return 1;
-        if (raw_q) return 0;
+        if (rows) {
+            if (!rows->residual) return 0;
+            memcpy(rows->residual,s->x,n*Q3_D*sizeof(float));
+            memcpy(rows->gate,s->gate,n*Q3_FF*sizeof(float));
+            memcpy(rows->up,s->up,n*Q3_FF*sizeof(float));
+        }
         activate(s,NULL,n);
         if (q3_project(s,&b->down,s->gate,s->h,n)) return 1;
     }
@@ -337,7 +347,7 @@ static int block(Q3State *s,int index,int n,float *raw_q,float *raw_k) {
 }
 
 static int layer(Q3State *s,int index,int n) {
-    return block(s,index,n,NULL,NULL);
+    return block(s,index,n,NULL);
 }
 
 static void angles(Q3State *s,int n) {
@@ -389,13 +399,29 @@ const float *q3_forward_packed(Q3State *s,const int *ids,const int *positions,in
     return out;
 }
 
-// Activation checkpointing stores only the residual stream at the input
-// of each trainable layer. Rebuild the other rows in tiles during reverse.
+// Always checkpoint the residual entering every trainable layer.
 typedef struct {
     float *inputs,*dx,*dk,*dv;
+    int kept;
     float raw_q[Q3_TILE*Q3_D],raw_k[Q3_TILE*Q3_KV];
     float dq[Q3_TILE*Q3_D],ff[Q3_TILE*Q3_FF];
 } Tape;
+
+// With a frozen prefix, layers [0,first) never touch this state's KV
+// memory. Borrow at most 64 MiB of it for whole tiles. Forward and
+// reverse use the same positions, even on a short final tile.
+enum { SavedWidth=2*Q3_D+Q3_KV+2*Q3_FF };
+static int saved_rows(Q3State *s,Tape *t,int layer,int n,BlockRows *rows) {
+    if (!t || !t->kept) return 0;
+    int pos=(layer-s->lora.first)*s->cap+s->pos;
+    if (pos+n>t->kept) return 0;
+    rows->q=s->cache+pos*SavedWidth;
+    rows->k=rows->q+n*Q3_D;
+    rows->residual=rows->k+n*Q3_KV;
+    rows->gate=rows->residual+n*Q3_D;
+    rows->up=rows->gate+n*Q3_FF;
+    return 1;
+}
 
 typedef struct {
     Q3State *s;
@@ -450,14 +476,22 @@ static int pullback(Q3State *s,const Q3Linear *w,const unsigned short *head,
 
 // For a tile at [pos,pos+n), all later queries have already added their
 // contributions to dk,dv. Earlier queries cannot see these positions.
-static int reverse_queries(Q3State *s,Tape *t,int index,int n,const float *input) {
+static int reverse_queries(Q3State *s,Tape *t,int index,int n,const float *input,BlockRows *rows) {
     const Q3Block *b=s->model->layers+index;
     long span=(long)s->cap*Q3_KV;
     float *k=s->cache+2*index*span;
     float *dx=t->dx+s->pos*Q3_D;
     angles(s,n);
-    memcpy(s->x,input,n*Q3_D*sizeof(float));
-    if (block(s,index,n,t->raw_q,t->raw_k)) return 1;
+    if (saved_rows(s,t,index,n,rows)) {
+        memcpy(s->q,rows->q,n*Q3_D*sizeof(float));
+        rotate(s,s->q,b->qnorm,32,n);
+        memcpy(s->x,rows->residual,n*Q3_D*sizeof(float));
+        memcpy(s->gate,rows->gate,n*Q3_FF*sizeof(float));
+        memcpy(s->up,rows->up,n*Q3_FF*sizeof(float));
+    } else {
+        memcpy(s->x,input,n*Q3_D*sizeof(float));
+        if (block(s,index,n,rows)) return 1;
+    }
 
     // dx is the residual skip and also the gradient at the down projection.
     memset(t->ff,0,n*Q3_FF*sizeof(float));
@@ -471,7 +505,7 @@ static int reverse_queries(Q3State *s,Tape *t,int index,int n,const float *input
     if (pullback(s,&b->o,NULL,dx,s->a,n)) return 1;
     Reverse job={s,t,k,k+span,n};
     q_parallel(attention_back,&job);
-    unrotate(s,t->raw_q,b->qnorm,t->dq,32,n);
+    unrotate(s,rows->q,b->qnorm,t->dq,32,n);
     return 0;
 }
 
@@ -481,7 +515,8 @@ static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,fl
     const Q3Lora *l=&s->lora;
     float *dx=t->dx+s->pos*Q3_D;
     float *dk=t->dk+s->pos*Q3_KV,*dv=t->dv+s->pos*Q3_KV;
-    if (!keys_only && reverse_queries(s,t,index,n,input)) return 1;
+    BlockRows rows={t->raw_q,t->raw_k};
+    if (!keys_only && reverse_queries(s,t,index,n,input,&rows)) return 1;
     norm(input,b->input,s->x,n);
     // Later queries have already added their contributions to dk and
     // dv. Reconstruct the raw key only when propagating to another layer.
@@ -490,7 +525,7 @@ static int reverse_tile(Q3State *s,Tape *t,int index,int n,const float *input,fl
             angles(s,n);
             if (q3_project(s,&b->k,s->x,t->raw_k,n)) return 1;
         }
-        unrotate(s,t->raw_k,b->knorm,dk,8,n);
+        unrotate(s,rows.k,b->knorm,dk,8,n);
     }
     memset(s->h,0,n*Q3_D*sizeof(float));
     int rank=l->rank;
@@ -582,7 +617,10 @@ static int objective_tile(Q3State *s,const int *ids,int length,int start,const f
         }
         if (j==Q3_LAYERS-1 && pos+n<start) {
             if (final_prefix(s,n)) return 1;
-        } else if (layer(s,j,n)) return 1;
+        } else {
+            BlockRows rows;
+            if (block(s,j,n,saved_rows(s,t,j,n,&rows) ? &rows : NULL)) return 1;
+        }
     }
     s->pos+=n;
     int skip=start>pos+1 ? start-pos-1 : 0;
@@ -620,13 +658,18 @@ int q3_objective(const Q3Model *m,const Q3Lora *lora,const int *ids,int count,in
     Tape *t=NULL;
     int bad=1;
     if (!s || !logits || (lora->weights && q3_attach(s,lora))) goto done;
-    // Backward recomputes softmax probabilities and raw gate/up values.
+    // Backward recomputes softmax probabilities and any uncached tiles.
     // In adapted blocks use the same host attention and activation
     // arithmetic on both passes, retaining device matrix projections.
     s->fused_layers=first;
     if (grad) {
         t=calloc(1,sizeof(Tape));
         if (!t) goto done;
+        if (prefix) {
+            int room=(long)first*2*Q3_KV*length/SavedWidth;
+            int limit=64*1024*1024/(sizeof(float)*SavedWidth);
+            t->kept=room<limit ? room : limit;
+        }
         t->inputs=malloc(sizeof(float)*(Q3_LAYERS-first)*length*Q3_D);
         t->dx=calloc(length*Q3_D,sizeof(float));
         t->dk=malloc(sizeof(float)*length*Q3_KV);

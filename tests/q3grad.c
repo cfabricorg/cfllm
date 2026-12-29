@@ -79,6 +79,16 @@ int main(int argc,char **argv) {
     if (q3_rewind(frozen,N-4) || q3_prefix(frozen,ids,N,a.first,prefix)) return 1;
     q3_free(frozen);
     if (q3_objective(&m,&a,ids,N+1,N-1,prefix,grad,&loss,&exact)) return 1;
+    // Starting at embeddings uses every KV slot and forces tile replay.
+    // The frozen-prefix path borrows spare KV slots for the same backward pass.
+    static float replay[Count];
+    double reference=0;
+    int match=0;
+    if (q3_objective(&m,&a,ids,N+1,N-1,NULL,replay,&reference,&match) ||
+        reference!=loss || match!=exact || memcmp(grad,replay,sizeof(grad))) {
+        fprintf(stderr,"Saved and replayed training blocks differ\n");
+        return 1;
+    }
     printf("Two-block loss %.8f\n",loss);
     fflush(stdout);
     int q=Rank*Q3_D;
