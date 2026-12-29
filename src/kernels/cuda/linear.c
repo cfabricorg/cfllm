@@ -20,6 +20,17 @@ LOCAL float fp4_value(unsigned code) {
     return cf_cuda_uint_as_float(((code&8)<<28)|(mag ? bits : 0));
 }
 
+LOCAL float nv_pair(const float *x,float lo,float hi) {
+#ifdef CFLLM_HIP_KERNELS
+    return lo*x[0]+hi*x[1];
+#else
+    // Each activation row is aligned and has a multiple of 16 columns.
+    // Round the odd product first to retain the scalar FMA ordering.
+    unsigned long long pair=cf_cuda_load_f32x2(x);
+    return hi*cf_cuda_uint_as_float(pair>>32)+lo*cf_cuda_uint_as_float(pair);
+#endif
+}
+
 GRID void linear(const unsigned char *w,const unsigned char *scales,float factor,
                  unsigned rows,unsigned cols,const float *x,float *out,unsigned n,unsigned type) {
     unsigned lane=cf_cuda_lane(), warp=__cf_tid()/32;
@@ -51,7 +62,7 @@ GRID void linear(const unsigned char *w,const unsigned char *scales,float factor
             float scale=e ? cf_cuda_uint_as_float(((e+120)<<23)|((s&7)<<20)) : s*(1.0f/512);
             if (s>=127) scale=cf_cuda_uint_as_float(0x7fc00000u);
             float lo=fp4_value(pair),hi=fp4_value(pair>>4);
-#define NV(v) (scale*(lo*(v)[2*j]+hi*(v)[2*j+1]))
+#define NV(v) (scale*nv_pair((v)+2*j,lo,hi))
             ACCUMULATE(NV);
 #undef NV
         }
