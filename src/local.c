@@ -289,10 +289,14 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     const char *label=o->chat ? "chat" : "completion";
     if (s && s->cuda) label=o->chat ? "chat (CUDA)" : "completion (CUDA)";
     if (qwen) q_report(g,label);
-    else report_rate(label,start,generated);
+    else if (!gemma) report_rate(label,start,generated);
     GenerationTiming timing;
-    generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : 0,generated,0,start,
+    generation_timing(&timing,prompt,qwen ? g->cached : qwen3 ? q3_cached() : gemma ? gc->cached : 0,generated,0,start,
                       qwen ? g->first : first,qwen ? g->last : last);
+    if (gemma && !quiet)
+        fprintf(stderr,"Gemma 4 prompt: %d new, %d cached in %.3f s; decode: %d tokens in %.3f s (%.2f tok/s)\n",
+                timing.prompt_n,gc->cached,timing.prompt_ms/1000,timing.predicted_n,
+                timing.predicted_ms/1000,timing.predicted_per_second);
     if (deferred && send_text(o->fd,headers)) return;
     finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing);
 }

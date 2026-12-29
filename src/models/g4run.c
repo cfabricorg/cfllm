@@ -19,6 +19,7 @@ extern float cf_dot(const float *,const float *,int);
 
 typedef struct {
     int pos,cap,best,pending;
+    int *prompt,count,earliest;
     Sampling sampling;
     unsigned rng;
     G4Cuda *gpu;
@@ -176,11 +177,17 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best) {
         if (*best<0) return 1;
     }
     s->pos+=n;
+    // Once local K/V wraps, an earlier prefix may no longer have its
+    // complete prior window. Keep this bound across successive rewinds.
+    int first=s->pos-G4_RING+G4_WINDOW;
+    if (first>s->earliest) s->earliest=first;
     return 0;
 }
 
 static int prepare(const G4Model *m,State *s,int cap,int device) {
     s->cap=cap;
+    s->prompt=malloc(cap*sizeof(int));
+    if (!s->prompt) return 1;
     if (device==DEVICE_CUDA) {
         int rc=cuda_g4_open(m,s->cap,&s->gpu);
         if (rc==CUDA_NEEDS_STAGING) {
@@ -205,13 +212,23 @@ static void release(State *s) {
     if (!s) return;
     if (s->linear) linear_close();
     cuda_g4_close(s->gpu);
+    free(s->prompt);
     free(s->scores);
     free(s->cache);
     free(s);
 }
 
-static int prefill(const G4Model *m,State *s,const int *ids,int n) {
-    s->pos=0;
+static int prefill(const G4Model *m,State *s,const int *ids,int n,int *cached) {
+    // Reuse only full, identical prompt tiles. Leave the final tile to
+    // predict token one with the new request's sampling settings.
+    int reuse=0;
+    while (reuse<s->count && reuse<n-1 && ids[reuse]==s->prompt[reuse]) reuse++;
+    reuse-=reuse%G4_TILE;
+    if (reuse<s->earliest) reuse=0;
+    if (!reuse) s->earliest=0;
+    if (cached) *cached=reuse;
+    s->count=0;
+    s->pos=reuse;
     s->pending=0;
     while (s->pos<n) {
         int count=n-s->pos;
@@ -220,11 +237,16 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n) {
         if (count>contiguous) count=contiguous;
         if (forward(m,s,ids+s->pos,count,s->pos+count==n ? &s->best : NULL)) return 1;
     }
+    memcpy(s->prompt,ids,n*sizeof(int));
+    s->count=n;
     return 0;
 }
 
 static int next_token(const G4Model *m,State *s) {
-    if (s->pending && forward(m,s,&s->best,1,&s->best)) return -1;
+    if (s->pending && forward(m,s,&s->best,1,&s->best)) {
+        s->count=0;
+        return -1;
+    }
     if (s->best==1 || s->best==106 || s->best==50) return 0;
     s->pending=1;
     return 1;
@@ -242,7 +264,7 @@ int g4_start(const char *path,int device,int cap) {
         return 1;
     }
     if (!quiet) fprintf(stderr,"Gemma 4 31B on %s, %d tokens\n",
-                        device==DEVICE_CUDA ? "CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",cap);
+                        worker->gpu ? "CUDA" : device==DEVICE_CUDA ? "staged CUDA" : device==DEVICE_HIP ? "CPU+HIP" : "CPU",cap);
     return 0;
 }
 
@@ -252,7 +274,7 @@ int g4_begin_chat(G4Chat *chat,const char *json,int limit) {
     if (limit<1 || limit>worker->cap-chat->n+1) return -3;
     worker->sampling=chat->sampling;
     worker->rng=chat->sampling.seed<0 ? (unsigned)time(NULL) : (unsigned)chat->sampling.seed;
-    return prefill(&model,worker,chat->ids,chat->n) ? -2 : chat->n;
+    return prefill(&model,worker,chat->ids,chat->n,&chat->cached) ? -2 : chat->n;
 }
 
 int g4_begin(const char *json,int limit) {
@@ -271,7 +293,7 @@ int g4_next_id(void) {
 static int generate(const G4Model *m,State *s,const int *ids,int n,int limit,int device) {
     if (prepare(m,s,n+limit-1,device)) return 1;
     double start=seconds();
-    if (prefill(m,s,ids,n)) return 1;
+    if (prefill(m,s,ids,n,NULL)) return 1;
     int generated=0;
     while (generated<limit) {
         int rc=next_token(m,s);

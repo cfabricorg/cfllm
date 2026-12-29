@@ -67,6 +67,13 @@ try:
     answer = "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"])
     assert answer.strip().rstrip(".") == "Paris", raw
     assert chunks[-1]["usage"]["prompt_tokens"] > reply["usage"]["prompt_tokens"]
+    repeated = json.loads(request(chat, dict(body, messages=messages, max_tokens=6)))
+    assert repeated["choices"][0]["message"]["content"] == answer
+    assert repeated["usage"]["prompt_tokens"] == chunks[-1]["usage"]["prompt_tokens"]
+    assert 0 < repeated["timings"]["prompt_n"] <= 32 < repeated["usage"]["prompt_tokens"]
+    fresh = json.loads(request(chat, body))
+    assert fresh["timings"]["prompt_n"] == fresh["usage"]["prompt_tokens"]
+    assert fresh["choices"] == reply["choices"]
     print("Gemma 4 CUDA warmup, chat, history, streaming and request validation passed")
 finally:
     proc.terminate()

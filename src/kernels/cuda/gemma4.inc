@@ -25,7 +25,7 @@ struct G4Cuda {
     G4Control *host,*device;
     G4Work *work;
     float *partial;
-    int pos,cap,used;
+    int pos,cap,used,touched;
     void *pack,*mma4,*mma6;
     void *q4,*q6,*norm,*rope,*attend,*merge,*act,*top;
 };
@@ -178,9 +178,9 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
 
 int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
                     const float *global,int *best,float *scores) {
-    if (!g || (pos && pos!=g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
+    if (!g || (pos<0 || pos>g->pos) || n<1 || n>G4_TILE || n>g->cap-pos || !x || !local || !global) return 1;
     if (pos%G4_RING+n>G4_RING) return 1;
-    // A new prompt starts at zero. Causal attention only reads rows written since then.
+    // The host checks both prefix identity and the retained local window before rewinding.
     g->pos=pos;
     G4Work *s=g->work;
     const G4Model *m=g->m;
@@ -192,7 +192,7 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
     // On the first mapped pass, fault in each layer as the GPU works on
     // earlier ones. Bound the queue so that reading the rest of the file
     // cannot evict the first layers before the GPU even starts on them.
-    long page=!g->weights && !pos ? getpagesize() : 0;
+    long page=!g->weights && !g->touched ? getpagesize() : 0;
     float *kv=s->cache;
     for (int i=0;i<G4_LAYERS && !bad;i++) {
         const G4Layer *b=m->layers+i;
@@ -228,6 +228,7 @@ int cuda_g4_forward(G4Cuda *g,int pos,int n,const float *x,const float *local,
         }
         *best=(int)scores[HEAD_ROWS*HEAD_PARTS+chosen];
     }
+    g->touched=1;
     g->pos+=n;
     return 0;
 }
