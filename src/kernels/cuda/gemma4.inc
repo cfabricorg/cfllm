@@ -12,8 +12,10 @@ typedef struct {
 } G4Work;
 
 // Every enqueued grid reads a distinct record until the tile completes.
-// Up to seven additional operand packs per layer during prefill.
-enum { G4_GRIDS=21*G4_LAYERS+3 };
+// Prefill uses four packs and at most fourteen other grids per layer.
+// Global layers skip the V projection, leaving room for a merge.
+// Decode may merge local attention too, but skips all four packs.
+enum { G4_GRIDS=18*G4_LAYERS+3 };
 typedef struct {
     unsigned long args[G4_GRIDS][8];
     float winners[2*HEAD_ROWS*HEAD_PARTS],logits[G4_VOCAB];
@@ -134,20 +136,26 @@ static int g4_grid(G4Cuda *g,void *fn,int blocks,int threads,const unsigned long
     return enqueue(fn,g->device->args[i],blocks,threads,WORKER_STREAM);
 }
 
-static int g4_project(G4Cuda *g,const G4Matrix *w,const float *x,float *y,int n) {
+// Pack once per input. The packed buffer stays valid for all subsequent
+// projections of that input until the next g4_input on the same stream.
+static const void *g4_input(G4Cuda *g,const float *x,int cols,int n) {
+    if (!g->pack || n<8) return x;
+    unsigned *packed=g->work->packed;
+    unsigned long args[]={(unsigned long)x,(unsigned long)packed,cols,n};
+    if (g4_grid(g,g->pack,((n+15)/16)*(cols/16),128,args,sizeof(args))) return NULL;
+    return packed;
+}
+
+static int g4_project(G4Cuda *g,const G4Matrix *w,const void *x,float *y,int n) {
+    if (!x) return 1;
     unsigned long args[]={g4_weight(g,w->data),(unsigned long)x,(unsigned long)y,w->rows,w->cols,n,0,0};
     if (n==1) {
         // The sliced kernels take one vector per matrix. A single slice
         // with no expert IDs or input stride covers a dense decode row.
         return g4_grid(g,w->type==GG_Q4_K ? g->mv4 : g->mv6,(w->rows+3)/4,128,args,sizeof(args));
     }
-    if (g->pack && n>=8) {
-        int tiles=(n+15)/16;
-        args[1]=(unsigned long)g->work->packed;
-        unsigned long pack[]={(unsigned long)x,args[1],w->cols,n};
-        return g4_grid(g,g->pack,tiles*(w->cols/16),128,pack,sizeof(pack)) ||
-               g4_grid(g,w->type==GG_Q4_K ? g->mma4 : g->mma6,w->rows/32,128,args,sizeof(args));
-    }
+    if (x==g->work->packed)
+        return g4_grid(g,w->type==GG_Q4_K ? g->mma4 : g->mma6,w->rows/32,128,args,sizeof(args));
     int warps=w->rows*((n+3)/4);
     return g4_grid(g,w->type==GG_Q4_K ? g->q4 : g->q6,(warps+3)/4,128,args,sizeof(args));
 }
@@ -179,20 +187,22 @@ static int g4_layer(G4Cuda *g,const G4Layer *b,float *keys,float *values,int n) 
     unsigned long merge[]={(unsigned long)g->partial,0,(unsigned long)s->a,
                            parts,n*G4_HEADS,b->width,b->width};
     unsigned long act[]={(unsigned long)s->gate,(unsigned long)s->up,n*G4_FF};
-    return g4_norm(g,n,s->x,b->input,s->h,0,NULL) ||
-           g4_project(g,&b->q,s->h,s->q,n) ||
-           g4_project(g,&b->k,s->h,k,n) ||
-           (b->v.data && g4_project(g,&b->v,s->h,v,n)) ||
-           g4_grid(g,g->rope,n*(G4_HEADS+b->kv/b->width),b->width/2,rope,sizeof(rope)) ||
-           g4_grid(g,g->attend,n*G4_HEADS*parts,256,attn,sizeof(attn)) ||
-           (parts>1 && g4_grid(g,g->merge,n*G4_HEADS*b->width/128,128,merge,sizeof(merge))) ||
-           g4_project(g,&b->o,s->a,s->h,n) ||
-           g4_norm(g,n,s->h,b->post,s->x,1,NULL) ||
-           g4_norm(g,n,s->x,b->ffn,s->h,0,NULL) ||
-           g4_project(g,&b->gate,s->h,s->gate,n) ||
-           g4_project(g,&b->up,s->h,s->up,n) ||
+    if (g4_norm(g,n,s->x,b->input,s->h,0,NULL)) return 1;
+    const void *input=g4_input(g,s->h,G4_D,n);
+    if (g4_project(g,&b->q,input,s->q,n) ||
+        g4_project(g,&b->k,input,k,n) ||
+        (b->v.data && g4_project(g,&b->v,input,v,n)) ||
+        g4_grid(g,g->rope,n*(G4_HEADS+b->kv/b->width),b->width/2,rope,sizeof(rope)) ||
+        g4_grid(g,g->attend,n*G4_HEADS*parts,256,attn,sizeof(attn)) ||
+        (parts>1 && g4_grid(g,g->merge,n*G4_HEADS*b->width/128,128,merge,sizeof(merge))) ||
+        g4_project(g,&b->o,g4_input(g,s->a,b->o.cols,n),s->h,n) ||
+        g4_norm(g,n,s->h,b->post,s->x,1,NULL) ||
+        g4_norm(g,n,s->x,b->ffn,s->h,0,NULL)) return 1;
+    input=g4_input(g,s->h,G4_D,n);
+    return g4_project(g,&b->gate,input,s->gate,n) ||
+           g4_project(g,&b->up,input,s->up,n) ||
            g4_grid(g,g->act,n*G4_FF/256,256,act,sizeof(act)) ||
-           g4_project(g,&b->down,s->gate,s->h,n) ||
+           g4_project(g,&b->down,g4_input(g,s->gate,G4_FF,n),s->h,n) ||
            g4_norm(g,n,s->h,b->out,s->x,1,b->scale);
 }
 
