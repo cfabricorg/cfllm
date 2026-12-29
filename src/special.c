@@ -266,9 +266,16 @@ static int story_vocab_file(Vocabulary *v,const char *path) {
 }
 
 int vocabulary_load(Vocabulary *v,const char *source) {
+    char target[1024];
+    return vocabulary_target(v,source,target);
+}
+
+// Keep the target path separate from a profile's tokenizer and draft.
+int vocabulary_target(Vocabulary *v,const char *source,char target[1024]) {
     char cache[1024];
     const char *path=model_path(source,cache);
-    if (!path) return 1;
+    if (!path || strlen(path)>=1024) return 1;
+    strcpy(target,path);
     struct stat st;
     if (!stat(path,&st) && S_ISDIR(st.st_mode)) return directory(v,path);
     if (!strcmp(path,"inkling:sq15")) return ink_vocab(v,INK_PATH);
@@ -288,11 +295,14 @@ int vocabulary_load(Vocabulary *v,const char *source) {
     }
     Config cfg={0};
     if (read_config(path,&cfg)) return 1;
+    strcpy(target,cfg.weights);
     if (cfg.snapshot) return directory(v,cfg.tokenizer);
     if (cfg.profile==PROFILE_QWEN3) return directory(v,cfg.weights);
     if (cfg.profile==PROFILE_INKLING) return ink_vocab(v,cfg.weights);
     if (*cfg.tokenizer) return story_vocab_file(v,cfg.tokenizer);
     if (!*cfg.weights) { fprintf(stderr,"No local tokenizer in %s\n",path); return 1; }
     path=model_path(cfg.weights,cache);
-    return !path || gguf_vocab(v,path);
+    if (!path) return 1;
+    strcpy(target,path);
+    return gguf_vocab(v,path);
 }

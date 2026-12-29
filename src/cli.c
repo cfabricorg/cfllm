@@ -1,6 +1,7 @@
 #include "cli.h"
 #include "output.h"
 #include "vocabulary.h"
+#include "capabilities.h"
 #include "experts.h"
 #include "config.h"
 #include "environment.h"
@@ -120,6 +121,8 @@ static const Command commands[]={
         "  --tokenizer and --draft require a pack. --check validates files offline.\n"
         "  Add --verify for the complete pack digest.",pull_model},
     {"inspect","Show model, tokenizer or activity statistics","inspect MODEL\n"
+        "  cfllm inspect --caps MODEL [--mmproj FILE]   Capability markers and dedicated tensors\n"
+        "  cfllm inspect --cap NAME MODEL   List matching controls, e.g. tools, voice, image\n"
         "  cfllm inspect --special MODEL   List special token IDs, types and spellings\n"
         "  cfllm inspect --languages MODEL   Summarize nonempty groups with examples\n"
         "  cfllm inspect --vocab [SPEC] MODEL [--limit N]   List tokens and protected IDs\n"
@@ -319,6 +322,9 @@ int main(int argc,char **argv) {
         for (int i=2;i<argc;i++) if (!strcmp(argv[i],"--experts") || !strcmp(argv[i],"--expert") ||
                                    !strncmp(argv[i],"--expert-",9))
             return inspect_experts(argc,argv);
+        for (int i=2;i<argc;i++)
+            if (!strcmp(argv[i],"--caps") || !strcmp(argv[i],"--capabilities") || !strcmp(argv[i],"--cap"))
+                return inspect_capabilities(argc,argv);
         for (int i=2;i<argc;i++)
             if (!strcmp(argv[i],"--special") || !strcmp(argv[i],"--special-tokens") ||
                 !strcmp(argv[i],"--vocab") || !strcmp(argv[i],"--tokens") ||

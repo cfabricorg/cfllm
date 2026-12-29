@@ -339,3 +339,29 @@ pair has its own counts, probabilities and display limit. The same
 `--min-hits` and `--sort` options apply. These are associations along the
 forward pass. The model combines contributions before the next router
 makes its own selection.
+
+## Inspect model capabilities
+
+```sh
+./cfllm inspect --caps etc/qwen4.toml
+./cfllm inspect --cap tools etc/gemma4.toml
+./cfllm inspect --caps glm-4.6v-flash --mmproj glm-4.6v-flash:mmproj
+./cfllm -j inspect --caps etc/qwen4-exuo.toml
+```
+
+Compare protected tokenizer markers with dedicated tensor counts and
+payload sizes. The inventory recognizes common control spellings and
+module names in GGUF and SafeTensors. It needs no GPU. Zero means no
+matching evidence in the files inspected. Check the [API guide](api.md)
+for the features the local decoder implements.
+
+Image and video can use the same vision encoder. Audio and voice separate
+audio markers from speech synthesis (TTS). Tools, chat, thinking and
+fill-in-the-middle (FIM) can use shared text weights. MTP counts embedded
+multi-token prediction weights. The external draft stays outside the
+inventory. Include an external GGUF projector explicitly with `--mmproj`.
+
+The text table shows one example per row by default. Use `--cap NAME` for
+a single row with every marker or `--limit 0` for all rows with all markers.
+JSON lists every matching ID and spelling by default. Its `bytes` field
+is `null` for a GGUF tensor encoding of unknown size.

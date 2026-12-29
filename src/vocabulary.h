@@ -14,6 +14,7 @@ typedef struct {
 } Vocabulary;
 
 int vocabulary_load(Vocabulary *v,const char *source);
+int vocabulary_target(Vocabulary *v,const char *source,char target[1024]);
 void vocabulary_free(Vocabulary *v);
 int vocabulary_select(Vocabulary *v,const char *spec);
 void vocabulary_help(void);
