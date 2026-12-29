@@ -56,6 +56,12 @@ def cli(*args, ok=True, offline=False):
 requests = []
 with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Download) as http:
     threading.Thread(target=http.serve_forever, daemon=True).start()
+    listing = cli("pull", "--list", offline=True)
+    rows = {line.split()[0]: line.split()[1:] for line in listing.splitlines()[1:]}
+    assert rows["glm-4.7-flash"][0] == "18.31"
+    assert rows["sophon:4b"][0] == "2.50"
+    assert rows["glm-4.6v-flash:mmproj"][1].endswith("/mmproj-F16.gguf")
+    assert not (Path(tmp) / "build").exists()
     url = f"http://127.0.0.1:{http.server_port}"
     link = url + "/download?id=1&file=weights"
     path = cli("pull", link, "--sha256", digest)

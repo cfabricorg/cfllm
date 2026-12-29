@@ -17,28 +17,28 @@
     "c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf"
 #define GEMMA_SHA "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
 
-static const struct { const char *name,*url,*sha; } pins[]={
-    {"gemma4:31b",GEMMA_URL,GEMMA_SHA},
+static const struct { const char *name,*url,*sha; long bytes; } pins[]={
+    {"gemma4:31b",GEMMA_URL,GEMMA_SHA,18323733440L},
     {"glm-4.7-flash","https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/0d32489ecb9db6d2a4fc93bd27ef01519f95474d/GLM-4.7-Flash-Q4_K_M.gguf",
-     "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174"},
+     "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174",18312339808L},
     {"glm-4.6v-flash","https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/resolve/c78a0727cb5ee489db2f218a212f613943023ee8/GLM-4.6V-Flash-Q4_K_M.gguf",
-     "4f06cac67c0ad96cabe4b6a99123f02393e63a4aaacc03486e0939dac0df0f31"},
+     "4f06cac67c0ad96cabe4b6a99123f02393e63a4aaacc03486e0939dac0df0f31",6166578784L},
     {"glm-4.6v-flash:mmproj","https://huggingface.co/unsloth/GLM-4.6V-Flash-GGUF/resolve/c78a0727cb5ee489db2f218a212f613943023ee8/mmproj-F16.gguf",
-     "cbdf92acdfd2cbe3db4a94141d5e9dc60aa39bd7d365da5b3e3bc7366b007761"},
+     "cbdf92acdfd2cbe3db4a94141d5e9dc60aa39bd7d365da5b3e3bc7366b007761",1786960000L},
     {"copaw-flash:9b","https://huggingface.co/bartowski/agentscope-ai_CoPaw-Flash-9B-GGUF/resolve/347aa7b9575ddcb8773381c9604d7b5327e42121/agentscope-ai_CoPaw-Flash-9B-Q4_K_M.gguf",
-     "b52f47b86b7287c63c19379530a4021ed4c50de35be13b81deb655fd73b49329"},
+     "b52f47b86b7287c63c19379530a4021ed4c50de35be13b81deb655fd73b49329",5910783104L},
     {"sky-t1-flash:32b","https://huggingface.co/bartowski/Sky-T1-32B-Flash-GGUF/resolve/e79cdba26f7426e62952450066f5709e05cae36a/Sky-T1-32B-Flash-Q4_K_M.gguf",
-     "ab0cd5e7898d841131b3f2ea2197ab8b7bbfb0b4f2846d32798fd725c63d845f"},
+     "ab0cd5e7898d841131b3f2ea2197ab8b7bbfb0b4f2846d32798fd725c63d845f",19851337088L},
     {"reka-flash:3","https://huggingface.co/bartowski/RekaAI_reka-flash-3-GGUF/resolve/02951df8711b30e85faaa672a4ec4c3c3c6c0e37/RekaAI_reka-flash-3-Q4_K_M.gguf",
-     "8a32d0c9edb872d812223e1f64695fe4fbc2fe143f07e81aa4527003c5e505e0"},
+     "8a32d0c9edb872d812223e1f64695fe4fbc2fe143f07e81aa4527003c5e505e0",13610362624L},
     {"micius-flash","https://huggingface.co/bartowski/zhiman-ai_Micius-Flash-GGUF/resolve/cfdbb77fdb9356a0cfed773609b6e243411995bc/zhiman-ai_Micius-Flash-Q4_K_M.gguf",
-     "c9f79bd3553ba7f2e70d0cc584d2f38a4e4949ad9edf0256afa3351be0e6d113"},
+     "c9f79bd3553ba7f2e70d0cc584d2f38a4e4949ad9edf0256afa3351be0e6d113",17137833760L},
     {"salience-flash","https://huggingface.co/bartowski/vectionlabs_Salience-1.5-Flash-GGUF/resolve/97714dda410dc7fd57be7528dce710d610cf7d22/vectionlabs_Salience-1.5-Flash-Q4_K_M.gguf",
-     "dfcd59d7b2513b20c5ca52d4c69de9171c9a8dafc04a6083cf11aa71db2f42f2"},
+     "dfcd59d7b2513b20c5ca52d4c69de9171c9a8dafc04a6083cf11aa71db2f42f2",18702768704L},
     {"sophon:32b","https://huggingface.co/Xylolabs/Sophon-Realtime-32B-Flash-GGUF/resolve/b930bf05f8edc2590def3832f18a37b6a6282857/Sophon-Realtime-32B-Flash-Q4_K_M.gguf",
-     "64ba04d78da04de3c02ec0a7104cd8587dc4c79b3d17a837ff0295a4c249929e"},
+     "64ba04d78da04de3c02ec0a7104cd8587dc4c79b3d17a837ff0295a4c249929e",19762150752L},
     {"sophon:4b","https://huggingface.co/Xylolabs/Sophon-Realtime-4B-Flash-GGUF/resolve/baf989385031c4fb4d0d7abb0a74465447cd56d7/Sophon-Realtime-4B-Flash-Q4_K_M.gguf",
-     "c01eac9a05ec3ad98766110ef317da4d80a900305ec21098f13f6cbaffea7936"}
+     "c01eac9a05ec3ad98766110ef317da4d80a900305ec21098f13f6cbaffea7936",2497280704L}
 };
 
 static int pin(const char *s) {
@@ -115,10 +115,19 @@ static int normalize(const char *source,char url[8192]) {
     return strncmp(url,"https://",8) && strncmp(url,"http://",7);
 }
 
+static void cache_path(const char *url,char *path) {
+    char key[65];
+    CfPkgSha256 hash;
+    cfpkg_sha256_init(&hash);
+    cfpkg_sha256_update(&hash,url,strlen(url));
+    finish(&hash,key);
+    snprintf(path,1024,"build/models/%s.gguf",key);
+}
+
 static int download(const char *source,const char *sha,char *path) {
     int idx=pin(source);
     if (idx>=0) source=pins[idx].url;
-    char url[8192],key[65],lock[1024],part[1024];
+    char url[8192],lock[1024],part[1024];
     if (normalize(source,url)) {
         fprintf(stderr,"Expected a direct HTTP(S) URL to a GGUF file\n");
         return 1;
@@ -128,11 +137,7 @@ static int download(const char *source,const char *sha,char *path) {
         fprintf(stderr,"Digest differs from pinned %s\n",pins[idx].name);
         return 1;
     }
-    CfPkgSha256 hash;
-    cfpkg_sha256_init(&hash);
-    cfpkg_sha256_update(&hash,url,strlen(url));
-    finish(&hash,key);
-    snprintf(path,1024,"build/models/%s.gguf",key);
+    cache_path(url,path);
     // Only the final rename publishes a checkpoint. Readers can use
     // that immutable file while another process still holds the writer
     // lock. A miss must check again after winning the lock.
@@ -179,6 +184,16 @@ const char *model_path(const char *source,char cache[1024]) {
 int pull_model(int argc,char **argv) {
     char url[8192],path[1024];
     const char *sha=NULL;
+    if (argc==3 && !strcmp(argv[2],"--list")) {
+        puts("Shortcut                 File GB  Source");
+        for (int i=0;i<sizeof(pins)/sizeof(*pins);i++) {
+            struct stat st;
+            cache_path(pins[i].url,path);
+            int cached=!stat(path,&st) && S_ISREG(st.st_mode) && st.st_size==pins[i].bytes;
+            printf("%-23s %7.2f  %s\n",pins[i].name,pins[i].bytes/1e9,cached ? path : pins[i].url);
+        }
+        return 0;
+    }
     if (argc>=5 && !strcmp(argv[argc-2],"--sha256")) {
         sha=argv[argc-1];
         if (strlen(sha)!=64 || strspn(sha,"0123456789abcdefABCDEF")!=64) goto usage;
@@ -201,7 +216,8 @@ int pull_model(int argc,char **argv) {
     puts(path);
     return 0;
 usage:
-    fprintf(stderr,"cfllm pull URL|gemma4:31b|glm-4.7-flash|sophon:4b [--sha256 HEX]\n"
+    fprintf(stderr,"cfllm pull --list\n"
+                   "cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
                    "cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n");
     return 1;
 }

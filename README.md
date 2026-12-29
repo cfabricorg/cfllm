@@ -46,6 +46,8 @@ make fetch-gguf
 Pass a local file, a direct URL or a GitHub file link to `inspect` or
 `run`. To [choose a file on Hugging Face](doc/getting-started.md#pull-a-gguf-or-use-a-local-file),
 use `./cfllm pull OWNER/REPO FILE.gguf`. It prints the cached path.
+Run `./cfllm pull --list` to see shortcuts, download sizes and local
+cache paths without contacting the Hub.
 
 The [Gemma 4 31B shortcut](doc/getting-started.md#gemma-4-31b)
 downloads an 18.32 GB Q4_K_M file once. Use `--cuda` for NVIDIA, `--hip`
