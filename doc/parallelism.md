@@ -521,12 +521,14 @@ belongs to the committed prefix before generating the next proposal.
 For Tensor Core prompt tiles, `g4pack` packs FP16 input pairs in
 16 × 16 fragments and zeroes inactive rows. `g4mma4` and `g4mma6`
 decode Q4_K and Q6_K weights in the warp that consumes them. Eight
-output channels share a warp. A second set of FP32 accumulators reuses
-the weights for tokens 17–32. Check the last partial tile on both sides
-of the 16-token boundary. In `g4long4` and `g4long6` a 128-thread
-block gives each lane three private four-float fragments in shared
-memory and one in registers. Compare 33–64 rows against two short grids
-including every tail width and both weight formats.
+output channels share a warp for up to 32 rows. A second set of FP32
+accumulators reuses the weights for tokens 17–32. Check the last partial
+tile on both sides of the 16-token boundary. In `g4long4` and `g4long6`
+each warp shares the activation registers between two groups of eight
+channels. A 128-thread block reserves 14 KiB for seven private four-float
+fragments per lane. One more fragment stays in registers. Compare all
+64 channels at 33–64 rows against two short grids, including every tail
+width and both weight formats.
 
 For feature fitting, `cf_fit_prefix` matches whole prompt tiles between
 adjacent examples. The replay stays inside the live KV window. Both

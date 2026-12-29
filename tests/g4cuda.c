@@ -10,7 +10,7 @@ typedef struct {
     G4Control control;
     float logits[G4_TILE*G4_VOCAB];
     unsigned packed[2*G4_TILE*G4_FF/2];
-    unsigned char weights[8*G4_FF/256*210];
+    unsigned char weights[64*G4_FF/256*210];
     float x[2*G4_TILE*G4_FF], y[2*G4_TILE*G4_FF+1], w[G4_D], scale;
     float q[3*32*512], k[G4_RING*4096], v[G4_RING*4096];
     float partial[32*32*514];
@@ -58,8 +58,8 @@ static int separate_memory(void *fn) {
 
 static int projection(void *fn,void *mv,void *pack,void *mma,void *wide,int type,int cols) {
     int rows=8, bytes=gg_row_bytes(type,256), stride=gg_row_bytes(type,cols);
-    for (int i=0;i<rows*stride;i++) cpu->weights[i]=i*79+i/11;
-    for (int i=0;i<rows*stride;i+=bytes) {
+    for (int i=0;i<64*stride;i++) cpu->weights[i]=i*79+i/11;
+    for (int i=0;i<64*stride;i+=bytes) {
         unsigned char *p=cpu->weights+i;
         if (type==GG_Q4_K) { p[1]=0x08; p[3]=0x10; }
         else p[209]=0x84;
@@ -68,16 +68,17 @@ static int projection(void *fn,void *mv,void *pack,void *mma,void *wide,int type
     // Every extra row must match a pair of existing projection launches,
     // including the partial fourth fragment. Check the first unused word.
     if (wide) {
-        float ref[8*2*G4_TILE];
+        float ref[64*2*G4_TILE];
         RUN(pack,4*(cols/16),128,ADDR(x),ADDR(packed),cols,2*G4_TILE);
         for (int t=0;t<2*G4_TILE;t+=G4_TILE) {
-            RUN(mma,1,32,ADDR(weights),ADDR(packed)+t*cols*2,ADDR(y),rows,cols,G4_TILE);
-            memcpy(ref+t*rows,cpu->y,G4_TILE*rows*sizeof(float));
+            RUN(mma,2,128,ADDR(weights),ADDR(packed)+t*cols*2,ADDR(y),64,cols,G4_TILE);
+            memcpy(ref+t*64,cpu->y,G4_TILE*64*sizeof(float));
         }
         for (int n=G4_TILE+1;n<=2*G4_TILE;n++) {
-            cpu->y[n*rows]=73;
-            RUN(wide,1,32,ADDR(weights),ADDR(packed),ADDR(y),rows,cols,n);
-            if (memcmp(ref,cpu->y,n*rows*sizeof(float)) || cpu->y[n*rows]!=73) {
+            memset(cpu->y,0xff,n*64*sizeof(float));
+            cpu->y[n*64]=73;
+            RUN(wide,1,128,ADDR(weights),ADDR(packed),ADDR(y),64,cols,n);
+            if (memcmp(ref,cpu->y,n*64*sizeof(float)) || cpu->y[n*64]!=73) {
                 fprintf(stderr,"Wide MMA mismatch for type %d cols=%d n=%d\n",type,cols,n);
                 return 1;
             }

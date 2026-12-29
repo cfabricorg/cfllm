@@ -22,7 +22,7 @@ typedef struct {
 // Every enqueued grid reads a distinct record until the tile completes.
 // Prefill uses four packs and at most fourteen other grids per layer.
 // Global layers skip V. Wide global tiles add two attention grids on
-// up to ten layers and never run together with profiling or distillation.
+// up to ten layers. Profiling uses short tiles, as do the final scores.
 // Decode may merge local attention too, but skips all four packs.
 // Profiling and distillation each add one grid per layer.
 // A mixed prompt and draft can use two head projections. Normalize,
@@ -175,7 +175,10 @@ static int g4_project(G4Cuda *g,const G4Matrix *w,const void *x,float *y,int n) 
     if (x==g->work->packed) {
         void *fn=n>G4_TILE ? (w->type==GG_Q4_K ? g->long4 : g->long6) :
                              (w->type==GG_Q4_K ? g->mma4 : g->mma6);
-        return g4_grid(g,fn,w->rows/32,128,args,sizeof(args));
+        // Each wide warp reuses one activation fragment for 16 channels.
+        // Gemma projections have a whole number of 64-channel blocks.
+        int channels=n>G4_TILE ? 64 : 32;
+        return g4_grid(g,fn,w->rows/channels,128,args,sizeof(args));
     }
     int warps=w->rows*((n+3)/4);
     return g4_grid(g,w->type==GG_Q4_K ? g->q4 : g->q6,(warps+3)/4,128,args,sizeof(args));
