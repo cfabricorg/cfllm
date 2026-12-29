@@ -90,6 +90,14 @@ int main(void) {
     CHECK(guide_accepts(args,"{\"n\":2}") && !guide_accepts(args,"{\"n\":1,\"n\":2}"));
     CHECK(!guide_accepts(args,"{\"n\":1") && guide_accepts(args,"{\"n\":-1}"));
     guide_free(args);
+    args=guide_parameters("{\"type\":\"object\",\"properties\":{\"reads\":{\"type\":\"array\","
+        "\"items\":{\"type\":\"object\"},\"minItems\":1,\"maxItems\":2},\"empty\":{\"type\":\"array\",\"maxItems\":0}}}");
+    CHECK(args && guide_accepts(args,"{\"reads\":[{}],\"empty\":[]}"));
+    CHECK(guide_accepts(args,"{\"reads\":[{},{}]}") && !guide_accepts(args,"{\"empty\":[0]}"));
+    CHECK(!guide_accepts(args,"{\"reads\":[]}") && !guide_accepts(args,"{\"reads\":[{},{},{}]}"));
+    guide_free(args);
+    CHECK(!guide_parameters("{\"properties\":{\"q\":{\"type\":\"array\",\"minItems\":2,\"maxItems\":1}}}"));
+    CHECK(!guide_parameters("{\"properties\":{\"q\":{\"type\":\"array\",\"maxItems\":-1}}}"));
     args=guide_parameters(NULL);
     CHECK(guide_accepts(args,"{}") && !guide_accepts(args,"{\"x\":3}"));
     guide_free(args);

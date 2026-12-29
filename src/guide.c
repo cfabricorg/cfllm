@@ -13,6 +13,7 @@ enum { DEPTH=32, OPTIONS=64 };
 typedef struct Rule Rule;
 struct Rule {
     int type, count, closed, single;
+    int min_items, max_items, bounded;
     uint64_t required;
     Rule *items, *next;
     char *key[OPTIONS];
@@ -22,7 +23,7 @@ static Rule any={.type=ANY}, object={.type=OBJECT}, string_rule={.type=STRING};
 typedef struct {
     Rule *rule;
     uint64_t used;
-    int array;
+    int array, elements;
 } Frame;
 enum { VALUE, KEY, COLON, AFTER, ELEMENT, TEXT, MATCH, DIGITS, DONE };
 typedef struct {
@@ -84,6 +85,16 @@ static int add(Rule *r,char *key,Rule *child) {
     return 1;
 }
 
+static int item_bound(Json *j,size_t i,int *value) {
+    if (!i) return 1;
+    const char *p=j->text+j->tokens[i].start;
+    char *end;
+    long n=strtol(p,&end,10);
+    if (p==end || end!=j->text+j->tokens[i].end || n<0 || n>2147483647) return 0;
+    *value=n;
+    return 1;
+}
+
 // Declared properties form a closed set. An untyped object without
 // properties stays open unless additionalProperties is explicitly false.
 static Rule *compile(Guide *g,Json *j,size_t schema,int depth,int strict) {
@@ -102,13 +113,17 @@ static Rule *compile(Guide *g,Json *j,size_t schema,int depth,int strict) {
         (extra && !json_is(j,extra,'f') && !json_is(j,extra,'t'))) return NULL;
     if (strict) for (size_t i=schema+1;i<j->tokens[schema].next;i=j->tokens[i+1].next) {
         const char *keys[]={"type","properties","required","items","additionalProperties","enum",
-            "const","description","title","default","examples","$schema","$id","$comment",NULL};
+            "const","description","title","default","examples","$schema","$id","$comment","minItems","maxItems",NULL};
         int k=0;
         while (keys[k] && !eq(j,i,keys[k])) k++;
         if (!keys[k]) return NULL;
     }
     Rule *r=new_rule(g,type);
     if (!r) return NULL;
+    size_t max=json_get(j,schema,"maxItems");
+    r->bounded=max!=0;
+    if (!item_bound(j,json_get(j,schema,"minItems"),&r->min_items) ||
+        !item_bound(j,max,&r->max_items) || (max && r->min_items>r->max_items)) return NULL;
     if (values || one) {
         if ((values && one) || props || items || req) return NULL;
         for (size_t i=one ? one : json_first(j,values);i;i=one ? 0 : json_next(j,values,i)) {
@@ -212,17 +227,27 @@ static int advance(Cursor *c,int ch) {
         Rule *r=f->rule;
         if (ch==',') {
             if (r->single || (!f->array && r->closed && f->used==mask(r))) return 0;
-            if (f->array) { c->mode=VALUE; c->rule=r->items ? r->items : &any; }
+            if (f->array) {
+                if (r->bounded && f->elements>=r->max_items) return 0;
+                f->elements++;
+                c->mode=VALUE; c->rule=r->items ? r->items : &any;
+            }
             else c->mode=KEY;
             return 1;
         }
-        if (ch!=(f->array ? ']' : '}') || (!f->array && (r->required&~f->used))) return 0;
+        if (ch!=(f->array ? ']' : '}') ||
+            (f->array ? f->elements<r->min_items : (r->required&~f->used)!=0)) return 0;
         c->depth--; finish(c);
         return 1;
     }
     if (c->mode==COLON) { c->mode=VALUE; return ch==':'; }
     if (c->mode==ELEMENT) {
-        if (ch==']') { c->depth--; finish(c); return 1; }
+        if (ch==']') {
+            if (f->rule->min_items) return 0;
+            c->depth--; finish(c); return 1;
+        }
+        if (f->rule->bounded && !f->rule->max_items) return 0;
+        f->elements=1;
         c->mode=VALUE;
         c->rule=f->rule->items ? f->rule->items : &any;
     }
