@@ -85,12 +85,15 @@ int main(int argc,char **argv) {
         // A complete dense prefix, then three dense queries followed by
         // five sparse queries. The serial path changes layout mid-tile.
         for (int i=0; i<2048; i+=Q_TILE) {
-            // Include full dense tiles before the mixed tile and sparse
-            // rows. The block projects the same index layout throughout.
+            // Cross into sparse attention in a five-row tail, then
+            // repeat with a full block from the same dense prefix.
             if (i==2016 && q_prompt_enabled(serial)) {
-                QState *early=q_clone_prefix(serial,0);
-                if (!early || prompt(early,ids,Q_PROMPT_MAX,a,b)) return 1;
-                q_free(early);
+                int lengths[]={2048-i+5,Q_PROMPT_MAX};
+                for (int j=0;j<2;j++) {
+                    QState *early=q_clone_prefix(serial,0);
+                    if (!early || prompt(early,ids,lengths[j],a,b)) return 1;
+                    q_free(early);
+                }
             }
             if (q_tile(serial,ids+(i/8%2)*8,Q_TILE,0,NULL,NULL)<0) return 1;
         }
