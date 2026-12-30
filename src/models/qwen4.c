@@ -1992,8 +1992,8 @@ static int prepare_ple(Layer *l,PleWeights *p) {
     return 0;
 }
 
-static int ngram(const PleWeights *p,QState *s,int token,float *out) {
-    int ids[]={token,s->previous[0],s->previous[1]};
+static int ngram(const PleWeights *p,int token,int previous,int older,float *out) {
+    int ids[]={token,previous,older};
     if (ids[1]==eos_id) ids[2]=eos_id;
     unsigned long term[3];
     for (int i=0; i<3; i++)
@@ -2011,6 +2011,11 @@ static int ngram(const PleWeights *p,QState *s,int token,float *out) {
         const Tensor *shard=p->shard+id/SHARD_ROWS;
         long row=id%SHARD_ROWS;
         if (row>=shard->shape[0]) return 1;
+        if (!out) {
+            Tensor view={.data=shard->data+row*128,.bytes=128};
+            tensor_prefetch(&view);
+            continue;
+        }
         const unsigned char *data=(const unsigned char *)shard->data+row*128;
         for (int j=0; j<128; j++) {
             int u=data[j];
@@ -2019,6 +2024,18 @@ static int ngram(const PleWeights *p,QState *s,int token,float *out) {
         }
     }
     return 0;
+}
+
+// Each target token needs sixteen sparse 128-byte rows at layer one.
+// Queue their reads together before layer zero. Only ple() commits IDs.
+static void prefetch_ple(const QState *s,const int *ids,int rows) {
+    if (!gpu || gguf_source || !ple_weights.ready) return;
+    int previous=s->previous[0],older=s->previous[1];
+    for (int i=0;i<rows;i++) {
+        if (ngram(&ple_weights,ids[i],previous,older,NULL)) return;
+        older=previous;
+        previous=ids[i];
+    }
 }
 
 // Compute the whole row before updating the ring. Keeping exp out of
@@ -2041,7 +2058,7 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
     if (!p->ready && prepare_ple(l,p)) return 1;
     float input[Q_TILE*2048], keys[Q_TILE*8192], values[Q_TILE*2048];
     for (int r=0; r<n; r++) {
-        if (ngram(p,s,ids[r],input+r*2048)) return 1;
+        if (ngram(p,ids[r],s->previous[0],s->previous[1],input+r*2048)) return 1;
         s->previous[1]=s->previous[0];
         s->previous[0]=ids[r];
     }
@@ -2332,6 +2349,7 @@ int q_prompt_block(QState *s,const int *ids,int rows,float *taps) {
     int start=s->pos;
     for (int r=0; r<rows; r++)
         if (embedding(&l,vocab_size,ids[r],w->x+r*8192)) return -1;
+    prefetch_ple(s,ids,rows);
     // A later tile in this block must never grow KV under queued readers.
     for (int i=0; i<10; i++) if (reserve(s->kv+i,start+rows)) return -1;
     for (int i=0; i<40; i++) {
@@ -2377,6 +2395,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
         if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
+    prefetch_ple(s,ids,n);
     int winner=-1;
     Q4Pending pending={0};
     if (gguf_source && gguf_source->finish && !expert_probe && !expert_policy.active &&

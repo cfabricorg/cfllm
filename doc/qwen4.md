@@ -399,7 +399,9 @@ On CUDA, the calling thread reads the target's routed experts with one temporary
 helper when `threads` exceeds one. The helper exits before the server
 starts listening. This reads about 16 GiB on Exuo. The workers share the same
 read-only mappings. Sparse embedding tables and the MTP expert banks
-still load on demand.
+still load on demand. On CUDA, each block asks the OS to read the sixteen
+128-byte sparse embedding rows per token before layer zero. Layer one
+reads them in order using the committed token history.
 
 For lower CPU use, set `cuda_blocking = true` under `[snapshot]` before
 starting the CUDA server. By default the worker polls for GPU completion to
