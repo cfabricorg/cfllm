@@ -419,7 +419,10 @@ static int verify_next(QGeneration *g,int anchor) {
             g->width=0;
         }
     }
-    if (g->mtp) g->width=0;
+    // A short pass can match even the next unverified guess. With
+    // packed DFlash, refresh the suffix from the newly committed target
+    // features instead of checking the less reliable end of the old draft.
+    if (g->mtp || (g->batch && g->draft && q_has_tiles())) g->width=0;
     g->queued=n;
     g->delivered=1;
     return g->ready[0];

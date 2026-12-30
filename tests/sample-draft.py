@@ -47,6 +47,10 @@ def run(disabled):
         if args.dflash and not disabled:
             assert len(trace) == len(cases) and any(int(m) for _, m in trace), trace
             assert b"DFlash2 used " in report, report
+            if b"Qwen4 Tensor Cores:" in report:
+                # The packed path refreshes guesses after every pass.
+                counts = re.findall(rb"DFlash2 blocks=(\d+).*? tiles=(\d+)", report)
+                assert len(counts) == len(trace) and all(b == t for b, t in counts), counts
             assert answers[2] == answers[3] and answers[3][0] != answers[4][0]
         proposed = sum(int(p) for p, _ in trace)
         assert bool(proposed) != disabled, (disabled, trace)

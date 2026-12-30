@@ -491,9 +491,12 @@ the other method in the profile. Both keys default to false when omitted.
 CUDA normally checks four DFlash2 rows at a time. It can check the
 entire seven-token draft plus its anchor in one pass. It chooses the
 wider pass when estimated survival through four predictions reaches
-30% with packed Tensor Core projections or 60% with FP32 inputs. Once
-the draft cache is live, two or three remaining tokens can share one
-verification pass. MTP uses two rows. CPU verification is serial.
+30% with packed Tensor Core projections or 60% with FP32 inputs. When
+a short pass matches every prediction, the packed path uses the latest
+target features to propose a fresh continuation. FP32 keeps the remaining
+guesses. Once the draft cache is live, two or three remaining tokens
+can share one verification pass. MTP uses two rows. CPU verification
+is serial.
 
 CUDA DFlash2 also accelerates ordinary sampling with a nonzero temperature.
 The draft proposes greedy tokens. Only the target draws random numbers,
