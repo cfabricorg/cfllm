@@ -536,8 +536,14 @@ group order, rotation, normalization, gating and masked-tail checks.
 `g4_prepare` assigns a Q, K or V head to each SIMD group.
 `g4_attention` splits a head's visible positions across SIMD groups.
 `g4_geglu` processes four channels per lane and `g4_post` normalizes
-one row per threadgroup. `g4_prompt_q4` maps eight output rows to
-a SIMD group for prompt projection.
+one row per threadgroup. `g4_pack_prompt` packs one column per thread
+and pads to eight tokens. `g4_prompt_q4` and `g4_prompt_q6` map 16 and
+eight output rows respectively to one SIMD group. `g4_q6` shares four
+accumulators between rows and input tokens. `g4_verify_q4` and
+`g4_verify_q6` process four output rows per group across the live
+verification tokens. `g4_bf16` reduces one row per SIMD group.
+`g4_draft_norm` reduces 1024 channels across four groups. `g4_top`
+reduces 512 scores or partial peaks per threadgroup, breaking ties by ID.
 
 ## Gemma 4 CUDA
 

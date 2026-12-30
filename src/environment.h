@@ -32,6 +32,9 @@ static void environment(int brief) {
         {"CFLLM_HIP_LIBRARY=FILE","Override the build/project.so HIP plugin"},
         {"CFLLM_GPU_KV=0","Disable GPU mirrors of the host KV cache"},
         {"CFLLM_GPU_KV_MIB=N","Set mirror budget in MiB. Zero or above 1/4 of free VRAM disables it"},
+        {NULL,"Qwen4 MLX (unset to restore defaults)"},
+        {"CFLLM_Q4_MLX_CPU_DELTA=1","Run recurrent updates on the CPU"},
+        {"CFLLM_Q4_MLX_SPLIT=1","Evaluate MLX separately at projection boundaries"},
         {NULL,"GPT-OSS and Metal (any value enables these flags, unset to disable)"},
         {"CFLLM_GPT_SERIAL","Disable drafting and Metal batching and reply replay"},
         {"CFLLM_GPT_NO_DRAFT","Disable drafting only"},
@@ -60,7 +63,7 @@ static void environment(int brief) {
         } else if (name) {
             int n=strcspn(name,"=");
             if (strcspn(prev,"=")==n && !strncmp(name,prev,n)) continue;
-            if (col+n+1>108) { putchar('\n'); col=0; }
+            if (col+n+1>116) { putchar('\n'); col=0; }
             if (!col) { putchar(' '); col++; }
             printf(" %.*s",n,name);
             col+=n+1;
