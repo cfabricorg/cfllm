@@ -39,6 +39,52 @@ chunk, so chunking can affect it. Compare total time for the same
 output length. A dash in the cache column means the server omitted the
 count.
 
+### Predicting the first token in a wide prompt block
+
+On Thor, compare `49bbaa2` on 9999 with `8db945e` on 9998 and the
+live vLLM server on 8000. Both CFLLM binaries use the four-worker
+Exuo profile. Leave all three running between these commands.
+
+```sh
+python3 tools/bench-qwen4-chat.py 9999 9998 8000 --limit 8
+python3 tools/bench-qwen4-chat.py 9999 9998 8000 --workload distinct
+python3 tools/bench-qwen4-chat.py 9999 9998 8000 --workload followup
+python3 tools/bench-qwen4-chat.py 9999 9998 8000
+```
+
+The [request samples](thor-exuo-prompt.csv) include warmup. The table
+shows medians in milliseconds after warmup and counts replies within
+200 ms. Each distinct input ran once. Follow-ups exclude the 48-token
+opening turn. Both CFLLM versions returned identical text hashes and
+token counts in all 76 pairs, including the longer requests and warmup.
+vLLM generated different text and therefore saw different chat histories.
+
+| Workload | Metric | Earlier CFLLM | New CFLLM | vLLM |
+|---|---|---:|---:|---:|
+| 12 new questions | First text | 90 | 62 | 71 |
+| | Eight tokens | 180 | 164 | 146 |
+| | Within 200 ms | 8 | 10 | 12 |
+| 21 follow-ups | First text | 122 | 104 | 214 |
+| | Entire reply | 212 | 179 | 265 |
+| | Within 200 ms | 10 | 13 | 0 |
+| 12 returning questions | Eight tokens | 55 | 49 | 130 |
+| | Within 200 ms | 12 | 12 | 9 |
+
+The new questions shared only the 16-token chat header. Processing
+the remaining rows and first prediction together removed a trip through
+all 40 layers. The two shortest follow-ups ended after two output
+tokens on CFLLM. Returning questions already reused the full prompt
+on both builds, so their timing differences reflect run variation.
+Peak RSS including mapped weights was 22,809,256 KiB for the earlier
+build and 22,804,276 KiB for the new build.
+
+The four longer cases also hit the full CFLLM prompt after warmup.
+Median totals for code, sky, sampled code and document were 0.948,
+1.939, 0.919 and 1.222 seconds on the new build versus 0.670, 1.067,
+0.586 and 0.727 on vLLM. The first document run after the follow-ups
+reused just the header and took 4.825 seconds to first text on CFLLM.
+Other jobs shared the machine and CPU load rose during the long run.
+
 ### A verified first block for returning chats
 
 With CFLLM `222fa52`, each prompt slot can supply a first draft of
