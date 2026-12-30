@@ -28,7 +28,7 @@ extern float cf_dot(const float *,const float *,int);
 typedef struct {
     int pos,cap,best,pending;
     int *prompt,count,earliest;
-    int assistant,draft_width,trace,lookup;
+    int assistant,draft_width,slow_drafts,trace,lookup;
     int ready[G4_BATCH],cursor,available,remaining,backoff;
     Sampling sampling;
     unsigned rng;
@@ -510,6 +510,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
         !s->sampling.guide && (!s->sampling.temperature || s->sampling.top_k==1))
         cf_predict_text(&s->copy,n,chat,NULL,predict_text,m->tokenizer,s->trace);
     s->draft_width=8;
+    s->slow_drafts=0;
     s->available=s->cursor=s->backoff=0;
     while (s->pos<n) {
         int count=n-s->pos;
@@ -666,6 +667,14 @@ static int next_token(const G4Model *m,State *s) {
         s->cursor=0;
         if (learned) {
             if (s->available<=2) s->learn_delay=4;
+        } else if (mtp && s->metal) {
+            // A four-row Metal verification costs just over two single
+            // steps. Tolerate an isolated miss before pausing the assistant.
+            if (rows<4 || s->available>2) s->slow_drafts=0;
+            else if (++s->slow_drafts==2) {
+                s->backoff=8;
+                s->slow_drafts=0;
+            }
         } else if (mtp) {
             if (s->adapter && !sample) adapt(s,ids,rows);
             s->draft_width=cf_g4_window(s->draft_width,rows,s->available);

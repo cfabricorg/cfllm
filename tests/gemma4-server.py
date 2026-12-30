@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from functools import partial
-from support import events, request as http, server
+from support import cli, events, request as http, root, server
 
 metal = sys.argv[1:] == ["--metal"]
 device = "--metal" if metal else "--cuda"
@@ -68,3 +68,13 @@ with server(device, "--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")
         assert resumed["timings"]["prompt_n"] == 1
         assert resumed["choices"] == initial["choices"]
     print(f"Gemma 4 {device} warmup, chat, history, streaming and request validation passed")
+
+# Release the server's target model before loading the optional assistant.
+if metal and (root/"build/models/gemma4-31b-assistant.safetensors").is_file():
+    args = ("-n", "40", "run", "gemma4:31b", "Explain how a compiler works.")
+    plain = cli(device, "--no-mtp", *args, timeout=120, env=dict(os.environ, CFLLM_NO_DRAFT="1"))
+    draft = cli(device, "--mtp", *args, timeout=120,
+                env=dict(os.environ, CFLLM_NO_DRAFT="0", CFLLM_G4_TRACE="1"))
+    assert "source=mtp proposed=3" in draft.stderr, draft.stderr
+    assert draft.stdout == plain.stdout and plain.stdout.strip(), (plain.stdout, draft.stdout)
+    print("Gemma 4 Metal verification matches greedy single-token decoding")

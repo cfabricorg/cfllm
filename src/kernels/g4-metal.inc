@@ -3,7 +3,7 @@
 #include "g4-metal.h"
 _Static_assert(G4_METAL_TILE<=FLASH_METAL_ROWS,"Metal batch too large");
 
-static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4Prompt[3],g4Q6[2];
+static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4Prompt[3],g4Q4[3],g4Q6[4];
 static Buffer g4Cache[G4_LAYERS];
 
 static FlashMatrix g4_matrix(const G4Matrix *m) {
@@ -16,21 +16,24 @@ static FlashMatrix g4_vector(const float *p,int n) {
 
 static int g4_project(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix **mat,int count) {
     // Fuse compatible QKV and gate/up matrices into one packed grid.
-    if (n<8 && (count>1 || n>2 || mat[0]->type!=GG_Q6_K))
+    if ((n==1 && (count>1 || mat[0]->type!=GG_Q6_K)) || (n>4 && n<8))
         return projections(enc,x,out,n,mat,count);
     int dst=0;
     for (int i=0;i<count;i++) {
         const FlashMatrix *w=mat[i];
-        if (w->type==GG_Q4_K || n<=2) {
+        if (w->type==GG_Q4_K || n<=4) {
             if (bind_weight(enc,w,0)) return 1;
             [enc setBuffer:x offset:0 atIndex:1];
             [enc setBuffer:out offset:dst*4 atIndex:2];
             unsigned shape[]={w->cols,w->rows,n,0};
             [enc setBytes:shape length:sizeof(shape) atIndex:3];
             // Gemma rows are multiples of 256, including compact FFNs.
-            if (n<=2) {
-                [enc setComputePipelineState:g4Q6[n-1]];
-                [enc dispatchThreadgroups:MTLSizeMake(w->rows*n/8,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+            if (n<=4) {
+                int q6=w->type==GG_Q6_K;
+                int groups=w->rows/8;
+                if (q6 && n==2) groups*=2; // Two output rows per SIMD group.
+                [enc setComputePipelineState:(q6 ? g4Q6[n-1] : g4Q4[n-2])];
+                [enc dispatchThreadgroups:MTLSizeMake(groups,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
             } else {
                 [enc setComputePipelineState:g4Prompt[(n-1)/8]];
                 [enc dispatchThreadgroups:MTLSizeMake(w->rows/8,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
@@ -158,6 +161,11 @@ const G4Metal *g4_metal_open_v2(const G4Model *m,int cap) {
         } kernels[]={
             {&g4Q6[0],@"g4_q6",2,1},
             {&g4Q6[1],@"g4_q6",2,2},
+            {&g4Q4[0],@"g4_verify_q4",3,2},
+            {&g4Q4[1],@"g4_verify_q4",3,3},
+            {&g4Q4[2],@"g4_verify_q4",3,4},
+            {&g4Q6[2],@"g4_verify_q6",3,3},
+            {&g4Q6[3],@"g4_verify_q6",3,4},
             {&g4Top,@"g4_top",0,0},
             {&g4BF,@"g4_bf16",0,0},
             {&g4DraftNorm,@"g4_draft_norm",0,0},

@@ -229,6 +229,14 @@ kernel void g4_draft_norm(device const float4 *x [[buffer(0)]],device const pack
     y[tid+128]=add ? (y[tid+128]+b)*scale : b;
 }
 
+inline float4x4 g4_unpack6(device const uchar *base,uint h,uint j) {
+    device const uchar *p=base+64*h+j;
+    uchar4 a=*(device const packed_uchar4 *)p,b=*(device const packed_uchar4 *)(p+32);
+    uchar4 c=*(device const packed_uchar4 *)(base+128+32*h+j);
+    return float4x4(float4((a&15)|((c&3)<<4))-32.f,float4((b&15)|((c&12)<<2))-32.f,
+                    float4((a>>4)|(c&48))-32.f,float4((b>>4)|((c&192)>>2))-32.f);
+}
+
 // For one or two tokens keep the activation vectors in registers and
 // apply the shared Q6_K superblock multiplier after the four dot products.
 constant uint q6Batch [[function_constant(2)]];
@@ -245,13 +253,9 @@ kernel void g4_q6(device const uchar *w [[buffer(0)]],device const float4 *x [[b
             for (uint k=0;k<4;k++) v[4*t+k]=x[(t*cols+col+128*h+j)/4+8*k];
         for (uint r=0;r<nr;r++) {
             device const uchar *base=w+r*stride;
-            device const uchar *p=base+64*h+j;
-            uchar4 a=*(device const packed_uchar4 *)p,b=*(device const packed_uchar4 *)(p+32);
-            uchar4 c=*(device const packed_uchar4 *)(base+128+32*h+j);
+            float4x4 vals=g4_unpack6(base,h,j);
             device const char *s=(device const char *)(base+192)+8*h+j/16;
             float d=float(*(device const half *)(base+208));
-            float4 vals[4]={float4((a&15)|((c&3)<<4))-32.f,float4((b&15)|((c&12)<<2))-32.f,
-                            float4((a>>4)|(c&48))-32.f,float4((b>>4)|((c&192)>>2))-32.f};
             for (uint t=0;t<q6Batch;t++) {
                 float acc=0;
                 for (uint k=0;k<4;k++) acc+=dot(vals[k],v[4*t+k])*s[2*k];
@@ -262,5 +266,69 @@ kernel void g4_q6(device const uchar *w [[buffer(0)]],device const float4 *x [[b
     for (uint t=0;t<q6Batch;t++) for (uint r=0;r<nr;r++) {
         float total=simd_sum(sum[t*nr+r]);
         if (!lane) out[t*rows+row+r]=total;
+    }
+}
+
+// Transpose up to four input rows in registers so each unpacked weight
+// updates every token. Short batches leave unused components zero.
+constant uint verifyBatch [[function_constant(3)]];
+kernel void g4_verify_q4(device const uchar *w [[buffer(0)]],device const float4 *x [[buffer(1)]],
+    device float *out [[buffer(2)]],constant uint2 &shape [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32*4,lane=tid%32,cols=shape.x,rows=shape.y;
+    uint stride=cols/256*144;
+    w+=row*stride;
+    float4 sum[4]={};
+    uint pair=lane/8;
+    for (uint col=0;col<cols;col+=256,w+=144) {
+        float4x4 lo={},hi={};
+        for (uint t=0;t<verifyBatch;t++) {
+            uint i=(t*cols+col)/4+pair*16+lane%8;
+            lo[t]=x[i];
+            hi[t]=x[i+8];
+        }
+        lo=transpose(lo);
+        hi=transpose(hi);
+        for (uint r=0;r<4;r++) {
+            device const uchar *p=w+r*stride;
+            float4 d=g4_scales(p,pair);
+            uchar4 bits=((device const uchar4 *)(p+16))[lane];
+            sum[r]+=lo*(float4(bits&15)*d.x-d.z)+hi*(float4(bits>>4)*d.y-d.w);
+        }
+    }
+    for (uint r=0;r<4;r++) {
+        float4 total=simd_sum(sum[r]);
+        if (!lane) for (uint t=0;t<verifyBatch;t++) out[t*rows+row+r]=total[t];
+    }
+}
+
+kernel void g4_verify_q6(device const uchar *w [[buffer(0)]],device const float4 *x [[buffer(1)]],
+    device float *out [[buffer(2)]],constant uint2 &shape [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32*4,lane=tid%32,cols=shape.x,rows=shape.y;
+    uint stride=cols/256*210;
+    w+=row*stride;
+    float4 sum[4]={};
+    uint block=lane/16,h=(lane/8)%2,j=4*(lane%8);
+    w+=block*210;
+    for (uint col=block*256;col<cols;col+=512,w+=420) {
+        float4x4 v[4]={};
+        for (uint k=0;k<4;k++) {
+            for (uint t=0;t<verifyBatch;t++) v[k][t]=x[(t*cols+col+128*h+j)/4+8*k];
+            v[k]=transpose(v[k]);
+        }
+        for (uint r=0;r<4;r++) {
+            device const uchar *base=w+r*stride;
+            float4x4 vals=g4_unpack6(base,h,j);
+            device const char *s=(device const char *)(base+192)+8*h+j/16;
+            float d=float(*(device const half *)(base+208));
+            float4 acc=0;
+            for (uint k=0;k<4;k++) acc+=v[k]*(vals[k]*(d*s[k*2]));
+            sum[r]+=acc;
+        }
+    }
+    for (uint r=0;r<4;r++) {
+        float4 total=simd_sum(sum[r]);
+        if (!lane) for (uint t=0;t<verifyBatch;t++) out[t*rows+row+r]=total[t];
     }
 }
