@@ -85,6 +85,64 @@ host copy or intervening synchronization. The unrestricted vocabulary head runs 
 Explicit vocabulary pages use the CPU head. Expert policies that require
 host routing keep the recurrent updates on the CPU.
 
+Chained attention keeps the four residual streams and injection gates
+on Metal while the host prepares queries, keys and sparse selection.
+Block and attention graphs stay compiled for the life of the process.
+With unrestricted greedy decoding the GPU returns the best score and ID
+in each group of 512 vocabulary rows. The host checks these winners in
+order. A bad score anywhere in a group invalidates that group. Use
+`CFLLM_Q4_MLX_CPU_HEAD=1` to compare with a full logit readback and CPU
+selection. Sampling that needs the distribution still gets all logits.
+
+#### Verify prompt lookup and reuse
+
+For repetitive greedy workloads, try `CFLLM_Q4_MLX_LOOKUP=1`. This
+experimental mode proposes continuations from earlier tokens and verifies
+up to eight rows on the GGUF target. It needs the chained recurrent path
+and unrestricted vocabulary. It shares the committed DeltaNet arrays
+until verification completes. On a rejection it restores those arrays
+and the embedding history and reruns the accepted input rows without
+the output head. Poor matches can cost more than serial generation.
+Compare the same checkpoint and prompt before enabling this in a server.
+
+```sh
+CFLLM_Q4_MLX_LOOKUP=1 ./cfllm bench --mlx --compare-draft --repeat 3 -c 4096 -n 128 "$model" 'Repeat this sequence exactly ten times: red green blue yellow black white.'
+```
+
+The benchmark alternates ordinary and speculative runs and rejects
+changed output. Check proposed and accepted counts. Use `--require-draft`
+to fail when no proposals were tested. A different floating-point
+reduction order can change a close greedy decision.
+
+For repeated requests, keep one server running. The optional raw prefix
+cache reuses the worker's conversation checkpoint for prompts longer
+than 128 tokens. It matches token IDs exactly, keeps at most 8192 prompt
+tokens in memory, and reruns the last prompt tile. Only enable this for
+clients allowed to share a cache. Extending an MLX conversation takes
+ownership of the earlier checkpoint to avoid a second KV copy. An
+interrupted extension can lose the old cache entry.
+
+```sh
+CFLLM_Q4_MLX_CACHE_RAW=1 ./cfllm --mlx --warmup -j 1 -p 8187 -c 4096 "$model"
+```
+
+#### Compare local servers
+
+For comparable raw completion endpoints, give each server the same
+model alias, weights, quantization, context and token limit. Disable
+prefix reuse on both for uncached comparisons. If a server uses a
+converted model, report the conversion separately. Run one server at a
+time if both models cannot stay resident in unified memory.
+
+```sh
+./cfllm bench --warmup --raw --cases tests/data/bench-qwen4.jsonl --repeat 3 -j 1 -n 128 -p 8187 -p 8188 qwen4
+```
+
+This checks generated text and token counts across both ports. Run once
+per port with its own model name if the servers need different aliases.
+Compare wall time and overall output rate when an endpoint omits decode
+timings. Record cold startup separately from warm requests.
+
 Compare decode separately from prefill. The optional profile counts
 synchronous MLX evaluations, input rows and elapsed time by stage,
 including first-use compilation and page faults. Use `--cpu` for a
