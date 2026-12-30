@@ -8,12 +8,22 @@ void diffpick(const float *scores,float *output,unsigned stop) {
     scores+=row*151936;
     float high=-3.4e38f;
     unsigned id=0;
-    for (unsigned i=t;i<151646;i+=256) {
-        if (i>=151643 && (!stop || i==151644)) continue;
-        float x=scores[i];
-        if (!(x>=-1e20f && x<=1e20f)) x=1e30f;
-        if (x>high) { high=x; id=i; }
-    }
+    // 592 full stripes, then a short stripe containing the stop IDs.
+    // Issue independent reads together. Keep increasing ID order for
+    // both argmax ties and the per-lane FP32 probability denominator.
+#define STRIPES(op) do { \
+    op(0) op(1) op(2) op(3) op(4) op(5) op(6) op(7) \
+    op(8) op(9) op(10) op(11) op(12) op(13) op(14) op(15) \
+} while(0)
+#define PEAK(j) { \
+    float x=scores[i+256*(j)]; \
+    if (!(x>=-1e20f && x<=1e20f)) x=1e30f; \
+    if (x>high) { high=x; id=i+256*(j); } \
+}
+    for (unsigned i=t;i<151552;i+=4096) STRIPES(PEAK);
+    unsigned i=151552+t;
+    int tail=i<151643 || (stop && (i==151643 || i==151645));
+    if (tail) PEAK(0)
     float p=cf_cuda_warp_max(high);
     float idx=cf_cuda_warp_max(p==high ? -(float)id : -1e30f);
     if (!lane) { shared[t/32]=p; shared[t/32+8]=idx; }
@@ -22,8 +32,9 @@ void diffpick(const float *scores,float *output,unsigned stop) {
     float win=cf_cuda_warp_max(peak==shared[lane%8] ? shared[lane%8+8] : -1e30f);
     cf_cuda_barrier();
     float mass=0;
-    for (unsigned i=t;i<151646;i+=256)
-        if (i<151643 || (stop && i!=151644)) mass+=cf_cuda_exp2((scores[i]-peak)*1.44269504f);
+#define MASS(j) mass+=cf_cuda_exp2((scores[i+256*(j)]-peak)*1.44269504f);
+    for (unsigned i=t;i<151552;i+=4096) STRIPES(MASS);
+    if (tail) MASS(0)
     mass=cf_cuda_warp_sum(mass);
     if (!lane) shared[t/32]=mass;
     cf_cuda_barrier();

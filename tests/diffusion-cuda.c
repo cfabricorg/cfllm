@@ -10,6 +10,29 @@ enum { TOKENS=33, PITCH=48, ROWS=6144, COLS=1024 };
 static unsigned short w[ROWS*COLS];
 static float x[TOKENS*COLS],y[TOKENS*ROWS+2];
 
+// Equal peaks across full stripes and their tail must favor the lower
+// token. Neither control IDs nor padding can poison an otherwise valid row.
+static int selection(LinearDriver *d,Address arena) {
+    enum { VOCAB=151936 };
+    static float scores[3*VOCAB];
+    float result[6];
+    for (int i=0;i<3*VOCAB;i++) scores[i]=-1000;
+    scores[4095]=scores[4096]=scores[151551]=scores[151552]=0;
+    scores[VOCAB+151642]=0;
+    scores[VOCAB+151643]=scores[VOCAB+151645]=1000;
+    scores[VOCAB+151644]=scores[VOCAB+151646]=1e30f;
+    scores[2*VOCAB+151551]=1e30f;
+    Address out=arena+sizeof(scores);
+    if (d->put(arena,scores,sizeof(scores))) return 1;
+    for (int stop=0;stop<=1;stop++) {
+        Address args[]={arena,out,stop};
+        if (cuda_diff_grid(DIFF_PICK,args,3*256) || d->get(result,out,sizeof(result)) ||
+            result[0]!=4095 || result[1]!=.25f || result[2]!=(stop ? 151643 : 151642) ||
+            result[3]!=(stop ? .5f : 1.f) || result[5]!=-1) return 1;
+    }
+    return 0;
+}
+
 // Four queries exercise every remainder of the four-key loop in causal
 // mode. Compare with a full scalar softmax over exactly the visible keys.
 static int attention(LinearDriver *d,Address arena) {
@@ -109,7 +132,7 @@ static int exercise(LinearDriver *d,Address arena) {
             d->get(y,out,4L*n*ROWS)) return 1;
         for (int j=0;j<n*ROWS;j++) if (y[j]!=dot(j/ROWS,j%ROWS)) return 1;
     }
-    return attention(d,arena);
+    return attention(d,arena) || selection(d,arena);
 }
 
 int main(void) {
@@ -120,6 +143,6 @@ int main(void) {
     int failed=exercise(&d,arena);
     if (cuda_diff_wait()) failed=1;
     d.release(arena);
-    if (!failed) puts("Packed diffusion projections, Chapel CUDA reductions and attention passed");
+    if (!failed) puts("Diffusion CUDA projections, Chapel reductions, attention and selection passed");
     return failed;
 }
