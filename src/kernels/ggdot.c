@@ -5,6 +5,7 @@
 // ggavx.c supplies wider kernels on hosts that support them.
 #include "ggdot.h"
 #include "ggml.h"
+#include <stddef.h>
 
 // Implemented in ggavx.c (host-compiled AVX2/FMA on x86_64, stubs elsewhere).
 extern int gg_avx2_available(void);

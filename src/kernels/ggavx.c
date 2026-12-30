@@ -1538,7 +1538,6 @@ static void delta_head_avx2(const float *q,const float *k,const float *v,
     for (int j=0;j<width;j++) y[j]=y[j]*scale*w[j]/(1.0f+expf(-z[j]));
 }
 
-__attribute__((target("avx2,fma")))
 void gg_delta_layer(float *packed,const float *gate,const float *norm,
                     float *memory,float *outputs,const float *alphas,
                     const float *betas,int heads_gguf) {
@@ -1612,6 +1611,9 @@ float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols) {
     (void)src; (void)x; (void)cols; return 0.0f;
 }
 float gg_avx2_dot_q6k(const unsigned char *src, const float *x, int cols) {
+    (void)src; (void)x; (void)cols; return 0.0f;
+}
+float gg_avx2_dot_iq4_xs(const unsigned char *src, const float *x, int cols) {
     (void)src; (void)x; (void)cols; return 0.0f;
 }
 float gg_avx2_dot_q8_0(const unsigned char *src, const float *x, int cols) {

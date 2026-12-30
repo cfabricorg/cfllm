@@ -175,7 +175,7 @@ $(BUILD)/lora.o: src/train/lora.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
 $(BUILD)/flash-head-test: tests/flash-head.c src/train/fhead.c src/train/fhead.h src/train/head.c src/train/head.h src/train/lora.h src/models/flash.h $(LORA)
-	$(CF) $(LINK_FLAGS) --link -o $@ $(filter %.c %.o,$^)
+	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 $(BUILD)/lora-test: tests/lora.c src/train/lora.h $(LORA)
 	$(CF) $(LINK_FLAGS) --link -o $@ tests/lora.c $(LORA)
@@ -430,15 +430,20 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	./cfllm -q run build/models/stories260K.safetensors 'Once upon a time' >build/safe.txt
 	cmp build/reference.txt build/safe.txt
 
+# Standalone decoder tests also use the fused DeltaNet implementation.
+$(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test \
+$(BUILD)/qwen4-logits $(BUILD)/vocab-test $(BUILD)/q3decode-test $(BUILD)/q3grad-test: \
+    $(GGAVX) $(GGARM) src/kernels/ggml.c src/kernels/ggdot.h
+
 $(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test: src/speculative.h src/vocab.h $(VERIFY) $(SHORTLIST)
 $(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test \
 $(BUILD)/qwen4-logits $(BUILD)/attention-test $(BUILD)/vocab-test: src/models/qindex.h src/models/qtopk.h src/models/qwen4.h src/models/dflash.h
 
 $(BUILD)/vocab-test: tests/vocab.c src/models/qwen4.c src/models/qwen4.h src/vocab.h src/speculative.h src/kernels/cuda/projection.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4) $(SHORTLIST) $(VERIFY)
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/qwen4.c,$^)
+	$(CF) -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h src/models/qwen4.c,$^)
 
 $(BUILD)/qwen4-test: $(CUDA) src/kernels/qwen4.c tests/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(JSON) $(QWEN4)
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4
 check-qwen4: $(BUILD)/qtoken-test cfllm $(BUILD)/qwen4-test
@@ -609,7 +614,7 @@ check-qwen4-tuned: $(BUILD)/qwen4-tuned-test
 	$<
 
 $(BUILD)/qwen4-logits: tests/qwen4-logits.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(BUILD)/cuda-tuned.o $(JSON) $(QWEN4) $(VERIFY) $(SHORTLIST)
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 QWEN4_TARGET ?= $(HOME)/.cache/vllmqwen/qwen4-exuo/target
 .PHONY: check-qwen4-tuned-model
@@ -635,7 +640,7 @@ $(BUILD)/qwen4-cuda-test: tests/qwen4-cuda.c src/kernels/qwen4.c $(CUDA) $(QWEN4
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
 $(BUILD)/qwen4-prefill-test: tests/qwen4-prefill.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
-	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen4-prefill
 check-qwen4-prefill: $(BUILD)/qwen4-prefill-test
@@ -648,10 +653,10 @@ $(BUILD)/qtopk-test: tests/qtopk.c src/models/qroute.h src/models/qtopk.h $(CF) 
 	$(CF) $(LINK_FLAGS) --link -o $@ $<
 
 $(BUILD)/qwen4-verify-test: tests/qwen4-verify.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
-	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 $(BUILD)/dflash-window-test: tests/dflash-window.c src/kernels/exuo.h src/models/dflash.h $(EXUO) src/models/dflash.c src/timing.c src/kernels/qwen4.c src/models/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4)
-	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -DCFLLM_TEST -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-dflash-window
 check-dflash-window: $(BUILD)/dflash-window-test
@@ -881,7 +886,7 @@ check-ink-cuda-host: cfllm $(BUILD)/ink-cuda-host
 	cmp $(BUILD)/ink-cpu.txt $(BUILD)/ink-cuda.txt
 
 $(BUILD)/q3decode-test: tests/q3decode.c src/train/head.c src/train/head.h src/models/q3ops.h src/models/q3decode.c src/models/qwen3.c src/models/qwen3.h src/models/qwen4.c src/models/qwen4.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN3_OPS) $(QWEN4) $(SHORTLIST) $(VERIFY) $(LORA) src/train/lora.h
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/q3decode.c,$^)
+	$(CF) -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h src/models/q3decode.c,$^)
 
 .PHONY: check-qwen3
 check-qwen3: cfllm $(BUILD)/q3decode-test
@@ -960,7 +965,7 @@ check-gemma4-load: $(BUILD)/gemma4-test
 	./$< "$(GEMMA4)"
 
 $(BUILD)/q3grad-test: tests/q3grad.c src/models/q3ops.h src/models/q3decode.c src/models/qwen3.c src/models/qwen3.h src/models/qwen4.c src/models/qwen4.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN3_OPS) $(QWEN4) $(SHORTLIST) $(VERIFY) $(LORA) src/train/lora.h
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
+	$(CF) -I$(LSP) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 .PHONY: check-qwen3-grad
 check-qwen3-grad: $(BUILD)/q3grad-test
@@ -1076,7 +1081,7 @@ unsymstall:
 check-q4gguf: $(BUILD)/q4gguf-test
 	./$(BUILD)/q4gguf-test
 
-$(BUILD)/q4gguf-test: tests/q4gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggml.h src/kernels/ggdot.h $(GGAVX) $(GGARM) | $(BUILD)
+$(BUILD)/q4gguf-test: tests/q4gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggml.h src/kernels/ggdot.h $(GGAVX) $(GGARM) src/kernels/qwen4.h $(QWEN4) | $(BUILD)
 	$(CF) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 # Optional MLX C++ backend. A local wheel installation needs no Python at runtime.
