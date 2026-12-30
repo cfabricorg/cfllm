@@ -11,6 +11,7 @@ extern int gg_avx2_available(void);
 extern float gg_avx2_dot_q4k(const unsigned char *src, const float *x, int cols);
 extern float gg_avx2_dot_q6k(const unsigned char *src, const float *x, int cols);
 extern float gg_avx2_dot_q8_0(const unsigned char *src, const float *x, int cols);
+extern float gg_avx2_dot_iq4_xs(const unsigned char *src, const float *x, int cols);
 extern float gg_avx2_dot_q4_01(const unsigned char *src, const float *x, int cols, int affine);
 extern void gg_avx2_dot4_q4k(const unsigned char *src, const float *x, int cols, float out[4]);
 extern void gg_avx2_dot4_q6k(const unsigned char *src, const float *x, int cols, float out[4]);
@@ -89,6 +90,25 @@ static float dot_q6k(const unsigned char *p, const float *x, int cols) {
     return acc;
 }
 
+static float dot_iq4_xs(const unsigned char *p, const float *x, int cols) {
+    float acc=0.0f;
+    for (int i=0;i<cols;i+=256,p+=136,x+=256) {
+        float d=half(p);
+        for (int g=0;g<8;g++) {
+            int lo=(p[4+g/2]>>(4*(g%2)))&15;
+            int hi=(p[2+g/4]>>(2*(g%4)))&3;
+            float scale=d*(lo+16*hi-32);
+            const unsigned char *q=p+8+16*g;
+            const float *xg=x+32*g;
+            for (int j=0;j<16;j++) {
+                acc+=scale*iq4_level(q[j]&15)*xg[j];
+                acc+=scale*iq4_level(q[j]>>4)*xg[j+16];
+            }
+        }
+    }
+    return acc;
+}
+
 static float dot_q8_0(const unsigned char *p, const float *x, int cols) {
     float acc=0.0f;
     for (int i=0;i<cols;i+=32,p+=34,x+=32) {
@@ -121,7 +141,8 @@ static float dot_q4_q5(const unsigned char *p, const float *x, int cols, int typ
 
 int gg_dot_supported(int type, int cols) {
     if (cols<=0) return 0;
-    if (type==GG_Q3_K || type==GG_Q4_K || type==GG_Q5_K || type==GG_Q6_K) return cols%256==0;
+    if (type==GG_Q3_K || type==GG_Q4_K || type==GG_Q5_K || type==GG_Q6_K ||
+        type==GG_IQ4_XS) return cols%256==0;
     if (type==GG_Q8_0 || type==GG_Q4_0 || type==GG_Q4_1 ||
         type==GG_Q5_0 || type==GG_Q5_1) return cols%32==0;
     return 0;
@@ -147,6 +168,7 @@ float gg_dot(const unsigned char *src, int type, const float *x, int cols) {
         if (type==GG_Q4_K) return gg_avx2_dot_q4k(src,x,cols);
         if (type==GG_Q6_K) return gg_avx2_dot_q6k(src,x,cols);
         if (type==GG_Q8_0) return gg_avx2_dot_q8_0(src,x,cols);
+        if (type==GG_IQ4_XS) return gg_avx2_dot_iq4_xs(src,x,cols);
         if (type==GG_Q4_0) return gg_avx2_dot_q4_01(src,x,cols,0);
         if (type==GG_Q4_1) return gg_avx2_dot_q4_01(src,x,cols,1);
     }
@@ -154,6 +176,7 @@ float gg_dot(const unsigned char *src, int type, const float *x, int cols) {
     if (type==GG_Q5_K) return dot_q45k(src,x,cols,1);
     if (type==GG_Q6_K) return dot_q6k(src,x,cols);
     if (type==GG_Q8_0) return dot_q8_0(src,x,cols);
+    if (type==GG_IQ4_XS) return dot_iq4_xs(src,x,cols);
     return dot_q4_q5(src,x,cols,type);
 }
 
