@@ -744,7 +744,9 @@ to lanes. Each lane accumulates examples in order.
 Qwen3 CUDA uses `diffpoint` for lookups, gathers and compact residuals.
 `diffrope` normalizes and rotates one head per warp in a shared Q/K
 launch. `diffnorm` reduces one 1024-wide
-row per block. `diffattend` assigns a query head to a warp. It computes
+row per block. `diffattend` assigns a query head to a warp. Groups of
+eight query rows are scheduled in KV-head order to share cache lines.
+The remaining rows stay in token order. Each warp computes
 four independent scores together and applies online softmax in position
 order over the prefix and current block. `diffmma` unpacks Q4_0 weights
 into FP16 fragments in registers. Alternatively, `diffpack` prepares

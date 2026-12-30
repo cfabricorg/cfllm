@@ -63,22 +63,23 @@ static int selection(LinearDriver *d,Address arena) {
     return 0;
 }
 
-// Four queries exercise every remainder of the four-key loop in causal
+// Two full groups and a tail exercise KV-head ordering and every loop remainder in causal
 // mode. Compare with a full scalar softmax over exactly the visible keys.
 static int attention(LinearDriver *d,Address arena) {
-    static float q[4*2048],k[TOKENS*1024],v[TOKENS*1024];
+    enum { N=19 };
+    static float q[N*2048],k[TOKENS*1024],v[TOKENS*1024];
     Address dq=arena,dk=dq+sizeof(q),dv=dk+sizeof(k),out=dv+sizeof(v);
-    for (int i=0;i<4*2048;i++) q[i]=(i*13%31-15)/16.f;
+    for (int i=0;i<N*2048;i++) q[i]=(i*13%31-15)/16.f;
     for (int i=0;i<TOKENS*1024;i++) {
         k[i]=(i*7%23-11)/8.f;
         v[i]=(i*5%17-8)/8.f;
     }
     if (d->put(dq,q,sizeof(q)) || d->put(dk,k,sizeof(k)) || d->put(dv,v,sizeof(v))) return 1;
-    for (int end=4;end<=TOKENS;end+=29) for (int causal=0;causal<=4;causal+=4) {
-        Address args[]={dq,dk,dv,out,end,causal};
-        if (cuda_diff_grid(DIFF_ATTEND,args,4*16*32) || d->get(y,out,sizeof(q))) return 1;
-        for (int h=0;h<4*16;h++) {
-            int visible=causal ? end-4+h/16+1 : end;
+    for (int end=N;end<=TOKENS;end+=TOKENS-N) for (int causal=0;causal<=N;causal+=N) {
+        Address args[]={dq,dk,dv,out,end,causal,N};
+        if (cuda_diff_grid(DIFF_ATTEND,args,N*16*32) || d->get(y,out,sizeof(q))) return 1;
+        for (int h=0;h<N*16;h++) {
+            int visible=causal ? end-N+h/16+1 : end;
             int kv=h%16/2*128;
             double mass=0,weights[TOKENS];
             for (int t=0;t<visible;t++) {

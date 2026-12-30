@@ -384,7 +384,7 @@ static int layers(Diffusion *d,int pos,int n,int count) {
         Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
         Address k=keys+4096L*pos;
         Address rope[]={q,k,g->layer[l].qn,g->layer[l].kn,angle,n,bf};
-        Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0};
+        Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0,n};
         if (cuda_diff_norm(x,g->layer[l].norm,a,n,bf) ||
             qkv(d,l,k,values+4096L*pos,n) ||
             cuda_diff_grid(DIFF_ROPE,rope,n*24*32)) return 1;
