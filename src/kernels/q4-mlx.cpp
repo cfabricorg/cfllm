@@ -85,17 +85,6 @@ inline float q4_value(const device uchar *p, uint j, int fmt) {
         int q=int((p[32+32*(g/4)+i]>>(2*(g%4)))&3)-((p[i]&(1u<<g)) ? 0 : 4);
         return q4_half(p+108)*float(int(lo+16*hi)-32)*float(q);
     }
-    if (fmt==23 || fmt==20) {
-        constexpr int levels[16]={-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113};
-        float d=q4_half(p);
-        if (fmt==23) {
-            uint lo=(p[4+g/2]>>((g%2)*4))&15;
-            uint hi=(p[2+g/4]>>((g%4)*2))&3;
-            d*=float(int(lo+16*hi)-32);
-        }
-        uint q=p[(fmt==23 ? 8 : 2)+16*g+i%16]>>((i/16)*4);
-        return d*levels[q&15];
-    }
     const device uchar *s=p+4;
     uint a=g<4 ? s[g]&63 : (s[g+4]&15)|((s[g-4]>>6)<<4);
     uint b=g<4 ? s[g+4]&63 : (s[g+4]>>4)|((s[g]>>6)<<4);
@@ -144,6 +133,30 @@ const char *body=R"MSL(
                     float4 v=float4(q)*(d*scale);
                     for (uint b=0;b<TILE;b++) {
                         uint at=start+b*cols+j+128*h+32*k+i;
+                        acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+at));
+                    }
+                }
+            }
+        } else if (FMT==23 || FMT==20) {
+            // One lane shares a scale and four packed bytes between
+            // the two 16-column halves of a nonlinear group.
+            constexpr int levels[16]={-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113};
+            uint i=4*(lane%4), g=lane/4;
+            for (uint j=32*g;j<cols;j+=256) {
+                const device uchar *p=w+(j/BLOCK)*BYTES;
+                float d=q4_half(p);
+                if (FMT==23) {
+                    uint lo=(p[4+g/2]>>(4*(g%2)))&15;
+                    uint hi=(p[2+g/4]>>(2*(g%4)))&3;
+                    d*=float(int(lo+16*hi)-32);
+                }
+                const device uchar *codes=p+(FMT==23 ? 8+16*g : 2)+i;
+                uint4 pair=uint4(*reinterpret_cast<const device packed_uchar4 *>(codes));
+                for (uint h=0;h<2;h++) {
+                    uint4 q=(pair>>(4*h))&15u;
+                    float4 v=float4(levels[q.x],levels[q.y],levels[q.z],levels[q.w])*d;
+                    for (uint b=0;b<TILE;b++) {
+                        uint at=start+b*cols+j+16*h+i;
                         acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+at));
                     }
                 }

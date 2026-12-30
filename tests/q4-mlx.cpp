@@ -18,7 +18,7 @@ static Q4Matrix matrix(int type,int rows,int cols,int banks,bool ranked=false) {
     auto p=(unsigned char *)mmap(nullptr,len,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
     if (p==MAP_FAILED) abort();
     auto data=p+96;
-    int block=type==GG_Q8_0 ? 32 : 256;
+    int block=type==GG_Q8_0 || type==GG_IQ4_NL ? 32 : 256;
     int bytes=gg_row_bytes(type,block);
     for (long i=0;i<rows*banks*cols/block;i++) {
         unsigned char *a=data+i*bytes;
@@ -273,6 +273,25 @@ static void benchmark(const Q4MLX *api) {
          matrix(GG_Q8_0,32,2048,1),matrix(GG_Q8_0,32,2048,1)},&ff,norm,norm,4};
     recurrent(api,block);
     if (!getenv("CFLLM_Q4_MLX_BENCH")) return;
+    for (int n:{1,8}) {
+        int ids[64],widths[8];
+        float mass[64],input[16384],result[16384];
+        for (int i=0;i<64;i++) {
+            widths[i/8]=8;
+            ids[i]=(i+i/8)%8;
+            mass[i]=.125f;
+        }
+        for (int i=0;i<16384;i++) input[i]=(i%23-11)*.03f;
+        double us[51];
+        for (int i=-5;i<51;i++) {
+            auto start=std::chrono::steady_clock::now();
+            if (api->moe(ff.experts,input,n,ids,widths,mass,result)) abort();
+            if (i>=0) us[i]=std::chrono::duration<double,std::micro>(
+                std::chrono::steady_clock::now()-start).count();
+        }
+        std::sort(us,us+51);
+        printf("MLX 8 experts n=%d median %.1f us\n",n,us[25]);
+    }
     float ctx[4096],x[8192],xn[8192],y[2048],inject[4],p[12352];
     float *out[]={y},*next[]={p,p+8192,p+12288,p+12320};
     for (int i=0;i<4096;i++) ctx[i]=((i*71)%57-28)/57.f;
@@ -334,7 +353,7 @@ int main() {
     if (!api) return 1;
     float x[4096],a[4096],b[4096],*out[]={a,b};
     for (int i=0;i<4096;i++) x[i]=((i*71)%57-28)/57.f;
-    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_BF16};
+    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_IQ4_NL,GG_BF16};
     for (int type:types) {
         Q4Matrix m[]={matrix(type,512,512,1),matrix(GG_Q8_0,32,512,1)};
         for (int n=1;n<=8;n*=2) {
@@ -344,7 +363,7 @@ int main() {
         }
     }
     for (int type:{GG_Q3_K,GG_Q4_K,GG_Q6_K}) routed(api,type,x,a);
-    if (getenv("CFLLM_Q4_MLX_BENCH")) for (int type:{GG_Q3_K,GG_Q6_K}) {
+    if (getenv("CFLLM_Q4_MLX_BENCH")) for (int type:{GG_Q3_K,GG_Q6_K,GG_IQ4_XS,GG_Q8_0}) {
         Q4Matrix weights=matrix(type,4096,4096,1);
         std::vector<float> input(8*4096),output(8*4096);
         for (int i=0;i<8*4096;i++) input[i]=x[i%4096];
@@ -358,7 +377,9 @@ int main() {
                     std::chrono::steady_clock::now()-start).count();
             }
             std::sort(us,us+51);
-            printf("MLX %s 4096x4096 n=%d median %.1f us\n",type==GG_Q3_K ? "Q3_K" : "Q6_K",n,us[25]);
+            const char *name=type==GG_Q3_K ? "Q3_K" : type==GG_Q6_K ? "Q6_K" :
+                             type==GG_IQ4_XS ? "IQ4_XS" : "Q8_0";
+            printf("MLX %s 4096x4096 n=%d median %.1f us\n",name,n,us[25]);
         }
     }
     mixer(api);
