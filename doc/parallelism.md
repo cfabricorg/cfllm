@@ -756,7 +756,10 @@ the inner dimension into eight independent sums for transformer layers.
 With at least four CFabric MMA slots, a dense warp covers 32 tokens by
 16 channels. The compressed Q4 kernel shares each activation across
 four weight fragments using eight slots for 32 tokens by 32 channels.
-Adjacent warps read the same partition. The single-slot path covers
+For at most 16 live tokens, `diffq4short` uses just the first four
+accumulators. Split Q4 projections launch two warps per block, while
+the vocabulary projection launches four. Adjacent warps read the
+same partition. The single-slot path covers
 16 tokens by eight channels. All paths mask stores on partial tiles.
 With multidimensional grid support, `diffinput` uses grid Y for the
 16-token activation tile. Projections use X for the row group, Y for

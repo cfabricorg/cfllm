@@ -1376,14 +1376,14 @@ static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm;
 static void *diff_input;
 #endif
 #ifdef CFLLM_PTX_diffq4
-static void *diff_q4;
+static void *diff_q4,*diff_q4_short;
 #endif
 int cuda_diff_start(LinearDriver *driver,Address scratch) {
 #ifdef CFLLM_PTX_diffinput
     if (LOAD_KERNEL(diff_input,diffinput)) return 1;
 #endif
 #ifdef CFLLM_PTX_diffq4
-    if (LOAD_KERNEL(diff_q4,diffq4)) return 1;
+    if (LOAD_KERNEL(diff_q4,diffq4) || LOAD_KERNEL(diff_q4_short,diffq4short)) return 1;
 #endif
     return cuda_linear_tensor(driver,scratch) || LOAD_KERNEL(diff_mma,diffmma) ||
         LOAD_KERNEL(diff_grid[DIFF_QKV],diffqkv) || LOAD_KERNEL(diff_grid[DIFF_ADD],diffadd) ||
@@ -1458,7 +1458,7 @@ int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n
     int width=128;
 #ifdef CFLLM_PTX_diffq4
     if (!bf16) {
-        fn=diff_q4;
+        fn=n<=16 ? diff_q4_short : diff_q4;
         // Two warps per CTA spread the narrow split-K grids over more SMs.
         // Keep four warps for the much wider vocabulary matrix.
         if (parts>1) width=64;

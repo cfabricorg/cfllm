@@ -19,12 +19,19 @@
     unsigned long a=READ(p,64*(j)),c=READ(p,64*(j)+32); \
     op##_at(slot0,a,c,b0); op##_at(slot1,a,c,b1); EXTRA(slot0,slot1,op) \
 } while(0)
+#ifdef DIFF_SHORT
+// Only the first 16 tokens are live. Drop the second MMA bank entirely.
+#define ISSUE(j,op) do { \
+    PAIR(0,2,x,j,op); PAIR(0,2,x+offset,j,op); \
+} while(0)
+#else
 #define ISSUE(j,op) do { \
     PAIR(0,2,x,j,op); PAIR(0,2,x+offset,j,op); \
     if (n>16) { \
         PAIR(1,3,x+4*cols,j,op); PAIR(1,3,x+offset+4*cols,j,op); \
     } \
 } while(0)
+#endif
 #define STEP(j,op) do { \
     unsigned long b0=READ(w,32*(j)),b1=READ(w+2*cols,32*(j)); \
     ISSUE(j,op); \
@@ -133,7 +140,7 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
 #endif
     STORE(0,0,2,0,1)
     STORE(8,0,2,2,3)
-#if CF_CUDA_MMA_SLOTS >= 4
+#if CF_CUDA_MMA_SLOTS >= 4 && !defined(DIFF_SHORT)
     STORE(16,1,3,0,1)
     STORE(24,1,3,2,3)
 #endif

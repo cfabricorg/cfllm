@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 enum { TOKENS=33, PITCH=48, ROWS=6144, COLS=1024 };
+static const int lengths[]={1,15,16,17,31,32,33};
 static unsigned short w[ROWS*COLS];
 static float x[TOKENS*COLS],y[TOKENS*ROWS+2];
 
@@ -126,7 +127,8 @@ static int q4(LinearDriver *d,Address input,Address raw,Address packed,Address o
     for (int i=0;i<TOKENS*COLS;i++) x[i]=i%128==(i/COLS*23)%128 ? 1 : 0;
     if (d->put(raw,blocks,sizeof(blocks)) || d->put(input,x,sizeof(x)) ||
         cuda_diff_pack(raw,packed,R,COLS,LINEAR_Q4_0)) return 1;
-    for (int parts=1;parts<=8;parts*=8) for (int n=1;n<=TOKENS;n+=16) {
+    for (int parts=1;parts<=8;parts*=8) for (int test=0;test<7;test++) {
+        int n=lengths[test];
         int size=parts*R*n;
         if (d->put(out+4L*size,x,4) || cuda_diff_project(packed,input,out,R,COLS,n,0,parts) ||
             d->get(y,out,4L*(size+1)) || y[size]!=x[0]) return 1;
@@ -183,7 +185,6 @@ static int exercise(LinearDriver *d,Address arena) {
     if (cuda_diff_start(d,scratch) || d->put(input,x,sizeof(x)) ||
         d->put(partial,w,sizeof(w)) || cuda_diff_pack(partial,packed,ROWS,COLS,LINEAR_BF16)) return 1;
     if (!cuda_diff_project(packed,input,partial,1024,COLS,1,1,4)) return 1;
-    int lengths[]={1,15,16,17,31,32,33};
     for (int i=0;i<7;i++) {
         int n=lengths[i];
         if (cuda_diff_project(packed,input,partial,4096,COLS,n,1,8) ||
