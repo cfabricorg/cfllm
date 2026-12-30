@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory() as tmp, mock(Download) as http:
     assert rows["reka-flash:3.1"][0] == "13.61"
     assert rows["reka-flash:3.1"][1].endswith("/RekaAI_reka-flash-3.1-Q4_K_M.gguf")
     assert rows["glm-4.6v-flash:mmproj"][1].endswith("/mmproj-F16.gguf")
+    for suffix in ("", "/", "?ref=example", "/#readme"):
+        error = cli("pull", "https://huggingface.co/o/r" + suffix, offline=True, ok=False)
+        assert "cfllm pull o/r FILE.gguf" in error
+        assert "https://huggingface.co/o/r/tree/main" in error
     assert not (Path(tmp) / "build").exists()
     url = f"http://127.0.0.1:{http.server_port}"
     link = url + "/download?id=1&file=weights"
@@ -107,6 +111,8 @@ with tempfile.TemporaryDirectory() as tmp, mock(Download) as http:
         ("https://raw.githubusercontent.com/o/r/main/dir/m.gguf",
          ["https://github.com/o/r/blob/main/dir/m.gguf"]),
         ("https://huggingface.co/o/r/resolve/v1/dir/m.gguf", ["o/r@v1", "dir/m.gguf"]),
+        ("https://huggingface.co/o/r/resolve/main/dir/m.gguf",
+         ["https://huggingface.co/o/r/", "dir/m.gguf", "--sha256", digest]),
         ("https://huggingface.co/o/r/resolve/main/m.gguf",
          ["https://huggingface.co/o/r/blob/main/m.gguf"]),
     ]:

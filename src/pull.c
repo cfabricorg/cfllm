@@ -143,15 +143,17 @@ static int transfer(char *url,char *part,int resume) {
     return !WIFEXITED(status) || WEXITSTATUS(status);
 }
 
+#define HUB_PREFIX "https://huggingface.co/"
+
 // Translate file views from GitHub and the Hub. Keep release URLs, raw
 // links and signed query parameters intact. Never use URL text as a path.
 static int normalize(const char *source,char url[8192]) {
     if (strlen(source)>=8192 || strpbrk(source,"\r\n\t ")) return 1;
     strcpy(url,source);
     int github=!strncmp(url,"https://github.com/",19);
-    int hub=!strncmp(url,"https://huggingface.co/",23);
+    int hub=!strncmp(url,HUB_PREFIX,strlen(HUB_PREFIX));
     if (github || hub) {
-        char *owner=url+(github ? 19 : 23);
+        char *owner=url+(github ? 19 : strlen(HUB_PREFIX));
         char *repo=strchr(owner,'/');
         char *kind=repo ? strchr(repo+1,'/') : NULL;
         if (kind && !strncmp(kind,"/blob/",6) && kind<url+strcspn(url,"?#")) {
@@ -264,12 +266,32 @@ static int snapshot(const ModelPin *p,char *path,int full) {
     return fetch(url,path,full ? p->sha : NULL,p->sha,0) || stat(path,&st) || st.st_size!=p->bytes;
 }
 
+// Return the length of OWNER/REPO only for Hub repository landing pages.
+static int hub_repo(const char *source) {
+    if (strncmp(source,HUB_PREFIX,strlen(HUB_PREFIX))) return 0;
+    const char *owner=source+strlen(HUB_PREFIX);
+    size_t n=strcspn(owner,"?#");
+    if (n && owner[n-1]=='/') n--;
+    const char *slash=memchr(owner,'/',n);
+    if (!slash || slash==owner || slash+1>=owner+n || n>=8192 ||
+        memchr(slash+1,'/',owner+n-slash-1)) return 0;
+    return (int)n;
+}
+
 static int download(const char *source,const char *sha,char *path,int full) {
     int idx=pin(source);
     if (idx>=0) source=pins[idx].url;
     char url[8192];
     if (normalize(source,url)) {
         fprintf(stderr,"Expected a direct HTTP(S) URL to a GGUF file\n");
+        return 1;
+    }
+    int repo=hub_repo(url);
+    if (repo) {
+        fprintf(stderr,"Hugging Face repository URL requires a GGUF filename.\n"
+            "Choose a file at " HUB_PREFIX "%.*s/tree/main\n"
+            "Usage: cfllm pull %.*s FILE.gguf\n",
+            repo,url+strlen(HUB_PREFIX),repo,url+strlen(HUB_PREFIX));
         return 1;
     }
     idx=pin(url);
@@ -361,13 +383,19 @@ int pull_model(int argc,char **argv) {
     if (argc!=3 && argc!=4) goto usage;
     const char *source=argv[2];
     if (argc==4) {
-        const char *rev=strchr(source,'@');
-        int n=rev ? rev-source : strlen(source);
-        const char *slash=strchr(source,'/');
-        if (!slash || slash==source || slash+1>=source+n || strchr(slash+1,'/') ||
-            strpbrk(source,"?#:") || (rev && !rev[1]) || !*argv[3] || *argv[3]=='/') goto usage;
-        int len=snprintf(url,sizeof(url),"https://huggingface.co/%.*s/resolve/%s/%s",
-                         n,source,rev ? rev+1 : "main",argv[3]);
+        if (!*argv[3] || *argv[3]=='/') goto usage;
+        int n=hub_repo(source);
+        const char *rev="main";
+        if (n) source+=strlen(HUB_PREFIX);
+        else {
+            const char *at=strchr(source,'@');
+            n=at ? at-source : strlen(source);
+            const char *slash=strchr(source,'/');
+            if (!slash || slash==source || slash+1>=source+n || strchr(slash+1,'/') ||
+                strpbrk(source,"?#:") || (at && !at[1])) goto usage;
+            if (at) rev=at+1;
+        }
+        int len=snprintf(url,sizeof(url),HUB_PREFIX "%.*s/resolve/%s/%s",n,source,rev,argv[3]);
         if (len<0 || len>=sizeof(url)) goto usage;
         source=url;
     }

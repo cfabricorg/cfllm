@@ -212,7 +212,9 @@ the first request and repeated requests on your machine.
 List shortcuts and sizes with `./cfllm pull --list`. To get a local
 path from Hugging Face, give `pull` the repository and the exact
 file to choose a quantization. Append `@REV` to the repository to select
-a commit or tag. The default revision is `main`.
+a commit or tag. The default revision is `main`. You can also paste a
+repository URL followed by the filename, for example
+`./cfllm pull https://huggingface.co/ggml-org/models tinyllamas/stories260K.gguf`.
 
 ```sh
 model=$(./cfllm pull ggml-org/models tinyllamas/stories260K.gguf \
