@@ -93,9 +93,10 @@ the recurrent state, attention keys and values on the GPU. Each batch
 runs all 32 layers in one command buffer. If the workspace cannot fit
 a single Metal buffer, the decoder stages the state and uses CPU attention.
 Up to 24 prompt positions share a pass over each matrix in the shared
-Metal workspace. For 13–24 positions, each SIMD group multiplies sixteen
-packed Q8_0, Q4_K or Q6_K rows by blocks of eight tokens using FP32 matrix
-instructions. Host staging still uses up to eight positions.
+Metal workspace. Packed projections use 64 threads per threadgroup.
+Starting at eight positions for Q4_K and Q6_K, or thirteen for Q8_0,
+each SIMD group multiplies sixteen rows by blocks of eight tokens using
+FP32 matrix instructions. Host staging still uses up to eight positions.
 Greedy sessions reduce each block of 256 vocabulary scores to its
 maximum and first matching index in the same Metal submission. The
 host compares 970 pairs per prediction, retaining the lowest token ID

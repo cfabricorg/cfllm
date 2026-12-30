@@ -21,6 +21,7 @@ inline float4 q4_scales(device const uchar *p,uint pair) {
 
 constant uint format [[function_constant(0)]];
 constant uint batch [[function_constant(1)]];
+constant uint rows_per_simd [[function_constant(2)]];
 kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *x [[buffer(1)]],
     device float *out [[buffer(2)]],constant uint4 *jobs [[buffer(3)]],
     uint tid [[thread_position_in_grid]]) {
@@ -29,19 +30,18 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     if (shape.w>1) {
         // Matrices with the same input, stride and quantization share a
         // grid. A SIMD group always stays within a single matrix.
-        uint group=batch>12 ? 16 : (format==8 || format==12 ? 4 : 2);
         uint index=1;
         while (index<shape.w && row>=jobs[index].x) index++;
         uint4 job=jobs[index];
         row-=job.y;
-        shape.x=(job.x-job.y)*group;
+        shape.x=(job.x-job.y)*rows_per_simd;
         w+=ulong(job.z)*16;
         out+=job.w;
     }
-    // Each SIMD group multiplies sixteen packed output rows by two or
+    // Each SIMD group multiplies sixteen packed output rows by up to
     // three eight-token blocks. Apple matrix lanes own adjacent pairs
     // in the same row of an 8x8 fragment.
-    if (batch>12) {
+    if (rows_per_simd==16) {
         row*=16;
         if (row>=shape.x) return;
         uint r=(lane/16)*4+((lane/4)%2)*2+(lane%4)/2;

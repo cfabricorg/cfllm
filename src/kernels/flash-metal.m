@@ -54,10 +54,14 @@ static Buffer scratch(NSString *key,size_t bytes) {
     return b;
 }
 
-static void launch(id<MTLComputeCommandEncoder> enc,Pipeline pipe,int threads) {
+static void launch_groups(id<MTLComputeCommandEncoder> enc,Pipeline pipe,int threads,int width) {
     if (stats) stats->dispatches++;
     [enc setComputePipelineState:pipe];
-    [enc dispatchThreadgroups:MTLSizeMake((threads+127)/128,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    [enc dispatchThreadgroups:MTLSizeMake((threads+width-1)/width,1,1) threadsPerThreadgroup:MTLSizeMake(width,1,1)];
+}
+
+static void launch(id<MTLComputeCommandEncoder> enc,Pipeline pipe,int threads) {
+    launch_groups(enc,pipe,threads,128);
 }
 
 static int finish(id<MTLCommandBuffer> cmd,id<MTLComputeCommandEncoder> enc) {
@@ -97,7 +101,9 @@ static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
 }
 
 static int rows_per_simd(int type,int n) {
-    if (n>12) return 16;
+    // Packed K formats amortize unpacking across a single 8-token
+    // fragment. Q8_0 is faster with dot products through twelve rows.
+    if (n>12 || (n>=8 && type!=GG_Q8_0)) return 16;
     return type==GG_Q8_0 || type==GG_Q4_K ? 4 : 2;
 }
 
@@ -110,7 +116,7 @@ static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,i
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     int group=rows_per_simd(m->type,n);
     if (m->rows%group) return 1;
-    launch(enc,packed[m->type][n],m->rows/group*32);
+    launch_groups(enc,packed[m->type][n],m->rows/group*32,64);
     return 0;
 }
 
@@ -153,7 +159,7 @@ static int projections(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix *
             [enc setBuffer:x offset:0 atIndex:1];
             [enc setBuffer:out offset:0 atIndex:2];
             [enc setBytes:jobs length:(end-i+1)*sizeof(jobs[0]) atIndex:3];
-            launch(enc,packed[m->type][n],groups*32);
+            launch_groups(enc,packed[m->type][n],groups*32,64);
         }
         i=end;
     }
@@ -462,6 +468,8 @@ static int open_packed(void *map,long bytes,const int *hist) {
                 MTLFunctionConstantValues *values=[MTLFunctionConstantValues new];
                 [values setConstantValue:&type type:MTLDataTypeUInt atIndex:0];
                 [values setConstantValue:&n type:MTLDataTypeUInt atIndex:1];
+                unsigned rows=rows_per_simd(type,n);
+                [values setConstantValue:&rows type:MTLDataTypeUInt atIndex:2];
                 id<MTLFunction> fn=[lib newFunctionWithName:@"packed_rows" constantValues:values error:&err];
                 Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
                 if (p.threadExecutionWidth!=32) { NSLog(@"%@",err); return 0; }
