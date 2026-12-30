@@ -1,5 +1,5 @@
 #!/bin/sh
-# Local Qwen4 HTTP parity, greedy verification, streaming and sampling bypass.
+# Local Qwen4 HTTP parity, greedy verification, streaming and seeded sampling.
 set -eu
 cd "$(dirname "$0")/.."
 device=${1:---cuda}
@@ -25,8 +25,8 @@ limits="9 7 3 1"
 blocks=2
 if [ "$device" = --cuda ] && [ "$method" = DFlash2 ]; then
     # One prefill token, up to eight verified tokens, then a short final tile.
-    limits="11 12 14 15 16 $limits"
-    blocks=7
+    limits="11 12 13 14 15 16 $limits"
+    blocks=8
     if [ "$profile" = etc/qwen4-exuo.toml ]; then
         # A low acceptance opening followed by predictable C code.
         limits="48 $limits"
@@ -77,6 +77,9 @@ for mode in target draft; do
         temperature=0
         if [ "$limit" = 7 ]; then stream=true; fi
         if [ "$limit" = 3 ]; then temperature=0.65; fi
+        # The three-token request bypasses CUDA DFlash2. The longer
+        # sampled stream must verify proposals and preserve the seed.
+        if [ "$limit" = 13 ]; then temperature=0.65; stream=true; fi
         request "$base/completions" -H 'Content-Type: application/json' \
             -d "{\"model\":\"qwen4\",\"prompt\":\"$prompt\",\"seed\":12,\"top_k\":10,\"temperature\":$temperature,\"stream\":$stream,\"max_tokens\":$limit}" >"$dir/body"
         if [ "$stream" = true ]; then
@@ -94,4 +97,4 @@ done
 if [ "$device" = --cuda ]; then blocks=$((blocks+4)); fi
 if grep -Eq '^(MTP|DFlash2) blocks=' "$dir/target.log"; then exit 1; fi
 test "$(grep -c "^$method blocks=" "$dir/draft.log")" = "$blocks"
-echo "$method HTTP, SSE, seeded sampling bypass and single-token limit passed"
+echo "$method HTTP, SSE, seeded sampling and single-token limit passed"
