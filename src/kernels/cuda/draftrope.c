@@ -10,7 +10,15 @@ void draftrope(float *queries,float *keys,const float *qnorm,const float *knorm,
     unsigned row=head/18, h=head%18;
     float *x;
     const float *scale;
-    if (h<16) {
+    if (!queries) {
+        // Committed features provide two keys in each of five layers
+        // and no query heads. The views hold key and norm pointer pairs.
+        const unsigned long *views=(const unsigned long *)keys;
+        row=head/10;
+        unsigned layer=head%10/2;
+        x=(float *)views[2*layer]+row*256+(head%2)*128;
+        scale=(const float *)views[2*layer+1];
+    } else if (h<16) {
         x=queries+row*2048+h*128;
         scale=qnorm;
     } else {

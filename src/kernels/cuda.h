@@ -104,6 +104,9 @@ typedef struct {
     const float *input, *post, *qnorm, *knorm;
     float *keys, *values;
 } CudaDraftLayer;
+// All five layers share the context projection of target features.
+int cuda_draft_context(int n,const float *taps,const void *fc,const float *context,
+                       const CudaOutput *kv,const float **norm,const float *cosine,const float *sine);
 // Layer outputs, selector projection, and paged vocabulary scoring
 // share one stream wait. Skip the anchor when scoring the draft.
 typedef struct {

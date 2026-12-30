@@ -291,11 +291,37 @@ float *dflash_prompt_taps(DFlash *d,int rows,int end) {
     return d->taps;
 }
 
+#ifdef CFLLM_TEST
+int dflash_host_filters;
+#endif
+
+static int contiguous_cuda(const DFlash *d,int rows) {
+#ifdef CFLLM_TEST
+    if (dflash_host_filters) return 0;
+#endif
+    return q_on_cuda() && d->pos%N+rows<=N;
+}
+
 int dflash_append(DFlash *d,int rows) {
-    if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows ||
-        project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
-    for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
-    if (store(d,model.layer,d->kv,d->pos,d->tmp,rows,NULL)) return 1;
+    if (!d || rows<1 || rows>Q_TILE || d->pos>q_context-rows) return 1;
+    if (contiguous_cuda(d,rows)) {
+        int slot=d->pos%N;
+        for (int r=0;r<rows;r++) angles(d,d->pos+r);
+        CudaOutput kv[2*DRAFT_LAYERS];
+        const float *norms[DRAFT_LAYERS];
+        for (int i=0;i<DRAFT_LAYERS;i++) {
+            Block *b=model.layer+i;
+            kv[2*i]=(CudaOutput){b->k.data,d->kv[i].keys+slot*K,K,H};
+            kv[2*i+1]=(CudaOutput){b->v.data,d->kv[i].values+slot*K,K,H};
+            norms[i]=b->knorm;
+        }
+        if (cuda_draft_context(rows,d->taps,model.fc.data,model.context,kv,norms,
+                               d->cosine[slot],d->sine[slot])) return 1;
+    } else {
+        if (project_rows(d->taps,&model.fc,d->tmp,rows)) return 1;
+        for (int i=0; i<rows; i++) norm(d->tmp+i*H,model.context,H);
+        if (store(d,model.layer,d->kv,d->pos,d->tmp,rows,NULL)) return 1;
+    }
     d->pos+=rows;
     return 0;
 }
@@ -315,7 +341,6 @@ static void convolve(DFlash *d,Conv *c,int rows,int side) {
 }
 
 #ifdef CFLLM_TEST
-int dflash_host_filters;
 
 // Inspect only the rows written by this proposal. Unused ring storage
 // and the temporary projection buffers need not have identical contents.
@@ -373,11 +398,8 @@ static int run_block(DFlash *d,int layer,int rows) {
 
 static int run_layers(DFlash *d,int rows,const QVocab *selection,float *scores,float *peaks) {
     // At ring wrap convolve the whole input before splitting the KV write.
-    int slot=d->pos%N, device=q_on_cuda() && slot+rows<=N;
-#ifdef CFLLM_TEST
-    if (dflash_host_filters) device=0;
-#endif
-    if (!device) {
+    int slot=d->pos%N;
+    if (!contiguous_cuda(d,rows)) {
         for (int i=0; i<DRAFT_LAYERS; i++) if (run_block(d,i,rows)) return 1;
         float *hidden=d->x+H;
         for (int i=0;i<rows-1;i++) norm(hidden+i*H,model.norm,H);

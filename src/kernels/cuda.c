@@ -742,6 +742,27 @@ static int draft_normalize(int n,const CudaDraftFilter *filter,const float *scal
     return enqueue(draftnorm,args,n,256,WORKER_STREAM);
 }
 
+int cuda_draft_context(int n,const float *taps,const void *fc,const float *context,
+                       const CudaOutput *kv,const float **norm,const float *cosine,const float *sine) {
+    if (!scratch || !taps || !context || !norm || !cosine || !sine ||
+        !valid_dense(fc,2048,10240) || !valid_group(n,scratch->mixed,kv,2*DRAFT_LAYERS)) return 1;
+    unsigned long views[2*DRAFT_LAYERS];
+    for (int i=0;i<DRAFT_LAYERS;i++) {
+        if (!norm[i] || kv[2*i].rows!=256 || kv[2*i+1].rows!=256 || kv[2*i].cols!=2048) return 1;
+        views[2*i]=(unsigned long)kv[2*i].out;
+        views[2*i+1]=(unsigned long)norm[i];
+    }
+    CudaOutput projection={fc,scratch->mixed,2048,10240};
+    unsigned long input[5], scale[]={(unsigned long)scratch->mixed,(unsigned long)context,
+                                    (unsigned long)scratch->mixed};
+    unsigned long rope[]={0,(unsigned long)views,0,0,(unsigned long)cosine,(unsigned long)sine};
+    ProjectionBatch batch;
+    return finish(enqueue_projection(n,taps,&projection,input) ||
+                  enqueue(draftnorm,scale,n,256,WORKER_STREAM) ||
+                  enqueue_group(n,scratch->mixed,kv,2*DRAFT_LAYERS,&batch) ||
+                  enqueue(draftrope,rope,n*2*DRAFT_LAYERS,64,WORKER_STREAM));
+}
+
 int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
                       const float *cosine,const float *sine,const CudaDraftHead *head) {
     if (!scratch || n<2 || n>8 || pos<0 || !layers || !cosine || !sine ||

@@ -61,7 +61,9 @@ int main(int argc,char **argv) {
         float *all=dflash_taps(a);
         float *live=dflash_prompt_taps(b,rows,i<prefix ? prefix : end);
         for (int j=0; j<rows*DFLASH_FEATURES; j++) all[j]=((j+i)%113-56)*0.03125f;
+        dflash_host_filters=1;
         if (dflash_append(a,rows)) return 1;
+        dflash_host_filters=0;
         if (!live) skipped+=rows;
         else {
             memcpy(live,all,rows*DFLASH_FEATURES*sizeof(float));
