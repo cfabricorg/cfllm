@@ -1662,14 +1662,15 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
     int first=n;
     for (int r=0; r<n; r++) {
         limits[r]=(pos+r+1)/Q_GROUP;
-        if (metal_tile && limits[r]>=16384 && first==n) first=r;
+        if (n>1 && metal_tile && limits[r]>=16384 && first==n) first=r;
 #ifdef __aarch64__
         if (gpu && pos+r+1>Q_VISIBLE && first==n) first=r;
 #else
         if (gpu && limits[r]>=16384 && first==n) first=r;
 #endif
     }
-    int needed=(first<n ? n-first : 1)*stride;
+    int batch=n>1 && !gpu && (!metal || metal_tile);
+    int needed=(batch ? n : first<n ? n-first : 1)*stride;
     if (needed>score_capacity) {
         int cap=1024;
         while (cap<needed) cap*=2;
@@ -1686,23 +1687,28 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
         }
         float *query=q+r*512;
         for (int h=0; h<512; h+=128) rope_norm(query+h,index+r*640+h,norm,query_pos+r,128);
-        if (r>=first) continue;
+        if (batch || r>=first) continue;
         if (metal && limits[r]>=16384) {
             if (metal->score(query,kv->metal_index,index_scores,limits[r])) return 1;
         } else cf_qscore(query,kv->index,index_scores,limits[r]);
         list[0]=q_select(tokens,index_scores,list+1);
     }
+    if (batch) {
+        if (first<n && metal_tile(q+first*512,kv->metal_index,index_scores+first*stride,
+                                  stride,limits+first,n-first)) return 1;
+        int begin=pos<Q_VISIBLE ? Q_VISIBLE-pos : 0;
+        QIndexTile tile={q,kv->index,index_scores,selected,pos,begin,first,n,stride,ATTENTION_STRIDE};
+        if (begin+1<n) q_parallel(q_index_rows,&tile);
+        else q_index_rows(&tile,0,1);
+        return 0;
+    }
     // Retain the original reduction tree on both sides of 65536 tokens.
     // Split only a tile spanning this boundary. Each row has its own limit.
     int wide=first;
     while (wide<n && limits[wide]<16384) wide++;
-    if (metal_tile && first<n) {
-        if (metal_tile(q+first*512,kv->metal_index,index_scores,stride,limits+first,n-first)) return 1;
-    } else {
-        if (wide>first && cuda_qscore16(wide-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
-        if (wide<n && cuda_qscore_tile(n-wide,q+wide*512,kv->index,
-                                      index_scores+(wide-first)*stride,stride,limits+wide)) return 1;
-    }
+    if (wide>first && cuda_qscore16(wide-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
+    if (wide<n && cuda_qscore_tile(n-wide,q+wide*512,kv->index,
+                                  index_scores+(wide-first)*stride,stride,limits+wide)) return 1;
     for (int r=first; r<n; r++) {
         int *list=selected+r*ATTENTION_STRIDE;
         list[0]=q_select(pos+r+1,index_scores+(r-first)*stride,list+1);

@@ -30,7 +30,30 @@ static int selection(int tokens) {
     return 0;
 }
 
+static int tile_selection(void) {
+    enum { stride=515, pitch=Q_VISIBLE+1, pos=Q_VISIBLE-2 };
+    float q[8*512]={0},keys[stride*128]={0},scores[8*stride]={0},ref[stride];
+    int selected[8*pitch]={0},expected[Q_VISIBLE];
+    for (int i=0;i<stride;i++) keys[i*128]=i%73-36;
+    for (int r=0;r<8;r++) {
+        q[r*512]=r%2 ? 1 : -1;
+        if (r>=5) cf_qscore(q+r*512,keys,scores+r*stride,(pos+r+1)/4);
+    }
+    QIndexTile tile={q,keys,scores,selected,pos,2,5,8,stride,pitch};
+    for (int lane=0;lane<3;lane++) q_index_rows(&tile,lane,3);
+    for (int r=0;r<8;r++) {
+        int *list=selected+r*pitch;
+        if (r<2) { if (list[0]) return 1; continue; }
+        cf_qscore(q+r*512,keys,ref,(pos+r+1)/4);
+        int count=q_select(pos+r+1,ref,expected);
+        if (list[0]!=count) return 1;
+        for (int i=0;i<count;i++) if (list[i+1]!=expected[i]) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
+    if (tile_selection()) return 1;
     for (int i=0; i<4; i++)
         if (selection(2052+i) || selection(Q_CONTEXT-i) || selection(Q_MAX_CONTEXT-i)) return 1;
     int rows[]={3,0,2};
