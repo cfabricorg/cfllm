@@ -23,6 +23,11 @@ static __device__ inline void q3_lane(const unsigned char *p,const float *x,
     }
 }
 
+static __device__ const float iq4_levels[16]={
+    -127.f,-104.f,-83.f,-65.f,-49.f,-35.f,-22.f,-10.f,
+    1.f,13.f,25.f,38.f,53.f,69.f,89.f,113.f
+};
+
 template<int tile>
 static __device__ inline void xs_lane(const unsigned char *p,const float *x,
                                      int cols,int lane,float *sum) {
@@ -34,7 +39,7 @@ static __device__ inline void xs_lane(const unsigned char *p,const float *x,
             unsigned hi=(p[2+g/4]>>(2*(g%4)))&3;
             float scale=d*(int)(lo+16*hi-32);
             unsigned pair=p[8+16*g+lane%16];
-            float w=scale*iq4_level((pair>>(lane/16*4))&15);
+            float w=scale*iq4_levels[(pair>>(lane/16*4))&15];
             int j0=32*g+lane;
             #pragma unroll
             for (int t=0;t<tile;t++) sum[t]+=w*x[t*cols+j+j0];
