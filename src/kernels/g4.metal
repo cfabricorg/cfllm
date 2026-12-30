@@ -1,9 +1,17 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#ifdef G4_HALF_KV
+typedef half Cache;
+typedef half4 Cache4;
+#else
+typedef float Cache;
+typedef float4 Cache4;
+#endif
+
 // Q, K and (local layers only) V occupy consecutive token matrices.
 // Global layers normalize the same unrotated K twice with different gains.
-kernel void g4_prepare(device float *qkv [[buffer(0)]],device float *cache [[buffer(1)]],
+kernel void g4_prepare(device float *qkv [[buffer(0)]],device Cache *cache [[buffer(1)]],
     device const float *qn [[buffer(2)]],device const float *kn [[buffer(3)]],
     device const float *angle [[buffer(4)]],constant uint4 &cfg [[buffer(5)]],
     uint tid [[thread_position_in_grid]]) {
@@ -14,7 +22,7 @@ kernel void g4_prepare(device float *qkv [[buffer(0)]],device float *cache [[buf
     uint off=row*stride+(head%heads)*width;
     uint src=query ? (row*32+head)*width : n*32*width+off+(value && width==256 ? n*stride : 0);
     uint dst=query ? src : (cfg.w+row)*2*stride+(head%heads)*width+(value ? stride : 0);
-    device float *out=query ? qkv : cache;
+
     float ss=0;
     for (uint j=lane;j<width;j+=32) {
         float a=qkv[src+j];
@@ -22,7 +30,7 @@ kernel void g4_prepare(device float *qkv [[buffer(0)]],device float *cache [[buf
     }
     float inv=rsqrt(simd_sum(ss)/float(width)+1e-6f);
     if (value) {
-        for (uint j=lane;j<width;j+=32) out[dst+j]=qkv[src+j]*inv;
+        for (uint j=lane;j<width;j+=32) cache[dst+j]=Cache(qkv[src+j]*inv);
         return;
     }
     device const float *gain=query ? qn : kn;
@@ -30,14 +38,20 @@ kernel void g4_prepare(device float *qkv [[buffer(0)]],device float *cache [[buf
         uint k=j+width/2;
         float a=qkv[src+j]*inv*gain[j],b=qkv[src+k]*inv*gain[k];
         float c=angle[row*width+j],s=angle[row*width+k];
-        out[dst+j]=a*c-b*s;
-        out[dst+k]=b*c+a*s;
+        float u=a*c-b*s,v=b*c+a*s;
+        if (query) {
+            qkv[dst+j]=u;
+            qkv[dst+k]=v;
+        } else {
+            cache[dst+j]=Cache(u);
+            cache[dst+k]=Cache(v);
+        }
     }
 }
 
 // One threadgroup per query head. Merge four online softmax reductions.
 constant uint headWidth [[function_constant(1)]];
-kernel void g4_attention(device const float4 *q [[buffer(0)]],device const float4 *cache [[buffer(1)]],
+kernel void g4_attention(device const float4 *q [[buffer(0)]],device const Cache4 *cache [[buffer(1)]],
     device float4 *out [[buffer(2)]],constant uint4 &cfg [[buffer(3)]],
     uint head [[threadgroup_position_in_grid]],uint local [[thread_position_in_threadgroup]]) {
     uint width=headWidth/4,stride=cfg.y/4,end=cfg.z+head/32+1;
@@ -48,13 +62,13 @@ kernel void g4_attention(device const float4 *q [[buffer(0)]],device const float
     float peak=-FLT_MAX,mass=0;
     for (uint t=first+part;t<end;t+=4) {
         uint slot=width==64 ? t%2048 : t;
-        device const float4 *p=cache+slot*2*stride+base;
+        device const Cache4 *p=cache+slot*2*stride+base;
         float z=0;
-        for (uint j=0;j<width/32;j++) z+=dot(query[j],p[32*j]);
+        for (uint j=0;j<width/32;j++) z+=dot(query[j],float4(p[32*j]));
         z=simd_sum(z);
         float high=max(z,peak),old=exp(peak-high),scale=exp(z-high);
         mass=mass*old+scale;
-        for (uint j=0;j<width/32;j++) acc[j]=acc[j]*old+scale*p[stride+32*j];
+        for (uint j=0;j<width/32;j++) acc[j]=acc[j]*old+scale*float4(p[stride+32*j]);
         peak=high;
     }
     threadgroup float4 sums[512];
@@ -147,5 +161,106 @@ kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float 
         uint token=min(8*t,shape.z-8)+c;
         for (uint j=0;j<2;j++) if (token+j>=8*t)
             out[(token+j)*rows+row+r]=acc[t].thread_elements()[j];
+    }
+}
+
+// Reduce 512 scores per group, then the 512 winners of each vocabulary
+// row. Carry the original ID through ties and flag nonfinite logits.
+kernel void g4_top(device const float *scores [[buffer(0)]],device uint2 *peaks [[buffer(1)]],
+    device int *out [[buffer(2)]],constant uint &last [[buffer(3)]],
+    uint group [[threadgroup_position_in_grid]],uint tid [[thread_position_in_threadgroup]]) {
+    float best=-FLT_MAX;
+    uint id=UINT_MAX,bad=0;
+    for (uint j=tid;j<512;j+=128) {
+        uint i=group*512+j;
+        uint2 pair=last ? peaks[i] : uint2(as_type<uint>(scores[i]),i%262144);
+        float x=as_type<float>(pair.x);
+        bad|=pair.y==UINT_MAX || (pair.x&0x7f800000u)==0x7f800000u;
+        if (x>best || (x==best && pair.y<id)) { best=x; id=pair.y; }
+    }
+    threadgroup float values[4];
+    threadgroup uint ids[4],errors[4];
+    float high=simd_max(best);
+    id=simd_min(best==high ? id : UINT_MAX);
+    bad=simd_max(bad);
+    if (!(tid%32)) {
+        values[tid/32]=high;
+        ids[tid/32]=id;
+        errors[tid/32]=bad;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid) return;
+    for (uint j=0;j<4;j++) {
+        bad|=errors[j];
+        if (values[j]>high || (values[j]==high && ids[j]<id)) {
+            high=values[j];
+            id=ids[j];
+        }
+    }
+    if (last) out[group]=bad ? -1 : int(id);
+    else peaks[group]=uint2(as_type<uint>(high),bad ? UINT_MAX : id);
+}
+
+// BF16 draft weights are stored as raw bits so this also runs on M1.
+kernel void g4_bf16(device const packed_ushort4 *w [[buffer(0)]],device const float4 *x [[buffer(1)]],
+    device float *out [[buffer(2)]],constant uint &cols [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32,lane=tid%32;
+    w+=row*(cols/4);
+    float4 sum=0;
+    for (uint j=lane;j<cols/4;j+=32)
+        sum+=as_type<float4>(uint4(w[j])<<16)*x[j];
+    float total=simd_sum(dot(sum,float4(1)));
+    if (!lane) out[row]=total;
+}
+
+kernel void g4_draft_norm(device const float4 *x [[buffer(0)]],device const packed_float4 *weight [[buffer(1)]],
+    device float4 *y [[buffer(2)]],constant float &scale [[buffer(3)]],
+    constant uint &add [[buffer(4)]],uint tid [[thread_position_in_threadgroup]]) {
+    float4 a=x[tid],b=x[tid+128];
+    float ss=simd_sum(dot(a,a)+dot(b,b));
+    threadgroup float partial[4];
+    if (!(tid%32)) partial[tid/32]=ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float inv=rsqrt((partial[0]+partial[1]+partial[2]+partial[3])/1024.f+1e-6f);
+    a*=inv*float4(weight[tid]);
+    b*=inv*float4(weight[tid+128]);
+    y[tid]=add ? (y[tid]+a)*scale : a;
+    y[tid+128]=add ? (y[tid+128]+b)*scale : b;
+}
+
+// For one or two tokens keep the activation vectors in registers and
+// apply the shared Q6_K superblock multiplier after the four dot products.
+constant uint q6Batch [[function_constant(2)]];
+kernel void g4_q6(device const uchar *w [[buffer(0)]],device const float4 *x [[buffer(1)]],
+    device float *out [[buffer(2)]],constant uint2 &shape [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint nr=4/q6Batch,row=tid/32*nr,lane=tid%32,cols=shape.x,rows=shape.y;
+    uint block=lane/16,h=(lane/8)%2,j=4*(lane%8),stride=cols/256*210;
+    w+=row*stride+210*block;
+    float sum[4]={};
+    for (uint col=block*256;col<cols;col+=512,w+=420) {
+        float4 v[8];
+        for (uint t=0;t<q6Batch;t++)
+            for (uint k=0;k<4;k++) v[4*t+k]=x[(t*cols+col+128*h+j)/4+8*k];
+        for (uint r=0;r<nr;r++) {
+            device const uchar *base=w+r*stride;
+            device const uchar *p=base+64*h+j;
+            uchar4 a=*(device const packed_uchar4 *)p,b=*(device const packed_uchar4 *)(p+32);
+            uchar4 c=*(device const packed_uchar4 *)(base+128+32*h+j);
+            device const char *s=(device const char *)(base+192)+8*h+j/16;
+            float d=float(*(device const half *)(base+208));
+            float4 vals[4]={float4((a&15)|((c&3)<<4))-32.f,float4((b&15)|((c&12)<<2))-32.f,
+                            float4((a>>4)|(c&48))-32.f,float4((b>>4)|((c&192)>>2))-32.f};
+            for (uint t=0;t<q6Batch;t++) {
+                float acc=0;
+                for (uint k=0;k<4;k++) acc+=dot(vals[k],v[4*t+k])*s[2*k];
+                sum[t*nr+r]+=acc*d;
+            }
+        }
+    }
+    for (uint t=0;t<q6Batch;t++) for (uint r=0;r<nr;r++) {
+        float total=simd_sum(sum[t*nr+r]);
+        if (!lane) out[t*rows+row+r]=total;
     }
 }

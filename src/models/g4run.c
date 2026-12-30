@@ -267,7 +267,7 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
     int sample=best && (output_allowed || (s->sampling.temperature>0 && s->sampling.top_k!=1));
     float *scores=s->logits;
     if (s->metal) {
-        if (s->metal->forward(m,s->pos,n,s->x,s->local,s->global,outputs,&scores)) return 1;
+        if (s->metal->forward(m,s->pos,n,s->x,s->local,s->global,outputs,best,sample ? &scores : NULL)) return 1;
     } else if (s->gpu) {
         if (cuda_g4_forward(s->gpu,s->pos,n,s->x,s->local,s->global,best,sample ? &scores : NULL,outputs)) return 1;
     } else {
@@ -298,10 +298,10 @@ static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int 
             if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
     }
-    if (s->metal || (sample && s->gpu)) {
+    if (sample && (s->metal || s->gpu)) {
         for (int r=0;r<outputs;r++) {
             float *row=scores+r*G4_VOCAB;
-            best[r]=sample ? draw_target(s,row) : greedy_target(row);
+            best[r]=draw_target(s,row);
             if (best[r]<0) return 1;
             if (r+1<outputs && best[r]!=ids[n-outputs+r+1]) break;
         }
@@ -367,10 +367,18 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
     if (device==DEVICE_METAL) {
         static void *lib;
         if (!lib) lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-        const G4Metal *(*open_metal)(const G4Model *,int)=lib ? dlsym(lib,"g4_metal_open_v1") : NULL;
+        const G4Metal *(*open_metal)(const G4Model *,int)=lib ? dlsym(lib,"g4_metal_open_v2") : NULL;
         if (!open_metal || !(s->metal=open_metal(m,cap))) {
             fprintf(stderr,"Gemma Metal requires the Metal plugin and Q4_K/Q6_K weights\n");
             return 1;
+        }
+        if (assistant_path) {
+            s->assistant=!g4_read_assistant(s->metal->assistant(),assistant_path);
+            if (!s->assistant) {
+                fprintf(stderr,"Cannot load the Gemma 4 Metal assistant from %s\n",assistant_path);
+                return 1;
+            }
+            if (!quiet) fprintf(stderr,"Gemma 4 Metal MTP assistant ready\n");
         }
     } else if (!s->gpu) {
         if (device!=DEVICE_CPU && !(s->linear=linear_open(device,0))) return 1;
@@ -385,7 +393,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
     }
     const char *adapt=getenv("CFLLM_G4_ADAPT");
     if (adapt && !strcmp(adapt,"1")) {
-        if (s->assistant) {
+        if (s->assistant && s->gpu) {
             s->adapter=calloc(1,sizeof(*s->adapter));
             if (!s->adapter) return 1;
         } else if (!quiet) fprintf(stderr,"Skipping online adapter without Gemma CUDA assistant\n");
@@ -564,8 +572,11 @@ static int propose(const G4Model *m,State *s,int *ids,int room,G4Adapter *adapte
     angles(s->global,512,s->pos,1000000,m->freq);
     for (int i=1;i<width;i++) {
         G4Prediction *p=adapter ? &adapter->pending[i-1] : NULL;
-        if (embedding(&m->embed,ids[i-1],s->x) ||
-            cuda_g4_guess(s->gpu,s->pos,hidden,s->x,s->local,s->global,ids+i,p)) return -1;
+        if (embedding(&m->embed,ids[i-1],s->x)) return -1;
+        if (s->metal) {
+            // Negative row selects the previous assistant projection.
+            if (s->metal->guess(s->pos,i==1 ? hidden : -1,s->x,s->local,s->global,ids+i)) return -1;
+        } else if (cuda_g4_guess(s->gpu,s->pos,hidden,s->x,s->local,s->global,ids+i,p)) return -1;
         if (p && (ids[i]=g4_adapt_predict(adapter,p))<0) return -1;
         if (ids[i]<=1 || ids[i]==50 || ids[i]==106) return i;
         hidden=1;

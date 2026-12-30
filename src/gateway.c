@@ -1224,8 +1224,8 @@ int inference(int argc,char **argv) {
             int cached=cfg.mtp && device==DEVICE_CUDA && tensor_cores!=0 &&
                        !access(GEMMA_ASSISTANT_PATH,F_OK);
             if (mtp==1 || (mtp<0 && (cfg.draft[0] || cached))) {
-                if (device!=DEVICE_CUDA || tensor_cores==0) {
-                    fprintf(stderr,"Gemma MTP requires CUDA Tensor Cores\n");
+                if (device!=DEVICE_METAL && (device!=DEVICE_CUDA || tensor_cores==0)) {
+                    fprintf(stderr,"Gemma MTP requires Metal or CUDA Tensor Cores\n");
                     return 1;
                 }
                 if (!cfg.draft[0] && !cached && access(GEMMA_ASSISTANT_PATH,F_OK)) {

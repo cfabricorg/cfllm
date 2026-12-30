@@ -3,7 +3,7 @@
 #include "g4-metal.h"
 _Static_assert(G4_METAL_TILE<=FLASH_METAL_ROWS,"Metal batch too large");
 
-static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4Prompt[3];
+static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4Prompt[3],g4Q6[2];
 static Buffer g4Cache[G4_LAYERS];
 
 static FlashMatrix g4_matrix(const G4Matrix *m) {
@@ -15,25 +15,26 @@ static FlashMatrix g4_vector(const float *p,int n) {
 }
 
 static int g4_project(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix **mat,int count) {
-    if (n!=1 && n<8) return projections(enc,x,out,n,mat,count);
+    // Fuse compatible QKV and gate/up matrices into one packed grid.
+    if (n<8 && (count>1 || n>2 || mat[0]->type!=GG_Q6_K))
+        return projections(enc,x,out,n,mat,count);
     int dst=0;
     for (int i=0;i<count;i++) {
         const FlashMatrix *w=mat[i];
-        if (w->type==GG_Q4_K) {
+        if (w->type==GG_Q4_K || n<=2) {
             if (bind_weight(enc,w,0)) return 1;
             [enc setBuffer:x offset:0 atIndex:1];
             [enc setBuffer:out offset:dst*4 atIndex:2];
-            // The shared decode kernel takes the packed_rows job header.
-            unsigned shape[]={w->rows,w->cols,w->stride,1};
-            if (n>1) {
-                shape[0]=w->cols;
-                shape[1]=w->rows;
-                shape[2]=n;
-            }
+            unsigned shape[]={w->cols,w->rows,n,0};
             [enc setBytes:shape length:sizeof(shape) atIndex:3];
             // Gemma rows are multiples of 256, including compact FFNs.
-            [enc setComputePipelineState:n==1 ? packed[GG_Q4_K][1] : g4Prompt[(n-1)/8]];
-            [enc dispatchThreadgroups:MTLSizeMake(w->rows/8,1,1) threadsPerThreadgroup:MTLSizeMake(n==1 ? 64 : 32,1,1)];
+            if (n<=2) {
+                [enc setComputePipelineState:g4Q6[n-1]];
+                [enc dispatchThreadgroups:MTLSizeMake(w->rows*n/8,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+            } else {
+                [enc setComputePipelineState:g4Prompt[(n-1)/8]];
+                [enc dispatchThreadgroups:MTLSizeMake(w->rows/8,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+            }
         } else if (encode_rows_at(enc,w,x,out,n,0,dst)) return 1;
         dst+=w->rows*n;
     }
@@ -82,8 +83,10 @@ static int g4_layer(Encoder enc,const G4Layer *b,Buffer cache,Buffer x,Buffer h,
     return g4_project(enc,tmp,h,n,(const FlashMatrix *[]){&down},1) || g4_post(enc,x,h,b->out,*b->scale,n);
 }
 
+#include "g4-draft.inc"
+
 static int g4_forward(const G4Model *m,int pos,int n,float *rows,const float *local,
-                      const float *global,int outputs,float **scores) {
+                      const float *global,int outputs,int *best,float **scores) {
     if (n<1 || n>G4_METAL_TILE || outputs>G4_METAL_OUTPUTS || outputs>n) return 1;
     @autoreleasepool {
         Buffer x=scratch(@"g4.x",n*G4_D*4),h=scratch(@"g4.h",n*G4_D*4);
@@ -99,6 +102,7 @@ static int g4_forward(const G4Model *m,int pos,int n,float *rows,const float *lo
             const G4Layer *b=m->layers+i;
             if (g4_layer(enc,b,g4Cache[i],x,h,tmp,a,b->width==256 ? near : far,pos,n)) return 1;
         }
+        Buffer ids=nil;
         if (outputs) {
             Buffer logits=scratch(@"g4.logits",outputs*G4_VOCAB*4);
             FlashMatrix norm=g4_vector(m->norm,G4_D),embed=g4_matrix(&m->embed);
@@ -108,9 +112,19 @@ static int g4_forward(const G4Model *m,int pos,int n,float *rows,const float *lo
             if (outputs==n) {
                 if (g4_project(enc,h,logits,n,(const FlashMatrix *[]){&embed},1)) return 1;
             } else if (encode_rows_at(enc,&embed,h,logits,outputs,n-outputs,0)) return 1;
-            *scores=logits.contents;
+            if (scores) *scores=logits.contents;
+            else if (!(ids=g4_top(enc,logits,outputs))) return 1;
+            if (draftWeights) {
+                targetHidden=h;
+                targetFirst=n-outputs;
+                targetRows=outputs;
+            }
         }
         if (finish(cmd,enc)) return 1;
+        if (ids) {
+            memcpy(best,ids.contents,outputs*sizeof(int));
+            for (int i=0;i<outputs;i++) if (best[i]<0) return 1;
+        }
         if (!outputs) memcpy(rows+(n-1)*G4_D,(float *)x.contents+(n-1)*G4_D,G4_D*4);
         return 0;
     }
@@ -118,17 +132,22 @@ static int g4_forward(const G4Model *m,int pos,int n,float *rows,const float *lo
 
 static void g4_close_metal(void) {
     for (int i=0;i<G4_LAYERS;i++) g4Cache[i]=nil;
+    targetHidden=nil;
+    draftWeights=nil;
     close_model();
 }
 
-const G4Metal *g4_metal_open_v1(const G4Model *m,int cap) {
-    static const G4Metal api={g4_forward,g4_close_metal};
+const G4Metal *g4_metal_open_v2(const G4Model *m,int cap) {
+    static const G4Metal api={g4_forward,g4_close_metal,g4_assistant,g4_guess};
     if (m->staged || cap<1 || cap>G4_CONTEXT) return NULL;
     @autoreleasepool {
         NSError *err=nil;
         NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/g4.metal"
             encoding:NSUTF8StringEncoding error:&err];
         if (!code) { NSLog(@"%@",err); return NULL; }
+        const char *opt=getenv("CFLLM_G4_KV_HALF");
+        int halfKV=opt && !strcmp(opt,"1");
+        if (halfKV) code=[@"#define G4_HALF_KV 1\n" stringByAppendingString:code];
         int hist[15]={[GG_Q4_K]=1,[GG_Q6_K]=1};
         if (!open_packed(m->mapping,m->size,hist)) return NULL;
         id<MTLLibrary> lib=[gpu newLibraryWithSource:code options:nil error:&err];
@@ -137,6 +156,11 @@ const G4Metal *g4_metal_open_v1(const G4Model *m,int cap) {
             NSString *name;
             unsigned index,value;
         } kernels[]={
+            {&g4Q6[0],@"g4_q6",2,1},
+            {&g4Q6[1],@"g4_q6",2,2},
+            {&g4Top,@"g4_top",0,0},
+            {&g4BF,@"g4_bf16",0,0},
+            {&g4DraftNorm,@"g4_draft_norm",0,0},
             {&g4Prepare,@"g4_prepare",0,0},
             {&g4Post,@"g4_post",0,0},
             {&g4Geglu,@"g4_geglu",0,0},
@@ -160,7 +184,7 @@ const G4Metal *g4_metal_open_v1(const G4Model *m,int cap) {
             *kernels[i].slot=p;
         }
         for (int i=0;i<G4_LAYERS;i++) {
-            long bytes=8*g4_span(m->layers+i,cap);
+            long bytes=(halfKV ? 4 : 8)*g4_span(m->layers+i,cap);
             g4Cache[i]=[gpu newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
             if (!g4Cache[i]) { g4_close_metal(); return NULL; }
         }

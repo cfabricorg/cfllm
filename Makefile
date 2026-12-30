@@ -676,7 +676,7 @@ run:
 $(FLASH_METAL_SHADERS): $(BUILD)/flash-%.metal: src/kernels/flash_delta.chpl $(CF) | $(BUILD)
 	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=flash_$* $< -o $@.new && mv $@.new $@
 
-$(BUILD)/flash-metal.dylib: src/kernels/flash-metal.m src/kernels/g4-metal.inc src/kernels/g4-metal.h src/models/gemma4.h src/kernels/flash-metal.h src/models/flash.h src/models/gguf.h src/kernels/ggml.h src/kernels/linear.h | $(FLASH_METAL_SHADERS)
+$(BUILD)/flash-metal.dylib: src/kernels/flash-metal.m src/kernels/g4-metal.inc src/kernels/g4-draft.inc src/models/g4assistant.h src/kernels/g4-metal.h src/models/gemma4.h src/kernels/flash-metal.h src/models/flash.h src/models/gguf.h src/kernels/ggml.h src/kernels/linear.h | $(FLASH_METAL_SHADERS)
 	xcrun clang -dynamiclib -O3 -fobjc-arc -framework Metal -framework Foundation -o $@ $<
 
 $(BUILD)/qscore.metal: src/kernels/qwen4.chpl $(CF) | $(BUILD)

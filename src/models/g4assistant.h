@@ -18,6 +18,7 @@ typedef struct {
     float norm[G4A_D];
 } G4Assistant;
 
+int g4_read_assistant(G4Assistant *a,const char *path);
 int g4_load_assistant(G4Cuda *g,const char *path);
 int cuda_g4_assistant(G4Cuda *g,const G4Assistant *weights);
 // Optional per-proposal observation for the online assistant adapter.

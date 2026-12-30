@@ -51,13 +51,18 @@ static int read_assistant(TensorFile *f,G4Assistant *a) {
     return 0;
 }
 
-int g4_load_assistant(G4Cuda *g,const char *path) {
+int g4_read_assistant(G4Assistant *a,const char *path) {
     TensorFile f;
-    if (!g || tensor_open(&f,path,0)) return 1;
-    G4Assistant *a=calloc(1,sizeof(*a));
-    int bad=!a || read_assistant(&f,a);
+    if (!a || tensor_open(&f,path,0)) return 1;
+    int bad=read_assistant(&f,a);
     tensor_close(&f);
-    if (!bad) bad=cuda_g4_assistant(g,a);
+    return bad;
+}
+
+int g4_load_assistant(G4Cuda *g,const char *path) {
+    if (!g) return 1;
+    G4Assistant *a=calloc(1,sizeof(*a));
+    int bad=g4_read_assistant(a,path) || cuda_g4_assistant(g,a);
     free(a);
     return bad;
 }

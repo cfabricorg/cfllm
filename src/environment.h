@@ -15,6 +15,7 @@ static void environment(int brief) {
         {"CFLLM_G4_LEARN=FILE","Learn across runs. Keep prompt, reply and tool IDs private"},
         {"CFLLM_G4_PROFILE=FILE","Accumulate channel activity and token counts"},
         {"CFLLM_G4_ADAPT=1","Adjust CUDA assistant drafts from target corrections"},
+        {"CFLLM_G4_KV_HALF=1","Use half precision for the Gemma Metal KV cache"},
         {"CFLLM_G4_TRACE=1","Log draft matches and pass timings to stderr"},
         {NULL,"Flash inference"},
         {"CFLLM_FLASH_NO_DRAFT=1","Disable greedy prompt lookup verification"},
