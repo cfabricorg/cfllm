@@ -116,7 +116,7 @@ inference. Apple silicon can [score the index on Metal](#index-scoring-on-apple-
 | Profile | Workers | Warmup | DFlash2 row budget | Expert routing | Projection inputs |
 |---|---:|---|---:|---|---|
 | [Exuo](../etc/qwen4-exuo.toml) | 4 | On | 32,768 | 82% mass | BF16 Tensor Cores |
-| [Full](../etc/qwen4.toml) | 4 | On | 65,536 | 82% mass | FP32 |
+| [Full](../etc/qwen4.toml) | 4 | On | 32,768 | 82% mass | FP32 |
 | [Full GPU reference](../etc/gpu/qwen4.toml) | 1 | Off | Disabled | All eight | FP32 |
 
 [Draft budgets](#limit-dflash2-proposals) affect proposals. The target
@@ -360,10 +360,10 @@ budget and both lists use prompt-based selection. Omit the key and flag
 to share the target list.
 
 Exuo scores 32,662 draft rows and 142,742 target rows after page rounding.
-Full Qwen4 scores 65,536 draft rows and 248,320 target rows.
+Full Qwen4 scores 32,768 draft rows and 248,320 target rows.
 A smaller draft saves projection work but can cause more rejections.
 Measure accepted tokens and total output time on representative prompts.
-A profile's `draft_vocab` has no effect with DFlash2 disabled.
+This budget also applies to OVERTONE. It has no effect on target-only generation.
 
 ## CUDA on Thor
 

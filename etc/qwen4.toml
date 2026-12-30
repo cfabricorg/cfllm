@@ -5,7 +5,7 @@ device = "cuda"
 tensor_cores = false
 dflash = true
 # Limit proposals only. The target still scores every token.
-draft_vocab = 65536
+draft_vocab = 32768
 # Approximate routing can change answers. Use --no-expert-mass for all eight experts.
 expert_mass = 82
 target = "~/.cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/7d83fac3c8f038eebf69d6373e332853fb5001a7"
