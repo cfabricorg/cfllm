@@ -218,13 +218,14 @@ int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy) {
 }
 
 
-enum { DIFF_GRAPHS=4 };
-typedef struct { int pos,n; void *exec; } DiffGraph;
+enum { DIFF_GRAPHS=6 };
+typedef struct { int key; void *exec; } DiffGraph;
 
 struct DiffCuda {
     LinearDriver driver;
     DiffGraph graph[DIFF_GRAPHS];
     int next,no_graphs;
+    int seen[DIFF_GRAPHS],next_seen;
     Address weights,arena,angles,ids,kv,x,a,q,mix,logits,selected;
     Address packed,tiles[28*7+1],embed,final;
     struct { Address norm,qn,kn,ffn; } layer[28];
@@ -403,19 +404,31 @@ static int layers(Diffusion *d,int pos,int n,int count) {
 static int denoise(Diffusion *d,int pos,int n,int count) {
     DiffCuda *g=d->gpu;
     if (g->no_graphs) return layers(d,pos,n,count);
+    int key=pos*(DIFF_TILE+1)+n; // Positive and unique for 1 <= n <= DIFF_TILE.
     for (int i=0;i<DIFF_GRAPHS;i++) {
         DiffGraph *slot=&g->graph[i];
-        if (slot->exec && slot->pos==pos && slot->n==n)
+        if (slot->exec && slot->key==key)
             return cuda_diff_replay(slot->exec);
     }
-    if (count<=1) return layers(d,pos,n,count);
+    // A one-off prefix or single prediction does not repay capture.
+    // Promote a shape on reuse, e.g. a full prefix block in later turns.
+    if (count<=1) {
+        int found=0;
+        for (int i=0;i<DIFF_GRAPHS;i++) if (g->seen[i]==key) found=1;
+        if (!found) {
+            g->seen[g->next_seen]=key;
+            g->next_seen=(g->next_seen+1)%DIFF_GRAPHS;
+            return layers(d,pos,n,count);
+        }
+    }
     if (cuda_diff_capture()) {
-        void *exec=cuda_diff_finish(layers(d,pos,n,count));
+        // A later denoising pass may also need the last layer output.
+        void *exec=cuda_diff_finish(layers(d,pos,n,1));
         if (exec) {
             DiffGraph *slot=&g->graph[g->next];
             g->next=(g->next+1)%DIFF_GRAPHS;
             cuda_diff_release(slot->exec);
-            *slot=(DiffGraph){pos,n,exec};
+            *slot=(DiffGraph){key,exec};
             return cuda_diff_replay(exec);
         }
     }

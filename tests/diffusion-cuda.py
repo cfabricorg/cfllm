@@ -67,8 +67,8 @@ with tempfile.TemporaryDirectory() as root:
     direct = dict(os.environ, CFLLM_NO_DIFF_GRAPH="1")
     for device, env in (("--cuda-compact", None), ("--cuda", direct), ("--cuda", None)):
         p = run("run", q4, device, "Write a C function that returns the larger of two integers. Code only.",
-                "-n", "64", "--steps", "16", "--repeat", "2", env=env)
-        assert p.stderr.count(b"prompt=27 generated=64 passes=21 ") == 2, p.stderr
+                "-n", "64", "--steps", "16", "--repeat", "3", env=env)
+        assert p.stderr.count(b"prompt=27 generated=64 passes=21 ") == 3, p.stderr
         if env is direct:
             expected = p.stdout
         elif device == "--cuda":
