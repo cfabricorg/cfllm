@@ -95,7 +95,7 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     cf_cuda_mma_zero();
     x+=tile*4*cols+lane;
 #ifdef DIFF_Q4
-    w+=((unsigned long)base*cols/512+part*span/64)*40;
+    w+=((unsigned long)base*cols/2048+part*span/64)*144;
 #else
     w+=(unsigned long)base*cols/4+lane;
     w+=part*span*2;
@@ -120,14 +120,15 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     n-=16*tile;
 #ifdef DIFF_Q4
     for (unsigned j=0;j<span;j+=64) {
+        // Four aligned 256-byte fragments followed by one 128-byte
+        // scale row. A lane pair reads all four scales in one load.
+        unsigned long scales=READ(w+128,lane/2);
 #define LOAD_Q4(r) \
-        const unsigned long *p##r=w+(r)*(cols/64)*40; \
-        unsigned long c##r=READ(p##r,lane); \
-        unsigned s##r=((const unsigned short *)(p##r+32))[lane]; \
-        s##r|=s##r<<16
+        unsigned long c##r=READ(w+(r)*32,lane); \
+        unsigned s##r=((scales>>(16*(r)))&65535u)*65537u
         LOAD_Q4(0); LOAD_Q4(1); LOAD_Q4(2); LOAD_Q4(3);
         QSTEP(0,0); QSTEP(1,8); QSTEP(2,32); QSTEP(3,40);
-        w+=40; x+=256;
+        w+=144; x+=256;
     }
 #else
 #define LOOP(op) for (unsigned j=0;j<span;j+=128) { \

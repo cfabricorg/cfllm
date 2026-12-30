@@ -1431,7 +1431,7 @@ int cuda_diff_wait(void) { return check(sync_stream(NULL),"drain diffusion strea
 
 long cuda_diff_bytes(int rows,int cols,int type) {
 #ifdef CFLLM_PTX_diffq4
-    if (type==LINEAR_Q4_0) return (long)rows*cols/16*10;
+    if (type==LINEAR_Q4_0) return (long)rows*cols/32*18;
 #endif
     return 2L*rows*cols;
 }

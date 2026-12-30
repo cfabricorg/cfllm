@@ -126,8 +126,11 @@ static int q4(LinearDriver *d,Address input,Address raw,Address packed,Address o
         for (int j=0;j<16;j++) p[j+2]=(i*71+j*53+i/32*19)&255;
     }
     for (int i=0;i<TOKENS*COLS;i++) x[i]=i%128==(i/COLS*23)%128 ? 1 : 0;
+    long bytes=cuda_diff_bytes(R,COLS,LINEAR_Q4_0);
+    if (bytes!=sizeof(blocks) && bytes!=2L*R*COLS) return 1;
     if (d->put(raw,blocks,sizeof(blocks)) || d->put(input,x,sizeof(x)) ||
-        cuda_diff_pack(raw,packed,R,COLS,LINEAR_Q4_0)) return 1;
+        d->put(packed+bytes,x,4) || cuda_diff_pack(raw,packed,R,COLS,LINEAR_Q4_0) ||
+        d->get(y,packed+bytes,4) || y[0]!=x[0]) return 1;
     for (int parts=1;parts<=8;parts*=8) for (int test=0;test<7;test++) {
         int n=lengths[test];
         int size=parts*R*n;

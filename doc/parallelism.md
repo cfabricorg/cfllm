@@ -756,9 +756,11 @@ The remaining rows stay in token order. Each warp computes
 four independent scores together and applies online softmax in position
 order over the prefix and current block. `diffmma` unpacks Q4_0 weights
 into FP16 fragments in registers. Alternatively, `diffpack` prepares
-aligned BF16 fragments or 8 by 64 Q4 tiles once. With packed half
-arithmetic, `diffq4` consumes 16 nibbles and a scale per lane, converting
-pairs directly into FP16 MMA operands. Older compilers expand Q4 tiles
+aligned BF16 fragments or 32 by 64 Q4 tiles once. Each Q4 tile holds
+four 256-byte fragments followed by 128 bytes of scales. Two adjacent
+lanes read the same four scales in one 64-bit load, one per fragment.
+In `diffq4`, each lane converts 16 nibbles per fragment directly into FP16 MMA
+operands with packed half arithmetic. Older compilers expand Q4 tiles
 to FP16 at load time. `diffproject` splits
 the inner dimension into eight independent sums for transformer layers.
 With at least four CFabric MMA slots, a dense warp covers 32 tokens by

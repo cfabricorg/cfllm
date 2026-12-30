@@ -16,15 +16,18 @@ void diffpack(const unsigned char *w,unsigned long *packed,unsigned cols,unsigne
     unsigned lane=cf_cuda_lane(),tile=__cf_tid()/32;
 #ifdef CF_CUDA_HAS_F16X2
     if (type==GG_Q4_0) {
-        unsigned row=tile/(cols/64)*8+lane/4;
-        unsigned block=tile%(cols/64)*2+lane%4/2;
+        // Four warps fill one 32 x 64 tile. Neighboring lanes own the
+        // two halves of one Q4_0 block and share a single scale.
+        unsigned group=tile/4,fragment=tile%4;
+        unsigned row=group/(cols/64)*32+fragment*8+lane/4;
+        unsigned block=group%(cols/64)*2+lane%4/2;
         const unsigned short *p=(const unsigned short *)w+(row*(cols/32)+block)*9;
         unsigned shift=(lane%2)*4;
         unsigned a=interleave(p+1,shift)|(interleave(p+3,shift)<<8);
         unsigned b=interleave(p+5,shift)|(interleave(p+7,shift)<<8);
-        packed+=40*tile;
-        packed[lane]=a|((unsigned long)b<<32);
-        ((unsigned short *)(packed+32))[lane]=p[0];
+        packed+=144*group;
+        packed[fragment*32+lane]=a|((unsigned long)b<<32);
+        if (!(lane%2)) ((unsigned short *)(packed+128))[lane/2*4+fragment]=p[0];
         return;
     }
 #endif
