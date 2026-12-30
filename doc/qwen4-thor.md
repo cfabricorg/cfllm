@@ -39,6 +39,99 @@ chunk, so chunking can affect it. Compare total time for the same
 output length. A dash in the cache column means the server omitted the
 count.
 
+### Short replies and new questions
+
+On the same Thor with CFabric `5655b109c`, run the two commands above in
+reverse order, starting with the eight-token limit. Insert port 9998
+between 9999 and 8000 for a third server running `c17f697` with the same
+Exuo profile. The updated server used `364c9eb`. The two CFLLM processes
+and the existing vLLM service stayed up for the following commands too.
+
+```sh
+python3 tools/bench-qwen4-chat.py 9999 9998 8000 --workload distinct
+python3 tools/bench-qwen4-chat.py 9999 9998 8000 --workload retry
+python3 tools/bench-qwen4-chat.py 9999 9998 8000 --workload retry --limit 128
+```
+
+These are median milliseconds through the last SSE event. All 52
+pairs of CFLLM replies, including warmups, matched in text hash, input
+length and output length. The live vLLM service used the full NVFP4
+model and sometimes generated different text. See the [request timings
+and output hashes](thor-exuo-reuse.csv). CPU load and clocks varied.
+
+| Workload | Output tokens | CFLLM `c17f697` | CFLLM `364c9eb` | vLLM |
+|---|---:|---:|---:|---:|
+| Alternating code | 8 | 321 | 94 | 138 |
+| Alternating sky | 8 | 345 | 164 | 189 |
+| Alternating code, sampled | 8 | 322 | 98 | 118 |
+| Alternating document | 8 | 208 | 105 | 258 |
+| Distinct short prompts | 8 | 229 | 181 | 130 |
+| Immediate sky retry | 8 | 171 | 47 | 147 |
+| Immediate sky retry | 128 | 1,884 | 705 | 1,111 |
+| Alternating code | 128 | 1,245 | 1,035 | 793 |
+| Alternating sky | 128 | 2,003 | 1,860 | 1,204 |
+| Alternating code, sampled | 96 | 954 | 754 | 523 |
+| Alternating document | 64 | 1,129 | 1,039 | 705 |
+
+The three distinct inputs in the alternating run fit in a single
+worker's prompt slots. The two code cases use the same input IDs.
+The worker recomputed the output head from the final prompt row with
+each request's sampling settings. All 12 warm eight-token replies
+took 92–198 ms, with 5–12 ms median time to first text per case.
+The first document request still took 5.57 s to first text after
+reusing just 16 header tokens. Peak RSS including shared mappings
+was 22,628,172 KiB on the earlier build and 22,662,360 KiB on the new one.
+
+The distinct run sends [12 short prompts](../tests/data/bench-qwen4.jsonl)
+once each, alternating server order. Its round column is the zero-based
+input index. Every CFLLM request shared only the 16-token chat header.
+First text took 79 ms at the median, down from 137 ms. Eight replies
+finished within 200 ms, up from two. vLLM finished eleven within 200 ms
+and did not report prefix counts.
+
+A direct retry can use the immediately preceding turn for speculative
+proposals. On the 128-token sky retry the target verified 111 guesses
+and supplied 16 bonuses after the first token. The 16 target passes
+took 692–721 ms across the three trials. Alternating questions prevent
+that reuse. Long answers then spend most of their time verifying neural
+drafts, and vLLM still finishes sooner.
+
+In a separate run with high CPU load, `a5d6cbf` took 179–287 ms per
+case at the median for the same alternating eight-token workload.
+vLLM took 130–295 ms. The 200 ms result depends on available resources
+and on which worker serves the request.
+
+A two-server check of `8b25a58` just after testing the full MTP snapshot
+took 25.95 s to warm the model. The first code request took 4.04 s
+and the median sky reply still took 402 ms over three repetitions.
+The process incurred over 2,000 major faults. Restarting the Exuo server
+with the files resident brought model warmup down to 0.90 s. Across
+five rounds, code, sky, sampled code and document medians were 133,
+162, 136 and 136 ms respectively. vLLM took 116, 185, 115 and 248 ms.
+The CSV marks these checks as `reload` and `resident`.
+
+### Follow-up batching
+
+Compare `8b25a58` on port 9999 with `364c9eb` on 9998. Each server
+receives its own previous answers on fresh connections. The first
+turn allows 48 tokens and each of seven follow-ups allows eight.
+The second and third questions both stopped after two tokens.
+
+```sh
+python3 tools/bench-qwen4-chat.py 9999 9998 --workload followup --rounds 2
+```
+
+The previous schedule started with a partial tile to reach the next
+multiple of eight. Starting a full block at the first new token removed
+that pass on several turns. Across the 14 follow-ups after warmup,
+median first text fell from 130 to 117 ms and median total time from
+209 to 194 ms. All 24 pairs including warmup and opening turns matched
+in token counts and output hashes. The `followup` rows in the
+[raw data](thor-exuo-reuse.csv) use these two revisions.
+
+### Earlier streaming comparison
+
+
 These are median seconds on AGX Thor with CFabric `5655b109c`. Both
 CFLLM builds ran the same four-worker Exuo profile with the original
 precision, routing and vocabulary budgets. The baseline used polling
