@@ -39,6 +39,47 @@ chunk, so chunking can affect it. Compare total time for the same
 output length. A dash in the cache column means the server omitted the
 count.
 
+### Comparing both server orders
+
+With the [draft refresh](speculation-thor.md#refreshing-a-partial-dflash2-draft-on-exuo)
+in `822844e`, we repeated the comparison without the baseline server.
+The [raw samples](thor-exuo-balanced.csv) include a first run of the
+eight-token, distinct, follow-up and mixed workloads in that order.
+Each ran for three measured rounds. CFLLM matched the output
+hashes and token counts of `8db945e` on all 100 requests,
+including warmup. The live vLLM server produced different answers.
+
+The first run gave each distinct prompt the same server order every
+round. With the client at `ca63b59`, restart CFLLM and warm both
+servers with one eight-token reply to “How does rain form?” Then run
+
+```sh
+python3 tools/bench-qwen4-chat.py 9999 8000 --workload distinct --rounds 4
+```
+
+Each of the 12 questions goes first to each server twice. All 48 CFLLM
+requests reused only the 16-token chat header. CFLLM first text took
+62 ms at the median when sent first and 88 ms when sent second.
+The table uses both orders for new questions (`balanced` in the CSV)
+and the first run for other workloads. It shows median total time
+in milliseconds and counts replies within 200 ms.
+
+| Workload | CFLLM | vLLM | CFLLM within 200 ms | vLLM within 200 ms |
+|---|---:|---:|---:|---:|
+| Returning questions, 8 tokens | 77 | 123 | 12/12 | 9/12 |
+| New questions, 8 tokens | 175 | 127 | 34/48 | 47/48 |
+| Follow-ups, up to 8 tokens | 198 | 245 | 11/21 | 3/21 |
+| Code, 128 tokens | 971 | 652 | 0/3 | 0/3 |
+| Sky, 128 tokens | 1,869 | 1,192 | 0/3 | 0/3 |
+| Sampled code, 96 tokens | 753 | 552 | 0/3 | 0/3 |
+| Document, 64 tokens | 926 | 675 | 0/3 | 0/3 |
+
+Follow-ups exclude the 48-token opening request. The document took
+5.13 seconds to first text on its first CFLLM request. Later measured
+document requests reused the entire prompt. Peak CFLLM RSS including
+shared mappings was 22,758,288 KiB on the first run and 22,305,192 KiB
+on the four-round comparison.
+
 ### Predicting the first token in a wide prompt block
 
 On Thor, compare `49bbaa2` on 9999 with `8db945e` on 9998 and the
