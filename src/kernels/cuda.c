@@ -541,14 +541,18 @@ static int gemv(void *kernel_fn,const void *w,const float *x,float *y,int rows,i
 }
 
 // The two-channel grid must never straddle a matrix boundary. Each
-// 128-output strip uses 64 warps for tokens 0..3 and 64 more for 4..7.
+// 128-output strip uses 64 warps for the first four tokens and, on
+// longer tiles, 64 more for the last four. Partial tiles benefit most
+// on long reductions such as DeltaNet output and DFlash2 context.
 // Large vocabulary projections favor reading each weight only once.
 static int enqueue_dense(int n,unsigned long *args,unsigned long boundaries) {
     unsigned rows=args[3];
-    if ((n==4 || n==8) && rows>=64 && rows<=12288 && !(boundaries&1) && !(args[1]&7)) {
-        // Each of the two warps projects two channels for four tokens.
+    if (n>=4 && rows>=64 && rows<=12288 && !(boundaries&1) && !(args[1]&7)) {
         if (n==4) return enqueue_values(split4,args,(rows+3)/4,64,WORKER_STREAM);
-        return enqueue_values(split8,args,((rows+127)/128)*64,64,WORKER_STREAM);
+        if (n==8 || args[4]>=4096 || (n>=6 && args[4]>=2048)) {
+            unsigned long tile[]={args[0],args[1],args[2],rows,args[4],n};
+            return enqueue_values(split8,tile,((rows+127)/128)*64,64,WORKER_STREAM);
+        }
     }
     return enqueue(tiles[n],args,(rows+3)/4,128,WORKER_STREAM);
 }

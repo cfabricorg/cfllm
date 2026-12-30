@@ -113,7 +113,7 @@ CASES = {
     "prefill7": ("prefill", "PREFILL_ROWS 7", DENSE),
     "prefill8": ("prefill", "PREFILL_ROWS 8", DENSE),
     "split4": ("split8", "SPLIT_FOUR", DENSE),
-    "split8": ("split8", "", DENSE),
+    "split8": ("split8", "", DENSE + ["unsigned"]),
     "hcdown": ("hcdown", "", HC_DOWN),
     "hcdown8": ("hcdown8", "", HC_DOWN),
     "hcfull": ("hcdown8", "HC_FULL", HC_DOWN),

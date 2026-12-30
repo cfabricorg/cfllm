@@ -119,7 +119,7 @@ static int dense(void) {
     return 0;
 }
 
-// Compare paired channels for four and eight tokens against
+// Compare paired channels for four through eight tokens against
 // serial projections. A shifted input must use the general kernel.
 static int split_projection(void) {
     static float storage[8*10240+2], result[8*2048+1], ref[8*2048];
@@ -138,7 +138,7 @@ static int split_projection(void) {
             int row=t*256+255;
             if (different(ref[t*2048+row],cf_bf16_dot(x+t*cols,w+row*cols,cols))) goto done;
         }
-        for (int shift=0; shift<2; shift++) for (int n=4; n<=8; n+=4) {
+        for (int shift=0; shift<2; shift++) for (int n=4; n<=8; n++) {
             for (int i=0; i<n*cols; i++) x[i+shift]=(i%53-26)*0.03125f;
             memset(result,0,sizeof(result));
             result[n*2048]=37;

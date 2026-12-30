@@ -26,13 +26,21 @@
 #define SUMS(S) float S##0=0,S##1=0,S##2=0,S##3=0,S##4=0,S##5=0,S##6=0,S##7=0
 #define REDUCE(S) cf_cuda_warp_sum(((S##0+S##1)+(S##2+S##3))+((S##4+S##5)+(S##6+S##7)))
 
-void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned cols) {
+#ifdef SPLIT_FOUR
+#define TAIL_ARG
+#else
+#define TAIL_ARG ,unsigned n
+#endif
+
+void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned cols TAIL_ARG) {
     unsigned lane=cf_cuda_lane();
     unsigned warp=__cf_tid()/32;
 #ifdef SPLIT_FOUR
     unsigned token=0, row=warp*2;
 #else
-    unsigned token=(warp/64%2)*4;
+    // Cover the first and last four inputs. For five to seven tokens
+    // the two windows overlap, but only the second writes those rows.
+    unsigned token=(warp/64%2)*(n-4);
     unsigned row=warp/128*128+warp%64*2;
 #endif
     if (row>=rows) return;
@@ -54,8 +62,17 @@ void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned col
     float g=REDUCE(s3), h=REDUCE(t3);
     if (!lane) {
         y[row]=a; y[row+1]=b;
+#ifndef SPLIT_FOUR
+        if (!token && n==5) return;
+#endif
         y[row+rows]=c; y[row+rows+1]=d;
+#ifndef SPLIT_FOUR
+        if (!token && n==6) return;
+#endif
         y[row+2*rows]=e; y[row+2*rows+1]=f;
+#ifndef SPLIT_FOUR
+        if (!token && n==7) return;
+#endif
         y[row+3*rows]=g; y[row+3*rows+1]=h;
     }
 }
