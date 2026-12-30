@@ -61,7 +61,13 @@ static double pool_time(void) {
     return (double)t.tv_sec+(double)t.tv_nsec*1e-9;
 }
 
-static void pause_cpu(void) { __asm__ volatile("pause"); }
+static void pause_cpu(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("yield");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ volatile("pause");
+#endif
+}
 
 static void *compute(void *arg) {
     Lane *lane=arg;
