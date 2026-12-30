@@ -7,7 +7,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 
 | Topic | Selected experiments |
 |---|---|
-| Text diffusion | [CUDA Graphs and compressed Q4](#replay-diffusion-layers-and-keep-q4-weights-compressed) · [Group projections and fuse Chapel CUDA reductions](#group-projections-and-fuse-chapel-cuda-reductions) |
+| Text diffusion | [Q4 tiles and first token](#share-q4-scales-and-combine-the-first-block-pass) · [CUDA Graphs and compressed Q4](#replay-diffusion-layers-and-keep-q4-weights-compressed) · [Group projections and fuse Chapel CUDA reductions](#group-projections-and-fuse-chapel-cuda-reductions) |
 | Verification timing | [Count target heads and include optional replay](#count-full-vocabulary-heads-when-replay-is-optional) |
 | Sharing loads across tokens | [Scratch addresses](#verify-shared-addresses-in-the-assembled-kernel) · [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
@@ -21,6 +21,50 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [New connections](#measure-cache-hits-across-new-connections) · [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Share Q4 scales and combine the first block pass
+
+On Jetson AGX Thor, compare CFLLM `255213f` with `7b5972d` using the
+same greedy prompt and the default block size for each model. The new
+build uses CFabric `0d5acf2dd` for paired FP32 stores.
+
+```sh
+./cfllm run qwen3-diffusion:0.6b --cuda --steps 16 -n 64 --repeat 12 \
+  'Write a C function that returns the larger of two integers. Code only.'
+```
+
+The [raw samples](../thor-diffusion-tiles.csv) include four fresh
+processes per model, in baseline, candidate, candidate, baseline order.
+The medians include full prefill and exclude model loading and request one
+in each process. The printed answers matched byte for byte between builds.
+
+| Model | Block | Tokens / passes | First token (ms) | Request (ms) | Tokens/s | New tokens/s range |
+|---|---:|---:|---:|---:|---:|---:|
+| `qwen3-diffusion:0.6b` Q4_0 | 32 | 64 / 21 | 7.26 → 3.83 | 121.21 → 102.45 | 528.0 → 624.7 | 573–663 |
+| `qwen3-bd3lm:0.6b` BF16 | 32 | 64 / 21 | 12.42 → 7.29 | 189.12 → 182.43 | 338.4 → 350.8 | 335–366 |
+| `qwen3-mdlm:0.6b` BF16 | 64 | 38 / 16 | 17.67 → 16.38 | 273.31 → 250.51 | 139.0 → 151.7 | 141–157 |
+
+Q4 exceeded 600 tokens/s on 20 of 22 warm requests and averaged
+621.2 tokens/s over their total elapsed time. The first request in each
+process reached 530 and 548 tokens/s after loading. Q4 still emitted
+invalid C. See the [fixed block size comparison](../diffusion.md#measure-speed-and-quality)
+for power and a separate BF16 run that passed a syntax check.
+
+Each 32 by 64 Q4 tile now has 1,024 bytes of codes and 128 bytes of
+scales. The old layout repeated each scale twice. The new layout both
+aligns fragment reads and keeps the original 18 bytes per 32 weights.
+Paired output stores cut the full Q4 warp's store count from 32 to 16.
+For long attention tiles, share K/V across both query heads. Keep
+separate warps below 64 query rows to preserve parallelism.
+
+The 27 prompt rows and first five masked rows now share a single pass
+through all 28 layers. Only the five masked queries see the full block.
+The prompt queries see exactly 27 keys. The graph key includes the
+boundary so a later refresh can attend over all 32 rows. The number of
+predictions stays at 21. In the third request of separate Nsight Systems
+traces, this removed 449 launches. Median gaps between grids stayed at
+0.032 microseconds. The two Q4 projection kernels together fell from
+72.43 to 56.05 ms, leaving 21.74 ms in attention.
 
 ## Replay diffusion layers and keep Q4 weights compressed
 

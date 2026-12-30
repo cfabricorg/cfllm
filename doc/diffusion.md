@@ -203,7 +203,7 @@ with the first answer and timed samples after one warmup. Add
 `--power /path/to/power1_input` to sample a hardware monitor in microwatts.
 Power estimates include all activity on that rail and have no idle subtraction.
 
-Jetson AGX Thor, CFLLM `d0b15e8`, CFabric `61fdaacf1`, packed CUDA,
+Jetson AGX Thor, CFLLM `7b5972d`, CFabric `0d5acf2dd`, packed CUDA,
 batch one, prompt of 27 tokens, limit of 64,
 block size 32, greedy, 16 requested steps. The prompt was “Write a C
 function that returns the larger of two integers. Code only.” Times are
@@ -213,19 +213,19 @@ is an estimate from the board VIN sensor at 20 ms intervals.
 
 | Model | Generated | Passes | First token | Elapsed | Tokens/s | J/token | Device buffers |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Causal BF16 | 58 | 59 | 8.2 ms | 488 ms | 118.9 | 0.46 | 1.995 GB |
-| MDLM BF16 | 53 | 16 | 16.9 ms | 258 ms | 203.6 | 0.42 | 1.729 GB |
-| BD3LM BF16 | 64 | 21 | 14.1 ms | 192 ms | 318.7 | 0.22 | 1.995 GB |
-| BD3LM Q4_0 | 64 | 21 | 8.5 ms | 122 ms | 519.1 | 0.13 | 0.952 GB |
+| Causal BF16 | 58 | 59 | 8.1 ms | 502 ms | 114.6 | 0.47 | 1.995 GB |
+| MDLM BF16 | 53 | 16 | 14.5 ms | 235 ms | 225.9 | 0.38 | 1.729 GB |
+| BD3LM BF16 | 64 | 21 | 7.8 ms | 183 ms | 349.0 | 0.21 | 1.995 GB |
+| BD3LM Q4_0 | 64 | 21 | 3.8 ms | 98 ms | 640.2 | 0.12 | 0.915 GB |
 
 Device buffers count the model, tiles, KV cache and working arrays,
 excluding CUDA runtime overhead. A separate Q4 compact run used 0.83 GB
-and took 521 ms. The BF16 block answer contained a valid function followed
+and took 498 ms. The BF16 block answer contained a valid function followed
 by an unfinished example. MDLM and Q4 emitted invalid C. At 32 requested
 steps the BF16 block model returned a complete 37-token function in about
-216 ms, passing `cc -std=c11 -Wall -Werror -fsyntax-only`. These numbers
-cover one prompt. The [paired CUDA runs](rules/XP.md#replay-diffusion-layers-and-keep-q4-weights-compressed)
-compare 14 warm requests per build at each model's default block size.
+206 ms, passing `cc -std=c11 -Wall -Werror -fsyntax-only`. These numbers
+cover one prompt. The [paired CUDA runs](rules/XP.md#share-q4-scales-and-combine-the-first-block-pass)
+compare 22 warm requests per build at each model's default block size.
 Inspect the answers and test several budgets on your data.
 
 ## Experimental local engines
