@@ -19,6 +19,13 @@ void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float
 // Eight contiguous activations (AVX-512 FP where available, else
 // two gg_dot4 groups). Dequantization is shared over all eight.
 void gg_dot8(const unsigned char *src, int type, const float *x, int cols, float out[8]);
+// Fused Qwen4 gated-delta layer update for all 32 heads of one token.
+// packed/gate/outputs are the token's 8192/4096/4096-float buffers,
+// norm holds 128 channels, memory is 32*16384 floats, and alphas/betas
+// hold one scalar per head. heads_gguf selects the GGUF head pairing.
+void gg_delta_layer(float *packed,const float *gate,const float *norm,
+                    float *memory,float *outputs,const float *alphas,
+                    const float *betas,int heads_gguf);
 // Vectorized F16/BF16 row expansion (F16C or Arm NEON where available).
 // Returns 1 when handled, 0 when the caller should use gg_unpack().
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16);

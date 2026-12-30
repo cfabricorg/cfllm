@@ -10,6 +10,7 @@
 #include "../speculative.h"
 #include "../vocab.h"
 #include "../kernels/hip.h"
+#include "../kernels/ggdot.h"
 #include "../kernels/cuda/replay.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
@@ -735,17 +736,19 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
     }
     if (attention_inputs(f,n,x,ops,4)) return 1;
     delta_rates(p,alphas,betas,n);
+    if (gguf_source && gguf_source->delta && !record) {
+        for (int t=0; t<n; t++)
+            if (gguf_source->delta(state,p->conv.data,qkv_rows+t*8192,gates+t*4096,
+                                   p->norm,outputs+t*4096,alphas+t*32,betas+t*32,1)) return 1;
+        return attention_output(f,n,outputs,&p->proj,out);
+    }
     if (!gpu) widen(filter,p->conv.data,32768);
     for (int t=0; !gpu && t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
         float *alpha=alphas+t*32, *beta=betas+t*32;
         cf_delta_conv(packed,filter,state->history);
-        for (int h=0; h<32; h++) {
-            // GGUF stores the two groups of 16 value heads consecutively.
-            float *q=packed+(gguf_source ? h%16 : h/2)*128;
-            cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,p->norm,
-                          state->memory+h*16384,y+h*128,alpha[h],beta[h]);
-        }
+        // GGUF stores the two groups of 16 value heads consecutively.
+        gg_delta_layer(packed,gate,p->norm,state->memory,y,alpha,beta,gguf_source!=NULL);
     }
     if (gpu) {
         CudaOutput projection={p->proj.data,out,2048,4096};
@@ -1556,7 +1559,12 @@ void q_free(QState *s) {
     }
     // Variable-length KV and MTP buffers never enter the spare pool.
     if (gpu && decoder && !decoder->spare) decoder->spare=s;
-    else { free(s->delta); free(s); }
+    else {
+        if (gguf_source && gguf_source->delta_free && s->delta)
+            for (int i=0;i<DELTA_LAYERS;i++) gguf_source->delta_free(s->delta+i);
+        free(s->delta);
+        free(s);
+    }
 }
 
 static int copy_kv(KV *dst,const KV *src,int rows) {
@@ -1590,6 +1598,11 @@ QState *q_clone_prefix(const QState *src,int with_mtp) {
             if (gguf_source->clone) dst->mlx_delta[i]=gguf_source->clone(src->mlx_delta[i]);
             if (!dst->mlx_delta[i])
                 gguf_source->state(src->mlx_delta[i],dst->delta[i].history,dst->delta[i].memory,0);
+        }
+        if (gguf_source && gguf_source->delta_copy &&
+            gguf_source->delta_copy(dst->delta+i,src->delta+i)<0) {
+            q_free(dst);
+            return NULL;
         }
     }
     memcpy(dst->ple,src->ple,sizeof(dst->ple));

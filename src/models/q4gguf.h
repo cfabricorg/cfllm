@@ -30,6 +30,11 @@ typedef struct {
     int (*group)(const void **matrices,int count,const float *x,int n,float **out);
     int (*moe)(int layer,const float *x,int n,const int *ids,const int *widths,
                const float *weights,float *out);
+    int (*delta)(void *state,const void *filter,const float *packed,const float *gate,
+                 const float *norm,float *out,const float *alphas,const float *betas,
+                 int heads_gguf);
+    int (*delta_copy)(void *dst,const void *src);
+    void (*delta_free)(void *state);
     int (*embedding)(const void *matrix,int token,float *out);
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);

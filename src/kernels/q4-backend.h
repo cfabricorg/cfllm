@@ -15,6 +15,14 @@ typedef struct {
     int (*project)(const Q4Matrix *matrices,int count,const float *x,int n,float **out);
     int (*moe)(const Q4Matrix *banks,const float *x,int n,const int *ids,
                const int *widths,const float *weights,float *out);
+    // Fused DeltaNet layer with the recurrent state resident on device.
+    // state points at the host DeltaState used to key the device copy.
+    int (*delta)(void *state,const void *filter,const float *packed,const float *gate,
+                 const float *norm,float *out,const float *alphas,const float *betas,
+                 int heads_gguf);
+    // Copy a resident recurrent state; returns 1 copied, 0 no device state, <0 error.
+    int (*delta_copy)(void *dst,const void *src);
+    void (*delta_free)(void *state);
 } Q4Backend;
 
 // Reserve dense projections first, then whole expert layers in order.

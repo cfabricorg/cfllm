@@ -24,6 +24,88 @@ static int finish(int count) {
     return failed(hipStreamSynchronize(worker.stream)) || error;
 }
 
+enum { DELTA_HISTORY_FLOATS=24576, DELTA_MATRIX_FLOATS=524288,
+       DELTA_FLOATS=DELTA_HISTORY_FLOATS+DELTA_MATRIX_FLOATS };
+struct DeltaEntry { void *host; float *device; };
+static DeltaEntry delta_entries[2048];
+static int delta_count;
+static pthread_mutex_t delta_lock=PTHREAD_MUTEX_INITIALIZER;
+
+static int delta_slot_locked(void *host) {
+    for (int i=0;i<delta_count;i++)
+        if (delta_entries[i].host==host) return i;
+    return -1;
+}
+
+static int delta_ensure_locked(void *host,float **device) {
+    int slot=delta_slot_locked(host);
+    if (slot>=0) { *device=delta_entries[slot].device; return 0; }
+    if (delta_count>=2048) return 1;
+    float *p=nullptr;
+    if (failed(hipMalloc((void **)&p,DELTA_FLOATS*sizeof(float)))) return 1;
+    if (failed(hipMemcpy(p,host,DELTA_FLOATS*sizeof(float),hipMemcpyHostToDevice))) {
+        failed(hipFree(p));
+        return 1;
+    }
+    delta_entries[delta_count++]=(DeltaEntry){host,p};
+    *device=p;
+    return 0;
+}
+
+static int delta_layer(void *state,const void *filter,const float *packed,const float *gate,
+                       const float *norm,float *out,const float *alphas,const float *betas,
+                       int heads_gguf) {
+    if (!worker.ready()) return 1;
+    float *dev_state;
+    pthread_mutex_lock(&delta_lock);
+    int bad=delta_ensure_locked(state,&dev_state);
+    pthread_mutex_unlock(&delta_lock);
+    if (bad) return bad;
+    void *dev_filter;
+    if (hip_resident(filter,8192L*4*2,budget,&dev_filter,upload)) return 1;
+    const int staged=8192+4096+32+32+128;
+    float *h=worker.host;
+    memcpy(h,packed,8192*sizeof(float));
+    memcpy(h+8192,gate,4096*sizeof(float));
+    memcpy(h+12288,alphas,32*sizeof(float));
+    memcpy(h+12320,betas,32*sizeof(float));
+    memcpy(h+12352,norm,128*sizeof(float));
+    hipStream_t stream=worker.stream;
+    if (failed(hipMemcpyAsync(worker.device,h,staged*sizeof(float),
+                              hipMemcpyHostToDevice,stream))) return 1;
+    float *d=worker.device,*result=d+Worker::inputs;
+    delta_conv<<<32,256,0,stream>>>(d,(const unsigned short *)dev_filter,dev_state,d);
+    delta_mem<<<256,128,0,stream>>>(d,dev_state+DELTA_HISTORY_FLOATS,
+                                    d+12288,d+12320,result,heads_gguf);
+    delta_gate<<<32,32,0,stream>>>(result,d+8192,d+12352);
+    if (finish(4096)) return 1;
+    memcpy(out,worker.host,4096*sizeof(float));
+    return 0;
+}
+
+static int delta_copy(void *dst,const void *src) {
+    pthread_mutex_lock(&delta_lock);
+    int si=delta_slot_locked((void *)src);
+    if (si<0) { pthread_mutex_unlock(&delta_lock); return 0; }
+    float *dstdev;
+    if (delta_ensure_locked(dst,&dstdev)) { pthread_mutex_unlock(&delta_lock); return -1; }
+    float *srcdev=delta_entries[si].device;
+    int bad=hipMemcpy(dstdev,srcdev,DELTA_FLOATS*sizeof(float),hipMemcpyDeviceToDevice)!=hipSuccess ||
+            hipMemcpy(dst,srcdev,DELTA_FLOATS*sizeof(float),hipMemcpyDeviceToHost)!=hipSuccess;
+    pthread_mutex_unlock(&delta_lock);
+    return bad ? -1 : 1;
+}
+
+static void delta_free(void *state) {
+    pthread_mutex_lock(&delta_lock);
+    int slot=delta_slot_locked(state);
+    if (slot>=0) {
+        failed(hipFree(delta_entries[slot].device));
+        delta_entries[slot]=delta_entries[--delta_count];
+    }
+    pthread_mutex_unlock(&delta_lock);
+}
+
 static int projections(const Q4Matrix *matrices,int count,const float *x,int n,float **out) {
     if (n<1 || n>8 || count<1 || count>4) return 1;
     Q4Matrix m[4];
@@ -104,7 +186,8 @@ static int experts(const Q4Matrix *banks,const float *x,int n,const int *ids,
 }
 
 extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,int workers,int *layers) {
-    static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts};
+    static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts,
+                                q4hip::delta_layer,q4hip::delta_copy,q4hip::delta_free};
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return nullptr;
     // Leave space for every worker, ROCm runtime allocations and

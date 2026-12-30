@@ -16,6 +16,47 @@
 #include "ggdot.h"
 #include <math.h>
 
+// Portable fallback mirroring cf_delta_head() arithmetic. Each head owns
+// a private 128x128 state block, so one fused call replaces 32 separate
+// Chapel dispatches per layer.
+static void delta_head_scalar(const float *q,const float *k,const float *v,
+                              const float *z,const float *w,float *state,
+                              float *y,float decay,float beta) {
+    const int width=128;
+    float qq=0.0f,kk=0.0f;
+    for (int i=0;i<width;i++) { qq+=q[i]*q[i]; kk+=k[i]*k[i]; }
+    float qs=1.0f/sqrtf((qq+1e-6f)*width);
+    float ks=1.0f/sqrtf(kk+1e-6f);
+    for (int j=0;j<width;j++) {
+        const float *row=state+j*width;
+        float pred=0.0f;
+        for (int i=0;i<width;i++) pred+=row[i]*k[i];
+        float delta=(v[j]-decay*pred*ks)*beta*ks;
+        float *dst=state+j*width;
+        float value=0.0f;
+        for (int i=0;i<width;i++) {
+            float s=decay*dst[i]+delta*k[i];
+            dst[i]=s;
+            value+=s*q[i];
+        }
+        y[j]=value*qs;
+    }
+    float ss=0.0f;
+    for (int j=0;j<width;j++) ss+=y[j]*y[j];
+    float scale=1.0f/sqrtf(ss/width+1e-6f);
+    for (int j=0;j<width;j++) y[j]=y[j]*scale*w[j]/(1.0f+expf(-z[j]));
+}
+
+static void delta_layer_scalar(float *packed,const float *gate,const float *norm,
+                               float *memory,float *outputs,const float *alphas,
+                               const float *betas,int heads_gguf) {
+    for (int h=0;h<32;h++) {
+        const float *q=packed+(heads_gguf ? h%16 : h/2)*128;
+        delta_head_scalar(q,q+2048,packed+4096+h*128,gate+h*128,norm,
+                          memory+h*16384,outputs+h*128,alphas[h],betas[h]);
+    }
+}
+
 static void attend_f32_scalar(const float *q,const float *keys,const float *values,
                               float *scores,float *y,int visible,int width,int stride,
                               int first,int capacity) {
@@ -1443,6 +1484,75 @@ void gg_avx512_dot8_q6k(const unsigned char *src, const float *x, int cols, floa
     for (int t=0;t<8;t++) out[t]=hsum512_ps(acc[t]);
 }
 
+__attribute__((target("avx2,fma")))
+static void delta_head_avx2(const float *q,const float *k,const float *v,
+                            const float *z,const float *w,float *state,
+                            float *y,float decay,float beta) {
+    const int width=128;
+    __m256 qacc0=_mm256_setzero_ps(),qacc1=_mm256_setzero_ps();
+    __m256 kacc0=_mm256_setzero_ps(),kacc1=_mm256_setzero_ps();
+    for (int i=0;i<width;i+=16) {
+        __m256 qa=_mm256_loadu_ps(q+i),qb=_mm256_loadu_ps(q+i+8);
+        __m256 ka=_mm256_loadu_ps(k+i),kb=_mm256_loadu_ps(k+i+8);
+        qacc0=_mm256_fmadd_ps(qa,qa,qacc0);
+        qacc1=_mm256_fmadd_ps(qb,qb,qacc1);
+        kacc0=_mm256_fmadd_ps(ka,ka,kacc0);
+        kacc1=_mm256_fmadd_ps(kb,kb,kacc1);
+    }
+    float qq=hsum256(_mm256_add_ps(qacc0,qacc1));
+    float kk=hsum256(_mm256_add_ps(kacc0,kacc1));
+    float qs=1.0f/sqrtf((qq+1e-6f)*width);
+    float ks=1.0f/sqrtf(kk+1e-6f);
+    __m256 dk=_mm256_set1_ps(decay);
+    for (int j=0;j<width;j++) {
+        const float *row=state+j*width;
+        __m256 p0=_mm256_setzero_ps(),p1=_mm256_setzero_ps();
+        for (int i=0;i<width;i+=16) {
+            p0=_mm256_fmadd_ps(_mm256_loadu_ps(row+i),_mm256_loadu_ps(k+i),p0);
+            p1=_mm256_fmadd_ps(_mm256_loadu_ps(row+i+8),_mm256_loadu_ps(k+i+8),p1);
+        }
+        float pred=hsum256(_mm256_add_ps(p0,p1));
+        float delta=(v[j]-decay*pred*ks)*beta*ks;
+        __m256 dv=_mm256_set1_ps(delta);
+        float *dst=state+j*width;
+        __m256 v0=_mm256_setzero_ps(),v1=_mm256_setzero_ps();
+        for (int i=0;i<width;i+=16) {
+            __m256 sa=_mm256_loadu_ps(dst+i), sb=_mm256_loadu_ps(dst+i+8);
+            __m256 na=_mm256_fmadd_ps(sa,dk,_mm256_mul_ps(dv,_mm256_loadu_ps(k+i)));
+            __m256 nb=_mm256_fmadd_ps(sb,dk,_mm256_mul_ps(dv,_mm256_loadu_ps(k+i+8)));
+            _mm256_storeu_ps(dst+i,na);
+            _mm256_storeu_ps(dst+i+8,nb);
+            v0=_mm256_fmadd_ps(na,_mm256_loadu_ps(q+i),v0);
+            v1=_mm256_fmadd_ps(nb,_mm256_loadu_ps(q+i+8),v1);
+        }
+        y[j]=hsum256(_mm256_add_ps(v0,v1))*qs;
+    }
+    __m256 s0=_mm256_setzero_ps(),s1=_mm256_setzero_ps();
+    for (int j=0;j<width;j+=16) {
+        __m256 ya=_mm256_loadu_ps(y+j),yb=_mm256_loadu_ps(y+j+8);
+        s0=_mm256_fmadd_ps(ya,ya,s0);
+        s1=_mm256_fmadd_ps(yb,yb,s1);
+    }
+    float ss=hsum256(_mm256_add_ps(s0,s1));
+    float scale=1.0f/sqrtf(ss/width+1e-6f);
+    for (int j=0;j<width;j++) y[j]=y[j]*scale*w[j]/(1.0f+expf(-z[j]));
+}
+
+__attribute__((target("avx2,fma")))
+void gg_delta_layer(float *packed,const float *gate,const float *norm,
+                    float *memory,float *outputs,const float *alphas,
+                    const float *betas,int heads_gguf) {
+    if (!gg_avx2_available()) {
+        delta_layer_scalar(packed,gate,norm,memory,outputs,alphas,betas,heads_gguf);
+        return;
+    }
+    for (int h=0;h<32;h++) {
+        const float *q=packed+(heads_gguf ? h%16 : h/2)*128;
+        delta_head_avx2(q,q+2048,packed+4096+h*128,gate+h*128,norm,
+                        memory+h*16384,outputs+h*128,alphas[h],betas[h]);
+    }
+}
+
 #else
 
 int gg_avx2_available(void) { return 0; }
@@ -1479,6 +1589,11 @@ void gg_fmadd_into(float *y, const float *x, float sy, float w, int n) {
 }
 void gg_axpy(float *y, const float *x, float w, int n) {
     for (int i=0;i<n;i++) y[i]+=w*x[i];
+}
+void gg_delta_layer(float *packed,const float *gate,const float *norm,
+                    float *memory,float *outputs,const float *alphas,
+                    const float *betas,int heads_gguf) {
+    delta_layer_scalar(packed,gate,norm,memory,outputs,alphas,betas,heads_gguf);
 }
 void gg_attend_f32(const float *q,const float *keys,const float *values,
                    float *scores,float *y,int visible,int width,int stride,

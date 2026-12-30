@@ -20,13 +20,14 @@ static float bits(unsigned u) {
 #include "../src/kernels/cuda/ggvalue.h"
 
 static int tid,term;
-static float sums[4];
+static float sums[16];
 static float cf_cuda_warp_sum(float v) { return sums[term++]+=v; }
 #define cf_cuda_lane() (tid%32)
 #define __cf_tid() tid
 #define __global__
 #define __device__
 #define cf_cuda_exp2(v) exp2f(v)
+#define cf_cuda_rsqrt(v) (1.0f/sqrtf(v))
 #include "../src/kernels/q4-wave.h"
 
 template<class F> static void simulate(int waves,F run) {

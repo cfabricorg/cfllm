@@ -235,6 +235,9 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
     }
     source.group=group;
     source.moe=routed;
+    source.delta=backend->delta;
+    source.delta_copy=backend->delta_copy;
+    source.delta_free=backend->delta_free;
     if (!quiet) fprintf(stderr,"Qwen4 GGUF: HIP projections and %d/40 Q3_K/IQ4_XS expert layers on device 0\n",
                         source.moe_layers);
     return 0;
