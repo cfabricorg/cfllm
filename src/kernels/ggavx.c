@@ -16,6 +16,44 @@
 #include "ggdot.h"
 #include <math.h>
 
+static void attend_f32_scalar(const float *q,const float *keys,const float *values,
+                              float *scores,float *y,int visible,int width,int stride,
+                              int first,int capacity) {
+    if (visible<=0) {
+        for (int j=0;j<width;j++) y[j]=0.0f;
+        return;
+    }
+    long limit=(long)capacity*stride;
+    long start=(long)(first % capacity)*stride;
+    long off=start;
+    float peak=-1e30f;
+    for (int t=0;t<visible;t++) {
+        const float *k=keys+off;
+        float dot=0;
+        for (int j=0;j<width;j++) dot+=q[j]*k[j];
+        scores[t]=dot;
+        if (dot>peak) peak=dot;
+        off+=stride; if (off==limit) off=0;
+    }
+    // Consume each value row contiguously, wrapping once per token.
+    // Keep the original accumulation order within each output channel.
+    float mass=0;
+    off=start;
+    for (int t=0;t<visible;t++) {
+        float w=expf(scores[t]-peak);
+        scores[t]=w;
+        mass+=w;
+        const float *v=values+off;
+        if (!t) {
+            for (int j=0;j<width;j++) y[j]=w*v[j];
+        } else {
+            for (int j=0;j<width;j++) y[j]+=w*v[j];
+        }
+        off+=stride; if (off==limit) off=0;
+    }
+    for (int j=0;j<width;j++) y[j]/=mass;
+}
+
 #if defined(__x86_64__) && !defined(__CFABRIC__) && (defined(__GNUC__) || defined(__clang__))
 
 #include <immintrin.h>
@@ -545,42 +583,6 @@ static void attend_f32_avx2(const float *q,const float *keys,const float *values
             acc+=scores[t]*values[off+j0];
         }
         y[j0]=acc/mass;
-    }
-}
-
-static void attend_f32_scalar(const float *q,const float *keys,const float *values,
-                              float *scores,float *y,int visible,int width,int stride,
-                              int first,int capacity) {
-    long limit=(long)capacity*stride;
-    long start=(long)(first % capacity)*stride;
-    long off=start;
-    float peak=-1e30f;
-    for (int t=0;t<visible;t++) {
-        const float *k=keys+off;
-        float dot=0;
-        for (int j=0;j<width;j++) dot+=q[j]*k[j];
-        scores[t]=dot;
-        if (dot>peak) peak=dot;
-        off+=stride; if (off==limit) off=0;
-    }
-    if (visible<=0) {
-        for (int j=0;j<width;j++) y[j]=0.0f;
-        return;
-    }
-    float mass=0;
-    for (int t=0;t<visible;t++) {
-        float w=expf(scores[t]-peak);
-        scores[t]=w;
-        mass+=w;
-    }
-    for (int j=0;j<width;j++) {
-        off=start;
-        float acc=scores[0]*values[off+j];
-        for (int t=1;t<visible;t++) {
-            off+=stride; if (off==limit) off=0;
-            acc+=scores[t]*values[off+j];
-        }
-        y[j]=acc/mass;
     }
 }
 
@@ -1429,37 +1431,7 @@ void gg_axpy(float *y, const float *x, float w, int n) {
 void gg_attend_f32(const float *q,const float *keys,const float *values,
                    float *scores,float *y,int visible,int width,int stride,
                    int first,int capacity) {
-    long limit=(long)capacity*stride;
-    long start=(long)(first % capacity)*stride;
-    long off=start;
-    float peak=-1e30f;
-    for (int t=0;t<visible;t++) {
-        const float *k=keys+off;
-        float dot=0;
-        for (int j=0;j<width;j++) dot+=q[j]*k[j];
-        scores[t]=dot;
-        if (dot>peak) peak=dot;
-        off+=stride; if (off==limit) off=0;
-    }
-    if (visible<=0) {
-        for (int j=0;j<width;j++) y[j]=0.0f;
-        return;
-    }
-    float mass=0;
-    for (int t=0;t<visible;t++) {
-        float w=expf(scores[t]-peak);
-        scores[t]=w;
-        mass+=w;
-    }
-    for (int j=0;j<width;j++) {
-        off=start;
-        float acc=scores[0]*values[off+j];
-        for (int t=1;t<visible;t++) {
-            off+=stride; if (off==limit) off=0;
-            acc+=scores[t]*values[off+j];
-        }
-        y[j]=acc/mass;
-    }
+    attend_f32_scalar(q,keys,values,scores,y,visible,width,stride,first,capacity);
 }
 void gg_attend_row(const float *qbase,int qstep,int g,int d,
                    const unsigned short *key16,const unsigned short *val16,

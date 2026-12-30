@@ -193,9 +193,10 @@ check-diffusion-kernels: $(BUILD)/diffusion-cuda-test
 $(BUILD)/diffusion-cuda-test: tests/diffusion-cuda.c $(CUDA) src/kernels/linear.h
 	$(CF) $(LINK_FLAGS) --link -o $@ $(filter-out %.h,$^)
 
-check: $(BUILD)/expert-reports-test $(BUILD)/flash-head-test $(BUILD)/ggemm-test
+check: $(BUILD)/expert-reports-test $(BUILD)/flash-head-test $(BUILD)/ggemm-test $(BUILD)/ggattention-test
 check: cfllm kernels check-hip-available $(BUILD)/q3decode-test $(BUILD)/lora-test $(BUILD)/guide-test $(BUILD)/qindex-test $(BUILD)/effort-test $(BUILD)/speculative-test $(BUILD)/qtopk-test $(BUILD)/vocab-test $(BUILD)/flash-token-test
 	./$(BUILD)/ggemm-test
+	./$(BUILD)/ggattention-test
 	./$(BUILD)/lora-test
 	./$(BUILD)/flash-head-test
 	./$(BUILD)/q3decode-test
@@ -880,6 +881,9 @@ $(BUILD)/g4cuda-test: tests/g4cuda.c $(BUILD)/device.h src/kernels/cuda.c src/ke
 
 $(BUILD)/flashcuda-test: tests/flashcuda.c $(BUILD)/device.h src/kernels/cuda.c src/kernels/cuda/flash.inc src/kernels/fcuda.h src/kernels/ggml.c src/kernels/ggml.h
 	$(CF) --grow-buffers -I$(BUILD) --link -o $@ $< src/kernels/ggml.c
+
+$(BUILD)/ggattention-test: tests/ggattention.c src/kernels/ggdot.h src/kernels/ggml.c src/kernels/ggml.h $(GGAVX) $(GGARM) | $(BUILD)
+	$(CF) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
 
 $(BUILD)/ggemm-test: tests/ggemm.c src/kernels/ggdot.c src/kernels/ggdot.h src/kernels/ggml.c src/kernels/ggml.h src/kernels/requant.c $(GGAVX) $(GGARM)
 	$(CF) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
