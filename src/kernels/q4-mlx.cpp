@@ -108,7 +108,18 @@ const char *body=R"MSL(
     if (id>=0) {
         const device uchar *w=packed+params[0]+(uint(id)*params[1]+r)*params[2];
         uint cols=params[4], start=(t/uint(params[3]))*cols;
-        if (FMT==8) {
+        // Share four widened weights across the batch. Keep the scalar
+        // reduction order for decode and handle unaligned slices below.
+        if (TILE>1 && (FMT==30 || FMT==1) && cols%4==0 && params[0]%2==0) {
+            for (uint j=4*lane;j<cols;j+=128) {
+                ushort4 bits=*reinterpret_cast<const device packed_ushort4 *>(w+2*j);
+                float4 v=FMT==30 ? as_type<float4>(uint4(bits)<<16) : float4(as_type<half4>(bits));
+                for (uint b=0;b<TILE;b++) {
+                    uint i=start+b*cols+j;
+                    acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+i));
+                }
+            }
+        } else if (FMT==8) {
             // Eight lanes share a scale. Four adjacent signed bytes per lane.
             for (uint j=4*lane;j<cols;j+=128) {
                 const device uchar *p=w+34*(j/32);
