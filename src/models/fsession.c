@@ -254,7 +254,7 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
         if (m->shape->family==FLASH_HYBRID && m->shape->heads==16) {
             static void *lib;
             if (!lib) lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-            const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v8") : NULL;
+            const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v9") : NULL;
             if (open_metal) e->metal=open_metal(m);
         }
         if (e->metal) e->backend="Metal";
@@ -362,6 +362,7 @@ int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
     if (s->linear) s->ffn=linear_ffn;
     if (e->metal) {
         s->metal=e->metal;
+        s->metal_pick=1;
         s->linear=e->metal->project;
     }
     if (e->batch) {

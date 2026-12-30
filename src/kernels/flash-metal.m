@@ -86,7 +86,7 @@ static int finish(id<MTLCommandBuffer> cmd,id<MTLComputeCommandEncoder> enc) {
 }
 
 typedef id<MTLComputeCommandEncoder> Encoder;
-static Pipeline swiglu,conv,coefficients,normalize,residual,prepare,attend;
+static Pipeline swiglu,conv,coefficients,normalize,residual,prepare,attend,peak;
 
 static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
     NSUInteger offset;
@@ -355,7 +355,7 @@ static int encode_attention(Encoder enc,const FlashLayer *b,Buffer h,Buffer delt
 
 static int layers(const Flash *model,const FlashMetalState *states,float *x,
                   const float *angles,int pos,int n,void *handle,
-                  float *hidden,float *scores,int predictions) {
+                  float *hidden,float *scores,int predictions,int *pick) {
     @autoreleasepool {
         const FlashLayer *layers=model->layer;
         int d=layers->norm.cols, bytes=n*d*4;
@@ -384,9 +384,31 @@ static int layers(const Flash *model,const FlashMetalState *states,float *x,
             int first=n-predictions;
             int size=predictions*model->out.rows*4;
             Buffer logits=scratch(@"cfllm.flash.logits",size);
-            if (encode_rows_at(enc,&model->out,h,logits,predictions,first,0) || finish(cmd,enc)) return 1;
+            if (encode_rows_at(enc,&model->out,h,logits,predictions,first,0)) return 1;
+            if (pick) {
+                if (model->out.rows%256) return 1;
+                unsigned groups=model->out.rows/256,total=groups*predictions;
+                Buffer peaks=scratch(@"cfllm.flash.peaks",total*2*sizeof(int));
+                if (!peaks) return 1;
+                [enc setBuffer:logits offset:0 atIndex:0];
+                [enc setBuffer:peaks offset:0 atIndex:1];
+                [enc setBytes:&total length:sizeof(total) atIndex:2];
+                launch(enc,peak,total*32);
+                if (finish(cmd,enc)) return 1;
+                // Groups are in vocabulary order. Keep the first equal maximum.
+                const int *pairs=peaks.contents;
+                for (int i=0;i<predictions;i++,pairs+=2*groups) {
+                    unsigned best=0;
+                    for (unsigned j=1;j<groups;j++)
+                        if (pairs[2*j]>pairs[2*best]) best=j;
+                    if (pairs[2*best]==INT32_MAX) return 1;
+                    pick[i]=best*256+pairs[2*best+1];
+                }
+            } else {
+                if (finish(cmd,enc)) return 1;
+                memcpy(scores,logits.contents,size);
+            }
             memcpy(hidden,(char *)h.contents+first*d*4,predictions*d*4);
-            memcpy(scores,logits.contents,size);
         } else {
             if (finish(cmd,enc)) return 1;
             memcpy(x,stream.contents,bytes);
@@ -412,11 +434,12 @@ static int open_packed(void *map,long bytes,const int *hist) {
         NSError *err=nil;
         NSMutableString *src=[NSMutableString stringWithString:@"#define CFABRIC_MLX 1\n"];
         int index=0;
-        for (NSString *name in @[@"read",@"delta",@"swiglu",@"conv"]) {
+        for (NSString *name in @[@"read",@"delta",@"swiglu",@"conv",@"peak"]) {
             NSString *file=[NSString stringWithFormat:@"build/flash-%@.metal",name];
             NSString *code=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:&err];
             if (!code) { NSLog(@"%@",err); return 0; }
-            if (index<2) {
+            int local=index<2 || [name isEqualToString:@"peak"];
+            if (local) {
                 if (![code containsString:@"CFABRIC_MLX_THREAD_ARGS"]) {
                     NSLog(@"Rebuild CFabric and regenerate the Chapel Metal kernels");
                     return 0;
@@ -424,7 +447,7 @@ static int open_packed(void *map,long bytes,const int *hist) {
                 [src appendString:@"#define CFABRIC_MLX_THREAD_ARGS 1\n"];
             }
             [src appendFormat:@"#define cf_mlx_%d cf_%@\n%@\n#undef cf_mlx_%d\n",index,name,code,index];
-            if (index<2) [src appendString:@"#undef CFABRIC_MLX_THREAD_ARGS\n"];
+            if (local) [src appendString:@"#undef CFABRIC_MLX_THREAD_ARGS\n"];
             index++;
         }
         NSString *code=[NSString stringWithContentsOfFile:@"src/kernels/flash.metal"
@@ -445,8 +468,8 @@ static int open_packed(void *map,long bytes,const int *hist) {
                 packed[type][n]=p;
             }
         }
-        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize,&residual,&prepare,&attend};
-        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta",@"residual_norm",@"prepare_qkv",@"causal_attention"];
+        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize,&residual,&prepare,&attend,&peak};
+        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta",@"residual_norm",@"prepare_qkv",@"causal_attention",@"greedy_peak"];
         for (int i=0;i<names.count;i++) {
             id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
             Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
@@ -477,7 +500,7 @@ static int open_packed(void *map,long bytes,const int *hist) {
     }
 }
 
-const FlashMetal *flash_metal_open_v8(const Flash *model) {
+const FlashMetal *flash_metal_open_v9(const Flash *model) {
     // The checked 32-layer layouts have six FP32 tensors per recurrent
     // layer, four per attention layer and one final norm. Every other
     // tensor is a matrix with whole superblocks.

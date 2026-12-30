@@ -367,7 +367,7 @@ static int expand_half(void) {
 // boundary, then exercise the Metal rollback banks against serial Metal.
 static int metal_parity(Flash *m) {
     void *lib=dlopen("build/flash-metal.dylib",RTLD_NOW);
-    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v8") : NULL;
+    const FlashMetal *(*open_metal)(const Flash *)=lib ? dlsym(lib,"flash_metal_open_v9") : NULL;
     if (!open_metal || m->shape->family!=FLASH_HYBRID || m->shape->heads!=16) return 1;
     const FlashMetal *api=open_metal(m);
     if (!api) return 1;
@@ -409,6 +409,26 @@ static int metal_parity(Flash *m) {
         !(relative(serial.w->logits,batch.w->logits,n)<0.001f)) goto done;
     batch.snapshots=(float *)((char *)batch.history_state+bank);
     batch.partial=batch.tile_scores=malloc(4*n*sizeof(float));
+    if (!batch.tile_scores) goto done;
+    // Replay the same four rows from the saved checkpoint. Sampling
+    // still needs full logits when the session enables device selection.
+    int picked[4],reference[4];
+    batch.metal_pick=1;
+    batch.pos=5;
+    if (flash_verify4(&batch,input+5,picked)) goto done;
+    batch.pos=5;
+    batch.sampling=1;
+    if (flash_verify4(&batch,input+5,reference)) goto done;
+    for (int i=0;i<4;i++) {
+        float *row=batch.tile_scores+i*n;
+        int winner=0;
+        for (int j=1;j<n;j++) if (row[j]>row[winner]) winner=j;
+        if (picked[i]!=winner) goto done;
+    }
+    batch.pos=5;
+    batch.sampling=0;
+    if (flash_metal_prefill(&batch,input+5,3,&b,0) || a!=b) goto done;
+    batch.metal_pick=0;
     batch.sampling=1;
     if (!flash_can_verify(&batch)) goto done;
     for (int used=1;used<=4;used++) {

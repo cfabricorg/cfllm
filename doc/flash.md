@@ -96,6 +96,12 @@ Up to 24 prompt positions share a pass over each matrix in the shared
 Metal workspace. For 13–24 positions, each SIMD group multiplies sixteen
 packed Q8_0, Q4_K or Q6_K rows by blocks of eight tokens using FP32 matrix
 instructions. Host staging still uses up to eight positions.
+Greedy sessions reduce each block of 256 vocabulary scores to its
+maximum and first matching index in the same Metal submission. The
+host compares 970 pairs per prediction, retaining the lowest token ID
+on ties and rejecting nonfinite scores. Sampling, guided generation
+and output adapters still receive all logits.
+
 For smaller batches each SIMD group shares inputs across four Q8_0 or
 Q4_K rows, or two Q6_K rows. Q4_K decode shares scaled activations and
 their sums across all four rows. A batch can cross the end of chat history and keep

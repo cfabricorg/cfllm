@@ -344,7 +344,7 @@ all: metal
 metal: cfllm $(BUILD)/gptoss.dylib
 endif
 
-FLASH_METAL_SHADERS := $(addprefix $(BUILD)/flash-,read.metal delta.metal swiglu.metal conv.metal)
+FLASH_METAL_SHADERS := $(addprefix $(BUILD)/flash-,read.metal delta.metal swiglu.metal conv.metal peak.metal)
 
 .PHONY: link-tev1 link-ornith
 link-tev1 link-ornith: link-%:

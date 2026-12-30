@@ -37,6 +37,9 @@ typedef struct {
     struct FlashGpu *gpu;
     const FlashMetal *metal;
     void *metal_workspace;
+    // Greedy sessions can skip the host logits copy. Tests and scoring
+    // callers keep full rows unless they explicitly opt in.
+    int metal_pick;
     Linear linear;
     LinearGreedy greedy;
     LinearFfn ffn;

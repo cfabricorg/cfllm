@@ -44,3 +44,11 @@ export proc flash_conv(x: c_ptrConst(real(32)), prev: c_ptrConst(real(32)),
         result[i] = v / (1.0:real(32) + exp(-v));
     }
 }
+
+// Each lane owns eight ordered score keys. The caller handles ties
+// across lanes by taking the smallest token index.
+export proc flash_peak(x: c_ptrConst(int(32)), peak: c_ptr(int(32)), rows: int(32)) {
+    forall row in 0..<rows {
+        peak[row] = max reduce [i in 0..<8] x[row*8+i];
+    }
+}

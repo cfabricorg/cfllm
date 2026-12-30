@@ -23,12 +23,12 @@ typedef struct {
     int (*feed)(const FlashLayer *,const float *,float *,int);
     int (*recurrent)(const FlashLayer *,const float *,float *,const float *,float **,int,int,void *);
     int (*layers)(const Flash *,const FlashMetalState *,float *,const float *,int,int,void *,
-                  float *,float *,int);
+                  float *,float *,int,int *);
     void *(*workspace)(long,void **);
     void (*release)(void *);
     void (*close)(void);
     // Optional per-thread counters. NULL detaches the current sample.
     void (*profile)(FlashMetalStats *);
 } FlashMetal;
-const FlashMetal *flash_metal_open_v8(const Flash *model);
+const FlashMetal *flash_metal_open_v9(const Flash *model);
 #endif

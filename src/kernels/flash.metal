@@ -423,3 +423,26 @@ kernel void causal_attention(device const float4 *q [[buffer(0)]],
     out[head*64+lane]=(a/mass)/(1.f+exp(-q[64]));
     out[head*64+lane+32]=(b/mass)/(1.f+exp(-q[96]));
 }
+
+// Reduce each 256-token block to an ordered score and its first index.
+// Integer keys keep the finite check valid under Metal fast math. Map
+// both signed zeros to zero and every nonfinite score to an error key.
+kernel void greedy_peak(device const uint *scores [[buffer(0)]],
+    device int2 *pairs [[buffer(1)]],constant uint &groups [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint group=tid/32,lane=tid%32;
+    if (group>=groups) return;
+    int keys[8],peak;
+    for (uint j=0;j<8;j++) {
+        uint bits=scores[group*256+lane+j*32];
+        int mag=int(bits&0x7fffffffu);
+        keys[j]=mag>=0x7f800000 ? 0x7fffffff : (bits>>31 ? -mag : mag);
+    }
+    uint64_t args[]={uint64_t(keys),uint64_t(&peak),1};
+    cf_peak(args,0,1);
+    int top=simd_max(peak);
+    uint index=256;
+    for (uint j=0;j<8;j++) if (keys[j]==top) index=min(index,j*32+lane);
+    index=simd_min(index);
+    if (!lane) pairs[group]=int2(top,index);
+}
