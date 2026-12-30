@@ -287,6 +287,11 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
             e->checkpoint+=bytes;
             e->estimate+=workers*bytes;
         }
+        long scores=m->shape->vocab*sizeof(float);
+        if (e->metal && e->checkpoint>=2*bytes && budget-e->estimate>=workers*scores) {
+            e->score_bytes=scores;
+            e->estimate+=workers*scores;
+        }
     }
     if (workers>1 && e->linear && budget-e->estimate>=(long)sizeof(FlashBatch)) {
         FlashBatch *b=calloc(1,sizeof(*b));
@@ -338,6 +343,7 @@ void fs_free(FlashSession *q) {
         }
     }
     free(q->prompt);
+    free(q->prompt_scores);
     free(q->hidden);
     free(q->history);
     memset(q,0,sizeof(*q));
@@ -480,7 +486,7 @@ static int advance(FlashSession *q,int token,int predict) {
     return sample_prompt(q);
 }
 
-// Retain the first greedy prediction alongside this worker's prompt KV.
+// Retain the first greedy prediction or unsampled scores with the prompt KV.
 // Generated positions never overwrite the prompt. Any other prefill
 // invalidates the prediction before it can modify the KV or history.
 static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int capture) {
@@ -496,6 +502,8 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     // With one bank, raw prompts can still use it for the final state.
     if (!history && s->history_state && !s->prompt_state && !s->image) history=n;
     int reusable=!s->sampling && !s->image && (!hybrid || s->prompt_state || history==n);
+    int resample=s->sampling && q->engine->score_bytes && !capture && !s->image &&
+                 !q->engine->adapter && !output_allowed && !sampling->guide;
     const char *disable=getenv("CFLLM_FLASH_NO_DRAFT");
     int verify=!(disable && !strcmp(disable,"1")) && flash_can_verify(s) &&
                (!s->image || n>=s->image_start+FV_TOKENS);
@@ -503,9 +511,14 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     memset(q->cost,0,sizeof(q->cost));
     const char *trace=getenv("CFLLM_FLASH_TRACE");
     if (trace && !strcmp(trace,"1")) q->lookup.trace=1;
-    if (reusable && n==q->greedy_length && n<=s->pos &&
+    if (((reusable && n==q->greedy_length) || (resample && n==q->scored_length)) && n<=s->pos &&
         !memcmp(q->history,q->prompt,n*sizeof(int))) {
         q->cached=n;
+        if (resample) {
+            s->pos=n;
+            q->token=sample_target(q,q->prompt_scores);
+            return q->token<0;
+        }
         // A completed greedy reply is already in history[n..pos).
         // Keep the live recurrent state there for the next turn.
         if (q->greedy_stop>=0 && n<s->pos) q->replay=n+1;
@@ -514,6 +527,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
         return 0;
     }
     q->greedy_length=0;
+    q->scored_length=0;
     q->greedy_stop=-1;
     q->replay=0;
     int i=0;
@@ -604,6 +618,14 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     if (reusable) {
         q->greedy_length=n;
         q->greedy_first=q->token;
+    } else if (resample && s->prompt_pos==n) {
+        // Decode overwrites the workspace. Keep only the prompt row,
+        // so new seeds and sampling parameters still take effect.
+        if (!q->prompt_scores) q->prompt_scores=malloc(q->engine->score_bytes);
+        if (q->prompt_scores) {
+            memcpy(q->prompt_scores,s->w->logits,q->engine->score_bytes);
+            q->scored_length=n;
+        }
     }
     prefix_publish(q,n);
     return 0;

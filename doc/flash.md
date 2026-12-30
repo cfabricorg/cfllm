@@ -120,8 +120,16 @@ After a greedy text reply reaches a model stop token, the same Metal worker
 can stream the recorded token IDs for an identical prompt with zero GPU
 submissions. It keeps the live state at the end of the reply and applies
 the new output limit during replay. Truncated generations do not populate
-this reply cache. Sampling and guided requests require fresh logits.
+this reply cache. Guided requests require fresh logits.
 Run `python3 tests/flash-replay.py etc/tev1.toml` to check the submission count.
+
+On the first plain sampled request, a Metal worker with enough budget
+can allocate 970 KiB to retain the last prompt's vocabulary scores.
+An identical sampled prompt reuses these scores and the prompt checkpoint.
+The sampler applies the new seed, temperature, top-k and top-p settings.
+Generated tokens still run through the model. Changing the prompt, using
+an adapter or enabling constrained output invalidates the cached scores.
+Run `python3 tests/flash-resample.py etc/tev1.toml` to compare seeded replies.
 Run `python3 tests/flash-system-cache.py etc/tev1.toml` or substitute
 `etc/ornith.toml` to compare cached and uncached requests.
 

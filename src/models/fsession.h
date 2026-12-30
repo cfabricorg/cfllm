@@ -14,7 +14,7 @@ typedef struct {
     const FlashMetal *metal;
     Linear linear;
     const char *backend;
-    long estimate,snapshots,checkpoint;
+    long estimate,snapshots,checkpoint,score_bytes;
     struct FlashPrefix *prefix;
     struct FlashBatch *batch;
 } FlashEngine;
@@ -26,6 +26,8 @@ typedef struct FlashSession {
     int *prompt,*history;
     int token,cached,history_end,system_end;
     int greedy_length,greedy_first,greedy_stop,replay;
+    float *prompt_scores;
+    int scored_length;
     CfLookup lookup;
     int cost[5];
     unsigned seed;
