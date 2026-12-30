@@ -4102,3 +4102,63 @@ Sophon's weight bytes was still on the per-row dot8 path. Adding a
 `gg_dequant_q6k_block` mirroring `q6_block()` and wiring it into the
 GEMM gave 1.06x prefill on Sophon and 1.02x on Qwen3-Coder. Check
 per-tensor quantisation types before assuming a GEMM covers the model.
+
+
+## A fast kernel wrapped in per-call setup loses its speed
+
+The batched packed-weight GEMM measured 71 GMAC/s on one core in
+isolation, yet inside the decoder it delivered only ~20 GMAC/s per
+thread. The kernel was fine; the wrapper around it was not. Every
+projection call did `malloc`/`free` of the transposed activation and
+output buffers (up to 10 MB each, so mmap and page-fault churn of ~2 GB
+per chunk), `memset` of the output buffer, serial input transpose and
+output scatter on the caller thread, and had every lane copy the
+activation panel into a private scratch even though the transposed
+activation is already laid out exactly as the microkernel reads it -
+about 10 GB of redundant copy traffic per 256-token chunk.
+
+Persistent per-session workspace, direct reads, store on the first
+column block instead of clearing, and tiled parallel transposes with
+contiguous-write loop order took Sophon-4B prefill from 88.5 to 159.5
+tok/s and decode from 13.0 to 15.3. Always profile end to end: a kernel
+microbenchmark that reuses its scratch hides all of this.
+
+## Static work splits leave lanes waiting; claim work dynamically
+
+With a fixed row split across 16 lanes, pool wait was 1.5 s of 6.5 s in
+prefill: whichever lane was preempted or shared a core became the
+critical path every dispatch. Claiming 12-row blocks from an atomic
+counter (one block owns all its columns, so accumulators stay
+exclusive and bit-identical) cut wait from 0.75 to 0.35 s before the
+barrier change, and combined with the barrier below to 0.03 s. Also,
+running the decoder under `taskset -c 0-15` was 12% faster than on all
+32 hardware threads: when two of our threads land on sibling threads,
+the slow one sets the dispatch latency for everyone.
+
+## A condvar dispatch costs 24 us; spin first and publish lock-free
+
+The lane pool woke 15 workers with a condvar broadcast on every
+dispatch: an empty dispatch measured 24 us against 1.2 us for a pure
+spin barrier. On a 768-token prompt that was 7,597 dispatches, and
+~166 per decode token. Workers now spin for a bounded time for the next
+generation, announce themselves in a `sleepers` counter with
+sequentially-consistent atomics and recheck the generation before
+blocking; the publisher stores the new generation and only takes the
+mutex (to broadcast) when `sleepers` is nonzero. In a compute burst no
+mutex is touched at all. Pool wait fell from 0.75 s to 0.03 s of
+prefill, and decode gained 16-18% on both models. The lost-wakeup
+argument is the subtle part: the worker increments `sleepers` and
+rechecks under the same mutex the sleeper path releases, and the
+publisher's seq_cst store/load pair pairs with the worker's seq_cst
+add/load, so either the publisher sees the sleeper or the worker sees
+the new generation.
+
+## Strided writes in the output transpose
+
+The transposed output scatter wrote `Y[t*rows + r]` for fixed r and
+increasing t - stride `rows`, up to 39 KB - one float per cache line per
+write. Looping over tokens outside and rows inside writes contiguous
+64-byte runs (32 rows per tile) and reads the transposed buffer along
+its contiguous axis. Scatter time dropped from 0.16 to 0.07 s per
+256-token chunk. Input pack used the same loop order change. When
+transposing, make the innermost loop write contiguous memory.

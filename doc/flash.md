@@ -747,6 +747,56 @@ Attempts that lost (see [XP](rules/XP.md)): raising the lane cap from
 -10%/-16% on the two models from SMT contention and more expensive
 wakeups).
 
+### Projection setup cost and the lane-pool barrier
+
+The batched projection kernel measured about 71 GMAC/s on one core in
+isolation, but inside the decoder it was reaching only about 20 GMAC/s
+per thread: the same kernel, wrapped in per-call setup. Each projection
+call used to allocate and free its transposed activation and output
+buffers (up to 10 MB for a gate/up matrix), zero the output buffer,
+transpose input and output on the caller thread, and have each of the 16
+lanes copy the activation panel into a private buffer even though the
+transposed activation already has exactly the [column][token] layout the
+microkernel reads. That came to several GB of memory traffic and page
+faults per prompt.
+
+The fix: one reusable workspace per decoder session (buffers grow to the
+largest matrix and are reused, no per-call allocation); the microkernel
+reads the transposed activation directly; the first column block stores
+instead of accumulating, so the output buffer is never cleared; the two
+transposes run as tiled lane-pool jobs, with loop order chosen so the
+inner loop writes contiguous memory (scatter 0.16 s to 0.07 s per
+chunk).
+
+Work distribution in the projection changed from a static row split to
+dynamic row-block claiming through an atomic counter. With 16 lanes on
+a box that also runs other processes, a fixed split left most lanes
+waiting for whichever lane was preempted or shared a core; pool wait was
+1.5 s of 6.5 s prefill. Dynamic claiming cut it to 0.75 s.
+
+The lane pool itself now spins briefly for the next generation before
+blocking on its condition variable, and a dispatch publishes its task
+without taking the mutex unless a worker is actually asleep (a sleepers
+counter written with sequentially-consistent atomics, rechecked by the
+worker after it announces itself, so a wakeup cannot be lost). An empty
+dispatch cost 24 us with the plain condvar pool; pool wait is now 0.03 s
+of a 5 s prefill and the remaining mutex time is about 1 ms.
+
+Measured on this machine, 768-token prompt, alternating medians, greedy
+output byte-identical on the counting, code, short, long and very-long
+oracles:
+
+| Model | Prefill before | Prefill after | Decode before | Decode after |
+|---|---:|---:|---:|---:|
+| Sophon-4B Q4_K_M | 88.5 | 159.5 (1.80x) | 13.0 | 15.3 (1.18x) |
+| Qwen3-Coder-30B-A3B Q4_K_M | 58.7 | 105.0 (1.79x) | 15.0 | 17.5 (1.16x) |
+
+The projection kernel is now close to the FP32 FMA ceiling of this core
+(about 71 GMAC/s per thread measured in isolation). Further gains have
+to come from outside the kernel: attention still runs as per-position
+KV scans, and a packed integer dot with quantised activations is the
+next candidate for the projection itself.
+
 Reproduce:
 
 ```sh
