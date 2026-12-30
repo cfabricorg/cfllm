@@ -107,8 +107,9 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     if (draft && !g->draft) g->draft=dflash_new();
     g->batch=speculate && q_on_cuda();
     int width=q_vocab_limit ? q_vocab_limit : q_vocab();
-    int lookup=q_on_cuda() && limit>2 && q_context-n>=2 &&
-               (speculate ? !g->mtp : !lookup_disabled);
+    int mlx_lookup=q_mlx_lookup() && (!sampling->temperature || sampling->top_k==1);
+    int lookup=limit>2 && q_context-n>=2 &&
+               (speculate ? q_on_cuda() && !g->mtp : !lookup_disabled && (q_on_cuda() || mlx_lookup));
     cf_lookup_init_scored(&g->lookup,sampling,lookup ? Q_TILE : 0);
     g->history=NULL;
     if (g->lookup.width) {

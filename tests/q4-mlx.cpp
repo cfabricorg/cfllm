@@ -174,6 +174,12 @@ static void mixer(const Q4MLX *api) {
             int best=-1;
             if (q4_mlx_greedy(nullptr,&head,nullptr,0,n,ctx,streams,inject,&best) ||
                 best!=std::max_element(projected,projected+32)-projected) abort();
+            int verified[2]={-1,-1};
+            if (q4_mlx_verify(nullptr,&head,nullptr,0,n,ctx,streams,inject,verified)) abort();
+            for (int t=0;t<n;t++) {
+                float *row=pred+32*t;
+                if (verified[t]!=std::max_element(row,row+32)-row) abort();
+            }
         }
         if (q4_mlx_block(&block,n,ctx,streams,inject,a,ys)) abort();
         for (int i=0;i<n*8192;i++) check(streams[i],ref[i],-4);

@@ -56,6 +56,9 @@ typedef int (*Q4MLXGreedy)(void *,const Q4MLXBlock *,const Q4MLXDelta *,int,int,
                            const float *,float *,float *,int *);
 int q4_mlx_greedy(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,
                   int n,const float *context,float *streams,float *injection,int *best);
+// Same inputs as greedy, but return one target winner per input row.
+int q4_mlx_verify(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,
+                  int n,const float *context,float *streams,float *injection,int *best);
 void *q4_mlx_clone(void *cache);
 void q4_mlx_state(void *cache,float *history,float *memory,int release);
 #ifdef __cplusplus

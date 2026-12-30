@@ -428,7 +428,7 @@ static bool output_head(const Q4MLXBlock *b) {
     return b->count==1 && b->attn[0].rows==256;
 }
 
-static std::vector<array> block_graph(const Q4MLXBlock *b,int n,const std::vector<array>& args) {
+static std::vector<array> block_graph(const Q4MLXBlock *b,int n,bool verify,const std::vector<array>& args) {
     const auto& x=args[0];
     const auto& input=args[1];
     const auto& inject=args[2];
@@ -447,6 +447,10 @@ static std::vector<array> block_graph(const Q4MLXBlock *b,int n,const std::vecto
     if (b->attn_norm) {
         auto r=residual(h[0],ffn,scale,b->attn_norm,n);
         if (output_head(b)) {
+            if (verify) {
+                auto mixed=mixer(b->attn,nullptr,r[1],routes,n).first;
+                return {matvec(b->next[0],mixed,routes,n,1)};
+            }
             auto last=mx::slice(r[1],{n-1,0},{n,8192});
             auto mixed=mixer(b->attn,nullptr,last,routes,1).first;
             return {matvec(b->next[0],mixed,routes,1,1)};
@@ -461,12 +465,12 @@ static std::vector<array> block_graph(const Q4MLXBlock *b,int n,const std::vecto
 }
 
 static std::vector<array> run_block(const Q4MLXBlock *b,int n,const array& x,
-                                    const array& input,const array& inject) {
-    static std::map<std::tuple<const void *,const void *,int,int,bool>,BlockFn> compiled;
-    auto& run=compiled[{b->feed,b->output.data,n,b->count,output_head(b)}];
+                                    const array& input,const array& inject,bool verify=false) {
+    static std::map<std::tuple<const void *,const void *,int,int,bool,bool>,BlockFn> compiled;
+    auto& run=compiled[{b->feed,b->output.data,n,b->count,output_head(b),verify}];
     if (!run) {
-        run=mx::compile(BlockFn([block=*b,n](const std::vector<array>& args) {
-            return block_graph(&block,n,args);
+        run=mx::compile(BlockFn([block=*b,n,verify](const std::vector<array>& args) {
+            return block_graph(&block,n,verify,args);
         }));
     }
     return run({x,input,inject});
@@ -608,7 +612,7 @@ static std::vector<array> winners(const array& scores,int rows,int width) {
 // streams to the CPU for the layer-one embedding or vocabulary head.
 int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
                             const float *context,float *streams,float *injection,
-                            float *mixed,float **projected,int *best=nullptr) try {
+                            float *mixed,float **projected,int *best=nullptr,bool verify=false) try {
     std::lock_guard lock(queue_lock);
     if (depth<0 || depth>3 || n<1 || n>8) return 1;
     auto start=profile ? Clock::now() : Clock::time_point{};
@@ -650,10 +654,10 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
         states.push_back(result[2]);
     }
     const Q4MLXBlock *b=blocks+depth;
-    auto outputs=run_block(b,n,x,input,inject);
+    auto outputs=run_block(b,n,x,input,inject,verify);
     if (best) {
         if (!output_head(b)) return 1;
-        outputs=winners(outputs[0],1,b->next[0].rows);
+        outputs=winners(outputs[0],verify ? n : 1,b->next[0].rows);
     }
     outputs.insert(outputs.end(),states.begin(),states.end());
     mx::eval(outputs);
@@ -666,12 +670,15 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
         if (best) {
             auto ids=outputs[0].data<int>();
             auto highs=outputs[1].data<float>();
-            int winner=0;
-            for (int i=0;i<outputs[0].shape(1);i++) {
-                if (ids[i]<0) return 1;
-                if (highs[i]>highs[winner]) winner=i;
+            int chunks=outputs[0].shape(1);
+            for (int r=0;r<outputs[0].shape(0);r++) {
+                int winner=r*chunks;
+                for (int i=r*chunks;i<(r+1)*chunks;i++) {
+                    if (ids[i]<0) return 1;
+                    if (highs[i]>highs[winner]) winner=i;
+                }
+                best[r]=ids[winner];
             }
-            *best=ids[winner];
         } else memcpy(projected[0],outputs[0].data<float>(),b->next[0].rows*sizeof(float));
         head_stats.add(start,1);
         return 0;
@@ -699,6 +706,13 @@ extern "C" int q4_mlx_greedy(void *cache,const Q4MLXBlock *blocks,const Q4MLXDel
     if (!best) return 1;
     return run_chain(static_cast<AttentionCache *>(cache),blocks,delta,depth,n,context,
                      streams,injection,nullptr,nullptr,best);
+}
+
+extern "C" int q4_mlx_verify(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,
+                             int n,const float *context,float *streams,float *injection,int *best) {
+    if (!best) return 1;
+    return run_chain(static_cast<AttentionCache *>(cache),blocks,delta,depth,n,context,
+                     streams,injection,nullptr,nullptr,best,true);
 }
 
 extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,

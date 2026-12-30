@@ -56,6 +56,7 @@ int q_output_token(const QVocab *s,int row);
 int q_eos(void);
 QState *q_new(void);
 void q_greedy_only(QState *state);
+int q_mlx_lookup(void);
 void q_free(QState *s);
 // For MTP, save the final target tile before appending its shifted inputs.
 QState *q_clone_prefix(const QState *source,int with_mtp);

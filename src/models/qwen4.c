@@ -1364,6 +1364,11 @@ struct QState {
     int prompt_hits[MAX_PAGES], recent[MAX_PAGES];
 };
 
+int q_mlx_lookup(void) {
+    return gguf_source && gguf_source->verify && gguf_source->clone && gguf_source->state &&
+           !q_vocab_limit && !q_output_allowed && !expert_probe && !expert_policy.active && !q_expert_mass;
+}
+
 void q_greedy_only(QState *s) { s->greedy_only=1; }
 
 int q_vocab(void) { return vocab_size; }
@@ -2259,7 +2264,8 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
                 pending.next_norm=last->w[0].data;
                 pending.logits=logits;
                 if (s->greedy_only && gguf_source->greedy && !q_output_allowed)
-                    pending.best=&winner;
+                    pending.best=predictions ? predictions : &winner;
+                pending.verify=predictions!=NULL;
                 const void *next_head[]={output.data};
                 if (gguf_source->finish(&pending,n,last->w[1].data,last->w[2].data,
                                         NULL,next_head,1,&pending.logits)) goto fail;
@@ -2289,7 +2295,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     Tensor head;
     int rows=trial ? n : 1;
     int single, *best=predictions ? predictions : &single;
-    if (pending.best) return winner;
+    if (pending.best) return pending.best[0];
     if (pending.logits)
         return select_head(NULL,1,logits,best) ? -1 : best[0];
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
@@ -2310,14 +2316,49 @@ int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps) 
     return forward(s,ids,n,sample,logits,taps,NULL,NULL);
 }
 
+// A speculative tile appends KV rows but leaves the committed portion
+// untouched, including the incomplete group in the Q_GROUP+Q_TILE ring.
+// Retain the immutable MLX arrays and the small PLE ring until acceptance.
+static int verify_mlx(QState *s,const int *ids,int rows,float *logits,int *result) {
+    void *saved[DELTA_LAYERS]={0};
+    int used=-1,start=s->pos;
+    int previous[]={s->previous[0],s->previous[1]};
+    float (*ring)[8192]=malloc(rows*sizeof(*ring));
+    if (!ring) return -1;
+    for (int i=0;i<rows;i++) memcpy(ring[i],s->ple[(start+i)%9],sizeof(*ring));
+    for (int i=0;i<DELTA_LAYERS;i++) {
+        if (!s->mlx_delta[i] || !(saved[i]=gguf_source->clone(s->mlx_delta[i]))) goto done;
+    }
+    if (forward(s,ids,rows,1,logits,NULL,result,NULL)<0) goto done;
+    used=cf_verified_rows(ids+1,result,rows,eos_id,eos_id+2);
+    if (used<rows) {
+        mlx_states(s,NULL,1);
+        memcpy(s->mlx_delta,saved,sizeof(saved));
+        memset(saved,0,sizeof(saved));
+        for (int i=0;i<rows;i++) memcpy(s->ple[(start+i)%9],ring[i],sizeof(*ring));
+        memcpy(s->previous,previous,sizeof(previous));
+        s->pos=start;
+        // Rebuild only committed state, skipping the vocabulary head.
+        if (forward(s,ids,used,0,NULL,NULL,NULL,NULL)<0) used=-1;
+    }
+done:
+    for (int i=0;i<DELTA_LAYERS;i++) if (saved[i]) gguf_source->state(saved[i],NULL,NULL,1);
+    free(ring);
+    return used;
+}
+
 // The first input is an already emitted anchor. Every verification
 // commits at least this row, even on a first-token rejection.
 static int verify_target(QState *s,const int *ids,int rows,float *logits,float *taps,
                          int *result,QSelect select_row,void *ctx) {
     if (rows<2 || rows>Q_TILE) return -1;
     // Prompt lookup needs verification without a DFlash feature buffer.
-    if (!gpu || !s || !ids || !logits || !result || s->pos>q_context-rows) return -1;
+    if (!s || !ids || !logits || !result || s->pos>q_context-rows) return -1;
     for (int i=0; i<rows; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
+    if (!gpu) {
+        if (!s->greedy_only || taps || !q_mlx_lookup() || q_target_vocab(s)) return -1;
+        return verify_mlx(s,ids,rows,logits,result);
+    }
     // Only the PLE ring needs a host snapshot. Each CUDA worker
     // produces and consumes the speculative recurrent updates on device.
     float (*saved)[8192]=decoder->saved;
