@@ -1260,11 +1260,15 @@ int inference(int argc,char **argv) {
             return start_server(0);
         }
         if (q4gguf) {
-            if ((device>=0 && device!=DEVICE_CPU && device!=DEVICE_METAL) || mtp==1 || dflash==1) {
-                fprintf(stderr,"Qwen4 GGUF supports --cpu, --metal or --mlx without MTP or DFlash2\n");
+            if ((device>=0 && device!=DEVICE_CPU && device!=DEVICE_METAL && device!=DEVICE_HIP) || mtp==1 || dflash==1) {
+                fprintf(stderr,"Qwen4 GGUF supports --cpu, --hip, --metal or --mlx without MTP or DFlash2\n");
                 return 1;
             }
-            if (device<0) device=DEVICE_CPU;
+            if (device<0) {
+                void *lib=automatic && hip_plugin_present() ? hip_library(0) : NULL;
+                device=lib && dlsym(lib,"cfllm_q4_hip_v1") && hip_available(LOCAL_QWEN)
+                    ? DEVICE_HIP : DEVICE_CPU;
+            }
             cfg.snapshot=1;
             cfg.context=Q_CONTEXT;
             cfg.threads=8;
@@ -1464,7 +1468,9 @@ int inference(int argc,char **argv) {
             }
             if (!quiet && !rc) fprintf(stderr,"Qwen4 CUDA: BF16, NVFP4 and recurrent attention on device 0\n");
         } else {
-            if (cfg.device==DEVICE_HIP) {
+            if (q4gguf && cfg.device==DEVICE_HIP) {
+                if (q4_enable_hip(hip_library(1),cfg.workers,quiet)) return 1;
+            } else if (cfg.device==DEVICE_HIP) {
                 // The native gfx1030 path needs only the HIP runtime.
                 // With the plugin, also offload packed expert projections.
                 HipProject (*init)(void)=cfllm_hip_init;

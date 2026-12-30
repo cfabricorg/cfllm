@@ -4,6 +4,7 @@
 
 // Sparse weights stay in their original GGML encoding for the process lifetime.
 typedef struct {
+    int moe_layers;
     long mult[3], offsets[16], sizes[16];
     int (*project)(const void *matrix,const float *x,float *out,int n,int rows,const int *pages);
     int (*mix)(const void *down,const void *up,int ffn,const float *normalized,
@@ -19,6 +20,7 @@ typedef struct {
 int q4_bind(const Q4Source *source);
 int q4_tensor(int layer,const char *name,const void *data,int rows,int cols,int packed);
 int q4_tokenizer(FILE *f,const GgufInfo *info);
+int q4_enable_hip(void *lib,int workers,int quiet);
 int q4_enable_mlx(void);
 int q4_gguf(const char *path,int inspect);
 #endif

@@ -1,4 +1,4 @@
-# Qwen4 on CPU, Apple silicon and NVIDIA Jetson AGX Thor
+# Qwen4 on CPU, Radeon, Apple silicon and NVIDIA Jetson AGX Thor
 
 ## Run a local Qwen4 GGUF
 
@@ -18,8 +18,37 @@ The `qwen4exp` text loader checks both tensor directories and reads the
 embedded BPE vocabulary and merges. It requires the PCRE2 8-bit runtime.
 The CPU decoder maps the packed projections, routed experts and n-gram
 table read-only. No conversion or duplicate checkpoint is needed. Apple
-silicon uses NEON for Q4_K, Q5_K and Q8_0 CPU decode. GGUF generation
-does not use CUDA, HIP, MTP or DFlash2.
+silicon uses NEON for Q3_K, Q4_K, Q5_K and Q8_0 CPU decode. GGUF generation
+does not use CUDA, MTP or DFlash2.
+
+For the single-file Q3_K_M checkpoint (28.6 GB), use the same commands
+with `Qwen4-35B-A3B-Cyber-Q3_K_M.gguf` from
+[`sergiogmn/Qwen4-35B-A3B-Cyber-GGUF`](https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF).
+On Apple silicon, `make mlx` builds the optional `--mlx` backend for
+packed projections and routed experts.
+
+### Radeon HIP for Q3_K_M
+
+On Linux with ROCm and hipcc, set `HIP_ARCH` to the GPU architecture
+reported by `rocminfo`. This example uses the RX 6800.
+
+```sh
+make -j4 check-q4-hip HIP_ARCH=gfx1030
+model=/path/to/Qwen4-35B-A3B-Cyber-Q3_K_M.gguf
+./cfllm --hip -c 4096 -n 64 chat "$model" 'What is the capital of France?'
+```
+
+The test builds the plugin and compares GPU projections and routed experts
+with CPU results. `make check-q4-wave` simulates the kernels without ROCm.
+With the plugin installed, `--auto` can also select HIP.
+
+At startup CFLLM reports how many of the 40 expert layers fit. It budgets
+free VRAM for worker buffers, 256 MiB of headroom and dense projections,
+then assigns whole Q3_K expert layers (330 MiB each). The Cyber checkpoint
+needs about 15.4 GiB for all projected weights. Weights upload on first use
+and stay cached across requests. Measure subsequent requests separately.
+The CPU handles remaining layers' experts, sparse embedding lookups, routing,
+attention, recurrent state and filtered vocabulary pages.
 
 ### MLX Metal on Apple silicon
 

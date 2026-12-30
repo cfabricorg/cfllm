@@ -160,7 +160,7 @@ int q_metal(const QMetal *api) {
 }
 int q_on_cuda(void) { return gpu; }
 const char *q_backend(void) {
-    if (gguf_source && gguf_source->group) return "MLX+CPU";
+    if (gguf_source && gguf_source->group) return gguf_source->mix ? "MLX+CPU" : "HIP+CPU";
     return gpu ? "CUDA" : hip ? "CPU+HIP" : offload ? "CPU+CUDA" : metal ? "CPU+Metal" : "CPU";
 }
 int q_cuda(void) {
@@ -900,6 +900,7 @@ static int gpu_routed(int n,Layer *f,float *x,float *out,const void *shared,
 static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
                   const void *shared,float *hidden,const float *up,const float *gate) {
     PackedBatch first,down;
+    int device_moe=gguf_source && gguf_source->moe && f->number<gguf_source->moe_layers;
     int widths[Q_TILE], ids[Q_TILE*8];
     float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
     float *weights=f->queued ? f->queued->weights : local_weights;
@@ -921,7 +922,7 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
         if (expert_probe && f->tokens)
             expert_probe(f->position+t,f->number,f->tokens[t],top,weights+t*8,keep);
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
-        if (!gpu && !offload && !(gguf_source && gguf_source->moe)) {
+        if (!gpu && !offload && !device_moe) {
             Experts experts;
             experts.count=keep;
             experts.layer=f;
@@ -932,7 +933,7 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
             for (int k=0; k<keep; k++) if (experts.bad[k]) return 1;
         }
     }
-    if (gguf_source && gguf_source->moe)
+    if (device_moe)
         return gguf_source->moe(f->number,x,n,ids,widths,weights,out);
     if (gpu) return gpu_routed(n,f,x,out,shared,ids,widths,weights,hidden,up,gate);
     if (offload && packed_groups(f,n,count,widths,ids,x,output,&first,&down)) return 1;

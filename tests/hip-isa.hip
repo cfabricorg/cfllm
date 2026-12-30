@@ -51,3 +51,7 @@ static __device__ float __shfl_xor(float x,int delta,int width) {
     return __builtin_bit_cast(float,__builtin_amdgcn_ds_bpermute(src*4,__builtin_bit_cast(int,x)));
 }
 #include "hip-wave.h"
+#include "q4-wave.h"
+template __global__ void q4hip::dense<GG_Q8_0>(Q4Matrix,int,const float *,float *,int);
+template __global__ void q4hip::dense<GG_BF16>(Q4Matrix,int,const float *,float *,int);
+template __global__ void q4hip::dense<GG_Q3_K>(Q4Matrix,int,const float *,float *,int);

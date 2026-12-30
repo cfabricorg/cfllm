@@ -93,6 +93,7 @@ extern "C" HipProject cfllm_hip_init() {
 }
 
 #include "hip-wave.h"
+#include "q4-hip.inc"
 #include "../models/formats.h"
 
 static int activate() { return failed(hipSetDevice(0)); }

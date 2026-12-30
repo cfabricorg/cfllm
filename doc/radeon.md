@@ -180,6 +180,10 @@ No RX 6800 results have been measured here.
 
 ## Qwen4 on HIP
 
+For [Qwen4 GGUF Q3_K_M](qwen4.md#radeon-hip-for-q3_k_m), build the
+hipcc plugin with `make check-q4-hip HIP_ARCH=gfx1030`. The embedded
+runtime path below applies to SafeTensors checkpoints.
+
 With sibling CFabric `88f88be4d` or later, run `make hip check-hip-wave`
 from the CFLLM root. CFabric compiles the service, code object and
 tests. The build translates `src/kernels/gpt_batch.chpl` directly to

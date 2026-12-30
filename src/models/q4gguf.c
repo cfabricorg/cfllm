@@ -173,7 +173,7 @@ static void project_rows(void *arg,int lane,int lanes) {
     }
 }
 
-static const Q4MLX *mlx;
+static const Q4Backend *backend;
 
 static Q4Matrix matrix(const Weight *w) {
     return (Q4Matrix){w->data,w->t.type,w->t.dim[1],w->t.dim[0],w->t.rank==3 ? w->t.dim[2] : 1};
@@ -183,14 +183,21 @@ static int group(const void **matrices,int count,const float *x,int n,float **ou
     Q4Matrix m[4];
     if (count>4 || n>Q_TILE) return 1;
     for (int i=0;i<count;i++) m[i]=matrix(matrices[i]);
-    return mlx->project(m,count,x,n,out);
+    int rc=backend->project(m,count,x,n,out);
+    if (rc>=0) return rc;
+    // The plugin declined this group before launching any work.
+    for (int i=0;i<count;i++) {
+        Tile tile={matrices[i],x,out[i],n,m[i].rows,NULL};
+        q_parallel(project_rows,&tile);
+    }
+    return 0;
 }
 
 static int routed(int layer,const float *x,int n,const int *ids,const int *widths,
                   const float *weights,float *out) {
     Q4Matrix m[3];
     for (int i=0;i<3;i++) m[i]=matrix(banks[layer][i]);
-    return mlx->moe(m,x,n,ids,widths,weights,out);
+    return backend->moe(m,x,n,ids,widths,weights,out);
 }
 
 static Q4FeedForward feed_forward[40];
@@ -203,14 +210,39 @@ static int mix(const void *down,const void *up,int ffn,const float *normalized,
     Q4Matrix m[4];
     if (count>4 || n>Q_TILE) return 1;
     for (int i=0;i<count;i++) m[i]=matrix(next[i]);
-    return mlx->mix(hc,ffn<0 ? NULL : feed_forward+ffn,normalized,n,out,injection,m,count,projected);
+    return backend->mix(hc,ffn<0 ? NULL : feed_forward+ffn,normalized,n,out,injection,m,count,projected);
+}
+
+int q4_enable_hip(void *lib,int workers,int quiet) {
+    Q4HipInit init=lib ? dlsym(lib,"cfllm_q4_hip_v1") : NULL;
+    long dense=0,bytes[40]={0};
+    // Embeddings are sparse CPU lookups, including the 11 GB PLE table.
+    for (int i=0;i<count;i++) {
+        Weight *w=weights+i;
+        if (w!=table && w->t.rank==2 && strcmp(w->t.name,"token_embd.weight"))
+            dense+=gguf_bytes(&w->t);
+    }
+    for (int l=0;l<40;l++) for (int j=0;j<3;j++) {
+        Weight *w=banks[l][j];
+        if (w->t.type!=GG_Q3_K) bytes[l]=-1;
+        else if (bytes[l]>=0) bytes[l]+=gguf_bytes(&w->t);
+    }
+    if (!init || !(backend=init(dense,bytes,workers,&source.moe_layers))) {
+        fprintf(stderr,"Qwen4 GGUF requires the Radeon plugin (make hip-plugin) and a HIP device\n");
+        return 1;
+    }
+    source.group=group;
+    source.moe=routed;
+    if (!quiet) fprintf(stderr,"Qwen4 GGUF: HIP projections and %d/40 Q3_K expert layers on device 0\n",
+                        source.moe_layers);
+    return 0;
 }
 
 int q4_enable_mlx(void) {
     void *lib=dlopen("build/q4-mlx.dylib",RTLD_NOW|RTLD_LOCAL);
     if (!lib) { fprintf(stderr,"Cannot load Qwen4 MLX (make mlx): %s\n",dlerror()); return 1; }
     const Q4MLX *(*init)(void)=dlsym(lib,"q4_mlx_init");
-    if (!init || !(mlx=init())) {
+    if (!init || !(backend=init())) {
         fprintf(stderr,"Cannot initialize MLX Metal for Qwen4 GGUF\n");
         return 1;
     }
@@ -225,6 +257,7 @@ int q4_enable_mlx(void) {
         f->shared[2]=matrix(weight(l,"ffn_down_shexp.weight",512,2048,0));
         for (int i=0;i<3;i++) f->experts[i]=matrix(banks[l][i]);
     }
+    source.moe_layers=40;
     source.mix=mix;
     source.group=group;
     source.moe=routed;
@@ -232,7 +265,7 @@ int q4_enable_mlx(void) {
 }
 
 static int project(const void *matrix,const float *x,float *out,int n,int rows,const int *pages) {
-    if (mlx && !pages) return group(&matrix,1,x,n,&out);
+    if (backend && !pages) return group(&matrix,1,x,n,&out);
     Tile tile={matrix,x,out,n,rows,pages};
     if (rows<128) project_rows(&tile,0,1);
     else q_parallel(project_rows,&tile);

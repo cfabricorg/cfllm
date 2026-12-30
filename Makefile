@@ -92,7 +92,7 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
-cfllm: src/models/q4gguf.h src/kernels/q4-mlx.h
+cfllm: src/kernels/q4-backend.h src/models/q4gguf.h src/kernels/q4-mlx.h
 SERVER := src/models/q4gguf.c src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/head.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
@@ -387,6 +387,7 @@ clean:
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test $(BUILD)/diffusion-cuda-test
 	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(BUILD)/flash-metal.dylib $(FLASH_METAL_SHADERS)
+	rm -f $(BUILD)/q4-hip-test $(BUILD)/q4-hip-ggml.o
 	rm -f $(BUILD)/q4-mlx.dylib $(BUILD)/q4-mlx-test $(BUILD)/q4-mlx-ggml.o
 	rm -f $(BUILD)/gptoss.dylib $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
@@ -753,7 +754,7 @@ ifneq ($(shell command -v $(HIPCC)),)
 hip: hip-plugin
 endif
 
-$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc \
+$(BUILD)/project-$(HIP_ARCH).so: src/kernels/project.hip src/kernels/q4-hip.inc src/kernels/q4-wave.h src/kernels/q4-backend.h src/kernels/hip-cache.h src/kernels/hip-group.h src/kernels/hip.h src/kernels/cuda.h $(BUILD)/batch.hip.inc \
     src/models/formats.h src/kernels/linear.h src/kernels/hip-wave.h src/kernels/ggml.h src/kernels/cuda/ggvalue.h src/kernels/cuda/linear.c src/kernels/cuda/ffstage.c src/kernels/cuda/wideattend.c src/kernels/cuda/attention.h src/kernels/cuda/kvattend.c src/kernels/cuda/peaks.c src/kernels/cuda/peaks.h src/kernels/cuda/ggproject.c src/kernels/cuda/stories.c
 	$(HIPCC) -O3 -std=c++17 --offload-arch=$(HIP_ARCH) -I$(BUILD) -fPIC -shared -o $@ $<
 
@@ -774,7 +775,7 @@ check-hip-available: $(BUILD)/hip-wave $(BUILD)/hip-cache
 	./$< || { test $$? = 77 && echo "Skipping gfx1030 wave simulation"; }
 	./$(BUILD)/hip-cache
 
-check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache
+check-hip-wave: $(BUILD)/hip-wave $(BUILD)/hip-cache check-q4-wave
 	./$<
 	./$(BUILD)/hip-cache
 
@@ -1052,7 +1053,7 @@ MLX_FLAGS = -std=c++20 -O3 -DNDEBUG -I$(MLX_ROOT)/include -L$(MLX_ROOT)/lib -Wl,
 .PHONY: mlx
 mlx: cfllm $(BUILD)/q4-mlx.dylib $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 
-$(BUILD)/q4-mlx.dylib: src/kernels/q4-mlx.cpp src/kernels/q4-mlx.h src/kernels/ggml.h | $(BUILD)
+$(BUILD)/q4-mlx.dylib: src/kernels/q4-mlx.cpp src/kernels/q4-backend.h src/kernels/q4-mlx.h src/kernels/ggml.h | $(BUILD)
 	@test -f "$(MLX_ROOT)/include/mlx/fast.h" || { echo 'Install MLX under build/mlx or set MLX_ROOT (see doc/qwen4.md)'; exit 1; }
 	$(CXX) $(MLX_FLAGS) -dynamiclib -o $@ $<
 
@@ -1063,3 +1064,14 @@ check-q4-mlx: $(BUILD)/q4-mlx-test
 $(BUILD)/q4-mlx-test: tests/q4-mlx.cpp $(BUILD)/q4-mlx.dylib src/kernels/ggml.c
 	$(HOSTCC) -O2 -c src/kernels/ggml.c -o $(BUILD)/q4-mlx-ggml.o
 	$(CXX) -O2 -std=c++20 $< $(BUILD)/q4-mlx-ggml.o $(BUILD)/q4-mlx.dylib -o $@
+
+.PHONY: check-q4-hip check-q4-wave
+check-q4-wave: $(BUILD)/q4-hip-test
+	./$<
+
+check-q4-hip: $(BUILD)/q4-hip-test hip-plugin
+	./$< $(BUILD)/project.so
+
+$(BUILD)/q4-hip-test: tests/q4-hip.cpp src/kernels/q4-wave.h src/kernels/q4-backend.h src/kernels/ggml.c src/kernels/ggml.h src/kernels/cuda/ggvalue.h | $(BUILD)
+	$(HOSTCC) -O2 -c src/kernels/ggml.c -o $(BUILD)/q4-hip-ggml.o
+	$(CXX) -O2 -std=c++17 $< $(BUILD)/q4-hip-ggml.o -ldl -o $@
