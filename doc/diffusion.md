@@ -89,6 +89,82 @@ when that prefix reaches it.
   when the driver supports them. Set `CFLLM_NO_DIFF_GRAPH=1` to compare
   with direct launches.
 
+## Qwen4 and hybrid checkpoints
+
+For fast verified generation use [DFlash2 on CUDA](qwen4.md#limit-dflash2-proposals).
+The full profile enables it by default. The alternative
+[OVERTONE](https://huggingface.co/metask-ai/MetaDlm-35B-A3B) download
+adds about 341 MiB of draft weights to the existing full
+[Qwen4 installation](qwen4.md#check-the-model-files). It relies on the
+target's vocabulary, routed experts and committed attention state. Use
+coherent CUDA and the full RadixArk target. Exuo has different token IDs.
+
+```sh
+./cfllm chat qwen4 --dflash
+./cfllm pull overtone
+./cfllm chat qwen4 --diffusion overtone
+./cfllm --diffusion overtone --block-size 8 -n 48 run qwen4 'def fibonacci(n):'
+python3 tools/bench-overtone.py --tensor-cores -n 48 'def fibonacci(n):'
+```
+
+OVERTONE previews a known anchor and three or seven masked tokens. It
+runs all 40 layers and uses a GRU to choose among candidates. The profile
+limits the draft vocabulary. The target verifies each proposed prefix and
+supplies corrections or a bonus token. Use greedy decoding. Sampling with
+multiple candidates bypasses the neural draft. Use either a downloaded
+adapter directory or the shortcut after `--diffusion`. Run with a warm
+server to amortize loading and the per-layer weight merges.
+
+[Clover](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview) is
+a separate BF16 model. Allow about 69.34 GB on disk plus runtime memory.
+The optional Python backends need PyTorch, safetensors and Transformers
+on the `python3` path. Use Python 3.11+ for the Qwen4 trainer. The CUDA
+MoE path uses grouped matrix multiplication when PyTorch provides it. The loaders
+read local data files without importing code from checkpoints.
+
+```sh
+./cfllm pull clover:35b
+./cfllm chat clover:35b --cuda --strategy block
+./cfllm diffusion clover build/models/clover 'Explain recursion.' --strategy spec -n 32
+```
+
+`block` commits high-confidence positions iteratively, `ar` is causal
+greedy decoding, and `spec` checks a block against causal predictions.
+Use `--steps` to limit iterations per block, or `--threshold` to control
+how many positions become fixed per pass. The small CPU and CUDA tests
+in `tests/block-diffusion.py` cover generated fixtures. Validate the full
+Clover checkpoint on the intended device before relying on it.
+
+### Fit a draft adapter
+
+Use a fresh output path and one JSON object per line. Supply `text`,
+a `prompt` and `completion` pair, or `messages` ending with an assistant
+message when the tokenizer has a chat template.
+
+```json
+{"prompt":"The capital of France is","completion":" Paris. The Seine runs through the city."}
+```
+
+```sh
+./cfllm pull qwen3.5-base:0.8b
+./cfllm train diffusion-adapter qwen3.5-base:0.8b data.jsonl build/q35.safetensors --cuda --steps 100
+./cfllm diffusion hybrid qwen3.5-base:0.8b 'The capital of France is' --raw --adapter build/q35.safetensors --strategy spec
+
+./cfllm train diffusion-adapter qwen4 data.jsonl build/q4.safetensors --cuda --steps 100
+./cfllm --diffusion overtone --adapter build/q4.safetensors -n 48 run qwen4 'The capital of France is'
+```
+
+The [Qwen3.5 Base](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base)
+trainer fits preview-only low-rank projections, a mask offset and
+bidirectional DeltaNet parameters. It alternates fully and partially
+masked targets. The Qwen4 trainer requires the downloaded OVERTONE
+weights. It streams frozen previews from the native CUDA decoder and
+trains a bidirectional residual before output projection on masked rows.
+It keeps the backbone, OVERTONE weights and GRU frozen. Match the training
+`--block-size` (4 or 8, default 8) and `--tensor-cores` at inference.
+Compare held-out draft acceptance and end-to-end speed against the
+untuned adapter. Low training loss alone does not establish a speedup.
+
 ## Infilling
 
 ```sh
