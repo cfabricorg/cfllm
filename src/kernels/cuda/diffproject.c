@@ -3,13 +3,17 @@
 // Share each activation load across four 8-row Q4 fragments, or two
 // dense fragments. Each fragment owns a slot per 16-token tile.
 #define READ(p,j) cf_cuda_load_f32x2((const float *)((p)+(j)))
+#ifdef CF_CUDA_HAS_STORE_F32X2
+#define WRITE(p,a,b) cf_cuda_store_f32x2(p,a,b)
+#else
+#define WRITE(p,a,b) do { (p)[0]=(a); (p)[1]=(b); } while(0)
+#endif
 #if CF_CUDA_MMA_SLOTS >= 4
+#define RESULT(t,i,s,a,b) WRITE(out+(t)*rows+(i),cf_cuda_mma_read_at(s,a),cf_cuda_mma_read_at(s,b))
 #ifdef DIFF_Q4
 #define WIDTH 32
 #define EXTRA(s0,s1,op) op##_at(s0+4,a,c,b2); op##_at(s1+4,a,c,b3);
-#define MORE(t,s0,s1,a,b) \
-    out[(t)*rows+16]=cf_cuda_mma_read_at(s0+4,a); out[(t)*rows+17]=cf_cuda_mma_read_at(s0+4,b); \
-    out[(t)*rows+24]=cf_cuda_mma_read_at(s1+4,a); out[(t)*rows+25]=cf_cuda_mma_read_at(s1+4,b);
+#define MORE(t,s0,s1,a,b) RESULT(t,16,s0+4,a,b); RESULT(t,24,s1+4,a,b);
 #else
 #define WIDTH 16
 #define EXTRA(s0,s1,op)
@@ -37,8 +41,7 @@
     ISSUE(j,op); \
 } while(0)
 #define STORE(t,s0,s1,a,b) if (token+(t)<n) { \
-    out[(t)*rows]=cf_cuda_mma_read_at(s0,a); out[(t)*rows+1]=cf_cuda_mma_read_at(s0,b); \
-    out[(t)*rows+8]=cf_cuda_mma_read_at(s1,a); out[(t)*rows+9]=cf_cuda_mma_read_at(s1,b); MORE(t,s0,s1,a,b) \
+    RESULT(t,0,s0,a,b); RESULT(t,8,s1,a,b); MORE(t,s0,s1,a,b) \
 }
 #else
 #define WIDTH 8
@@ -48,7 +51,7 @@
     op(READ(x+offset,64*(j)),READ(x+offset,64*(j)+32),b); \
 } while(0)
 #define STORE(t,s0,s1,a,b) if (token+(t)<n) { \
-    out[(t)*rows]=cf_cuda_mma_read(a); out[(t)*rows+1]=cf_cuda_mma_read(b); \
+    WRITE(out+(t)*rows,cf_cuda_mma_read(a),cf_cuda_mma_read(b)); \
 }
 #endif
 

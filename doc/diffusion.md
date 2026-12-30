@@ -9,6 +9,8 @@ loop, introduced in CFabric `cf920eeff`. CFabric `85146a163` adds packed
 half arithmetic for Q4_0 weights. Older builds expand these weights to
 FP16 at load time. CFabric `57a7a2d84` also supports multidimensional
 projection grids, avoiding integer division in the CUDA kernels.
+CFabric `0d5acf2dd` stores adjacent FP32 projection outputs in pairs.
+Earlier versions use two scalar stores.
 
 ```sh
 ./cfllm pull qwen3-bd3lm:0.6b
