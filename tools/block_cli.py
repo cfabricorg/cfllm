@@ -57,8 +57,9 @@ def main(argv):
     p.add_argument("verb", choices=["clover", "hybrid", "run", "chat"])
     p.add_argument("model")
     p.add_argument("prompt", nargs="?")
+    p.add_argument("--adapter", type=Path)
     p.add_argument("-n", type=int, default=128)
-    p.add_argument("--block-size", type=int, default=16)
+    p.add_argument("--block-size", type=int)
     p.add_argument("--steps", type=int)
     p.add_argument("--threshold", type=float, default=.95)
     p.add_argument("--repeat", type=int, default=1)
@@ -71,9 +72,9 @@ def main(argv):
     args = p.parse_intermixed_args(argv)
     if args.prompt is None and args.verb != "chat":
         p.error("missing prompt")
-    if (args.block_size not in (2, 4, 8, 16, 32) or not 1 <= args.n <= 131072 or
+    if (args.block_size not in (None, 2, 4, 8, 16, 32) or not 1 <= args.n <= 131072 or
             not 0 <= args.threshold <= 1 or not 1 <= args.repeat <= 1000 or
-            (args.steps is not None and (not 1 <= args.steps <= args.block_size or args.strategy != "block"))):
+            (args.steps is not None and (not 1 <= args.steps <= 32 or args.strategy != "block"))):
         p.error("invalid block generation options")
     try:
         path = location(args.model)
@@ -85,6 +86,13 @@ def main(argv):
         model = Hybrid(path, "cpu" if args.cpu else "cuda")
         if args.verb == "clover" and not model.clover:
             p.error("expected a Clover snapshot")
+        if args.adapter:
+            from block_train import restore
+            restore(model, args.adapter)
+        if args.block_size is None:
+            args.block_size = model.width if args.adapter else min(model.width, 16)
+        if args.steps and args.steps > args.block_size:
+            p.error("--steps exceeds block width")
         history = []
         if args.system:
             if args.raw or not tok.chat_template:

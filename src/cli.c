@@ -144,6 +144,7 @@ static int evaluate(int argc,char **argv) {
 }
 
 static int train(int argc,char **argv) {
+    if (argc>=3 && !strcmp(argv[2],"diffusion-adapter")) return python_tool("tools/block_train.py",argc,argv);
     if (argc>=3 && !strcmp(argv[2],"flash")) return flash_tune(argc,argv,1);
     return argc>=3 && !strcmp(argv[2],"qwen3") ? q3_tune(argc,argv) : tune(argc,argv);
 }
@@ -195,6 +196,8 @@ static const Command commands[]={
         "  cfllm train diffusion etc/diffusion-10m.toml TEXT [--cuda] [--steps N]\n"
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
+        "  cfllm train diffusion-adapter qwen3.5-base:0.8b DATA.jsonl NEW.safetensors [--steps N]\n"
+        "  cfllm diffusion hybrid DIR PROMPT --adapter FILE [--cpu|--cuda]\n"
         "  cfllm diffusion clover DIR PROMPT [--strategy block|spec|ar] [--block-size N]\n"
         "  cfllm diffusion gemma DIR PROMPT [-n N] [--steps N] [--entropy F] [--cpu|--cuda]\n"
         "  cfllm diffusion nemotron DIR PROMPT [--strategy spec|block|ar] [--block-size N]\n"
@@ -507,6 +510,7 @@ int main(int argc,char **argv) {
     }
     // Route explicit diffusion verbs and pinned shortcuts before causal
     // parsing. Only inspect the model slot, never the text of the prompt.
+    if (argc>2 && !strcmp(argv[1],"train") && !strcmp(argv[2],"diffusion-adapter")) return train(argc,argv);
     if (!cmd && argc>1 && (!strcmp(argv[1],"train") || !strcmp(argv[1],"infill"))) cmd=1;
     if (cmd && cmd+1<argc) {
         int at=first_arg>cmd ? first_arg : cmd+1;

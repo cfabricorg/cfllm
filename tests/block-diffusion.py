@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import torch
 from safetensors.torch import save_file
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from block_train import train, restore
 from block_diffusion import Hybrid, route, experts
 
 
@@ -80,6 +82,26 @@ def check(path, device):
     actual = experts(x, ids, probs, a, b)
     expected = experts(x.cpu().float(), ids.cpu(), probs.cpu(), a.cpu().float(), b.cpu().float())
     torch.testing.assert_close(actual.cpu().float(), expected, atol=.005, rtol=.01)
+
+
+    fixture(path, False)
+    dense = Hybrid(path, device)
+    baseline = dense.forward(prompt)[0]
+    args = SimpleNamespace(steps=2, seed=7, rank=4, block_size=4, context=16, lr=.002,
+                           output=path/"adapter.safetensors")
+    train(dense, lambda: [([2, 5, 6, 8, 13], [22, 23, 24, 25, 26])], args)
+    assert dense.adapter["mask_offset"].abs().sum() > 0
+    check_model = Hybrid(path, device)
+    restore(check_model, args.output)
+    assert check_model.width == 4 and torch.equal(baseline, check_model.forward(prompt)[0])
+    assert torch.equal(dense.forward(block, None, True)[0], check_model.forward(block, None, True)[0])
+    assert check_model.generate(prompt, 9, 4, .95, [], "spec")[0] == dense.generate(prompt, 9, 4, .95, [], "ar")[0]
+    try:
+        restore(check_model, path/"model.safetensors")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted unrelated adapter")
 
 
 if __name__ == "__main__":
