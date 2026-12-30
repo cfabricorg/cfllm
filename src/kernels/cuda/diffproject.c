@@ -1,13 +1,23 @@
 #include "cf_cuda.h"
 
-// Two 8-row weight fragments share each high/residual activation load.
-// The four accumulator slots cover the quadrants of a 32 x 16 tile.
+// Share each activation load across four 8-row Q4 fragments, or two
+// dense fragments. Each fragment owns a slot per 16-token tile.
 #define READ(p,j) cf_cuda_load_f32x2((const float *)((p)+(j)))
 #if CF_CUDA_MMA_SLOTS >= 4
+#ifdef DIFF_Q4
+#define WIDTH 32
+#define EXTRA(s0,s1,op) op##_at(s0+4,a,c,b2); op##_at(s1+4,a,c,b3);
+#define MORE(t,s0,s1,a,b) \
+    out[(t)*rows+16]=cf_cuda_mma_read_at(s0+4,a); out[(t)*rows+17]=cf_cuda_mma_read_at(s0+4,b); \
+    out[(t)*rows+24]=cf_cuda_mma_read_at(s1+4,a); out[(t)*rows+25]=cf_cuda_mma_read_at(s1+4,b);
+#else
 #define WIDTH 16
+#define EXTRA(s0,s1,op)
+#define MORE(t,s0,s1,a,b)
+#endif
 #define PAIR(slot0,slot1,p,j,op) do { \
     unsigned long a=READ(p,64*(j)),c=READ(p,64*(j)+32); \
-    op##_at(slot0,a,c,b0); op##_at(slot1,a,c,b1); \
+    op##_at(slot0,a,c,b0); op##_at(slot1,a,c,b1); EXTRA(slot0,slot1,op) \
 } while(0)
 #define ISSUE(j,op) do { \
     PAIR(0,2,x,j,op); PAIR(0,2,x+offset,j,op); \
@@ -21,7 +31,7 @@
 } while(0)
 #define STORE(t,s0,s1,a,b) if (token+(t)<n) { \
     out[(t)*rows]=cf_cuda_mma_read_at(s0,a); out[(t)*rows+1]=cf_cuda_mma_read_at(s0,b); \
-    out[(t)*rows+8]=cf_cuda_mma_read_at(s1,a); out[(t)*rows+9]=cf_cuda_mma_read_at(s1,b); \
+    out[(t)*rows+8]=cf_cuda_mma_read_at(s1,a); out[(t)*rows+9]=cf_cuda_mma_read_at(s1,b); MORE(t,s0,s1,a,b) \
 }
 #else
 #define WIDTH 8
@@ -46,6 +56,7 @@ static inline unsigned long decode(unsigned bits,unsigned scale) {
 }
 #define QSTEP(j,shift) do { \
     unsigned long b0=decode(c0>>(shift),s0),b1=decode(c1>>(shift),s1); \
+    unsigned long b2=decode(c2>>(shift),s2),b3=decode(c3>>(shift),s3); \
     ISSUE(j,cf_cuda_mma_accum_f16); \
 } while(0)
 #endif
@@ -63,6 +74,10 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     cf_cuda_mma_zero_at(1);
     cf_cuda_mma_zero_at(2);
     cf_cuda_mma_zero_at(3);
+#ifdef DIFF_Q4
+    cf_cuda_mma_zero_at(4); cf_cuda_mma_zero_at(5);
+    cf_cuda_mma_zero_at(6); cf_cuda_mma_zero_at(7);
+#endif
 #endif
     cf_cuda_mma_zero();
     x+=tile*4*cols+lane;
@@ -93,11 +108,12 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     n-=16*tile;
 #ifdef DIFF_Q4
     for (unsigned j=0;j<span;j+=64) {
-        const unsigned long *other=w+cols/64*40;
-        unsigned long c0=READ(w,lane),c1=READ(other,lane);
-        unsigned s0=((const unsigned short *)(w+32))[lane];
-        unsigned s1=((const unsigned short *)(other+32))[lane];
-        s0|=s0<<16; s1|=s1<<16;
+#define LOAD_Q4(r) \
+        const unsigned long *p##r=w+(r)*(cols/64)*40; \
+        unsigned long c##r=READ(p##r,lane); \
+        unsigned s##r=((const unsigned short *)(p##r+32))[lane]; \
+        s##r|=s##r<<16
+        LOAD_Q4(0); LOAD_Q4(1); LOAD_Q4(2); LOAD_Q4(3);
         QSTEP(0,0); QSTEP(1,8); QSTEP(2,32); QSTEP(3,40);
         w+=40; x+=256;
     }

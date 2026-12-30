@@ -1444,7 +1444,7 @@ int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n
 #endif
     void *fn=diff_project;
 #ifdef CFLLM_PTX_diffq4
-    if (!bf16) fn=diff_q4;
+    if (!bf16) { fn=diff_q4; blocks/=2; }
 #endif
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,diff_stream) ||
         enqueue_values(fn,args,parts*blocks,128,diff_stream);

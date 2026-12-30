@@ -86,7 +86,8 @@ static float dot(int t,int r) {
 // Exercise all nibble positions with either sign of the block scale.
 // Each query selects one column in every K partition.
 static int q4(LinearDriver *d,Address input,Address raw,Address packed,Address out) {
-    enum { R=128 };
+    // Two full blocks of four warps at 32 rows per warp.
+    enum { R=256 };
     static unsigned char blocks[R*COLS/32*18];
     for (int i=0;i<R*COLS/32;i++) {
         unsigned char *p=blocks+i*18;
@@ -96,11 +97,12 @@ static int q4(LinearDriver *d,Address input,Address raw,Address packed,Address o
     for (int i=0;i<TOKENS*COLS;i++) x[i]=i%128==(i/COLS*23)%128 ? 1 : 0;
     if (d->put(raw,blocks,sizeof(blocks)) || d->put(input,x,sizeof(x)) ||
         cuda_diff_pack(raw,packed,R,COLS,LINEAR_Q4_0)) return 1;
-    for (int parts=1;parts<=8;parts*=8) {
-        if (cuda_diff_project(packed,input,out,R,COLS,TOKENS,0,parts) ||
-            d->get(y,out,4L*parts*R*TOKENS)) return 1;
-        for (int i=0;i<parts*R*TOKENS;i++) {
-            int r=i%R,t=i/R%TOKENS,part=i/R/TOKENS;
+    for (int parts=1;parts<=8;parts*=8) for (int n=1;n<=TOKENS;n+=16) {
+        int size=parts*R*n;
+        if (d->put(out+4L*size,x,4) || cuda_diff_project(packed,input,out,R,COLS,n,0,parts) ||
+            d->get(y,out,4L*(size+1)) || y[size]!=x[0]) return 1;
+        for (int i=0;i<size;i++) {
+            int r=i%R,t=i/R%n,part=i/R/n;
             float expected=0;
             for (int j=0;j<8/parts;j++) {
                 int col=part*(COLS/parts)+j*128+t*23%128;
