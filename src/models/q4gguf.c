@@ -218,6 +218,8 @@ static int routed(int layer,const float *x,int n,const int *ids,const int *width
                   const float *weights,float *out) {
     Q4Matrix m[3];
     for (int i=0;i<3;i++) m[i]=matrix(banks[layer][i]);
+    if (backend->moe_layer)
+        return backend->moe_layer(layer,m,x,n,ids,widths,weights,out);
     return backend->moe(m,x,n,ids,widths,weights,out);
 }
 

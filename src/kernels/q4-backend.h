@@ -26,6 +26,10 @@ typedef struct {
     // Fused hyper-connection mixer: down+inject, SiLU, up and stream mix.
     int (*hc_mix)(const Q4Matrix *hc,const float *normalized,int n,
                   float *out,float *injection);
+    // Routed experts with a layer index so non-resident layers can stream
+    // selected experts through the device cache.
+    int (*moe_layer)(int layer,const Q4Matrix *banks,const float *x,int n,
+                     const int *ids,const int *widths,const float *weights,float *out);
 } Q4Backend;
 
 // Reserve dense projections first, then whole expert layers in order.

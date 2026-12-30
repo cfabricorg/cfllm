@@ -1,4 +1,5 @@
 #include "q4-wave.h"
+#include <cstdlib>
 namespace q4hip {
 // Reuse the plugin's immutable cache, pinned staging area and worker
 // stream. All uploads for a group finish before the first launch.
@@ -159,6 +160,63 @@ static int hc_mix(const Q4Matrix *hc,const float *normalized,int n,
     return 0;
 }
 
+struct CacheEntry { int layer,id; unsigned stamp; };
+static int cache_enabled,cache_whole_layers,cache_capacity;
+static size_t cache_component;
+static unsigned char *cache_gate,*cache_up,*cache_down;
+static unsigned char *cache_stage;
+static size_t cache_stage_bytes,cache_stage_used;
+static CacheEntry *cache_entries;
+static unsigned cache_stamp;
+
+static int cache_slot_for(int layer,int id,int *slot_out,int *miss) {
+    for (int i=0;i<cache_capacity;i++)
+        if (cache_entries[i].layer==layer && cache_entries[i].id==id) {
+            cache_entries[i].stamp=++cache_stamp;
+            *slot_out=i;
+            *miss=0;
+            return 0;
+        }
+    int slot=-1;
+    unsigned oldest=0xffffffffu;
+    for (int i=0;i<cache_capacity;i++) {
+        if (cache_entries[i].layer<0) { slot=i; break; }
+        if (cache_entries[i].stamp<oldest) { oldest=cache_entries[i].stamp; slot=i; }
+    }
+    if (slot<0) return 1;
+    cache_entries[slot]=(CacheEntry){layer,id,++cache_stamp};
+    *slot_out=slot;
+    *miss=1;
+    return 0;
+}
+
+static int cache_upload(int slot,int id,const Q4Matrix *banks) {
+    int hg=gg_row_bytes(banks[0].type,banks[0].cols);
+    int hu=gg_row_bytes(banks[1].type,banks[1].cols);
+    int hd=gg_row_bytes(banks[2].type,banks[2].cols);
+    if (banks[0].rows!=512 || banks[1].rows!=512 || banks[2].rows!=2048 ||
+        (size_t)hg*512!=cache_component || (size_t)hu*512!=cache_component ||
+        (size_t)hd*2048!=cache_component) return 1;
+    size_t expert=cache_component*3;
+    if (!cache_stage || expert>cache_stage_bytes) return 1;
+    if (cache_stage_used+expert>cache_stage_bytes) {
+        if (failed(hipStreamSynchronize(worker.stream))) return 1;
+        cache_stage_used=0;
+    }
+    unsigned char *stage=cache_stage+cache_stage_used;
+    memcpy(stage,banks[0].data+(long)id*512*hg,cache_component);
+    memcpy(stage+cache_component,banks[1].data+(long)id*512*hu,cache_component);
+    memcpy(stage+2*cache_component,banks[2].data+(long)id*2048*hd,cache_component);
+    auto stream=worker.stream;
+    size_t off=(size_t)slot*cache_component;
+    if (failed(hipMemcpyAsync(cache_gate+off,stage,cache_component,hipMemcpyHostToDevice,stream)) ||
+        failed(hipMemcpyAsync(cache_up+off,stage+cache_component,cache_component,hipMemcpyHostToDevice,stream)) ||
+        failed(hipMemcpyAsync(cache_down+off,stage+2*cache_component,cache_component,hipMemcpyHostToDevice,stream)))
+        return 1;
+    cache_stage_used+=expert;
+    return 0;
+}
+
 static int projections(const Q4Matrix *matrices,int count,const float *x,int n,float **out) {
     if (n<1 || n>8 || count<1 || count>4) return 1;
     Q4Matrix m[4];
@@ -236,12 +294,54 @@ static int experts(const Q4Matrix *banks,const float *x,int n,const int *ids,
     memcpy(out,worker.host,n*2048*sizeof(float));
     return 0;
 }
+
+static int cache_experts(int layer,const Q4Matrix *banks,const float *x,int n,
+                         const int *ids,const int *widths,const float *weights,float *out) {
+    if (!cache_enabled || layer<cache_whole_layers || cache_capacity<64) return 1;
+    if (n<1 || n>8) return 1;
+    if (!worker.ready()) return 1;
+    cache_stage_used=0;
+    Routes routes{};
+    for (int t=0;t<n;t++) {
+        if (widths[t]<1 || widths[t]>8) return 1;
+        routes.widths[t]=widths[t];
+        for (int j=0;j<widths[t];j++) {
+            int idx=t*8+j,id=ids[idx];
+            if (id<0 || id>=banks[0].banks) return 1;
+            int slot,miss;
+            if (cache_slot_for(layer,id,&slot,&miss)) return 1;
+            if (miss && cache_upload(slot,id,banks)) return 1;
+            routes.ids[idx]=slot;
+            routes.weights[idx]=weights[idx];
+        }
+    }
+    if (begin(x,n*2048)) return 1;
+    float *result=worker.device+Worker::inputs,*hidden=result+n*2048;
+    auto stream=worker.stream;
+    if (banks[0].type==GG_IQ4_XS) {
+        gate_up<GG_IQ4_XS><<<n*8*512/4,128,0,stream>>>(cache_gate,cache_up,worker.device,hidden,routes);
+        down<GG_IQ4_XS><<<n*2048/4,128,0,stream>>>(cache_down,hidden,result,routes);
+    } else if (banks[0].type==GG_Q3_K) {
+        gate_up<GG_Q3_K><<<n*8*512/4,128,0,stream>>>(cache_gate,cache_up,worker.device,hidden,routes);
+        down<GG_Q3_K><<<n*2048/4,128,0,stream>>>(cache_down,hidden,result,routes);
+    } else return 1;
+    if (finish(n*2048)) return 1;
+    memcpy(out,worker.host,n*2048*sizeof(float));
+    return 0;
+}
+
+static int moe_layer(int layer,const Q4Matrix *banks,const float *x,int n,
+                     const int *ids,const int *widths,const float *weights,float *out) {
+    if (cache_enabled && layer>=cache_whole_layers)
+        return cache_experts(layer,banks,x,n,ids,widths,weights,out);
+    return experts(banks,x,n,ids,widths,weights,out);
+}
 }
 
 extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,int workers,int *layers) {
     static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts,
                                 q4hip::delta_layer,q4hip::delta_copy,q4hip::delta_free,
-                                q4hip::hc_mix};
+                                q4hip::hc_mix,q4hip::moe_layer};
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return nullptr;
     // Leave space for every worker, ROCm runtime allocations and
@@ -250,11 +350,76 @@ extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,i
     size_t reserve=(1UL<<30)+workers*(Worker::inputs+Worker::outputs)*sizeof(float);
     if (available<=reserve) return nullptr;
     budget=available-reserve;
-    size_t remaining=budget>(size_t)dense_bytes ? budget-dense_bytes : 0;
+    size_t available_for_layers=budget>(size_t)dense_bytes ? budget-dense_bytes : 0;
+    int supported=0;
+    size_t total_layer_bytes=0;
+    while (supported<40 && bytes[supported]>0) {
+        total_layer_bytes+=(size_t)bytes[supported];
+        supported++;
+    }
     *layers=0;
-    while (*layers<40 && bytes[*layers]>0 && (size_t)bytes[*layers]<=remaining) {
-        remaining-=bytes[*layers];
-        ++*layers;
+    if (total_layer_bytes && total_layer_bytes<=available_for_layers) {
+        *layers=supported;
+        return &api;
+    }
+    const char *cache_env=getenv("CFLLM_HIP_EXPERT_CACHE_MIB");
+    size_t cache_bytes=cache_env ? (size_t)atoi(cache_env)*(1UL<<20) : (512UL<<20);
+    int cache_ok=supported>0 && cache_bytes>0 && cache_bytes<available_for_layers;
+    if (cache_ok) {
+        size_t layer_budget=available_for_layers-cache_bytes;
+        size_t remaining=layer_budget;
+        while (*layers<supported && bytes[*layers]>0 && (size_t)bytes[*layers]<=remaining) {
+            remaining-=(size_t)bytes[*layers];
+            ++*layers;
+        }
+        cache_ok=*layers>0 && *layers<supported;
+        long first=*layers<supported ? bytes[*layers] : 0;
+        for (int l=*layers;cache_ok && l<supported;l++)
+            if (bytes[l]!=first || first<=0 || first%768) cache_ok=0;
+        if (cache_ok) {
+            size_t per_expert=(size_t)first/256;
+            q4hip::cache_component=per_expert/3;
+            q4hip::cache_capacity=(int)(cache_bytes/per_expert);
+            if (q4hip::cache_capacity<64) cache_ok=0;
+            else {
+                size_t region=(size_t)q4hip::cache_capacity*q4hip::cache_component;
+                q4hip::cache_stage_bytes=16UL<<20;
+                int stage_ok=hipHostMalloc((void **)&q4hip::cache_stage,
+                                           q4hip::cache_stage_bytes,0)==hipSuccess;
+                if (!stage_ok ||
+                    hipMalloc((void **)&q4hip::cache_gate,region)!=hipSuccess ||
+                    hipMalloc((void **)&q4hip::cache_up,region)!=hipSuccess ||
+                    hipMalloc((void **)&q4hip::cache_down,region)!=hipSuccess) {
+                    if (q4hip::cache_stage) { failed(hipHostFree(q4hip::cache_stage)); q4hip::cache_stage=nullptr; }
+                    if (q4hip::cache_gate) failed(hipFree(q4hip::cache_gate));
+                    if (q4hip::cache_up) failed(hipFree(q4hip::cache_up));
+                    if (q4hip::cache_down) failed(hipFree(q4hip::cache_down));
+                    q4hip::cache_gate=q4hip::cache_up=q4hip::cache_down=nullptr;
+                    cache_ok=0;
+                } else {
+                    q4hip::cache_entries=(q4hip::CacheEntry *)calloc((size_t)q4hip::cache_capacity,sizeof(q4hip::CacheEntry));
+                    if (!q4hip::cache_entries) {
+                        if (q4hip::cache_stage) { failed(hipHostFree(q4hip::cache_stage)); q4hip::cache_stage=nullptr; }
+                        failed(hipFree(q4hip::cache_gate)); failed(hipFree(q4hip::cache_up)); failed(hipFree(q4hip::cache_down));
+                        q4hip::cache_gate=q4hip::cache_up=q4hip::cache_down=nullptr;
+                        cache_ok=0;
+                    } else {
+                        for (int i=0;i<q4hip::cache_capacity;i++) q4hip::cache_entries[i].layer=-1;
+                        q4hip::cache_whole_layers=*layers;
+                        q4hip::cache_enabled=1;
+                        *layers=supported;
+                    }
+                }
+            }
+        }
+    }
+    if (!q4hip::cache_enabled) {
+        *layers=0;
+        size_t remaining=available_for_layers;
+        while (*layers<supported && bytes[*layers]>0 && (size_t)bytes[*layers]<=remaining) {
+            remaining-=(size_t)bytes[*layers];
+            ++*layers;
+        }
     }
     return &api;
 }
