@@ -1,0 +1,49 @@
+case,question,port,prompt,cached,output,sha256,first_s,total_s,proposed,accepted,tiles,draft_ms,verify_ms
+0,How do bats navigate at night?,9999,30,16,8,5ea7d17f7e52,0.1317,0.2933,13,4,3,17.8,143.8
+0,How do bats navigate at night?,8000,30,-,8,5ea7d17f7e52,0.0686,0.1769,-,-,-,-,-
+1,Write a Python loop that prints 4 through 17.,8000,36,-,8,92647e8f051a,0.0927,0.121,-,-,-,-,-
+1,Write a Python loop that prints 4 through 17.,9999,36,16,8,92647e8f051a,0.1225,0.1812,6,6,1,5.0,53.8
+2,Explain why leaves turn orange in autumn.,9999,32,16,8,59d1b00e4391,0.0713,0.1591,10,5,2,10.7,77.2
+2,Explain why leaves turn orange in autumn.,8000,32,-,8,59d1b00e4391,0.0631,0.1221,-,-,-,-,-
+3,Give four synonyms for cheerful.,8000,29,-,8,c0f96555a830,0.0765,0.1074,-,-,-,-,-
+3,Give four synonyms for cheerful.,9999,29,16,8,77df680f9988,0.102,0.2602,13,4,3,17.8,140.7
+4,What is the difference between HTTP and HTTPS?,9999,32,16,8,76183f80eeb2,0.07,0.1572,9,5,2,9.8,77.5
+4,What is the difference between HTTP and HTTPS?,8000,32,-,8,740df424bf01,0.0573,0.1659,-,-,-,-,-
+5,Write a haiku about an empty train station.,8000,33,-,8,244452f02785,0.0566,0.1835,-,-,-,-,-
+5,Write a haiku about an empty train station.,9999,33,16,8,1ab468a0896f,0.08,0.2298,13,3,4,18.0,131.8
+6,How do I reverse a list in Ruby?,9999,32,16,8,a86e03680436,0.0707,0.1228,6,6,1,5.6,46.2
+6,How do I reverse a list in Ruby?,8000,32,-,8,a86e03680436,0.0616,0.0903,-,-,-,-,-
+7,Name three islands in the Mediterranean.,8000,30,-,8,8d9dcfc1332b,0.0773,0.1336,-,-,-,-,-
+7,Name three islands in the Mediterranean.,9999,30,16,8,8d9dcfc1332b,0.0941,0.1848,9,5,2,12.4,78.3
+8,Describe the smell of a pine forest after rain.,9999,33,16,8,8e2b44a87e77,0.0807,0.2014,12,4,3,14.2,106.5
+8,Describe the smell of a pine forest after rain.,8000,33,-,8,9e8f4f98dd62,0.0582,0.1838,-,-,-,-,-
+9,What does a capacitor do?,8000,29,-,8,78229609fb6a,0.0726,0.1845,-,-,-,-,-
+9,What does a capacitor do?,9999,29,16,8,78229609fb6a,0.0918,0.2417,15,3,4,18.9,131.0
+10,Show me a Rust enum for traffic lights.,9999,32,16,8,646ac2e2b1b7,0.0706,0.1582,11,5,2,11.0,76.5
+10,Show me a Rust enum for traffic lights.,8000,32,-,8,d001bb3be737,0.0584,0.1138,-,-,-,-,-
+11,List the planets in order of distance from the sun.,8000,34,-,8,0e9649a17f95,0.0812,0.1355,-,-,-,-,-
+11,List the planets in order of distance from the sun.,9999,34,16,8,0e9649a17f95,0.1129,0.1914,9,5,2,9.1,69.4
+12,How do bees communicate the location of food?,9999,32,16,8,7d1c02e62e65,0.071,0.1986,12,4,3,14.7,112.9
+12,How do bees communicate the location of food?,8000,32,-,8,fcd8256d18d8,0.0606,0.1436,-,-,-,-,-
+13,Write a JavaScript arrow function to square a number.,8000,33,-,8,320c111e84f7,0.075,0.1887,-,-,-,-,-
+13,Write a JavaScript arrow function to square a number.,9999,33,16,8,5c57e908d714,0.0846,0.1764,11,5,2,12.0,79.7
+14,What is a mutex used for?,9999,30,16,8,54424e6801ae,0.0696,0.2276,15,3,4,19.4,138.6
+14,What is a mutex used for?,8000,30,-,8,54424e6801ae,0.0561,0.1483,-,-,-,-,-
+15,Give me five ideas for leftover rice.,8000,31,-,8,b26fa7f6c555,0.0781,0.1401,-,-,-,-,-
+15,Give me five ideas for leftover rice.,9999,31,16,8,c4885899049a,0.1037,0.1525,6,6,1,6.1,42.8
+16,Explain a lunar eclipse to a child.,9999,32,16,8,4bf6f7626c3c,0.0695,0.222,15,3,4,19.0,133.5
+16,Explain a lunar eclipse to a child.,8000,32,-,8,5d2906071d25,0.0579,0.1444,-,-,-,-,-
+17,Return a SQL query that groups sales by month.,8000,33,-,8,57bbacba48dc,0.0764,0.1392,-,-,-,-,-
+17,Return a SQL query that groups sales by month.,9999,33,16,8,4eef37e31627,0.1053,0.1848,6,5,1,5.1,45.3
+18,Why does a spinning top stay upright?,9999,31,16,8,3c3ea9b0fc13,0.0704,0.1871,10,4,2,11.0,76.5
+18,Why does a spinning top stay upright?,8000,31,-,8,3c3ea9b0fc13,0.061,0.1444,-,-,-,-,-
+19,Name the four largest moons of Jupiter.,8000,31,-,8,7d3b42363890,0.0563,0.1105,-,-,-,-,-
+19,Name the four largest moons of Jupiter.,9999,31,16,8,d8a5d68f44c7,0.0691,0.1202,6,6,1,5.4,45.9
+20,What is tail recursion?,9999,28,16,8,bc1535bb0fc7,0.0588,0.1755,11,4,2,11.4,75.8
+20,What is tail recursion?,8000,28,-,8,bc1535bb0fc7,0.0573,0.1139,-,-,-,-,-
+21,Write a short welcome message for a pottery studio.,8000,33,-,8,06978a4381a2,0.0604,0.1424,-,-,-,-,-
+21,Write a short welcome message for a pottery studio.,9999,33,16,8,dde37b7fa7e7,0.081,0.2256,11,3,3,14.2,101.0
+22,How do I sort a slice in Go?,9999,32,16,8,c9e8ff9d407b,0.0693,0.1578,9,5,2,10.2,78.4
+22,How do I sort a slice in Go?,8000,32,-,8,c9e8ff9d407b,0.0586,0.0891,-,-,-,-,-
+23,Give an example of a food chain in a pond.,8000,34,-,8,3a224a126ca7,0.0761,0.1825,-,-,-,-,-
+23,Give an example of a food chain in a pond.,9999,34,16,8,46be414b48f7,0.1104,0.1999,10,5,2,10.5,79.1

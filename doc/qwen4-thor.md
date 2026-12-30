@@ -6,8 +6,9 @@ control flow. The vLLM reference uses its own serving stack and DFlash2.
 
 Check [current profile settings](qwen4.md) before repeating an older run.
 The two four-worker profiles now use different DFlash2 budgets and
-projection precision. Greedy verification can process up to eight rows
-per CUDA pass. [Paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
+projection precision. A neural draft can use up to eight rows per CUDA
+pass. [Chat retries](#verifying-longer-replies-and-preparing-the-default-header)
+can verify up to 32 rows together. [Paired results](rules/XP.md#test-packed-projections-at-every-verification-width)
 explain why the full checkpoint retains FP32 inputs. Use `--no-tensor-cores`
 to reproduce Exuo's earlier FP32 measurements.
 
@@ -38,6 +39,94 @@ The decode estimate counts all but the first token after that first
 chunk, so chunking can affect it. Compare total time for the same
 output length. A dash in the cache column means the server omitted the
 count.
+
+### Verifying longer replies and preparing the default header
+
+Run the following on one Thor, with one streaming request in flight.
+Use a fresh CFLLM server on 9999 for each build. Leave the vLLM
+service on 8000 running. It reported `RadixArk/Qwen4-35B-A3B-NVFP4`.
+CFLLM used the four-worker Exuo profile with the 82% routing policy,
+142,742 target rows and 32,662 draft rows. The servers produced
+different answers. vLLM did not report cached token counts.
+
+```sh
+python3 tools/bench-qwen4-chat.py 9999 8000 --limit 8
+python3 tools/bench-qwen4-chat.py 9999 8000 --workload distinct --rounds 4
+python3 tools/bench-qwen4-chat.py 9999 8000 --workload followup
+python3 tools/bench-qwen4-chat.py 9999 8000
+```
+
+The [request samples](thor-exuo-history.csv) include warmup. Runs
+`af0da08` and `3c3129d` matched on all 112 CFLLM output hashes and
+token counts, including the opening turns. The table shows median
+total milliseconds on `3c3129d`. For the rotation, rows 0–11 are
+the first encounter with each question in that process. Rows 12–47
+repeat them with alternating server order. All 48 reported the same
+16 cached header tokens. Other workloads exclude round zero. The
+follow-up row excludes the 48-token opener and includes early stops.
+
+| Workload | CFLLM | vLLM | CFLLM within 200 ms | vLLM within 200 ms |
+|---|---:|---:|---:|---:|
+| Returning questions, 8 tokens | 94 | 162 | 12/12 | 9/12 |
+| Rotation, first encounter, 8 tokens | 185 | 166 | 7/12 | 11/12 |
+| Rotation, revisits, 8 tokens | 126 | 164 | 36/36 | 25/36 |
+| Follow-ups, up to 8 tokens | 178 | 290 | 18/21 | 0/21 |
+| Code, 128 tokens | 559 | 635 | 0/3 | 0/3 |
+| Sky, 128 tokens | 541 | 1,088 | 0/3 | 0/3 |
+| Sampled code, 96 tokens | 433 | 536 | 0/3 | 0/3 |
+| Document, 64 tokens | 311 | 695 | 0/3 | 0/3 |
+
+On the 36 revisits, keeping proposal IDs separately from decoder
+checkpoints reduced the CFLLM median from 199 to 126 ms. The target
+still processed the prompt after the header and verified the remaining
+seven output tokens together. In the mixed run, the returning 128-token
+answers took four target passes after the initial prediction. The
+96-token seeded sample took three. See the [verification and rollback
+rules](qwen4.md#speculative-decoding).
+
+For a separate [one-pass comparison](thor-exuo-new-questions.csv), restart
+CFLLM and warm both ports with one eight-token reply to “What are the
+colors of the flag of Greece?” Use the benchmark client's
+`request(port, question, 0, 8)` on the 24 questions in CSV order,
+alternating which server goes first. These questions were new to this
+test. Every answer used eight tokens. CFLLM took 80 ms to first text
+and 186 ms total at the median. vLLM took 61 and 141 ms. CFLLM finished
+16 of 24 within 200 ms. vLLM finished all 24 within 200 ms.
+CFLLM matched the text hashes and
+token counts of `6018e1a` on all 24.
+
+The target still needed 56 verification passes on these questions.
+Only five replies needed a single pass. Across the 24 requests,
+CFLLM spent 2.14 s verifying and 0.29 s drafting. These sums exclude
+prefill and single-token tails. Reducing the number or cost of target
+passes matters most when no previous answer is available.
+
+On round zero of the mixed run, the sky answer took 1.97 s on CFLLM
+and 1.12 s on vLLM. The document had already appeared in the short
+workload. CFLLM had evicted its full checkpoint and spent 5.23 s
+processing 1,340 fresh tokens. The live
+vLLM service returned its first text in 198 ms. Its cache state was
+unknown.
+
+The earlier mixed runs in the CSV isolate each step. Port 9999 ran the
+new build and 9998 ran the previous one. Each comparison includes a
+warmup and two measured rounds. All 12 pairs per comparison matched
+on output hashes and lengths.
+
+| Change | Previous | Example | Before, ms | After, ms |
+|---|---|---|---:|---:|
+| `78ce722` retains longer proposals | `6018e1a` | Sky | 2,149 | 931 |
+| `41fc7b8` verifies up to 32 rows | `78ce722` | Code | 829 | 581 |
+| `seeded` prototype before `313f146` | `41fc7b8` | Sampled code | 856 | 456 |
+
+The [startup samples](thor-exuo-startup.csv) alternate process order
+across four restarts per build. Compare `313f146` with the warmup
+prototype in `af0da08`. Send fixture entries 1, 6 and 2 in that order,
+using zero-based indices, greedy sampling and an eight-token limit.
+Poll the listening socket every 100 ms. Median launch to readiness
+rose from 2.01 to 2.16 s. First-request time to first text fell from
+258 to 103 ms and total time from 378 to 194 ms. Three of four first
+replies finished within 200 ms. All output hashes matched.
 
 ### Comparing both server orders
 
