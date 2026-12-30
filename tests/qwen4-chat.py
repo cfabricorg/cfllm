@@ -23,14 +23,14 @@ def chat(draft):
 
 
 def check_prefixes(port):
-    def ask(question, instructions=""):
+    def ask(question, instructions="", seed=42):
         messages = []
         if instructions:
             messages.extend([dict(role="system", content="Keep answers brief."),
                              dict(role="developer", content=instructions)])
         messages.append(dict(role="user", content=question))
         body = dict(model="qwen4", messages=messages, temperature=.6, top_p=.95,
-                    top_k=20, seed=42, max_tokens=8, enable_thinking=False)
+                    top_k=20, seed=seed, max_tokens=8, enable_thinking=False)
         reply = json.loads(request(port, "/v1/chat/completions", body))
         usage = reply["usage"]
         cached = usage["prompt_tokens_details"]["cached_tokens"]
@@ -52,10 +52,18 @@ def check_prefixes(port):
     document = instructions + "Which color is last?"
     cold, cached, size = ask(document)
     assert cached == 0
-    ask("Explain tides.")
-    ask("What is the capital of Italy?")
+    tides, _, tide_size = ask("Explain tides.")
+    italy, _, italy_size = ask("What is the capital of Italy?")
     warm, cached, _ = ask(document)
     assert cached == size and warm == cold, (cached, size, cold, warm)
+    assert ask("Explain tides.") == (tides, tide_size, tide_size)
+    assert ask("What is the capital of Italy?") == (italy, italy_size, italy_size)
+    sampled, cached, _ = ask("Explain tides.", seed=7)
+    assert cached == tide_size
+    ask("Give an example of a metal.")
+    ask("Name a mammal.")
+    fresh, cached, _ = ask("Explain tides.", seed=7)
+    assert cached == 0 and sampled == fresh
     assert ask("Edited. " + document)[1] == 0
 
 

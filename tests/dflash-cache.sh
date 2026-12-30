@@ -63,6 +63,14 @@ turn() {
 turn Red "" >"$dir/first"
 turn Red "Edited answer." >"$dir/extended"
 turn Green "Edited answer." >"$dir/edit"
+if [ "$method" = DFlash2 ]; then
+    turn Red "Edited answer." >"$dir/revisit"
+    jq -es '.[0].choices == .[1].choices and .[1].timings.prompt_n == 0' \
+        "$dir/extended" "$dir/revisit" >/dev/null
+    # Evict both short checkpoints before taking a fresh reference.
+    turn Blue "Edited answer." >/dev/null
+    turn Yellow "Edited answer." >/dev/null
+fi
 turn Red "Edited answer." >"$dir/fresh"
 jq -es --arg method "$method" '.[0].usage.prompt_tokens_details.cached_tokens == 0 and
     .[1].usage.prompt_tokens_details.cached_tokens ==
@@ -70,5 +78,7 @@ jq -es --arg method "$method" '.[0].usage.prompt_tokens_details.cached_tokens ==
     .[2].usage.prompt_tokens_details.cached_tokens == 0 and
     .[3].usage.prompt_tokens_details.cached_tokens == 0 and
     .[1].choices == .[3].choices' "$dir/first" "$dir/extended" "$dir/edit" "$dir/fresh" >/dev/null
-test "$(grep -c "^$method blocks=" "$dir/server.log")" = 8
+expected=8
+if [ "$method" = DFlash2 ]; then expected=11; fi
+test "$(grep -c "^$method blocks=" "$dir/server.log")" = "$expected"
 echo "$method prompt reuse, edits and tool changes passed"

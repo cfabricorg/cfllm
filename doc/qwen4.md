@@ -344,9 +344,13 @@ FP32 values. The output head scores them with the current vocabulary and
 the sampler starts with the current seed. Usage can show zero fresh
 prompt tokens. MTP still replays the partial tile.
 
-Each CUDA HTTP worker has two prompt slots for this path. A long prompt
-of at least 128 cached tokens can survive unrelated short chats. Changes
-to earlier tokens still require processing the following text again.
+Each CUDA HTTP worker keeps up to three prompts on this path. It can
+hold two short questions alongside a long document, or two long prompts
+and a short question. The boundary is 128 tokens. When a size class
+already occupies two slots, a new prompt replaces the least recently
+used one of that size. The worker checks for the longest matching prompt
+before trying the shared header. Changing an earlier token still
+requires processing the following text again.
 
 These caches are private to each worker. A request handled by another
 worker can miss. Each additional 8,192-token checkpoint costs about

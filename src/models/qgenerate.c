@@ -52,14 +52,15 @@ void q_disable_lookup(void) { lookup_disabled=1; }
 
 // Keep separate bounded checkpoints so editing a message does not evict
 // a costly tool template. Workers never share mutable decoder state.
-enum { PREFIX_MIN=128, PREFIX_LIMIT=8192 };
+enum { PREFIX_MIN=128, PREFIX_LIMIT=8192, PROMPTS=3 };
 typedef struct {
     QState *state;
     DFlash *draft;
     int ids[PREFIX_LIMIT],count;
+    unsigned long used;
 } Prefix;
-static _Thread_local Prefix tools,conversation[2],reply;
-static _Thread_local int recent;
+static _Thread_local Prefix tools,conversation[PROMPTS],reply;
+static _Thread_local unsigned long sequence;
 
 // Move a finished decoder into the next turn on this worker. Keep the
 // prompt checkpoint intact if the client edits or retokenizes the answer.
@@ -77,10 +78,13 @@ void q_retain_reply(QGeneration *g) {
     g->draft=NULL;
 }
 
-static int restore(QGeneration *g,Prefix *p,const int *ids,int n,int draft,int advance) {
-    if (!p->count || p->count>n || (draft && !p->draft) ||
-        (p->count==n && (!g->retain || !q_has_prediction(p->state))) ||
-        memcmp(p->ids,ids,p->count*sizeof(int))) return 0;
+static int matches(const QGeneration *g,const Prefix *p,const int *ids,int n,int draft) {
+    return p->count && p->count<=n && (!draft || p->draft) &&
+        (p->count<n || (g->retain && q_has_prediction(p->state))) &&
+        !memcmp(p->ids,ids,p->count*sizeof(int));
+}
+
+static int restore(QGeneration *g,Prefix *p,int draft,int advance) {
     // When the worker will replace this checkpoint with a longer one,
     // take ownership instead of copying the entire KV prefix twice.
     if (advance>p->count && !g->mtp && draft==!!p->draft &&
@@ -101,6 +105,38 @@ static int restore(QGeneration *g,Prefix *p,const int *ids,int n,int draft,int a
     }
     g->state=state;
     return p->count;
+}
+
+// Prefer the longest matching conversation, including across edits to
+// the last answer. Keep at most two large checkpoints and preserve the
+// last one across a run of short questions.
+static Prefix *prompt_slot(QGeneration *g,const int *ids,int n,int prefix,int draft,int edge,int slots) {
+    Prefix *match=NULL;
+    for (int i=0;!g->cached && i<slots;i++) {
+        Prefix *p=conversation+i;
+        if (p->count>prefix && (!match || p->count>match->count) && matches(g,p,ids,n,draft))
+            match=p;
+    }
+    if (match) {
+        g->cached=restore(g,match,draft,edge);
+        match->used=++sequence;
+        if (g->cached>=edge) return match;
+    }
+
+    Prefix *oldest=NULL,*same=NULL;
+    int count=0;
+    for (int i=0;i<slots;i++) {
+        Prefix *p=conversation+i;
+        if (!p->count) oldest=p;
+        else if (!oldest || (oldest->count && p->used<oldest->used)) oldest=p;
+        if (p->count && (p->count>=PREFIX_MIN)==(edge>=PREFIX_MIN)) {
+            if (!same || p->used<same->used) same=p;
+            count++;
+        }
+    }
+    Prefix *slot=count>=2 ? same : oldest;
+    slot->used=++sequence;
+    return slot;
 }
 
 static void snapshot(Prefix *p,const QGeneration *g,const int *ids,int n) {
@@ -145,7 +181,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     else if (g->retain && n<=PREFIX_LIMIT) edge=n;
     g->state=NULL;
     g->draft=NULL;
-    g->cached=g->retain && draft==!!reply.draft ? restore(g,&reply,ids,n,draft,n) : 0;
+    g->cached=g->retain && draft==!!reply.draft && matches(g,&reply,ids,n,draft) ?
+        restore(g,&reply,draft,n) : 0;
     if (reply.count) {
         q_free(reply.state);
         dflash_free(reply.draft);
@@ -153,22 +190,10 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         reply.draft=NULL;
         reply.count=0;
     }
-    Prefix *prompt=conversation+recent;
-    if (!g->cached && edge) {
-        if (prompt->count>prefix) g->cached=restore(g,prompt,ids,n,draft,edge);
-        // Reuse the two worker-local slots for long chats without tools
-        // too. Keep a large checkpoint across unrelated short requests.
-        if (!g->cached && client>=0 && g->retain) {
-            Prefix *other=conversation+(recent^1);
-            if (other->count>prefix && other->count>=PREFIX_MIN)
-                g->cached=restore(g,other,ids,n,draft,edge);
-            if (g->cached || prompt->count>=PREFIX_MIN) {
-                recent^=1;
-                prompt=other;
-            }
-        }
-    }
-    if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft,0);
+    int slots=client>=0 && g->retain ? PROMPTS : 1;
+    Prefix *prompt=edge ? prompt_slot(g,ids,n,prefix,draft,edge,slots) : NULL;
+    if (!g->cached && prefix && tools.count==prefix && matches(g,&tools,ids,n,draft))
+        g->cached=restore(g,&tools,draft,0);
     if (!g->state) g->state=q_new();
     if (draft && !g->draft) g->draft=dflash_new();
     g->batch=speculate && q_on_cuda();
