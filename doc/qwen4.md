@@ -348,6 +348,10 @@ to earlier tokens still require processing the following text again.
 These caches are private to each worker. A request handled by another
 worker can miss. Each additional 8,192-token checkpoint costs about
 415 MiB with DFlash2, including KV, recurrent state and the draft window.
+A CUDA worker can also reuse one idle decoder allocation. It keeps at
+most 2,048 rows per target KV layer (82.5 MiB total) and one DFlash2
+workspace. Larger KV allocations are released. No previous positions
+are accessible when a fresh sequence starts.
 The [Thor measurements](qwen4-thor.md#pmai-readme-latency) separate
 the effect of fewer pmai calls from faster prompt processing.
 

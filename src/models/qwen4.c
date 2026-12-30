@@ -13,6 +13,7 @@
 #include "../kernels/cuda/replay.h"
 #include "../kernels/qwen4.h"
 #include <stdio.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <math.h>
 #include <stdlib.h>
@@ -1362,6 +1363,8 @@ static int reserve(KV *kv,int count) {
     int cap=512;
     while (cap<count) cap*=2;
     if (cap>q_context) cap=q_context;
+    // A partial grow must never return oversized buffers to the worker.
+    kv->capacity=0;
     if (gguf_source && gguf_source->attention) {
         if (gguf_source->attention->resize(&kv->mlx_cache,cap,&kv->keys,&kv->values)) return 1;
     } else if (grow(&kv->keys,cap*512) || grow(&kv->values,cap*512)) return 1;
@@ -1392,7 +1395,6 @@ struct QState {
     MtpState *mtp;
     DeltaState *delta;
     void *mlx_delta[DELTA_LAYERS];
-    KV kv[10];
     float ple[9][8192];
     int pos, previous[2],greedy_only;
     float final[2048];
@@ -1400,6 +1402,9 @@ struct QState {
     // Prompt hits and recent target predictions belong to this request.
     QVocab output, draft;
     int prompt_hits[MAX_PAGES], recent[MAX_PAGES];
+    // Last so a CUDA worker can reset the whole request and keep only
+    // the allocations. No key or value is live beyond the new position.
+    KV kv[10];
 };
 
 int q_mlx_resident(void) {
@@ -1512,7 +1517,7 @@ static QState *allocate_state(int copy_delta) {
         QState *s=decoder->spare;
         decoder->spare=NULL;
         DeltaState *delta=s->delta;
-        memset(s,0,sizeof(*s));
+        memset(s,0,offsetof(QState,kv));
         s->delta=delta;
         if (!copy_delta) memset(delta,0,DELTA_LAYERS*sizeof(DeltaState));
         s->previous[0]=s->previous[1]=eos_id;
@@ -1551,13 +1556,24 @@ int q_position(const QState *s) { return s->pos; }
 void q_free(QState *s) {
     if (!s) return;
     mlx_states(s,NULL,1);
-    for (int i=0; i<10; i++) free_kv(&s->kv[i]);
+    int reuse=gpu && decoder && !decoder->spare;
+    for (int i=0; i<10; i++) {
+        KV *kv=s->kv+i;
+        if (reuse && kv->capacity>0 && kv->capacity<=2048 && !kv->mlx_cache && !kv->metal_index) {
+            // Keep at most one dense window per layer. Reset the partial
+            // index group and invalidate all rows by resetting pos on use.
+            memset(kv->raw,0,sizeof(kv->raw));
+            kv->mirror=0;
+        } else {
+            free_kv(kv);
+            if (reuse) memset(kv,0,sizeof(*kv));
+        }
+    }
     if (s->mtp) {
         free_kv(&s->mtp->kv);
         free(s->mtp);
     }
-    // Variable-length KV and MTP buffers never enter the spare pool.
-    if (gpu && decoder && !decoder->spare) decoder->spare=s;
+    if (reuse) decoder->spare=s;
     else { free(s->delta); free(s); }
 }
 

@@ -132,6 +132,13 @@ int main(int argc,char **argv) {
     copy=q_clone_prefix(serial,0);
     if (!copy || !q_same_state(serial,copy)) return 1;
     q_free(copy);
+    // Reusing a dirty decoder at position zero must produce exactly
+    // the same state and output as a fresh decoder.
+    QState *reused=q_new(), *fresh=q_new();
+    if (!reused || !fresh || q_has_prediction(reused) ||
+        compare(fresh,reused,ids,5,a,b)) return 1;
+    q_free(reused);
+    q_free(fresh);
     free(a);
     free(b);
     q_free(serial);

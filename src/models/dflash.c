@@ -181,9 +181,14 @@ int dflash_load(const char *dir) {
 
 int dflash_enabled(void) { return model.ready; }
 
+// Reuse a single worker-private allocation. The next request must fill
+// its own live window and rotary tags before a proposal can read them.
+static _Thread_local DFlash *spare;
+
 DFlash *dflash_new(void) {
     if (!model.ready) return NULL;
-    DFlash *d=malloc(sizeof(DFlash));
+    DFlash *d=spare ? spare : malloc(sizeof(DFlash));
+    spare=NULL;
     if (d) {
         // Position bounds every KV read. A zero tag forces RoPE to
         // populate that slot, and each projection writes its own rows.
@@ -213,7 +218,10 @@ DFlash *dflash_clone_prefix(const DFlash *src) {
     return d;
 }
 
-void dflash_free(DFlash *d) { free(d); }
+void dflash_free(DFlash *d) {
+    if (d && q_on_cuda() && !spare) spare=d;
+    else free(d);
+}
 
 float *dflash_taps(DFlash *d) { return d ? d->taps : NULL; }
 

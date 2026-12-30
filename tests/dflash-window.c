@@ -102,6 +102,12 @@ int main(int argc,char **argv) {
     if (skipped!=80 || compare(a,b,x,y)) return 1;
     dflash_free(a);
     dflash_free(b);
+    // Compare a recycled, previously wrapped window with a fresh one.
+    a=dflash_new();
+    b=dflash_new();
+    if (!a || !b || compare(a,b,x,y)) return 1;
+    dflash_free(a);
+    dflash_free(b);
     free(x);
     free(y);
     puts("DFlash2 proposal state, logits, ring wrap and prefix clones match the host path");
