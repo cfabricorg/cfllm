@@ -180,6 +180,13 @@ static void mixer(const Q4MLX *api) {
                 float *row=pred+32*t;
                 if (verified[t]!=std::max_element(row,row+32)-row) abort();
             }
+            // Tie across SIMD groups, including a one-token final chunk.
+            // Replace only the head while reusing the layer and trace width.
+            static auto tied=matrix(GG_F32,513,2048,1);
+            head.next[0]=tied;
+            if (q4_mlx_greedy(nullptr,&head,nullptr,0,n,ctx,streams,inject,&best) || best!=0) abort();
+            if (q4_mlx_verify(nullptr,&head,nullptr,0,n,ctx,streams,inject,verified)) abort();
+            for (int t=0;t<n;t++) if (verified[t]!=0) abort();
         }
         if (q4_mlx_block(&block,n,ctx,streams,inject,a,ys)) abort();
         for (int i=0;i<n*8192;i++) check(streams[i],ref[i],-4);

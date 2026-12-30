@@ -526,8 +526,12 @@ static std::vector<array> block_graph(const Q4MLXBlock *b,int n,bool verify,cons
 
 static std::vector<array> run_block(const Q4MLXBlock *b,int n,const array& x,
                                     const array& input,const array& inject,bool verify=false) {
-    static std::map<std::tuple<const void *,const void *,int,int,bool,bool>,BlockFn> compiled;
-    auto& run=compiled[{b->feed,b->output.data,n,b->count,output_head(b),verify}];
+    // A replacement output head can share the layer's other weights.
+    // Bind its mapping and width to the trace used by the winner reduction.
+    static std::map<std::tuple<const void *,const void *,int,int,const void *,int,bool>,BlockFn> compiled;
+    const auto *head=output_head(b) ? &b->next[0] : nullptr;
+    auto& run=compiled[{b->feed,b->output.data,n,b->count,head ? head->data : nullptr,
+                        head ? head->rows : 0,verify}];
     if (!run) {
         run=mx::compile(BlockFn([block=*b,n,verify](const std::vector<array>& args) {
             return block_graph(&block,n,verify,args);
