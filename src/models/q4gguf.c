@@ -241,6 +241,9 @@ static int (*mlx_block)(const Q4MLXBlock *,int,const float *,float *,float *,flo
 static int (*mlx_chain)(const Q4MLXBlock *,const Q4MLXDelta *,int,int,
                         const float *,float *,float *,float *,float **);
 
+static int (*mlx_attention_chain)(void *,const Q4MLXBlock *,const Q4MLXDelta *,int,int,
+                                  float *,float *,float *,float **);
+
 static int finish(Q4Pending *p,int n,const void *down,const void *up,
                   float *mixed,const void **next,int count,float **projected) {
     Q4MLXBlock b={0};
@@ -265,10 +268,16 @@ static int finish(Q4Pending *p,int n,const void *down,const void *up,
         p->blocks[p->depth++]=b;
         return 0;
     }
-    if (p->depth) {
+    if (p->attention_cache || p->depth) {
         int depth=p->depth;
         p->blocks[depth]=b;
         p->depth=0;
+        if (p->attention_cache) {
+            void *cache=p->attention_cache;
+            p->attention_cache=NULL;
+            return mlx_attention_chain(cache,p->blocks,p->delta,depth,n,p->streams,
+                                       p->injection,mixed,projected);
+        }
         return mlx_chain(p->blocks,p->delta,depth,n,p->context,p->streams,p->injection,mixed,projected);
     }
     return mlx_block(&b,n,p->context,p->streams,p->injection,mixed,projected);
@@ -295,6 +304,8 @@ int q4_enable_mlx(void) {
     }
     const Q4MLXAttention *(*attention)(void)=dlsym(lib,"q4_mlx_attention");
     if (attention) source.attention=attention();
+    mlx_attention_chain=dlsym(lib,"q4_mlx_attention_chain");
+    source.chain_attention=mlx_attention_chain!=NULL;
     mlx_block=dlsym(lib,"q4_mlx_block");
     if (mlx_block && !getenv("CFLLM_Q4_MLX_SPLIT")) source.finish=finish;
     mlx_chain=dlsym(lib,"q4_mlx_chain");

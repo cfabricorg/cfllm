@@ -200,6 +200,14 @@ static void recurrent(const Q4MLX *api,const Q4MLXBlock& block) {
     void *cache=nullptr,*prefix=nullptr;
     Q4MLXDelta d={filter,norm,dt,slope,hist.data(),mem.data(),&cache};
     float ctx[16384],x[16384],ref[16384],gate[8],inj[8],y[4096],p[24704];
+    void *kv=nullptr;
+    auto attn=q4_mlx_attention();
+    float *keys,*values;
+    if (attn->resize(&kv,512,&keys,&values)) abort();
+    for (int i=0;i<512*512;i++) {
+        keys[i]=(i%47-23)*.01f;
+        values[i]=(i%29-14)*.05f;
+    }
     for (int n:{2,1,1}) {
         // The first recurrent layer starts with normalized streams.
         // Subsequent layers start with a projected attention result.
@@ -208,7 +216,13 @@ static void recurrent(const Q4MLX *api,const Q4MLXBlock& block) {
         for (int i=0;i<n*8192;i++) x[i]=ref[i]=(i%91-45)*.01f;
         for (int i=0;i<n*4;i++) gate[i]=inj[i]=.2f*i;
         float *next[]={p,p+n*8192,p+n*12288,p+n*12320};
-        if (q4_mlx_chain(blocks,&d,1,n,ctx,x,gate,nullptr,nullptr)) abort();
+        if (n==1) {
+            // Compare a deferred attention input through a recurrent
+            // layer with a synchronous read followed by the CPU reference.
+            if (attn->run(kv,511,n,x,nullptr,ctx) ||
+                attn->run(kv,511,n,x,nullptr,nullptr) ||
+                q4_mlx_attention_chain(kv,blocks,&d,1,n,x,gate,nullptr,nullptr)) abort();
+        } else if (q4_mlx_chain(blocks,&d,1,n,ctx,x,gate,nullptr,nullptr)) abort();
         if (n==2) {
             if (api->mix(block.attn,nullptr,ctx,n,y,inj,block.next,4,next)) abort();
         } else if (q4_mlx_block(blocks,n,ctx,ref,inj,y,next)) abort();
@@ -258,6 +272,50 @@ static void recurrent(const Q4MLX *api,const Q4MLXBlock& block) {
         for (int i=0;i<24576;i++) check(hist[i],history[i],-10);
         for (int i=0;i<524288;i++) check(mem[i],memory[i],-11);
     }
+    if (attn->resize(&kv,0,nullptr,nullptr)) abort();
+}
+
+// A pending context belongs to a single layer cache. Evaluate the same
+// projection with an intervening CPU copy and as part of the lazy graph.
+static void attention_chain(const Q4MLXBlock& block) {
+    auto api=q4_mlx_attention();
+    void *cache=nullptr;
+    float *keys,*values;
+    if (api->resize(&cache,2048,&keys,&values)) abort();
+    for (int j=0;j<2048*512;j++) {
+        keys[j]=(j%13-6)*.125f;
+        values[j]=(j%37-18)*.0625f;
+    }
+    float q[8192],x[8192],ref[8192],ctx[4096],gate[4],mixed[2048],p[12352];
+    float *next[]={p,p+8192,p+12288,p+12320};
+    for (int j=0;j<8192;j++) q[j]=(j%29-14)*.0625f;
+    auto run=[&](int chain) {
+        for (int i=0;i<8192;i++) x[i]=q[i];
+        for (int i=0;i<4;i++) gate[i]=.25f*i;
+        if (api->run(cache,2047,1,q,nullptr,chain ? nullptr : ctx)) abort();
+        if (chain) {
+            if (q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
+        } else if (q4_mlx_block(&block,1,ctx,x,gate,mixed,next)) abort();
+    };
+    run(0);
+    std::copy(x,x+8192,ref);
+    run(1);
+    for (int j=0;j<8192;j++) check(x[j],ref[j],-14);
+    if (!q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
+    if (getenv("CFLLM_Q4_MLX_BENCH")) {
+        using Clock=std::chrono::steady_clock;
+        double us[2][51];
+        for (int i=0;i<51;i++) for (int j=0;j<2;j++) {
+            int chain=(i+j)%2;
+            auto start=Clock::now();
+            run(chain);
+            us[chain][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+        }
+        for (auto& row:us) std::sort(row,row+51);
+        printf("MLX attention + block separate %.1f chained %.1f us %.2fx\n",
+               us[0][25],us[1][25],us[0][25]/us[1][25]);
+    }
+    if (api->resize(&cache,0,nullptr,nullptr)) abort();
 }
 
 // Alternate the two paths within a process to reduce the effect of
@@ -275,6 +333,7 @@ static void benchmark(const Q4MLX *api) {
         {matrix(GG_Q8_0,8192,2048,1),matrix(GG_Q8_0,4096,2048,1),
          matrix(GG_Q8_0,32,2048,1),matrix(GG_Q8_0,32,2048,1)},&ff,norm,norm,4};
     recurrent(api,block);
+    attention_chain(block);
     if (!getenv("CFLLM_Q4_MLX_BENCH")) return;
     for (int n:{1,8}) {
         int ids[64],widths[8];

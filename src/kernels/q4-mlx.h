@@ -46,6 +46,11 @@ extern "C" {
 #endif
 int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
                  const float *context,float *streams,float *injection,float *mixed,float **projected);
+// A null attention output retains a lazy result in the current KV cache.
+// Consume it once, before appending more rows to that cache.
+int q4_mlx_attention_chain(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,
+                           int depth,int n,float *streams,float *injection,
+                           float *mixed,float **projected);
 void *q4_mlx_clone(void *cache);
 void q4_mlx_state(void *cache,float *history,float *memory,int release);
 #ifdef __cplusplus

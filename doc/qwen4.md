@@ -78,7 +78,9 @@ and recurrent matrices on the GPU. Prefix snapshots share these buffers
 until a request advances. The CPU handles sparse embedding lookups and short attention
 scans. MLX handles dense and indexed attention when the tile size times
 the prefix length including the tile reaches 512. The decoder writes
-directly to the shared key and value buffers. The unrestricted vocabulary head runs with the last layer.
+directly to the shared key and value buffers. When block chaining is
+enabled, the output projection consumes attention on the GPU without a
+host copy or intervening synchronization. The unrestricted vocabulary head runs with the last layer.
 Explicit vocabulary pages use the CPU head. Expert policies that require
 host routing keep the recurrent updates on the CPU.
 

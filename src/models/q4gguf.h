@@ -10,6 +10,7 @@ typedef struct {
     float *context,*streams,*injection,*logits;
     int layer,depth,defer;
     void **states;
+    void *attention_cache;
     Q4MLXBlock blocks[4];
     Q4MLXDelta delta[3];
 } Q4Pending;
@@ -32,6 +33,7 @@ typedef struct {
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);
     const Q4MLXAttention *attention;
+    int chain_attention;
 } Q4Source;
 
 int q4_bind(const Q4Source *source);

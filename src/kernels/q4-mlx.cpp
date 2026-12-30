@@ -3,6 +3,7 @@
 #include "ggml.h"
 #include "cuda/attention.h"
 #include <memory>
+#include <optional>
 #include <mlx/fast.h>
 #include <mlx/compile.h>
 #include <algorithm>
@@ -545,9 +546,20 @@ extern "C" void q4_mlx_state(void *cache,float *history,float *memory,int releas
     if (release) delete s;
 }
 
+namespace {
+// The decoder appends normalized keys and projected values directly to
+// shared MLX buffers. Preserve committed rows across capacity changes.
+struct AttentionCache {
+    array keys,values;
+    std::optional<array> pending;
+    explicit AttentionCache(int rows):
+        keys(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32),
+        values(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32) {}
+};
+
 // The last block projects the next full-attention inputs or returns
 // streams to the CPU for the layer-one embedding or vocabulary head.
-extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
+int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
                             const float *context,float *streams,float *injection,
                             float *mixed,float **projected) try {
     std::lock_guard lock(queue_lock);
@@ -555,7 +567,10 @@ extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int
     auto start=profile ? Clock::now() : Clock::time_point{};
     bool first=!blocks->output.data;
     if (first && !depth) return 1;
-    array x(streams,{n,8192},mx::float32),input(context,{n,first ? 8192 : 4096},mx::float32);
+    if (kv && (first || !kv->pending || kv->pending->shape(0)!=n)) return 1;
+    array x(streams,{n,8192},mx::float32);
+    array input=kv ? std::move(*kv->pending) : array(context,{n,first ? 8192 : 4096},mx::float32);
+    if (kv) kv->pending.reset();
     float zero[32]={};
     array inject(first ? zero : injection,{n,4},mx::float32);
     std::vector<array> states;
@@ -617,6 +632,22 @@ extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int
     return 1;
 }
 
+}
+
+extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
+                            const float *context,float *streams,float *injection,
+                            float *mixed,float **projected) {
+    return run_chain(nullptr,blocks,delta,depth,n,context,streams,injection,mixed,projected);
+}
+
+extern "C" int q4_mlx_attention_chain(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,
+                                      int depth,int n,float *streams,float *injection,
+                                      float *mixed,float **projected) {
+    if (!cache) return 1;
+    return run_chain(static_cast<AttentionCache *>(cache),blocks,delta,depth,n,nullptr,
+                     streams,injection,mixed,projected);
+}
+
 extern "C" int q4_mlx_block(const Q4MLXBlock *b,int n,const float *context,float *streams,
                             float *injection,float *mixed,float **projected) {
     return q4_mlx_chain(b,nullptr,0,n,context,streams,injection,mixed,projected);
@@ -661,15 +692,6 @@ extern "C" const Q4MLX *q4_mlx_init(void) try {
 }
 
 namespace {
-// The decoder appends normalized keys and projected values directly to
-// shared MLX buffers. Preserve committed rows across capacity changes.
-struct AttentionCache {
-    array keys,values;
-    explicit AttentionCache(int rows):
-        keys(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32),
-        values(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32) {}
-};
-
 int resize_attention(void **cache,int capacity,float **keys,float **values) try {
     std::lock_guard lock(queue_lock);
     auto *old=static_cast<AttentionCache *>(*cache);
@@ -790,6 +812,11 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
                        std::nullopt,false,mx::Device::gpu);
     auto y=merge({q,partial[0],array({parts},mx::int32)},{{n,4096}},{mx::float32},
                  {n*512,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
+    if (!out) {
+        // The next projection consumes the lazy array in the same eval.
+        kv->pending=std::move(y[0]);
+        return 0;
+    }
     mx::eval(y);
     memcpy(out,y[0].data<float>(),n*4096*sizeof(float));
     return 0;

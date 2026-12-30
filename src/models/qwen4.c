@@ -1814,7 +1814,14 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     // A short prefix costs less on CPU than a synchronous Metal launch.
     // The host and GPU read the same storage on either side of the cutoff.
     if (kv->mlx_cache && n*(pos+n)>=512) {
-        if (gguf_source->attention->run(kv->mlx_cache,pos,n,queries,search ? selected : NULL,y)) return 1;
+        int defer=l->pending && gguf_source->chain_attention;
+        if (gguf_source->attention->run(kv->mlx_cache,pos,n,queries,search ? selected : NULL,
+                                        defer ? NULL : y)) return 1;
+        if (defer) {
+            l->pending->projection=o.data;
+            l->pending->attention_cache=kv->mlx_cache;
+            return 0;
+        }
         return attention_output(l,n,y,&o,out);
     }
     int handled=wide_attention ? wide_attention(&kv->mirror,l->number/4,q_context,512,
