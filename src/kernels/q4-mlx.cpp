@@ -126,6 +126,28 @@ const char *body=R"MSL(
                     acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+i));
                 }
             }
+        } else if (FMT==11 && VEC3) {
+            // The scalar loop is faster for a single dense four-token tile.
+            // Four groups share each low-bit plane. Each lane decodes
+            // the same four columns in both halves of a 256-code block.
+            uint i=4*(lane%8), k=lane/8;
+            for (uint j=0;j<cols;j+=256) {
+                const device uchar *p=w+(j/256)*BYTES;
+                uint4 signs=uint4(*reinterpret_cast<const device packed_uchar4 *>(p+i))>>k;
+                uint s=2*k+i/16;
+                uint scales=p[96+s], high=p[104+s%4]>>(2*(s/4));
+                float d=q4_half(p+108);
+                for (uint h=0;h<2;h++) {
+                    uint4 low=uint4(*reinterpret_cast<const device packed_uchar4 *>(p+32+32*h+i));
+                    int4 q=int4((low>>(2*k))&3u)+int4((signs>>(4*h))&1u)*4-4;
+                    int scale=int(((scales>>(4*h))&15u)|(((high>>(4*h))&3u)<<4))-32;
+                    float4 v=float4(q)*(d*scale);
+                    for (uint b=0;b<TILE;b++) {
+                        uint at=start+b*cols+j+128*h+32*k+i;
+                        acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+at));
+                    }
+                }
+            }
         } else if (FMT==14) {
             // One SIMD group consumes a Q6_K block. The two planes
             // share high bits and each lane reads four adjacent codes.
@@ -204,7 +226,7 @@ array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repe
         int type=m.type,rows=m.rows;
         run=mx::compile(Fn([=](const std::vector<array>& args) {
             return kernel(args,{{n,rows}},{mx::float32},{rows*32,n/tile,1},{128,1,1},
-                          {{"TILE",tile},{"BLOCK",block},{"BYTES",int(gg_row_bytes(type,block))},{"FMT",type}},
+                          {{"TILE",tile},{"VEC3",type==GG_Q3_K && (n!=4 || tile==1)},{"BLOCK",block},{"BYTES",int(gg_row_bytes(type,block))},{"FMT",type}},
                           std::nullopt,false,mx::Device::gpu);
         }));
     }

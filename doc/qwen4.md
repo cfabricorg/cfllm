@@ -90,10 +90,12 @@ same checkpoint. Use `CFLLM_Q4_MLX_SPLIT=1` to separate MLX evaluations
 at projection boundaries. For a smaller test, run `CFLLM_Q4_MLX_BENCH=1 make check-q4-mlx`.
 It alternates the two paths with synthetic weights and reports median
 microseconds per block over 51 trials. This excludes the CPU attention
-step and vocabulary projection. The same test times a 4096 by 4096 Q6_K
-projection at one, four and eight tokens after five warmups. Each Metal
-SIMD group decodes 256 weights at a time. Each lane shares a four-byte
-load between two groups of four weights, 64 columns apart.
+step and vocabulary projection. The same test times 4096 by 4096 Q3_K
+and Q6_K projections at one, four and eight tokens after five warmups.
+Each Metal SIMD group decodes 256 weights at a time. Q6_K shares
+a four-byte load between two groups of four weights, 64 columns apart.
+Q3_K shares sign bits across the two 128-column halves. A single dense
+four-token Q3_K tile keeps the faster scalar loop.
 
 ## SafeTensors profiles
 

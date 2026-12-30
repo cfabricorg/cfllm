@@ -343,9 +343,9 @@ int main() {
                 check(out[j][i],dot(m[j],i%m[j].rows,x+(i/m[j].rows)*512),m[j].type);
         }
     }
-    for (int type:{GG_Q4_K,GG_Q6_K}) routed(api,type,x,a);
-    if (getenv("CFLLM_Q4_MLX_BENCH")) {
-        Q4Matrix weights=matrix(GG_Q6_K,4096,4096,1);
+    for (int type:{GG_Q3_K,GG_Q4_K,GG_Q6_K}) routed(api,type,x,a);
+    if (getenv("CFLLM_Q4_MLX_BENCH")) for (int type:{GG_Q3_K,GG_Q6_K}) {
+        Q4Matrix weights=matrix(type,4096,4096,1);
         std::vector<float> input(8*4096),output(8*4096);
         for (int i=0;i<8*4096;i++) input[i]=x[i%4096];
         float *dst[]={output.data()};
@@ -358,7 +358,7 @@ int main() {
                     std::chrono::steady_clock::now()-start).count();
             }
             std::sort(us,us+51);
-            printf("MLX Q6_K 4096x4096 n=%d median %.1f us\n",n,us[25]);
+            printf("MLX %s 4096x4096 n=%d median %.1f us\n",type==GG_Q3_K ? "Q3_K" : "Q6_K",n,us[25]);
         }
     }
     mixer(api);
