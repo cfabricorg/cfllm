@@ -9,6 +9,7 @@
 // tiles. A greedy argmax can survive a wrong kernel, so this compares
 // the numbers themselves.
 #include <math.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,12 @@
 #include "../src/kernels/ggdot.h"
 
 static int failures;
+
+static double micros(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return t.tv_sec*1e6+t.tv_nsec/1000.0;
+}
 
 // CFabric's frontend does not define RAND_MAX, so use a small
 // deterministic generator instead of rand().
@@ -51,7 +58,8 @@ static void reference(const unsigned char *W,long stride,int rows,int cols,int t
 // The FP32 path matches to ~1e-4 relative; the quantised int8 activation
 // path carries ~1/254 relative error per element, ~1e-3 on a dot product.
 static int close_enough(float worst,float scale) {
-    return worst<=2e-3f*(scale>1.0f?scale:1.0f);
+    float tolerance=gg_neon_gemm_supported(GG_Q4_K,256) ? 1e-4f : 2e-3f;
+    return isfinite(worst) && worst<=tolerance*(scale>1.0f?scale:1.0f);
 }
 
 static void check_type(int rows,int cols,int n,int type) {
@@ -86,17 +94,22 @@ static void check_type(int rows,int cols,int n,int type) {
         goto done;
     }
     // Serial: lane 0 with lanes=1 covers every tile.
+    double start=micros();
     gg_gemm_pack_rows(&g,0,1);
     gg_gemm_rows(&g,0,1);
     gg_gemm_scatter_rows(&g,0,1);
     gg_gemm_end(&g);
+    double elapsed=micros()-start;
     gg_gemm_release(&ws);
+    start=micros();
     reference(W,stride,rows,cols,type,X,n,R);
+    if (getenv("CF_GGEMM_BENCH"))
+        printf("gemm %.1f us vs row dots %.1f us\n",elapsed,micros()-start);
     float worst=0,scale=0;
     long worst_at=0;
     for (long i=0;i<(long)n*rows;i++) {
         float d=fabsf(Y[i]-R[i]);
-        if (d>worst) { worst=d; worst_at=i; }
+        if (!isfinite(d) || d>worst) { worst=d; worst_at=i; }
         if (fabsf(R[i])>scale) scale=fabsf(R[i]);
     }
     int bad=!close_enough(worst,scale);
@@ -124,8 +137,17 @@ int main(void) {
         {1,256,1},{1,256,33},{12,256,32},{11,256,32},{13,256,32},
         {25,512,64},{100,256,17},{7,256,31},{24,256,33},{5,256,7},
     };
-    for (unsigned i=0;i<sizeof(shapes)/sizeof(*shapes);i++)
-        check(shapes[i][0],shapes[i][1],shapes[i][2]);
+    // Bound the scalar reference cost on Arm while keeping every
+    // reduction width and token count. Opt into the full row counts.
+    int compact=gg_neon_gemm_supported(GG_Q4_K,256) && !getenv("CF_GGEMM_FULL");
+    for (unsigned i=0;i<sizeof(shapes)/sizeof(*shapes);i++) {
+        int rows=shapes[i][0];
+        check(compact && rows>128 ? 32 : rows,shapes[i][1],shapes[i][2]);
+    }
+    if (gg_neon_gemm_supported(GG_Q4_K,256)) {
+        check(129,2048,8);
+        check(129,2048,65);
+    }
     // Lane split must cover every row exactly once.
     {
         int rows=1000,cols=512,n=64;
@@ -154,7 +176,7 @@ int main(void) {
             float worst=0,scale=0;
             for (long i=0;i<(long)n*rows;i++){
                 float d=fabsf(Y[i]-R[i]);
-                if(d>worst)worst=d;
+                if(!isfinite(d) || d>worst)worst=d;
                 if(fabsf(R[i])>scale)scale=fabsf(R[i]);
             }
             int bad=!close_enough(worst,scale);

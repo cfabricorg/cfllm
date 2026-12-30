@@ -894,11 +894,11 @@ static void project_n(FlashState *s,const FlashMatrix *m,const float *x,float *o
             if (gg_gemm_begin(&g,&s->gemm,m->type,m->data,m->stride,m->rows,m->cols,x,nact,out)) {
                 int prof=phase_on();
                 double a=prof ? phase_now() : 0;
-                q_parallel(gg_gemm_pack_rows,&g);
+                if (g.Yt) q_parallel(gg_gemm_pack_rows,&g);
                 double b=prof ? phase_now() : 0;
                 q_parallel(gg_gemm_rows,&g);
                 double c=prof ? phase_now() : 0;
-                q_parallel(gg_gemm_scatter_rows,&g);
+                if (g.Yt) q_parallel(gg_gemm_scatter_rows,&g);
                 double d=prof ? phase_now() : 0;
                 if (prof) {
                     phase_gemm[0]+=b-a;

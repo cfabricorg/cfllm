@@ -42,6 +42,8 @@ void gg_axpy(float *y, const float *x, float w, int n);
 // `cols` values, `wstride` bytes apart. X is [nt][cols], Y is [nt][rows].
 //
 // The call sequence is:
+// ARM64 writes Y directly. If Yt is NULL, skip both pack and scatter
+// dispatches. Calling those callbacks is also safe in this case.
 //   gg_gemm_begin(&g,&ws,...)   // size the reusable workspace, no copy
 //   q_parallel(gg_gemm_pack_rows,&g)     // X -> Xt [cols][nt]
 //   q_parallel(gg_gemm_rows,&g)          // dequant + FMA into Yt [rows][nt]
@@ -81,6 +83,8 @@ typedef struct {
     int nb;          // 256-column blocks
 } GgGemm;
 
+int gg_neon_gemm_supported(int type,int cols);
+void gg_neon_gemm_rows(GgGemm *g,int lane,int lanes);
 int gg_gemm_supported(int type,int cols);
 int gg_gemm_begin(GgGemm *g,GgScratch *ws,int type,const unsigned char *W,long wstride,
                    int rows,int cols,const float *X,int nt,float *Y);

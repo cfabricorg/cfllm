@@ -113,29 +113,36 @@ void gg_ternary(const unsigned char *data,const signed char *q,float *out,const 
 
 // Reuse four weight rows across four tokens and each activation across
 // four outputs. The caller handles the last rows and tokens with Chapel.
+#ifdef CFLLM_NEON
+static inline void tile4(const float *w,const float *p,float *y,int cols,int xstride,int stride,int add) {
+    float32x4_t a[4]={0},b[4]={0},c[4]={0},d[4]={0};
+    for (int i=0;i+4<=cols;i+=4) {
+        float32x4_t u=vld1q_f32(w+i),v=vld1q_f32(w+i+cols);
+        float32x4_t z=vld1q_f32(w+i+2*cols),r=vld1q_f32(w+i+3*cols);
+        for (int k=0;k<4;k++) {
+            float32x4_t value=vld1q_f32(p+i+k*xstride);
+            a[k]=vfmaq_f32(a[k],value,u);
+            b[k]=vfmaq_f32(b[k],value,v);
+            c[k]=vfmaq_f32(c[k],value,z);
+            d[k]=vfmaq_f32(d[k],value,r);
+        }
+    }
+    for (int k=0;k<4;k++) {
+        float *out=y+k*stride;
+        float32x4_t sum=vpaddq_f32(vpaddq_f32(a[k],b[k]),vpaddq_f32(c[k],d[k]));
+        if (add) sum=vaddq_f32(sum,vld1q_f32(out));
+        vst1q_f32(out,sum);
+        for (int i=cols/4*4;i<cols;i++)
+            for (int l=0;l<4;l++) out[l]+=p[k*xstride+i]*w[l*cols+i];
+    }
+}
+#endif
+
 int gg_neon_project4(const float *w,const float *x,float *y,int rows,int cols,int stride,int n) {
 #ifdef CFLLM_NEON
     if (rows<4 || n<4) return 0;
     for (int j=0;j+4<=rows;j+=4,w+=4*cols) for (int t=0;t+4<=n;t+=4) {
-        float32x4_t a[4]={0},b[4]={0},c[4]={0},d[4]={0};
-        const float *p=x+t*cols;
-        for (int i=0;i+4<=cols;i+=4) {
-            float32x4_t u=vld1q_f32(w+i),v=vld1q_f32(w+i+cols);
-            float32x4_t z=vld1q_f32(w+i+2*cols),r=vld1q_f32(w+i+3*cols);
-            for (int k=0;k<4;k++) {
-                float32x4_t value=vld1q_f32(p+i+k*cols);
-                a[k]=vfmaq_f32(a[k],value,u);
-                b[k]=vfmaq_f32(b[k],value,v);
-                c[k]=vfmaq_f32(c[k],value,z);
-                d[k]=vfmaq_f32(d[k],value,r);
-            }
-        }
-        for (int k=0;k<4;k++) {
-            float *out=y+(t+k)*stride+j;
-            vst1q_f32(out,vpaddq_f32(vpaddq_f32(a[k],b[k]),vpaddq_f32(c[k],d[k])));
-            for (int i=cols/4*4;i<cols;i++)
-                for (int l=0;l<4;l++) out[l]+=p[k*cols+i]*w[l*cols+i];
-        }
+        tile4(w,x+(long)t*cols,y+(long)t*stride+j,cols,cols,stride,0);
     }
     return 1;
 #else
@@ -208,5 +215,48 @@ int gg_neon_q4_dot(const unsigned char *p,int type,const float *x,int cols,float
 #else
     (void)p; (void)type; (void)x; (void)cols; (void)out;
     return 0;
+#endif
+}
+
+// Keep four unpacked K blocks private to this lane. Stream all tokens
+// through them before moving to the next 256 columns. No transpose or
+// shared scratch is needed, even inside a parallel expert job.
+int gg_neon_gemm_supported(int type,int cols) {
+#ifdef CFLLM_NEON
+    return (type==GG_Q4_K || type==GG_Q6_K) && cols>0 && cols%256==0;
+#else
+    (void)type; (void)cols; return 0;
+#endif
+}
+
+void gg_neon_gemm_rows(GgGemm *g,int lane,int lanes) {
+#ifdef CFLLM_NEON
+    float w[4*256];
+    int tiles=(g->rows+3)/4,bytes=gg_row_bytes(g->type,256);
+    int end=tiles*(lane+1)/lanes;
+    for (int r=4*(tiles*lane/lanes);r<4*end;r+=4) {
+        int nr=g->rows-r<4 ? g->rows-r : 4;
+        for (int j=0;j<g->cols;j+=256) {
+            for (int i=0;i<nr;i++)
+                gg_unpack(g->W+(long)(r+i)*g->wstride+(long)(j/256)*bytes,g->type,w+i*256,256);
+            int t=0;
+            if (nr==4) {
+                for (;t+4<=g->nt;t+=4)
+                    tile4(w,g->X+(long)t*g->cols+j,g->Y+(long)t*g->rows+r,256,g->cols,g->rows,j!=0);
+            }
+            for (;t<g->nt;t++) {
+                const float *x=g->X+(long)t*g->cols+j;
+                for (int i=0;i<nr;i++) {
+                    float32x4_t sum=vdupq_n_f32(0);
+                    for (int k=0;k<256;k+=4)
+                        sum=vfmaq_f32(sum,vld1q_f32(w+i*256+k),vld1q_f32(x+k));
+                    float *dst=g->Y+(long)t*g->rows+r+i;
+                    *dst=(j ? *dst : 0)+vaddvq_f32(sum);
+                }
+            }
+        }
+    }
+#else
+    (void)g; (void)lane; (void)lanes;
 #endif
 }

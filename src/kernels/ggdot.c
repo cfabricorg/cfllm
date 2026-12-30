@@ -175,7 +175,7 @@ void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float
 }
 
 // Batched packed-weight projection. The public entry points live here and
-// dispatch to the host-compiled AVX-512 GEMM in ggavx.c; without it the
+// dispatch to AVX-512 or NEON. Without either implementation the
 // caller keeps using the per-row dot kernels, which stay the portable
 // path and the correctness reference.
 extern int gg_avx512_gemm_supported(int type,int cols);
@@ -188,13 +188,19 @@ extern void gg_avx512_gemm_end(GgGemm *g);
 extern void gg_avx512_gemm_release(GgScratch *ws);
 
 int gg_gemm_supported(int type,int cols) {
-    return gg_avx512_available() ? gg_avx512_gemm_supported(type,cols) : 0;
+    return gg_avx512_available() ? gg_avx512_gemm_supported(type,cols) : gg_neon_gemm_supported(type,cols);
 }
 
 int gg_gemm_begin(GgGemm *g,GgScratch *ws,int type,const unsigned char *W,long wstride,
                    int rows,int cols,const float *X,int nt,float *Y) {
     g->active=0; g->Xt=NULL; g->Yt=NULL;
-    if (!gg_avx512_available()) return 0;
+    if (!gg_avx512_available()) {
+        if (!gg_neon_gemm_supported(type,cols) || rows<=0 || nt<=0) return 0;
+        g->type=type; g->rows=rows; g->cols=cols; g->nt=g->nt_real=nt;
+        g->W=W; g->wstride=wstride; g->X=X; g->Y=Y; g->ws=ws;
+        g->int8=0; g->ntt=0; g->nb=0; g->next_block=0; g->active=1;
+        return 1;
+    }
     return gg_avx512_gemm_begin(g,ws,type,W,wstride,rows,cols,X,nt,Y);
 }
 
@@ -204,6 +210,7 @@ void gg_gemm_pack_rows(void *arg,int lane,int lanes) {
 
 void gg_gemm_rows(void *arg,int lane,int lanes) {
     if (gg_avx512_available()) gg_avx512_gemm_rows(arg,lane,lanes);
+    else gg_neon_gemm_rows(arg,lane,lanes);
 }
 
 void gg_gemm_scatter_rows(void *arg,int lane,int lanes) {
@@ -211,7 +218,8 @@ void gg_gemm_scatter_rows(void *arg,int lane,int lanes) {
 }
 
 void gg_gemm_end(GgGemm *g) {
-    if (g->active) gg_avx512_gemm_end(g);
+    if (g->active && g->Yt) gg_avx512_gemm_end(g);
+    g->active=0;
 }
 
 void gg_gemm_release(GgScratch *ws) {

@@ -522,6 +522,15 @@ extended KV length once all 36 blocks and the final norm succeed.
 reuse that row with `cf_dot` across a prompt tile. It never writes to the
 mapped weights.
 
+On ARM64, Flash and Gemma prefill use [NEON](../src/kernels/ggarm.c)
+for Q4_K and Q6_K batches of at least eight tokens. Each worker owns
+four-row tiles and 4 KiB of scratch. It expands one 256-column block
+from each row and reuses it across the batch. Four tokens share each
+vector load. Partial tiles use individual dots. Output stays in token
+order, so the pool runs only the row dispatch. Run `make build/ggemm-test`
+and `CF_GGEMM_BENCH=1 build/ggemm-test` to compare against per-row dots.
+Add `CF_GGEMM_FULL=1` for full projection heights on ARM64.
+
 In [dense.chpl](../src/kernels/dense.chpl), `cf_rms_row` finishes the
 square reduction before any in-place writes. Each iteration of
 `cf_rotate_halves` owns one pair. `cf_geglu` updates the gate in place

@@ -101,9 +101,9 @@ static int project(State *s,const G4Matrix *w,const float *x,float *y,int n) {
     if (n>=8 && gg_gemm_supported(w->type,w->cols)) {
         GgGemm g;
         if (gg_gemm_begin(&g,&s->gemm,w->type,w->data,w->stride,w->rows,w->cols,x,n,y)) {
-            q_parallel(gg_gemm_pack_rows,&g);
+            if (g.Yt) q_parallel(gg_gemm_pack_rows,&g);
             q_parallel(gg_gemm_rows,&g);
-            q_parallel(gg_gemm_scatter_rows,&g);
+            if (g.Yt) q_parallel(gg_gemm_scatter_rows,&g);
             gg_gemm_end(&g);
             return 0;
         }
