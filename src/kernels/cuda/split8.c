@@ -26,8 +26,10 @@
 #define SUMS(S) float S##0=0,S##1=0,S##2=0,S##3=0,S##4=0,S##5=0,S##6=0,S##7=0
 #define REDUCE(S) cf_cuda_warp_sum(((S##0+S##1)+(S##2+S##3))+((S##4+S##5)+(S##6+S##7)))
 
-#if defined(SPLIT_FOUR) || defined(SPLIT_PROMPT)
+#if defined(SPLIT_FOUR)
 #define TAIL_ARG
+#elif defined(SPLIT_PROMPT)
+#define TAIL_ARG ,unsigned windows
 #else
 #define TAIL_ARG ,unsigned n
 #define SPLIT_TAIL
@@ -39,10 +41,11 @@ void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned col
 #ifdef SPLIT_FOUR
     unsigned token=0, row=warp*2;
 #elif defined(SPLIT_PROMPT)
-    // Interleave all six four-token reads of each strip before
-    // advancing to the next 128 channels of the same weight matrix.
-    unsigned token=(warp/64%6)*4;
-    unsigned row=warp/384*128+warp%64*2;
+    // Visit every four-token window while a 128-channel strip of the
+    // weight matrix is hot. Each window has its own output rows.
+    unsigned strip=warp/64/windows;
+    unsigned token=(warp/64-strip*windows)*4;
+    unsigned row=strip*128+warp%64*2;
 #else
     // Cover the first and last four inputs. For five to seven tokens
     // the two windows overlap, but only the second writes those rows.

@@ -486,6 +486,11 @@ NV_MMA_PTX := $(addprefix $(BUILD)/,nvmma.ptx nvpack.ptx bfmma.ptx $(if $(SM110)
 ifneq ($(shell grep -E 'CF_CUDA_MMA_SLOTS ([3-9]|[1-9][0-9]+)$$' $(dir $(CF))include/cf_cuda.h),)
 PTX += $(BUILD)/promptqkv.ptx
 endif
+ifneq ($(shell grep -E 'CF_CUDA_MMA_SLOTS ([6-9]|[1-9][0-9]+)$$' $(dir $(CF))include/cf_cuda.h),)
+PTX += $(BUILD)/prompt48.ptx
+endif
+$(BUILD)/prompt48.ptx: src/kernels/cuda/promptqkv.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include -DPROMPT_48 $(CUDA_ARGS) --gpu=cuda --gpu-kernel=promptqkv $< -o $@
 PTX += $(NV_PTX) $(NV_MMA_PTX) $(BUILD)/rowgrad.ptx
 $(BUILD)/rowgrad.ptx: src/kernels/cuda/rowgrad.c src/kernels/cuda/nvfp4.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=rowgrad $< -o $@
@@ -565,7 +570,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(BUILD)/promptqkv.ptx $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx qcopy.ptx split4.ptx split8.ptx split24.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(BUILD)/promptqkv.ptx $(BUILD)/prompt48.ptx $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx qcopy.ptx split4.ptx split8.ptx split24.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 

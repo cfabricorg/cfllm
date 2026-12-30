@@ -29,23 +29,23 @@ static int compare(QState *serial,QState *batch,const int *ids,int n,float *a,fl
 
 // Compare the wide schedule against ordinary eight-row calls including
 // every draft feature. Then check every logit after a partial tile.
-static int prompt(QState *s,const int *ids,float *a,float *b) {
+static int prompt(QState *s,const int *ids,int rows,float *a,float *b) {
     QState *ref=q_clone_prefix(s,0);
-    float *expected=malloc(Q_PROMPT*DFLASH_FEATURES*sizeof(float));
-    float *got=malloc(Q_PROMPT*DFLASH_FEATURES*sizeof(float));
+    float *expected=malloc(rows*DFLASH_FEATURES*sizeof(float));
+    float *got=malloc(rows*DFLASH_FEATURES*sizeof(float));
     if (!ref || !expected || !got || !q_prompt_enabled(s)) return 1;
-    int tokens[Q_PROMPT];
-    for (int i=0;i<Q_PROMPT;i++) tokens[i]=ids[i%16];
-    for (int i=0;i<Q_PROMPT;i+=Q_TILE)
+    int tokens[Q_PROMPT_MAX];
+    for (int i=0;i<rows;i++) tokens[i]=ids[i%16];
+    for (int i=0;i<rows;i+=Q_TILE)
         if (q_tile(ref,tokens+i,Q_TILE,0,NULL,expected+i*DFLASH_FEATURES)<0) return 1;
-    if (q_prompt_block(s,tokens,got) || !q_same_state(ref,s) ||
-        memcmp(expected,got,Q_PROMPT*DFLASH_FEATURES*sizeof(float)) ||
+    if (q_prompt_block(s,tokens,rows,got) || !q_same_state(ref,s) ||
+        memcmp(expected,got,rows*DFLASH_FEATURES*sizeof(float)) ||
         q_tile(ref,ids,3,1,a,NULL)<0 || q_tile(s,ids,3,1,b,NULL)<0 ||
         memcmp(a,b,q_vocab()*sizeof(float)) || !q_same_state(ref,s)) {
         fprintf(stderr,"wide prompt mismatch at %d tokens\n",q_position(s));
         return 1;
     }
-    printf("%d prompt rows, identical state, draft features and continuation logits\n",Q_PROMPT);
+    printf("%d prompt rows, identical state, draft features and continuation logits\n",rows);
     q_free(ref);
     free(expected);
     free(got);
@@ -71,7 +71,7 @@ int main(int argc,char **argv) {
         q_free(batch);
         batch=q_clone_prefix(serial,0);
         if (batch && q_prompt_enabled(serial)) {
-            if (prompt(serial,ids,a,b)) return 1;
+            if (prompt(serial,ids,Q_PROMPT_MAX,a,b)) return 1;
             q_free(serial);
             serial=q_clone_prefix(batch,0);
         }
@@ -94,12 +94,18 @@ int main(int argc,char **argv) {
     for (int i=0; i<(argc>2 ? 10 : 5); i++)
         if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
     if (q_prompt_enabled(batch)) {
+        if (q_prompt_rows(Q_PROMPT-1) || q_prompt_rows(Q_PROMPT_MAX+Q_PROMPT)!=Q_PROMPT_MAX ||
+            q_prompt_block(batch,ids,Q_PROMPT-1,NULL)>=0 ||
+            q_prompt_block(batch,ids,Q_PROMPT_MAX+Q_PROMPT,NULL)>=0 ||
+            !q_same_state(serial,batch)) return 1;
         int longer[Q_PROMPT+1];
         for (int i=0;i<=Q_PROMPT;i++) longer[i]=ids[i%16];
         if (compare(serial,batch,longer,Q_PROMPT+1,a,b)) return 1;
-        if (prompt(batch,ids,a,b)) return 1;
+        for (int n=Q_PROMPT; n<=Q_PROMPT_MAX; n+=Q_PROMPT)
+            if (q_prompt_rows(n)!=n || q_prompt_rows(n+Q_PROMPT-1)!=n ||
+                prompt(batch,ids,n,a,b)) return 1;
         q_expert_mass=82;
-        if (prompt(batch,ids,a,b)) return 1;
+        if (prompt(batch,ids,Q_PROMPT_MAX,a,b)) return 1;
     }
     // Both a fresh clone and one reusing a dirty CUDA decoder must be
     // complete on return. Advance just the first copy before recycling it.

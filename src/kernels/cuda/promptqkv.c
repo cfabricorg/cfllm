@@ -1,9 +1,14 @@
 #include "cf_cuda.h"
 
-// Three independent 16-by-8 products share one packed BF16 weight
-// fragment. Match tiled.chpl's 128 ordered MMA steps and FP32 outputs.
-// A full prompt block has 24 rows. The convolution consumes [24,12288]
-// with Z starting at column 8192 in every row.
+// Independent 16-by-8 products share one packed BF16 weight fragment.
+// Match tiled.chpl's 128 ordered MMA steps and FP32 outputs. Each
+// token has 12288 contiguous channels, with Z at channel 8192.
+#define FIRST(OP) OP(0); OP(1); OP(2)
+#ifdef PROMPT_48
+#define TILES(OP) FIRST(OP); OP(3); OP(4); OP(5)
+#else
+#define TILES(OP) FIRST(OP)
+#endif
 #define ACCUM(T) do { \
     const float *p=x+(T)*8*2048; \
     unsigned long long low=cf_cuda_load_f32x2(p), high=cf_cuda_load_f32x2(p+8); \
@@ -24,20 +29,14 @@ void promptqkv(const float *x,const unsigned *w,float *out) {
     unsigned g=lane/4, pair=lane%4;
     const float *input=x+g*2048+pair*2;
     const unsigned *packed=w+tile*16384+lane;
-    cf_cuda_mma_zero_at(0);
-    cf_cuda_mma_zero_at(1);
-    cf_cuda_mma_zero_at(2);
+    TILES(cf_cuda_mma_zero_at);
     for (unsigned k=0;k<2048;k+=16) {
         x=input+k;
         w=packed+k*8;
         unsigned long long w01=w[0]|((unsigned long long)w[32]<<32);
         unsigned long long w23=w[64]|((unsigned long long)w[96]<<32);
-        ACCUM(0);
-        ACCUM(1);
-        ACCUM(2);
+        TILES(ACCUM);
     }
     out+=pair*2*12288+tile*16+g;
-    STORE(0);
-    STORE(1);
-    STORE(2);
+    TILES(STORE);
 }

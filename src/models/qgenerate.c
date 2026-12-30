@@ -206,9 +206,9 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         // when the next uncached suffix is longer than that window.
         int end=i<prefix ? prefix : i<edge ? edge : n;
         if (rows==Q_TILE && end-i>=Q_PROMPT && n-i>Q_PROMPT && q_prompt_enabled(g->state))
-            rows=Q_PROMPT;
+            rows=q_prompt_rows((end<n ? end : n-1)-i);
         float *taps=dflash_prompt_taps(g->draft,rows,end);
-        g->next=rows==Q_PROMPT ? q_prompt_block(g->state,ids+i,taps) :
+        g->next=rows>Q_TILE ? q_prompt_block(g->state,ids+i,rows,taps) :
             q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
         if (g->next<0 || (taps && dflash_append(g->draft,rows))) {
             q_end(g);

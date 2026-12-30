@@ -40,7 +40,7 @@ typedef struct {
 struct DFlash {
     // Keep every projection input pair-aligned relative to the allocation.
     Cache kv[DRAFT_LAYERS];
-    float taps[Q_PROMPT*DFLASH_FEATURES];
+    float taps[Q_PROMPT_MAX*DFLASH_FEATURES];
     float x[B*H], tmp[B*H], coeff[B*512];
     float q[B*H], y[B*H], gate[B*6144], up[B*6144];
     int pos;
@@ -328,7 +328,7 @@ static int append_rows(DFlash *d,int rows,float *taps) {
 // Grouping target rows never changes the draft projection width or
 // the circular cache boundary seen by each eight-token append.
 int dflash_append(DFlash *d,int rows) {
-    if (!d || rows<1 || (rows>Q_TILE && rows!=Q_PROMPT) || d->pos>q_context-rows) return 1;
+    if (!d || rows<1 || (rows>Q_TILE && (rows>Q_PROMPT_MAX || rows%Q_PROMPT)) || d->pos>q_context-rows) return 1;
     for (int i=0; i<rows; i+=Q_TILE)
         if (append_rows(d,rows-i>Q_TILE ? Q_TILE : rows-i,d->taps+i*DFLASH_FEATURES)) return 1;
     return 0;

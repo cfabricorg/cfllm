@@ -77,6 +77,78 @@ alternating synthetic pairs. Keeping the sort in a separate stack frame
 avoided spills in the ARM64 scatter loop. The index projection, score
 reduction and attention arithmetic are unchanged.
 
+### Processing up to 96 prompt tokens
+
+The ARM64 Exuo Tensor Core path now processes up to twelve eight-token
+tiles per layer, stopping at cache boundaries and before the last
+prediction. The router can group four uses of an expert across those
+tiles, preserving each token's selected experts and reduction order.
+The host queues the residual mixers and projections for each tile on
+the same worker stream. It waits once for all router scores or decay
+inputs. Layers zero and one still normalize attention inputs on the
+host in eight-row steps.
+
+On Thor, replay the [same two pmai turns](#processing-24-prompt-tokens-together)
+against `0c65ca3` and this version. Use CFabric `5655b109c`, the default
+clock policy and a fresh warmed four-worker server per column. HTTP
+times run through the final streaming event. All three responses matched
+across the four sessions after removing generated tool call IDs. The
+final call reused 1,432 of 4,996 tokens in each session.
+
+| Seconds, in run order | 24 rows | Up to 96 | Up to 96 | 24 rows |
+|---|---:|---:|---:|---:|
+| Startup through listening | 2.019 | 2.108 | 1.990 | 2.050 |
+| Greeting | 7.397 | 6.707 | 6.784 | 6.968 |
+| File call | 1.675 | 1.673 | 1.683 | 1.557 |
+| Answer | 19.203 | 17.662 | 17.417 | 17.985 |
+| Of which, answer prefill | 18.161 | 16.581 | 16.446 | 17.020 |
+| Both turns excluding startup | 28.274 | 26.042 | 25.884 | 26.510 |
+
+With two samples per build, median elapsed time fell from 27.39 to
+25.96 s (5.2%). Total prompt processing across the three calls fell
+from 24.18 to 22.65 s. Subsequent decode took 3.14 and 3.25 s
+respectively. The short file call needed only 19 new input tokens.
+A separate run through pmai itself with `--tool-agent - --effort high`
+took 6.86 s for the greeting and 19.45 s for the summary. Reading
+the 3,564 new tokens on the final call accounted for 16.61 s.
+
+For the four simultaneous README excerpts described below, in the same
+server order, the slowest client in each first round took 5.37, 4.91,
+4.77 and 4.91 s. The repeat rounds took 4.72, 4.39, 4.36 and 4.66 s.
+All eight rounds processed 1,041 input tokens each and returned the
+same 32 tokens. Peak process RSS including mapped files ranged from
+21.49 to 21.59 GiB for these rounds and 22.04 to 22.10 GiB for the
+two-turn replays.
+
+For a 96-row block, the two 48-row projections make two logical
+passes over the 48 MiB packed QKV and Z matrix per recurrent layer.
+The 24-row path makes four. Each warp has six independent BF16 products
+with FP32 accumulation. CFabric builds with three to five accumulator
+slots use the 24-row kernel throughout. Older builds use `tiled`.
+The output projection visits every four-token window for a 128-channel
+strip in one launch. Offline `ptxas -arch=sm_110 -v` reported 48
+registers for `prompt48` and 128 for `split24`. Both grouped expert
+kernels used 64 registers on sm_110a. None spilled.
+
+In separate one-worker Nsight Systems traces, send the first 1,050
+characters of the README followed by the whole file as raw prompts,
+each with one output token. Measure between the first `cf_ple` of
+successive full blocks of the same size, keeping intervals with 39
+routed layers and 30 recurrent layers. Divide 96-row times and counts
+by four. The captures cover different portions of the prompts. Expert
+groups count logical reads of gate, up and down weights. The timings
+include the work of decoding and applying the weights.
+
+| Median per 24 tokens | 24 rows, 124 intervals | 96 rows, 35 intervals |
+|---|---:|---:|
+| Routed expert groups | 2,625.5 | 2,024.25 |
+| Expert gate and up | 23.26 ms | 24.38 ms |
+| Expert down | 12.11 ms | 10.95 ms |
+| Packed QKV and Z | 7.03 ms | 6.26 ms |
+| Recurrent output projection | 7.68 ms | 6.81 ms |
+| All kernels | 95.02 ms | 94.78 ms |
+| Gaps between kernels | 9.37 ms | 7.93 ms |
+
 ### Processing 24 prompt tokens together
 
 On ARM64 CUDA the standard Exuo profile groups three full tiles before

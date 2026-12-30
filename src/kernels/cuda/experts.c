@@ -130,7 +130,7 @@ typedef unsigned StripeIndex;
 void experts(const unsigned short **weights, const unsigned char **scales,
              const float *factors, const float *fp8, const float *x, float *out,
 #ifdef EXPERT_GROUP
-             const unsigned *routes) {
+             const unsigned long *routes) {
 #else
              unsigned widths) {
 #endif
@@ -155,9 +155,9 @@ void experts(const unsigned short **weights, const unsigned char **scales,
     float a2=0, b2=0, c2=0, d2=0, e2=0, f2=0, g2=0, hsum2=0;
 #endif
 #ifdef EXPERT_GROUP
-    unsigned slots=routes[expert];
-    expert=slots&255;
-    unsigned slot2=(slots>>8)&255, slot3=(slots>>16)&255, slot4=slots>>24;
+    unsigned long slots=routes[expert];
+    expert=slots&65535;
+    unsigned slot2=(slots>>16)&65535, slot3=(slots>>32)&65535, slot4=slots>>48;
     unsigned width=down ? 2048 : 512;
     unsigned channel=idx%width;
     idx=expert*width+channel;

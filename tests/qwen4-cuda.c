@@ -206,19 +206,25 @@ static int tiled_projections(void) {
     if (!cuda_pack(packing,3,&owner) || owner || m.tiled_up) return 1;
     packing[2].rows++;
     if (cuda_pack(packing,3,&owner)) return 1;
-    // Distinct dyadic inputs exercise all three MMA accumulators. The
-    // unpacked BF16 reference reads the original (shifted) weight views.
-    static float block[24*12288+1];
-    const float *rows=x+(((unsigned long)x&7)!=0);
-    block[24*12288]=123;
-    if (!cuda_prompt_qkvz(rows+1,m.tiled_qkv,m.tiled_z,block) ||
-        !cuda_prompt_qkvz(rows,m.tiled_qkv,m.tiled_qkv,block) ||
-        cuda_prompt_qkvz(rows,m.tiled_qkv,m.tiled_z,block) || cuda_worker_wait() ||
-        block[24*12288]!=123) return 1;
-    for (int t=0;t<24;t++) {
-        if (cuda_bf16(qkv,rows+t*2048,ref,8192,2048) ||
-            cuda_bf16(z,rows+t*2048,ref+8192,4096,2048) ||
-            memcmp(ref,block+t*12288,12288*sizeof(float))) return 1;
+    // Distinct dyadic inputs exercise every MMA accumulator. Compare each
+    // output against the original (shifted) unpacked weight views.
+    static float block[EXPERT_BATCH*12288+1], inputs[EXPERT_BATCH*2048+1];
+    float *rows=inputs+(((unsigned long)inputs&7)!=0);
+    for (int i=0;i<EXPERT_BATCH*2048;i++) rows[i]=((i*3+i/137)%101-50)*0.125f;
+    if (!cuda_prompt_qkvz(24,rows+1,m.tiled_qkv,m.tiled_z,block) ||
+        !cuda_prompt_qkvz(24,rows,m.tiled_qkv,m.tiled_qkv,block) ||
+        !cuda_prompt_qkvz(0,rows,m.tiled_qkv,m.tiled_z,block) ||
+        !cuda_prompt_qkvz(23,rows,m.tiled_qkv,m.tiled_z,block) ||
+        !cuda_prompt_qkvz(EXPERT_BATCH+24,rows,m.tiled_qkv,m.tiled_z,block)) return 1;
+    for (int n=24;n<=EXPERT_BATCH;n+=24) {
+        block[n*12288]=123;
+        if (cuda_prompt_qkvz(n,rows,m.tiled_qkv,m.tiled_z,block) || cuda_worker_wait() ||
+            block[n*12288]!=123) return 1;
+        for (int t=0;t<n;t++) {
+            if (cuda_bf16(qkv,rows+t*2048,ref,8192,2048) ||
+                cuda_bf16(z,rows+t*2048,ref+8192,4096,2048) ||
+                memcmp(ref,block+t*12288,12288*sizeof(float))) return 1;
+        }
     }
     CudaMixer plain={down,down+256*8192,up,x,mixed,scales};
     int bad=0;
@@ -586,43 +592,44 @@ static int experts(void) {
             if (different(out_mix[i],expected)) return 1;
         }
     }
-    // Match identical experts across three tiles. Widths differ in
-    // each tile. Only group leaders have valid weight descriptors.
-    // The last follower encodes slot 191 as byte 192.
+    // Fill all 256 pending groups. Repeat the first 64 IDs four more
+    // times to force new leaders beyond slot 255, then vary widths.
+    // Only leaders have valid weights. The last follower encodes 768.
     {
-        static float wide_input[24*2048+1], result[24*2048+1], routed[24*8*2048+1];
+        static float wide_input[EXPERT_BATCH*2048+1], result[EXPERT_BATCH*2048+1], routed[EXPERT_BATCH*8*2048+1];
         float *all=wide_input+(((unsigned long)wide_input&7)!=0);
-        float scores[24*8], gate[24];
-        int ranks[24*8], widths[24];
+        float scores[EXPERT_BATCH*8], gate[EXPERT_BATCH];
+        int ranks[EXPERT_BATCH*8], widths[EXPERT_BATCH];
         PackedBatch a={0}, b={0};
         ExpertLaunch plan;
         ExpertMix wide={scores,all,gate,result,shared,widths};
         wide.ids=ranks;
-        for (int t=0;t<24;t++) {
-            widths[t]=t==7 ? 8 : 4+2*(t%3);
+        for (int t=0;t<EXPERT_BATCH;t++) {
+            widths[t]=t<64 ? 8 : 4+2*(t%3);
             gate[t]=gates[t%8];
             memcpy(all+t*2048,inputs+t%8*2048,2048*sizeof(float));
             for (int k=0;k<8;k++) {
                 int slot=t*8+k;
-                ranks[slot]=k<widths[t] ? slot%64 : -1;
+                ranks[slot]=k<widths[t] ? slot%(t>=32 && t<64 ? 64 : 256) : -1;
                 scores[slot]=weights[slot%64];
                 routed[slot*2048]=123;
             }
         }
-        if (!cuda_expert_plan(24,all+1,&wide,&plan) ||
+        if (!cuda_expert_plan(EXPERT_BATCH,all+1,&wide,&plan) ||
             !cuda_expert_plan(23,all,&wide,&plan) ||
-            !cuda_expert_plan(25,all,&wide,&plan) ||
-            cuda_expert_plan(24,all,&wide,&plan) || plan.groups!=64) return 1;
+            !cuda_expert_plan(EXPERT_BATCH-1,all,&wide,&plan) ||
+            !cuda_expert_plan(EXPERT_BATCH+1,all,&wide,&plan) ||
+            cuda_expert_plan(EXPERT_BATCH,all,&wide,&plan) || plan.groups!=256+64) return 1;
         for (int i=0;i<plan.groups;i++) {
-            int j=plan.routes[i]&255, src=j%64;
+            int j=plan.routes[i]&65535, src=j%64;
             copy_matrix(&a,2*j,&first,2*src);
             copy_matrix(&a,2*j+1,&first,2*src+1);
             copy_matrix(&b,j,&down,src);
         }
-        routed[24*8*2048]=result[24*2048]=123;
-        if (cuda_expert_launch(24,&a,&b,all,routed,&wide,&plan) ||
-            routed[24*8*2048]!=123 || result[24*2048]!=123) return 1;
-        for (int t=0;t<24;t++) {
+        routed[EXPERT_BATCH*8*2048]=result[EXPERT_BATCH*2048]=123;
+        if (cuda_expert_launch(EXPERT_BATCH,&a,&b,all,routed,&wide,&plan) ||
+            routed[EXPERT_BATCH*8*2048]!=123 || result[EXPERT_BATCH*2048]!=123) return 1;
+        for (int t=0;t<EXPERT_BATCH;t++) {
             int src=t%8;
             for (int k=0;k<8;k++) {
                 float *v=routed+(t*8+k)*2048;
@@ -645,7 +652,7 @@ static int experts(void) {
     if (cuda_expert_plan(8,inputs+1,&mix,&plan) || plan.groups ||
         cuda_expert_plan(8,inputs,&mix,&plan) || plan.groups!=16) return 1;
     for (int g=0; g<plan.groups; g++) {
-        int j=plan.routes[g]&255;
+        int j=plan.routes[g]&65535;
         if (j/8!=4*(g/8)) return 1;
         copy_matrix(&leaders,2*j,&first,2*j);
         copy_matrix(&leaders,2*j+1,&first,2*j+1);
