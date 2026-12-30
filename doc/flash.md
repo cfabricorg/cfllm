@@ -94,9 +94,11 @@ runs all 32 layers in one command buffer. If the workspace cannot fit
 a single Metal buffer, the decoder stages the state and uses CPU attention.
 Up to 24 prompt positions share a pass over each matrix in the shared
 Metal workspace. Packed projections use 64 threads per threadgroup.
-Starting at eight positions for Q4_K and Q6_K, or thirteen for Q8_0,
+Starting at five positions for Q4_K and Q6_K, or thirteen for Q8_0,
 each SIMD group multiplies sixteen rows by blocks of eight tokens using
-FP32 matrix instructions. Host staging still uses up to eight positions.
+FP32 matrix instructions. For five to seven positions, Metal reserves
+space for eight input rows and stores only the requested outputs.
+Host staging still uses up to eight positions.
 Greedy sessions reduce each block of 256 vocabulary scores to its
 maximum and first matching index in the same Metal submission. The
 host compares 970 pairs per prediction, retaining the lowest token ID

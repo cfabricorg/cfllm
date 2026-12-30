@@ -403,19 +403,20 @@ static int metal_parity(Flash *m) {
     error=relative(serial.w->logits,batch.w->logits,n);
     printf("Metal eight-row vs serial logits relative L2 %.6g, winners %d/%d\n",error,a,b);
     if (a!=b || !(error<0.001f)) goto done;
-    // At 9-12 tokens the second matrix fragment overlaps the first.
-    // Compare each tail with two smaller dot-product batches.
+    // Check padded and overlapping matrix fragments against smaller
+    // batches from the same recurrent checkpoint.
     batch.partial=batch.tile_scores=malloc(4*n*sizeof(float));
     if (!batch.tile_scores) goto done;
     batch.history_pos=5;
-    for (int rows=9;rows<=12;rows++) {
+    for (int rows=5;rows<=12;rows++) {
         batch.pos=5;
-        if (flash_metal_prefill(&batch,input+5,rows,&b,0)) goto done;
+        if (flash_metal_prefill(&batch,input+5,rows,&b,0) || batch.pos!=5+rows) goto done;
         memcpy(batch.tile_scores,batch.w->logits,n*sizeof(float));
         batch.pos=5;
         int split;
-        if (flash_metal_prefill(&batch,input+5,5,NULL,0) ||
-            flash_metal_prefill(&batch,input+10,rows-5,&split,0) || split!=b ||
+        while (5+rows-batch.pos>4)
+            if (flash_metal_prefill(&batch,input+batch.pos,4,NULL,0)) goto done;
+        if (flash_metal_prefill(&batch,input+batch.pos,5+rows-batch.pos,&split,0) || split!=b ||
             !(relative(batch.tile_scores,batch.w->logits,n)<0.001f)) goto done;
     }
     // Restore a chat boundary inside the tile and replay only its tail.

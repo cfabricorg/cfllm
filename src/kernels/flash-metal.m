@@ -100,10 +100,16 @@ static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
     return 0;
 }
 
+// Only matrix inputs need physical padding. Padded token columns are
+// independent and the projection never stores them.
+static int input_rows(int n) {
+    return n>=5 && n<8 ? 8 : n;
+}
+
 static int rows_per_simd(int type,int n) {
     // Packed K formats amortize unpacking across a single 8-token
     // fragment. Q8_0 is faster with dot products through twelve rows.
-    if (n>12 || (n>=8 && type!=GG_Q8_0)) return 16;
+    if (n>12 || (n>=5 && type!=GG_Q8_0)) return 16;
     return type==GG_Q8_0 || type==GG_Q4_K ? 4 : 2;
 }
 
@@ -115,7 +121,7 @@ static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,i
     [enc setBuffer:out offset:dst*4 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     int group=rows_per_simd(m->type,n);
-    if (m->rows%group) return 1;
+    if (m->rows%group || x.length<(first+input_rows(n))*m->cols*4UL) return 1;
     launch_groups(enc,packed[m->type][n],m->rows/group*32,64);
     return 0;
 }
@@ -141,6 +147,7 @@ static int projections(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix *
             if (m->type<0 || m->type>14 || !packed[m->type][n] || m->cols%256) return 1;
             unsigned jobs[5][4]={{0,m->cols,m->stride,end-i}};
             int group=rows_per_simd(m->type,n);
+            if (x.length<input_rows(n)*m->cols*4UL) return 1;
             unsigned groups=0;
             for (int j=i;j<end;j++) {
                 const FlashMatrix *p=mat[j];
@@ -166,8 +173,9 @@ static int projections(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix *
     return 0;
 }
 
-static Buffer stage(const float *x,int count) {
-    Buffer b=scratch(@"cfllm.flash.input",count*4);
+static Buffer stage(const float *x,int n,int cols) {
+    int count=n*cols;
+    Buffer b=scratch(@"cfllm.flash.input",input_rows(n)*cols*4);
     if (b) memcpy(b.contents,x,count*4);
     return b;
 }
@@ -178,7 +186,7 @@ static int project(int type,const void *data,const unsigned char *scales,float f
         if ((n<1 || n>8) || rows<1 || rows>262208 || cols<1 ||
             cols>32768 || scales || factor!=1) return 1;
         FlashMatrix m={data,type,cols,rows,1,(int)gg_row_bytes(type,cols)};
-        Buffer input=stage(x,n*cols);
+        Buffer input=stage(x,n,cols);
         Buffer result=scratch(@"cfllm.flash.result",n*rows*4);
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         Encoder enc=[cmd computeCommandEncoder];
@@ -190,7 +198,7 @@ static int project(int type,const void *data,const unsigned char *scales,float f
 
 static int qkv(const FlashLayer *b,const float *x,float *q,float *k,float *v,int n) {
     @autoreleasepool {
-        Buffer input=stage(x,n*b->q.cols);
+        Buffer input=stage(x,n,b->q.cols);
         Buffer query=scratch(@"cfllm.flash.q",n*b->q.rows*4);
         Buffer key=scratch(@"cfllm.flash.k",n*b->k.rows*4);
         Buffer value=scratch(@"cfllm.flash.v",n*b->v.rows*4);
@@ -208,7 +216,7 @@ static int qkv(const FlashLayer *b,const float *x,float *q,float *k,float *v,int
 static int encode_feed(Encoder enc,const FlashLayer *b,Buffer input,Buffer result,int n) {
     int count=n*b->gate.rows;
     Buffer pair=scratch(@"cfllm.flash.pair",count*8);
-    Buffer hidden=scratch(@"cfllm.flash.hidden",count*4);
+    Buffer hidden=scratch(@"cfllm.flash.hidden",input_rows(n)*b->gate.rows*4);
     const FlashMatrix *mat[]={&b->gate,&b->up};
     if (!hidden || projections(enc,input,pair,n,mat,2)) return 1;
     [enc setBuffer:pair offset:0 atIndex:0];
@@ -220,7 +228,7 @@ static int encode_feed(Encoder enc,const FlashLayer *b,Buffer input,Buffer resul
 
 static int feed(const FlashLayer *b,const float *x,float *out,int n) {
     @autoreleasepool {
-        Buffer input=stage(x,n*b->gate.cols);
+        Buffer input=stage(x,n,b->gate.cols);
         Buffer result=scratch(@"cfllm.flash.result",n*b->down.rows*4);
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         Encoder enc=[cmd computeCommandEncoder];
@@ -275,7 +283,7 @@ static int encode_recurrent(Encoder enc,const FlashLayer *b,Buffer input,Buffer 
         }
         Buffer q=scratch(@"cfllm.flash.q",n*(8192+4096+64)*4);
         Buffer params=scratch(@"cfllm.flash.params",n*128*4);
-        Buffer up=scratch(@"cfllm.flash.up",n*4096*4);
+        Buffer up=scratch(@"cfllm.flash.up",input_rows(n)*4096*4);
         if (!params || !up) return 1;
         const FlashMatrix *mat[]={&b->q,&b->z,&b->beta,&b->alpha};
         if (projections(enc,input,q,n,mat,4)) return 1;
@@ -308,7 +316,7 @@ static int recurrent(const FlashLayer *b,const float *x,float *out,const float *
                      float **next,int pos,int n,void *handle) {
     @autoreleasepool {
         Buffer banks=handle ? (__bridge Buffer)handle : scratch(@"cfllm.flash.states",(n+1)*bankBytes);
-        Buffer input=stage(x,n*b->q.cols);
+        Buffer input=stage(x,n,b->q.cols);
         Buffer result=scratch(@"cfllm.flash.result",n*b->o.rows*4);
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         Encoder enc=[cmd computeCommandEncoder];
@@ -340,7 +348,7 @@ static int encode_attention(Encoder enc,const FlashLayer *b,Buffer h,Buffer delt
     NSUInteger offset=(uintptr_t)kv-(uintptr_t)banks.contents;
     if (offset>banks.length || (pos+n)*4096UL>banks.length-offset) return 1;
     Buffer query=scratch(@"cfllm.flash.q",n*(8192+2048)*4);
-    Buffer a=scratch(@"cfllm.flash.attn",n*4096*4);
+    Buffer a=scratch(@"cfllm.flash.attn",input_rows(n)*4096*4);
     const FlashMatrix *mat[]={&b->q,&b->k,&b->v};
     if (!a || projections(enc,h,query,n,mat,3)) return 1;
     [enc setBuffer:query offset:0 atIndex:0];
@@ -367,9 +375,9 @@ static int layers(const Flash *model,const FlashMetalState *states,float *x,
         int d=layers->norm.cols, bytes=n*d*4;
         Buffer banks=(__bridge Buffer)handle;
         Buffer stream=scratch(@"cfllm.flash.stream",bytes);
-        Buffer h=scratch(@"cfllm.flash.norm",bytes);
+        Buffer h=scratch(@"cfllm.flash.norm",input_rows(n)*d*4);
         Buffer delta=scratch(@"cfllm.flash.result",bytes);
-        Buffer rotary=stage(angles,n*64);
+        Buffer rotary=stage(angles,n,64);
         if (!banks || !stream || !h || !delta || !rotary) return 1;
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         Encoder enc=[cmd computeCommandEncoder];

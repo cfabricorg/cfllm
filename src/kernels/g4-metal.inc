@@ -92,8 +92,8 @@ static int g4_forward(const G4Model *m,int pos,int n,float *rows,const float *lo
                       const float *global,int outputs,int *best,float **scores) {
     if (n<1 || n>G4_METAL_TILE || outputs>G4_METAL_OUTPUTS || outputs>n) return 1;
     @autoreleasepool {
-        Buffer x=scratch(@"g4.x",n*G4_D*4),h=scratch(@"g4.h",n*G4_D*4);
-        Buffer tmp=scratch(@"g4.tmp",n*2*G4_FF*4),a=scratch(@"g4.a",n*G4_HEADS*512*4);
+        Buffer x=scratch(@"g4.x",n*G4_D*4),h=scratch(@"g4.h",input_rows(n)*G4_D*4);
+        Buffer tmp=scratch(@"g4.tmp",n*2*G4_FF*4),a=scratch(@"g4.a",input_rows(n)*G4_HEADS*512*4);
         Buffer near=scratch(@"g4.local",n*256*4),far=scratch(@"g4.global",n*512*4);
         if (!x || !h || !tmp || !a || !near || !far) return 1;
         memcpy(x.contents,rows,n*G4_D*4);
