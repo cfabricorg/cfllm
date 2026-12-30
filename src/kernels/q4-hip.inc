@@ -106,6 +106,59 @@ static void delta_free(void *state) {
     pthread_mutex_unlock(&delta_lock);
 }
 
+static int dense_launch(Q4Matrix m,const float *x,float *out,int n) {
+    int stride=gg_row_bytes(m.type,m.cols);
+    int waves=m.rows*((n+3)/4);
+    auto stream=worker.stream;
+    switch (m.type) {
+    case GG_Q3_K:
+        dense<GG_Q3_K><<<(waves+3)/4,128,0,stream>>>(m,stride,x,out,n);
+        break;
+    case GG_Q8_0:
+        dense<GG_Q8_0><<<(waves+3)/4,128,0,stream>>>(m,stride,x,out,n);
+        break;
+    case GG_BF16:
+        dense<GG_BF16><<<(waves+3)/4,128,0,stream>>>(m,stride,x,out,n);
+        break;
+    default: return -1;
+    }
+    return failed(hipGetLastError()) ? 1 : 0;
+}
+
+static int hc_mix(const Q4Matrix *hc,const float *normalized,int n,
+                  float *out,float *injection) {
+    if (n<1 || n>8 || hc[0].cols!=8192 || hc[1].cols!=256 || hc[1].rows!=8192) return -1;
+    if (hc[0].type!=GG_Q3_K && hc[0].type!=GG_Q8_0 && hc[0].type!=GG_BF16) return -1;
+    if (hc[1].type!=GG_Q3_K && hc[1].type!=GG_Q8_0 && hc[1].type!=GG_BF16) return -1;
+    if (!worker.ready()) return 1;
+    Q4Matrix down=hc[0],up=hc[1];
+    if (resident(down) || resident(up)) return 1;
+    size_t xf=(size_t)n*8192;
+    float *d_x=worker.device;
+    float *d_low=d_x+xf;
+    float *d_act=d_low+(size_t)n*260;
+    float *d_gates=d_act+(size_t)n*256;
+    float *d_out=d_gates+(size_t)n*8192;
+    float *d_inj=d_out+(size_t)n*2048;
+    size_t staged=(size_t)n*8192;
+    memcpy(worker.host,normalized,staged*sizeof(float));
+    hipStream_t stream=worker.stream;
+    if (failed(hipMemcpyAsync(d_x,worker.host,staged*sizeof(float),
+                              hipMemcpyHostToDevice,stream))) return 1;
+    if (dense_launch(down,d_x,d_low,n)) return 1;
+    hc_prepare<<<(n*256+255)/256,256,0,stream>>>(d_low,d_act,d_inj,n);
+    if (dense_launch(up,d_act,d_gates,n)) return 1;
+    hc_apply<<<(n*2048+255)/256,256,0,stream>>>(d_x,d_gates,d_out,n);
+    size_t result=(size_t)n*(2048+4);
+    if (failed(hipGetLastError()) ||
+        failed(hipMemcpyAsync(worker.host,d_out,result*sizeof(float),
+                              hipMemcpyDeviceToHost,stream)) ||
+        failed(hipStreamSynchronize(stream))) return 1;
+    memcpy(out,worker.host,(size_t)n*2048*sizeof(float));
+    memcpy(injection,worker.host+(size_t)n*2048,(size_t)n*4*sizeof(float));
+    return 0;
+}
+
 static int projections(const Q4Matrix *matrices,int count,const float *x,int n,float **out) {
     if (n<1 || n>8 || count<1 || count>4) return 1;
     Q4Matrix m[4];
@@ -187,7 +240,8 @@ static int experts(const Q4Matrix *banks,const float *x,int n,const int *ids,
 
 extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,int workers,int *layers) {
     static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts,
-                                q4hip::delta_layer,q4hip::delta_copy,q4hip::delta_free};
+                                q4hip::delta_layer,q4hip::delta_copy,q4hip::delta_free,
+                                q4hip::hc_mix};
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return nullptr;
     // Leave space for every worker, ROCm runtime allocations and
