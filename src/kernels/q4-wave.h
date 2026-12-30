@@ -108,4 +108,69 @@ __global__ void down(const unsigned char *bank,const float *hidden,float *out,Ro
     sum=cf_cuda_warp_sum(sum);
     if (!lane) out[wave]=sum;
 }
+// Qwen4 DeltaNet state resident on device. Each layer owns an FP32
+// DeltaState: 8192*3 convolution history followed by 32*128*128 memory.
+__global__ void delta_conv(const float *packed,const unsigned short *filter,
+                           float *history,float *out) {
+    int i=__cf_tid();
+    if (i>=8192) return;
+    const unsigned short *w=filter+4*i;
+    float w0=cf_cuda_from_bf16(w[0]),w1=cf_cuda_from_bf16(w[1]);
+    float w2=cf_cuda_from_bf16(w[2]),w3=cf_cuda_from_bf16(w[3]);
+    float *p=history+3*i;
+    float a=p[0],b=p[1],c=p[2],raw=packed[i];
+    float v=a*w0+b*w1+c*w2+raw*w3;
+    out[i]=v/(1.f+cf_cuda_exp2(-1.44269504f*v));
+    p[0]=b; p[1]=c; p[2]=raw;
+}
+
+// Each 32-lane subgroup owns four consecutive output rows of one head,
+// holding four state values per lane. All 32 heads are one grid.
+__global__ void delta_mem(const float *packed,float *memory,
+                          const float *decay,const float *beta,float *out,int gguf) {
+    int wave=__cf_tid()/32,row=wave*4,h=row/128,lane=cf_cuda_lane();
+    if (row>=4096) return;
+    float *sp=memory+row*128+lane;
+    float a[4],b[4],c[4],d[4];
+    #pragma unroll
+    for (int i=0;i<4;i++) {
+        a[i]=sp[i*128]; b[i]=sp[i*128+32]; c[i]=sp[i*128+64]; d[i]=sp[i*128+96];
+    }
+    const float *q=packed+(gguf ? h%16 : h/2)*128+lane,*k=q+2048;
+    float q0=q[0],q1=q[32],q2=q[64],q3=q[96];
+    float k0=k[0],k1=k[32],k2=k[64],k3=k[96];
+    float qq=cf_cuda_warp_sum(q0*q0+q1*q1+q2*q2+q3*q3);
+    float kk=cf_cuda_warp_sum(k0*k0+k1*k1+k2*k2+k3*k3);
+    float qs=cf_cuda_rsqrt((qq+1e-6f)*128.0f);
+    float ks=cf_cuda_rsqrt(kk+1e-6f);
+    float r=decay[h],rate=beta[h];
+    #pragma unroll
+    for (int i=0;i<4;i++) {
+        float pred=a[i]*k0+b[i]*k1+c[i]*k2+d[i]*k3;
+        float update=(packed[4096+row+i]-r*cf_cuda_warp_sum(pred)*ks)*rate*ks;
+        a[i]=a[i]*r+update*k0; b[i]=b[i]*r+update*k1;
+        c[i]=c[i]*r+update*k2; d[i]=d[i]*r+update*k3;
+        float sum=cf_cuda_warp_sum(a[i]*q0+b[i]*q1+c[i]*q2+d[i]*q3);
+        if (!lane) out[row+i]=sum*qs;
+        sp[i*128]=a[i]; sp[i*128+32]=b[i]; sp[i*128+64]=c[i]; sp[i*128+96]=d[i];
+    }
+}
+
+// One warp normalizes and gates one head's 128 output channels.
+__global__ void delta_gate(float *y,const float *z,const float *norm) {
+    int h=__cf_tid()/32,lane=cf_cuda_lane();
+    float *yp=y+h*128;
+    const float *zp=z+h*128;
+    float v0=yp[lane],v1=yp[lane+32],v2=yp[lane+64],v3=yp[lane+96];
+    float ss=cf_cuda_warp_sum(v0*v0+v1*v1+v2*v2+v3*v3);
+    float scale=cf_cuda_rsqrt(ss/128.0f+1e-6f);
+    const int off[4]={0,32,64,96};
+    const float v[4]={v0,v1,v2,v3};
+    #pragma unroll
+    for (int i=0;i<4;i++) {
+        int j=lane+off[i];
+        yp[j]=v[i]*scale*norm[j]/(1.f+cf_cuda_exp2(-1.44269504f*zp[j]));
+    }
+}
+
 }
