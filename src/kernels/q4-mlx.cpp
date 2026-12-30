@@ -28,6 +28,21 @@ std::mutex queue_lock;
 using Key=std::pair<uintptr_t,int>;
 std::map<Key,array> buffers;
 bool profile;
+struct AttentionShape { int heads=2,span=32; };
+AttentionShape decode_shape,prefill_shape;
+
+bool read_shape(const char *name,AttentionShape& shape) {
+    const char *value=getenv(name);
+    if (!value) return true;
+    for (int heads:{1,2,4}) for (int span:{16,32,64}) {
+        if (std::to_string(heads)+"x"+std::to_string(span)==value) {
+            shape={heads,span};
+            return true;
+        }
+    }
+    fprintf(stderr,"%s expects HEADSxSPAN (1,2,4 heads and 16,32,64 positions)\n",name);
+    return false;
+}
 struct Stats {
     long calls=0,rows=0;
     double ms=0;
@@ -809,6 +824,8 @@ extern "C" const Q4MLX *q4_mlx_init(void) try {
     static const Q4MLX api={mix,project,moe};
     if (!mx::metal::is_available()) return nullptr;
     mx::set_default_device(mx::Device::gpu);
+    if (!read_shape("CFLLM_Q4_MLX_DECODE",decode_shape) ||
+        !read_shape("CFLLM_Q4_MLX_PREFILL",prefill_shape)) return nullptr;
     profile=getenv("CFLLM_Q4_MLX_PROFILE")!=nullptr;
     if (profile) std::atexit(report);
     return &api;
@@ -944,13 +961,13 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
         for (uint j=0;j<2;j++)
             *reinterpret_cast<device float4 *>(result+h*256+col+128*j)=y[j];
     )MSL",attention_gate);
-    constexpr int span=32,heads=2;
+    auto [heads,span]=n==1 ? decode_shape : prefill_shape;
     int parts=(longest+span-1)/span;
     array q(queries,{n,8192},mx::float32),indices(lists,{n,stride},mx::int32);
     // Cache the dispatch graph across layers and requests. KV storage
     // and causal lists must stay inputs, never captured prefix constants.
-    static std::map<std::tuple<int,int,int>,BlockFn> compiled;
-    auto& run=compiled[{n,parts,stride}];
+    static std::map<std::tuple<int,int,int,int,int>,BlockFn> compiled;
+    auto& run=compiled[{n,parts,stride,heads,span}];
     if (!run) {
         run=mx::compile(BlockFn([=](const std::vector<array>& args) {
             auto partial=split(args,{{n,16,parts,264}},{mx::float32},

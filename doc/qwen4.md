@@ -53,7 +53,7 @@ attention, recurrent state and filtered vocabulary pages.
 ### MLX Metal on Apple silicon
 
 Install the MLX headers, library and Metal kernels from the repository
-root. Python is only needed for installation.
+root. Inference runs without Python.
 
 ```sh
 python3.12 -m pip install --only-binary=:all: --target build/mlx mlx==0.33.0
@@ -89,6 +89,27 @@ Compare decode separately from prefill. The optional profile counts
 synchronous MLX evaluations, input rows and elapsed time by stage,
 including first-use compilation and page faults. Use `--cpu` for a
 reference run. Floating point reduction order can change close rankings.
+
+#### Tune on each Mac
+
+Run the optional attention sweep with the GPU otherwise idle. It checks
+nine Metal configurations against CPU results and measures dense and sparse
+attention at lengths 512, 2048 and 4096. The two numbers in each setting
+are query heads per SIMD group and positions per partial reduction. The
+default for both stages is `2x32`. The tuner keeps it unless the median
+of three rounds improves by at least 5%. Each round uses the geometric
+mean of the three latency medians. Recheck end-to-end throughput with
+your own checkpoint before keeping the recommendations.
+
+```sh
+make -j4 mlx build/q4-mlx-test
+python3 tools/tune-q4-mlx.py >build/q4-mlx.local && . ./build/q4-mlx.local
+make check-q4-mlx
+```
+
+Source the file in the same shell before starting CFLLM. Rerun the sweep
+on different hardware. Unset `CFLLM_Q4_MLX_DECODE` and
+`CFLLM_Q4_MLX_PREFILL` to restore defaults.
 
 To tune single-token decode on a different Mac, run
 `CFLLM_Q4_MLX_BENCH=1 make check-q4-mlx`. The `attention + MLX block`

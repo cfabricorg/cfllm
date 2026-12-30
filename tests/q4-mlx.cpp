@@ -508,6 +508,19 @@ static void attention() {
         cpu();
         gpu();
         for (int i=0;i<n*4096;i++) check(out[i],ref[i],-13);
+        if (getenv("CFLLM_Q4_MLX_TUNE")) {
+            if (pos+n<512 || (n!=1 && n!=8)) return;
+            using Clock=std::chrono::steady_clock;
+            double us[31];
+            for (int i=-4;i<31;i++) {
+                auto start=Clock::now();
+                gpu();
+                if (i>=0) us[i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+            }
+            std::sort(us,us+31);
+            printf("%d %d %.3f\n",n,pos+n,us[15]);
+            return;
+        }
         if (!getenv("CFLLM_Q4_MLX_BENCH") || pos<100) return;
         using Clock=std::chrono::steady_clock;
         double us[2][11];
@@ -529,6 +542,7 @@ static void attention() {
     run(383,1,false);
     run(63,8,false);
     run(511,1,false);
+    run(504,8,false);
     run(2047,1,false);
     run(2040,8,false);
     run(2048,8,true);
@@ -550,6 +564,7 @@ int main() {
     auto api=q4_mlx_init();
     if (!api) return 1;
     attention();
+    if (getenv("CFLLM_Q4_MLX_TUNE")) return 0;
     float x[4096],a[4096],b[4096],*out[]={a,b};
     for (int i=0;i<4096;i++) x[i]=((i*71)%57-28)/57.f;
     int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_IQ4_NL,GG_BF16,GG_F16};
