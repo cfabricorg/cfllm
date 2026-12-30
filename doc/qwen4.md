@@ -42,13 +42,18 @@ The test builds the plugin and compares GPU projections and routed experts
 with CPU results. `make check-q4-wave` simulates the kernels without ROCm.
 With the plugin installed, `--auto` can also select HIP.
 
-At startup CFLLM reports how many of the 40 expert layers fit. It budgets
-free VRAM for worker buffers, 256 MiB of headroom and dense projections,
-then assigns whole Q3_K or IQ4_XS expert layers (330 MiB or 408 MiB each). The Cyber checkpoint
-needs about 15.4 GiB for all projected weights. Weights upload on first use
-and stay cached across requests. Measure subsequent requests separately.
-The CPU handles remaining layers' experts, sparse embedding lookups, routing,
-attention, recurrent state and filtered vocabulary pages.
+Rebuild the plugin with `make hip-plugin` when upgrading to the v2 HIP
+interface. CFLLM reserves 1 GiB of VRAM plus worker buffers, budgets for
+dense projections, then assigns whole Q3_K or IQ4_XS expert layers
+(330 MiB or 408 MiB each). The Cyber checkpoint needs about 15.4 GiB
+for all projected weights. Weights upload on first use.
+
+If only some layers fit, CFLLM can cache individual experts from the
+remaining layers. Set `CFLLM_HIP_EXPERT_CACHE_MIB` to change the default
+512 MiB cache or set it to 0 to disable it. The startup count includes
+layers served through this cache. The CPU handles any remaining experts,
+sparse embedding lookups, routing, full attention and filtered vocabulary
+pages. HIP keeps the DeltaNet recurrent state on the GPU.
 
 ### MLX Metal on Apple silicon
 

@@ -29,6 +29,7 @@ static void environment(int brief) {
         {"CFLLM_CUDA_STAGED=1","Use staged CUDA transfers instead of mapped weights"},
         {"CFLLM_CUDA_ROUTE=1","Run Qwen4 routing and shared activations on CUDA"},
         {"CFLLM_DISABLE_TILE_PROFILE=1","Ignore the offline Qwen4 CUDA tile profile"},
+        {"CFLLM_HIP_EXPERT_CACHE_MIB=N","Qwen4 HIP expert cache in MiB (default 512, 0 disables)"},
         {"CFLLM_HIP_LIBRARY=FILE","Override the build/project.so HIP plugin"},
         {"CFLLM_GPU_KV=0","Disable GPU mirrors of the host KV cache"},
         {"CFLLM_GPU_KV_MIB=N","Set mirror budget in MiB. Zero or above 1/4 of free VRAM disables it"},
@@ -67,7 +68,7 @@ static void environment(int brief) {
         } else if (name) {
             int n=strcspn(name,"=");
             if (strcspn(prev,"=")==n && !strncmp(name,prev,n)) continue;
-            if (col+n+1>116) { putchar('\n'); col=0; }
+            if (col+n+1>121) { putchar('\n'); col=0; }
             if (!col) { putchar(' '); col++; }
             printf(" %.*s",n,name);
             col+=n+1;

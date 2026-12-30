@@ -79,7 +79,7 @@ int main(int argc,char **argv) {
     if (argc>1) {
         void *lib=dlopen(argv[1],RTLD_NOW);
         if (!lib) { fprintf(stderr,"%s\n",dlerror()); return 1; }
-        auto init=(Q4HipInit)dlsym(lib,"cfllm_q4_hip_v1");
+        auto init=(Q4HipInit)dlsym(lib,"cfllm_q4_hip_v2");
         long bytes[40]={3*3*512*880};
         int layers;
         if (!init || !(api=init(1024*1024,bytes,1,&layers)) || layers!=1) return 1;

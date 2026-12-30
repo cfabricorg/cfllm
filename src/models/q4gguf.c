@@ -218,7 +218,8 @@ static int routed(int layer,const float *x,int n,const int *ids,const int *width
                   const float *weights,float *out) {
     Q4Matrix m[3];
     for (int i=0;i<3;i++) m[i]=matrix(banks[layer][i]);
-    if (backend->moe_layer)
+    // Older MLX plugins only expose the original three callbacks.
+    if (!source.mix && backend->moe_layer)
         return backend->moe_layer(layer,m,x,n,ids,widths,weights,out);
     return backend->moe(m,x,n,ids,widths,weights,out);
 }
@@ -237,7 +238,7 @@ static int mix(const void *down,const void *up,int ffn,const float *normalized,
 }
 
 int q4_enable_hip(void *lib,int workers,int quiet) {
-    Q4HipInit init=lib ? dlsym(lib,"cfllm_q4_hip_v1") : NULL;
+    Q4HipInit init=lib ? dlsym(lib,"cfllm_q4_hip_v2") : NULL;
     long dense=0,bytes[40]={0};
     // Embeddings are sparse CPU lookups, including the 11 GB PLE table.
     for (int i=0;i<count;i++) {

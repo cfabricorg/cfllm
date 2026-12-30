@@ -128,12 +128,14 @@ static int dense_launch(Q4Matrix m,const float *x,float *out,int n) {
 
 static int hc_mix(const Q4Matrix *hc,const float *normalized,int n,
                   float *out,float *injection) {
-    if (n<1 || n>8 || hc[0].cols!=8192 || hc[1].cols!=256 || hc[1].rows!=8192) return -1;
+    if (n<1 || n>8 || hc[0].rows!=260 || hc[0].cols!=8192 || hc[1].cols!=256 || hc[1].rows!=8192) return -1;
     if (hc[0].type!=GG_Q3_K && hc[0].type!=GG_Q8_0 && hc[0].type!=GG_BF16) return -1;
     if (hc[1].type!=GG_Q3_K && hc[1].type!=GG_Q8_0 && hc[1].type!=GG_BF16) return -1;
     if (!worker.ready()) return 1;
     Q4Matrix down=hc[0],up=hc[1];
-    if (resident(down) || resident(up)) return 1;
+    int rc=resident(down);
+    if (!rc) rc=resident(up);
+    if (rc) return rc;
     size_t xf=(size_t)n*8192;
     float *d_x=worker.device;
     float *d_low=d_x+xf;
@@ -160,14 +162,15 @@ static int hc_mix(const Q4Matrix *hc,const float *normalized,int n,
     return 0;
 }
 
-struct CacheEntry { int layer,id; unsigned stamp; };
+static pthread_mutex_t cache_lock=PTHREAD_MUTEX_INITIALIZER;
+struct CacheEntry { int layer,id; uint64_t stamp; };
 static int cache_enabled,cache_whole_layers,cache_capacity;
 static size_t cache_component;
 static unsigned char *cache_gate,*cache_up,*cache_down;
 static unsigned char *cache_stage;
 static size_t cache_stage_bytes,cache_stage_used;
 static CacheEntry *cache_entries;
-static unsigned cache_stamp;
+static uint64_t cache_stamp;
 
 static int cache_slot_for(int layer,int id,int *slot_out,int *miss) {
     for (int i=0;i<cache_capacity;i++)
@@ -178,7 +181,7 @@ static int cache_slot_for(int layer,int id,int *slot_out,int *miss) {
             return 0;
         }
     int slot=-1;
-    unsigned oldest=0xffffffffu;
+    uint64_t oldest=UINT64_MAX;
     for (int i=0;i<cache_capacity;i++) {
         if (cache_entries[i].layer<0) { slot=i; break; }
         if (cache_entries[i].stamp<oldest) { oldest=cache_entries[i].stamp; slot=i; }
@@ -237,16 +240,11 @@ static int projections(const Q4Matrix *matrices,int count,const float *x,int n,f
     if (begin(x,n*cols)) return 1;
     int offset=0;
     for (int i=0;i<count;i++) {
-        int waves=m[i].rows*((n+3)/4);
-        int stride=gg_row_bytes(m[i].type,cols);
         float *y=worker.device+Worker::inputs+offset;
-        auto stream=worker.stream;
-        if (m[i].type==GG_Q8_0)
-            dense<GG_Q8_0><<<(waves+3)/4,128,0,stream>>>(m[i],stride,worker.device,y,n);
-        else if (m[i].type==GG_BF16)
-            dense<GG_BF16><<<(waves+3)/4,128,0,stream>>>(m[i],stride,worker.device,y,n);
-        else
-            dense<GG_Q3_K><<<(waves+3)/4,128,0,stream>>>(m[i],stride,worker.device,y,n);
+        if (dense_launch(m[i],worker.device,y,n)) {
+            failed(hipStreamSynchronize(worker.stream));
+            return 1;
+        }
         offset+=m[i].rows*n;
     }
     if (finish(total)) return 1;
@@ -332,13 +330,22 @@ static int cache_experts(int layer,const Q4Matrix *banks,const float *x,int n,
 
 static int moe_layer(int layer,const Q4Matrix *banks,const float *x,int n,
                      const int *ids,const int *widths,const float *weights,float *out) {
-    if (cache_enabled && layer>=cache_whole_layers)
-        return cache_experts(layer,banks,x,n,ids,widths,weights,out);
-    return experts(banks,x,n,ids,widths,weights,out);
+    if (!cache_enabled || layer<cache_whole_layers)
+        return experts(banks,x,n,ids,widths,weights,out);
+    // Staging and slots are shared across worker streams. Hold them until
+    // the last kernel has consumed its routes, including on early errors.
+    pthread_mutex_lock(&cache_lock);
+    int rc=cache_experts(layer,banks,x,n,ids,widths,weights,out);
+    if (rc) {
+        if (worker.stream) failed(hipStreamSynchronize(worker.stream));
+        for (int i=0;i<cache_capacity;i++) cache_entries[i].layer=-1;
+    }
+    pthread_mutex_unlock(&cache_lock);
+    return rc;
 }
 }
 
-extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,int workers,int *layers) {
+extern "C" const Q4Backend *cfllm_q4_hip_v2(long dense_bytes,const long *bytes,int workers,int *layers) {
     static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts,
                                 q4hip::delta_layer,q4hip::delta_copy,q4hip::delta_free,
                                 q4hip::hc_mix,q4hip::moe_layer};
@@ -406,6 +413,7 @@ extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,i
                     } else {
                         for (int i=0;i<q4hip::cache_capacity;i++) q4hip::cache_entries[i].layer=-1;
                         q4hip::cache_whole_layers=*layers;
+                        budget-=3*region;
                         q4hip::cache_enabled=1;
                         *layers=supported;
                     }

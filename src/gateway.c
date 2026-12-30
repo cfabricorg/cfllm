@@ -1289,7 +1289,7 @@ int inference(int argc,char **argv) {
             }
             if (device<0) {
                 void *lib=automatic && hip_plugin_present() ? hip_library(0) : NULL;
-                device=lib && dlsym(lib,"cfllm_q4_hip_v1") && hip_available(LOCAL_QWEN)
+                device=lib && dlsym(lib,"cfllm_q4_hip_v2") && hip_available(LOCAL_QWEN)
                     ? DEVICE_HIP : DEVICE_CPU;
             }
             cfg.snapshot=1;
