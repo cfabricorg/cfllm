@@ -18,6 +18,47 @@ to reproduce Exuo's earlier FP32 measurements.
 - For a kernel change, [reproduce the run](#reproduce) and compare
   [verification costs](#dflash2-verification) with [GPU traces](#what-the-gpu-trace-shows).
 
+## Exuo follow-up latency and partial tiles
+
+On Thor with CFabric `5655b109c`, compare `c5d69f0` and `c3e2c99` in
+old, new, new, old order. Start a fresh terminal session each time.
+All four sessions returned identical text and 96 tokens per answer.
+Sum the JSON timings for turns two and three, then average the two
+sessions per build.
+
+```sh
+./cfllm --json --timings --dflash -n 96 chat etc/qwen4-exuo.toml <<'EOF'
+Write a Python function to find the first unique element in a list. Include a short example.
+Now write an equivalent in C.
+Give me five tests for it.
+/bye
+EOF
+```
+
+| Follow-ups combined | Previous | With answer reuse |
+|---|---:|---:|
+| Fresh prompt tokens | 237 | 40 |
+| Reused tokens | 192 | 389 |
+| Prefill | 1.402 s | 0.332 s |
+| Decode after first tokens | 2.741 s | 2.800 s |
+| Wall time | 4.144 s | 3.131 s |
+
+The terminal saves work when the new prompt contains the exact committed
+answer tokens. HTTP workers continue to cache prompts only. On 30 warm
+clones of an eight-token prefix, median clone time fell from 4.68 to
+1.92 ms with the Chapel CUDA copy into a reused decoder. Fresh destinations
+still use a host copy.
+
+The [mixed completion benchmark](../tools/bench-dflash-cuda.py) isolates
+the CUDA projection change through `863e258`. Use `--model etc/qwen4-exuo.toml
+--tensor-cores --repeat 2 --baseline PATH` with the `c5d69f0` binary.
+Across ten prompts and 906 measured output tokens per mode, the target
+alone reached 31.71 tok/s. DFlash2 reached 71.78 before and 71.95 after.
+All counts and output hashes matched. The difference is too small to
+establish a general decode speedup. The paired-channel kernel helps most
+on long reductions for five to seven tokens, while most verification
+passes use four or eight.
+
 ## Concurrent request workers
 
 CFLLM `a94c3cd` uses four request workers by default. Each worker owns
