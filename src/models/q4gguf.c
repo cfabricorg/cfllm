@@ -240,24 +240,39 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
 
 static int (*mlx_block)(const Q4MLXBlock *,int,const float *,float *,float *,float *,float **);
 
+static int (*mlx_chain)(const Q4MLXBlock *,const Q4MLXDelta *,int,int,
+                        const float *,float *,float *,float *,float **);
+
 static int finish(Q4Pending *p,int n,const void *down,const void *up,
                   float *mixed,const void **next,int count,float **projected) {
     Q4MLXBlock b={0};
-    b.output=matrix(p->projection);
     b.feed=feed_forward+p->layer;
-    b.ffn[0]=matrix(p->down);
-    b.ffn[0].rows+=4;
-    b.ffn[1]=matrix(p->up);
-    b.ffn_norm=p->norm;
+    if (p->projection) {
+        b.output=matrix(p->projection);
+        b.ffn[0]=matrix(p->down);
+        b.ffn[0].rows+=4;
+        b.ffn[1]=matrix(p->up);
+        b.ffn_norm=p->norm;
+    }
     if (down) {
         b.attn[0]=matrix(down);
-        b.attn[0].rows+=4;
+        if (!p->logits) b.attn[0].rows+=4;
         b.attn[1]=matrix(up);
         b.attn_norm=p->next_norm;
         b.count=count;
         for (int i=0;i<count;i++) b.next[i]=matrix(next[i]);
     }
     p->projection=NULL;
+    if (p->defer) {
+        p->blocks[p->depth++]=b;
+        return 0;
+    }
+    if (p->depth) {
+        int depth=p->depth;
+        p->blocks[depth]=b;
+        p->depth=0;
+        return mlx_chain(p->blocks,p->delta,depth,n,p->context,p->streams,p->injection,mixed,projected);
+    }
     return mlx_block(&b,n,p->context,p->streams,p->injection,mixed,projected);
 }
 
@@ -282,6 +297,10 @@ int q4_enable_mlx(void) {
     }
     mlx_block=dlsym(lib,"q4_mlx_block");
     if (mlx_block && !getenv("CFLLM_Q4_MLX_SPLIT")) source.finish=finish;
+    mlx_chain=dlsym(lib,"q4_mlx_chain");
+    if (source.finish && mlx_chain && !getenv("CFLLM_Q4_MLX_CPU_DELTA"))
+        source.state=dlsym(lib,"q4_mlx_state");
+    if (source.state) source.clone=dlsym(lib,"q4_mlx_clone");
     source.moe_layers=40;
     source.mix=mix;
     source.group=group;

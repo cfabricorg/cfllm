@@ -690,6 +690,29 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
         f->mixer->join_qkvz=joined;
         f->mixer->async_qkv=p->packed_qkv && f->attention;
     }
+    Q4Pending *pending=f->pending;
+    if (pending && pending->states) {
+        // Queue up to three DeltaNet blocks. The next full-attention
+        // layer consumes the chain and brings its Q/K/V back to the CPU.
+        if (pending->depth>=3 || !f->mix_down) return 1;
+        if (!pending->projection) {
+            // At the embedding boundaries the normalized streams are
+            // already in the scratch buffer, with no prior projection.
+            pending->layer=f->number;
+            pending->next_norm=mixers[f->number+1][0].w[0].data;
+        }
+        int index=f->number-f->number/4;
+        Q4MLXDelta *d=pending->delta+pending->depth;
+        *d=(Q4MLXDelta){(const unsigned short *)p->conv.data,p->norm,p->dt,p->slope,
+                        state->history,state->memory,pending->states+index};
+        const void *next[]={p->qkv.data,p->z.data,p->a.data,p->b.data};
+        pending->defer=1;
+        int bad=gguf_source->finish(pending,n,f->mix_down,f->mix_up,NULL,next,4,NULL);
+        pending->defer=0;
+        f->mix_down=NULL;
+        pending->projection=p->proj.data;
+        return bad;
+    }
     if (attention_inputs(f,n,x,ops,4)) return 1;
     if (!gpu) widen(filter,p->conv.data,32768);
     for (int t=0; t<n; t++) {
@@ -1316,6 +1339,7 @@ struct QVocab {
 struct QState {
     MtpState *mtp;
     DeltaState *delta;
+    void *mlx_delta[DELTA_LAYERS];
     KV kv[10];
     float ple[9][8192];
     int pos, previous[2];
@@ -1443,8 +1467,17 @@ static void free_kv(KV *kv) {
     else free(kv->index);
 }
 
+// Materialize recurrent buffers only when a host consumer needs them.
+static void mlx_states(const QState *src,DeltaState *dst,int release) {
+    if (!gguf_source || !gguf_source->state) return;
+    for (int i=0;i<DELTA_LAYERS;i++) if (src->mlx_delta[i])
+        gguf_source->state(src->mlx_delta[i],dst ? dst[i].history : NULL,
+                          dst ? dst[i].memory : NULL,release);
+}
+
 void q_free(QState *s) {
     if (!s) return;
+    mlx_states(s,NULL,1);
     for (int i=0; i<10; i++) free_kv(&s->kv[i]);
     if (s->mtp) {
         free_kv(&s->mtp->kv);
@@ -1474,7 +1507,15 @@ QState *q_clone_prefix(const QState *src,int with_mtp) {
     if (with_mtp && (!src->mtp || src->mtp->pos+Q_TILE!=src->pos)) return NULL;
     QState *dst=q_new();
     if (!dst) return NULL;
-    memcpy(dst->delta,src->delta,DELTA_LAYERS*sizeof(DeltaState));
+    for (int i=0;i<DELTA_LAYERS;i++) {
+        if (!src->mlx_delta[i]) {
+            memcpy(dst->delta+i,src->delta+i,sizeof(DeltaState));
+        } else {
+            if (gguf_source->clone) dst->mlx_delta[i]=gguf_source->clone(src->mlx_delta[i]);
+            if (!dst->mlx_delta[i])
+                gguf_source->state(src->mlx_delta[i],dst->delta[i].history,dst->delta[i].memory,0);
+        }
+    }
     memcpy(dst->ple,src->ple,sizeof(dst->ple));
     memcpy(dst->previous,src->previous,sizeof(dst->previous));
     dst->pos=src->pos;
@@ -2002,6 +2043,26 @@ static void selected_rows(void *data,int lane,int count) {
     }
 }
 
+static int select_head(const QVocab *s,int n,float *logits,int *best) {
+    int rows=q_output_rows(s);
+    if (!best) return 0;
+    for (int r=0; r<n; r++) {
+        float *scores=logits+r*rows;
+        int id=-1;
+        for (int i=0; i<rows; i++) {
+            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
+            if (q_output_allowed && !q_output_allowed[q_output_token(s,i)]) {
+                scores[i]=-INFINITY;
+                continue;
+            }
+            if (id<0 || scores[i]>scores[id]) id=i;
+        }
+        if (id<0) return 1;
+        best[r]=q_output_token(s,id);
+    }
+    return 0;
+}
+
 int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima) {
     int rows=q_output_rows(s);
     const int *pages=s ? s->pages : NULL;
@@ -2019,22 +2080,7 @@ int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int
             q_parallel(selected_rows,&h);
         }
     } else if (project_tile(n,x,head,logits)) return 1;
-    if (!best) return 0;
-    for (int r=0; r<n; r++) {
-        float *scores=logits+r*rows;
-        int id=-1;
-        for (int i=0; i<rows; i++) {
-            if (!(scores[i]>-1e20f && scores[i]<1e20f)) return 1;
-            if (q_output_allowed && !q_output_allowed[q_output_token(s,i)]) {
-                scores[i]=-INFINITY;
-                continue;
-            }
-            if (id<0 || scores[i]>scores[id]) id=i;
-        }
-        if (id<0) return 1;
-        best[r]=q_output_token(s,id);
-    }
-    return 0;
+    return select_head(s,n,logits,best);
 }
 
 // One trained next-token prediction per tile. The first input is known,
@@ -2090,7 +2136,11 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         pending.streams=x;
         pending.context=normalized;
         pending.injection=injection;
+        if (gguf_source->state) pending.states=s->mlx_delta;
         layer.pending=&pending;
+    } else if (gguf_source && gguf_source->state) {
+        mlx_states(s,s->delta,1);
+        memset(s->mlx_delta,0,sizeof(s->mlx_delta));
     }
     int linear=0;
     int start=s->pos;
@@ -2121,8 +2171,19 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
             pending.norm=m->w[0].data;
             pending.down=m->w[1].data;
             pending.up=m->w[2].data;
-            // PLE and the final mixer need the new residual on the CPU.
-            if ((i==0 || i==39) &&
+            // Attach the full output head to the final layer. Page filters
+            // and explicit vocabulary limits still use the host selector.
+            if (i==39 && sample && pending.states && !q_target_vocab(s)) {
+                MixerWeights *last=&mixers[i+1][2];
+                Tensor output;
+                if ((!last->ready && prepare_mixer(&layer,NULL,last)) ||
+                    bf16(&layer,"lm_head.weight",&output,vocab_size,2048)) goto fail;
+                pending.next_norm=last->w[0].data;
+                pending.logits=logits;
+                const void *next_head[]={output.data};
+                if (gguf_source->finish(&pending,n,last->w[1].data,last->w[2].data,
+                                        NULL,next_head,1,&pending.logits)) goto fail;
+            } else if ((i==0 || i==39) &&
                 gguf_source->finish(&pending,n,NULL,NULL,NULL,NULL,0,NULL)) goto fail;
             continue;
         }
@@ -2148,6 +2209,8 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     Tensor head;
     int rows=trial ? n : 1;
     int single, *best=predictions ? predictions : &single;
+    if (pending.logits)
+        return select_head(NULL,1,logits,best) ? -1 : best[0];
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
     if (gpu && taps && !s->output.rows && s->draft.rows) {
@@ -2245,6 +2308,8 @@ int q_prefill(QState *s,const int *ids,int n,float *logits) {
 
 #ifdef CFLLM_TEST
 int q_same_state(const QState *a,const QState *b) {
+    mlx_states(a,a->delta,0);
+    mlx_states(b,b->delta,0);
     if (a->pos!=b->pos || memcmp(a->previous,b->previous,sizeof(a->previous)) ||
         memcmp(a->delta,b->delta,DELTA_LAYERS*sizeof(DeltaState)) || memcmp(a->ple,b->ple,sizeof(a->ple))) return 0;
     for (int i=0; i<10; i++) {
