@@ -162,6 +162,55 @@ static int hc_mix(const Q4Matrix *hc,const float *normalized,int n,
     return 0;
 }
 
+struct CopyTask { void *dst; const void *src; size_t bytes; };
+static pthread_mutex_t copy_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t copy_ready=PTHREAD_COND_INITIALIZER;
+static pthread_cond_t copy_done=PTHREAD_COND_INITIALIZER;
+static CopyTask copy_tasks[8];
+static int copy_count,copy_next,copy_remaining,copy_threads;
+static pthread_once_t copy_once=PTHREAD_ONCE_INIT;
+
+static void *copy_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&copy_lock);
+        while (copy_next==copy_count) pthread_cond_wait(&copy_ready,&copy_lock);
+        int i=copy_next++;
+        CopyTask t=copy_tasks[i];
+        pthread_mutex_unlock(&copy_lock);
+        memcpy(t.dst,t.src,t.bytes);
+        pthread_mutex_lock(&copy_lock);
+        if (--copy_remaining==0) pthread_cond_signal(&copy_done);
+        pthread_mutex_unlock(&copy_lock);
+    }
+    return nullptr;
+}
+
+static void copy_start(void) {
+    for (int i=0;i<4;i++) {
+        pthread_t id;
+        if (pthread_create(&id,nullptr,copy_worker,nullptr)==0) {
+            pthread_detach(id);
+            copy_threads++;
+        }
+    }
+}
+
+static void parallel_copy(CopyTask *tasks,int n) {
+    if (n<=0) return;
+    pthread_once(&copy_once,copy_start);
+    if (copy_threads<=0) {
+        for (int i=0;i<n;i++) memcpy(tasks[i].dst,tasks[i].src,tasks[i].bytes);
+        return;
+    }
+    pthread_mutex_lock(&copy_lock);
+    for (int i=0;i<n;i++) copy_tasks[i]=tasks[i];
+    copy_count=n; copy_next=0; copy_remaining=n;
+    pthread_cond_broadcast(&copy_ready);
+    while (copy_remaining>0) pthread_cond_wait(&copy_done,&copy_lock);
+    pthread_mutex_unlock(&copy_lock);
+}
+
 static pthread_mutex_t cache_lock=PTHREAD_MUTEX_INITIALIZER;
 struct CacheEntry { int layer,id; uint64_t stamp; };
 static int cache_enabled,cache_whole_layers,cache_capacity;
@@ -207,9 +256,16 @@ static int cache_upload(int slot,int id,const Q4Matrix *banks) {
         cache_stage_used=0;
     }
     unsigned char *stage=cache_stage+cache_stage_used;
-    memcpy(stage,banks[0].data+(long)id*512*hg,cache_component);
-    memcpy(stage+cache_component,banks[1].data+(long)id*512*hu,cache_component);
-    memcpy(stage+2*cache_component,banks[2].data+(long)id*2048*hd,cache_component);
+    size_t half=cache_component/2;
+    CopyTask jobs[6]={
+        {stage,banks[0].data+(long)id*512*hg,half},
+        {stage+half,banks[0].data+(long)id*512*hg+half,cache_component-half},
+        {stage+cache_component,banks[1].data+(long)id*512*hu,half},
+        {stage+cache_component+half,banks[1].data+(long)id*512*hu+half,cache_component-half},
+        {stage+2*cache_component,banks[2].data+(long)id*2048*hd,half},
+        {stage+2*cache_component+half,banks[2].data+(long)id*2048*hd+half,cache_component-half}
+    };
+    parallel_copy(jobs,6);
     auto stream=worker.stream;
     size_t off=(size_t)slot*cache_component;
     if (failed(hipMemcpyAsync(cache_gate+off,stage,cache_component,hipMemcpyHostToDevice,stream)) ||
