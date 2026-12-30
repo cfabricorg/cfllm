@@ -105,8 +105,8 @@ int main(int argc,char **argv) {
         if (api->moe(banks,x,2,r.ids,r.widths,r.weights,y)) return 1;
     } else {
         float h[16*512];
-        simulate(16*512,[&]{q4hip::gate_up(banks[0].data,banks[1].data,x,h,r);});
-        simulate(2*2048,[&]{q4hip::down(banks[2].data,h,y,r);});
+        simulate(16*512,[&]{q4hip::gate_up<GG_Q3_K>(banks[0].data,banks[1].data,x,h,r);});
+        simulate(2*2048,[&]{q4hip::down<GG_Q3_K>(banks[2].data,h,y,r);});
     }
     for (int t=0;t<2;t++) {
         float ref[2048]={};
@@ -121,7 +121,30 @@ int main(int argc,char **argv) {
         }
         for (int i=0;i<2048;i++) check(y[t*2048+i],ref[i]);
     }
+    Q4Matrix xs[]={matrix(GG_IQ4_XS,512,2048,3,7),matrix(GG_IQ4_XS,512,2048,3,8),
+                   matrix(GG_IQ4_XS,2048,512,3,9)};
+    if (api) {
+        if (api->moe(xs,x,2,r.ids,r.widths,r.weights,y)) return 1;
+    } else {
+        float h[16*512];
+        simulate(16*512,[&]{q4hip::gate_up<GG_IQ4_XS>(xs[0].data,xs[1].data,x,h,r);});
+        simulate(2*2048,[&]{q4hip::down<GG_IQ4_XS>(xs[2].data,h,y,r);});
+    }
+    for (int t=0;t<2;t++) {
+        float ref[2048]={};
+        for (int k=0;k<r.widths[t];k++) {
+            int id=r.ids[8*t+k];
+            float h[512];
+            for (int i=0;i<512;i++) {
+                float g=dot(xs[0],id*512+i,x+t*2048);
+                h[i]=g/(1+expf(-g))*dot(xs[1],id*512+i,x+t*2048);
+            }
+            for (int i=0;i<2048;i++) ref[i]+=r.weights[8*t+k]*dot(xs[2],id*2048+i,h);
+        }
+        for (int i=0;i<2048;i++) check(y[t*2048+i],ref[i]);
+    }
     for (auto w:m) delete[] w.data;
     for (auto w:banks) delete[] w.data;
+    for (auto w:xs) delete[] w.data;
     puts(api ? "Qwen4 HIP plugin passed" : "Qwen4 HIP wave simulation passed");
 }

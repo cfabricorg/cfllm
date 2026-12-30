@@ -220,10 +220,14 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
         if (w!=table && w->t.rank==2 && strcmp(w->t.name,"token_embd.weight"))
             dense+=gguf_bytes(&w->t);
     }
-    for (int l=0;l<40;l++) for (int j=0;j<3;j++) {
-        Weight *w=banks[l][j];
-        if (w->t.type!=GG_Q3_K) bytes[l]=-1;
-        else if (bytes[l]>=0) bytes[l]+=gguf_bytes(&w->t);
+    for (int l=0;l<40;l++) {
+        int type=banks[l][0]->t.type;
+        if (type!=GG_Q3_K && type!=GG_IQ4_XS) { bytes[l]=-1; continue; }
+        for (int j=0;j<3;j++) {
+            Weight *w=banks[l][j];
+            if (w->t.type!=type) bytes[l]=-1;
+            else if (bytes[l]>=0) bytes[l]+=gguf_bytes(&w->t);
+        }
     }
     if (!init || !(backend=init(dense,bytes,workers,&source.moe_layers))) {
         fprintf(stderr,"Qwen4 GGUF requires the Radeon plugin (make hip-plugin) and a HIP device\n");
@@ -231,7 +235,7 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
     }
     source.group=group;
     source.moe=routed;
-    if (!quiet) fprintf(stderr,"Qwen4 GGUF: HIP projections and %d/40 Q3_K expert layers on device 0\n",
+    if (!quiet) fprintf(stderr,"Qwen4 GGUF: HIP projections and %d/40 Q3_K/IQ4_XS expert layers on device 0\n",
                         source.moe_layers);
     return 0;
 }

@@ -81,14 +81,22 @@ static int experts(const Q4Matrix *banks,const float *x,int n,const int *ids,
     Q4Matrix m[3];
     for (int i=0;i<3;i++) {
         m[i]=banks[i];
-        if (m[i].type!=GG_Q3_K || m[i].banks!=m[0].banks ||
+        if (m[i].type!=banks[0].type ||
+            (m[i].type!=GG_Q3_K && m[i].type!=GG_IQ4_XS) ||
+            m[i].banks!=m[0].banks ||
             m[i].cols!=(i==2 ? 512 : 2048) || m[i].rows!=(i==2 ? 2048 : 512) ||
             resident(m[i])) return 1;
     }
     if (begin(x,n*2048)) return 1;
     float *result=worker.device+Worker::inputs,*hidden=result+n*2048;
-    gate_up<<<n*8*512/4,128,0,worker.stream>>>(m[0].data,m[1].data,worker.device,hidden,routes);
-    down<<<n*2048/4,128,0,worker.stream>>>(m[2].data,hidden,result,routes);
+    auto stream=worker.stream;
+    if (m[0].type==GG_IQ4_XS) {
+        gate_up<GG_IQ4_XS><<<n*8*512/4,128,0,stream>>>(m[0].data,m[1].data,worker.device,hidden,routes);
+        down<GG_IQ4_XS><<<n*2048/4,128,0,stream>>>(m[2].data,hidden,result,routes);
+    } else {
+        gate_up<GG_Q3_K><<<n*8*512/4,128,0,stream>>>(m[0].data,m[1].data,worker.device,hidden,routes);
+        down<GG_Q3_K><<<n*2048/4,128,0,stream>>>(m[2].data,hidden,result,routes);
+    }
     if (finish(n*2048)) return 1;
     memcpy(out,worker.host,n*2048*sizeof(float));
     return 0;
