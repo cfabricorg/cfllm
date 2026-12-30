@@ -8,11 +8,14 @@ import random
 import sys
 import tempfile
 
-import torch
-from torch.nn import functional as F
-from safetensors.torch import save_file
-from safetensors import safe_open
-from block_diffusion import Hybrid
+try:
+    import torch
+    from torch.nn import functional as F
+    from safetensors.torch import save_file
+    from safetensors import safe_open
+    from block_diffusion import Hybrid
+except ImportError as error:
+    raise SystemExit(f"Install PyTorch, safetensors and Transformers for adapter training ({error})")
 
 
 def initialize(model, rank):
@@ -153,6 +156,7 @@ def main(argv):
     p.add_argument("model")
     p.add_argument("data", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--tensor-cores", action="store_true", help="use packed Qwen4 projections")
     p.add_argument("--steps", type=int, default=100)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--rank", type=int, default=8)
@@ -173,6 +177,11 @@ def main(argv):
     elif not torch.cuda.is_available():
         p.error("CUDA unavailable, use --cpu")
     try:
+        if args.model == "qwen4":
+            import overtone_train
+            return overtone_train.train(args, tokenizer, examples, publish)
+        if args.tensor_cores:
+            p.error("--tensor-cores requires qwen4")
         root = location(args.model)
         tok = tokenizer(root)
         model = Hybrid(root, "cpu" if args.cpu else "cuda")

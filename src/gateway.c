@@ -1399,7 +1399,7 @@ int inference(int argc,char **argv) {
         fprintf(stderr,"GPT-OSS learning requires local CUDA or HIP generation\n");
         return 1;
     }
-    if (adapter && (cfg.count || cfg.gptoss || cfg.snapshot ||
+    if (adapter && !overtone_dir && (cfg.count || cfg.gptoss || cfg.snapshot ||
                     (cfg.device!=DEVICE_CPU && cfg.device!=DEVICE_CUDA && cfg.device!=DEVICE_HYBRID && cfg.device!=DEVICE_HIP))) {
         fprintf(stderr,"--adapter requires local CPU, CUDA, HIP or hybrid Stories\n");
         return 1;
@@ -1531,7 +1531,12 @@ int inference(int argc,char **argv) {
         if (auto_draft && (mtp!=0 || cfg.dflash))
             use_dflash=auto_dflash(run,limit ? limit : 16);
         if (overtone_dir) {
-            if (q_overtone_load(overtone_dir,bd_width ? bd_width : 8)) {
+            if (!bd_width) bd_width=8;
+            if (adapter && q_overtone_refiner(adapter,bd_width)) {
+                fprintf(stderr,"Expected a trained Qwen4 OVERTONE adapter for block size %d\n",bd_width);
+                return 1;
+            }
+            if (q_overtone_load(overtone_dir,bd_width)) {
                 fprintf(stderr,"OVERTONE requires the full Qwen4 CUDA snapshot and both adapter files. Run cfllm pull overtone.\n");
                 return 1;
             }

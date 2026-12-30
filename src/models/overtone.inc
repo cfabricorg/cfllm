@@ -285,10 +285,63 @@ fail:
     return 1;
 }
 
+// The optional trainable residual operates only on the masked rows.
+// Its four FP32 projections and block width must match overtone_train.py.
+enum { BD_RANK=64 };
+static struct {
+    TensorFile file;
+    int rank;
+    const float *matrix[4];
+} refiner;
+
+int q_overtone_refiner(const char *path,int width) {
+    const char *names[]={"q","k","v","out"};
+    if (tensor_open(&refiner.file,path,0) || refiner.file.count!=4) return 1;
+    int rank=0;
+    for (int i=0;i<4;i++) {
+        char key[64];
+        snprintf(key,sizeof(key),"overtone.refine.%d.%s",width,names[i]);
+        Tensor t;
+        if (tensor_get(&refiner.file,key,&t) || strcmp(t.dtype,"F32") ||
+            t.rank!=2 || (unsigned long)t.data%4) return 1;
+        if (!i) {
+            if (t.shape[0]<4 || t.shape[0]>BD_RANK) return 1;
+            rank=t.shape[0];
+        }
+        if (t.shape[i==3]!=rank || t.shape[i!=3]!=2048 || (rank&(rank-1))) return 1;
+        const float *p=(const float *)t.data;
+        for (int j=0;j<2048*rank;j++) if (!isfinite(p[j])) return 1;
+        refiner.matrix[i]=p;
+    }
+    refiner.rank=rank;
+    return 0;
+}
+
+static void bd_refine(float *x,int n) {
+    float qkv[3][Q_TILE][BD_RANK];
+    int d=refiner.rank;
+    for (int i=0;i<3;i++) for (int j=0;j<d;j++) for (int r=0;r<n;r++)
+        qkv[i][r][j]=cf_dot(x+r*2048,refiner.matrix[i]+j*2048,2048);
+    float scale=1/sqrtf(d);
+    for (int r=0;r<n;r++) {
+        float logits[Q_TILE],high=-INFINITY,total=0,v[BD_RANK];
+        for (int t=0;t<n;t++) {
+            logits[t]=cf_dot(qkv[0][r],qkv[1][t],d)*scale;
+            if (logits[t]>high) high=logits[t];
+        }
+        for (int t=0;t<n;t++) total+=logits[t]=expf(logits[t]-high);
+        memcpy(v,qkv[2][r],d*sizeof(float));
+        for (int t=0;t<n;t++) for (int j=0;j<d;j++)
+            v[j]+=qkv[2][t][j]*(logits[t]/total);
+        for (int j=0;j<2048;j++) x[r*2048+j]+=cf_dot(v,refiner.matrix[3]+j*d,d);
+    }
+}
+
 int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
     float hidden[Q_TILE*2048];
     int n=overtone.width-1;
     if (!ids || !scores || q_overtone_hidden(s,anchor,hidden)) return 1;
+    if (refiner.rank) bd_refine(hidden,n);
     Tensor emb,head;
     const QVocab *selection=q_draft_vocab(s);
     if (q_shared_weights(&emb,&head) || q_project_head(selection,n,&head,hidden,scores,NULL,NULL)) return 1;

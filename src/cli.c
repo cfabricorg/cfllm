@@ -199,6 +199,7 @@ static const Command commands[]={
         "  cfllm train diffusion etc/diffusion-10m.toml TEXT [--cuda] [--steps N]\n"
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
+        "  cfllm train diffusion-adapter qwen4 DATA.jsonl NEW.safetensors [--cuda] [--tensor-cores]\n"
         "  cfllm train diffusion-adapter qwen3.5-base:0.8b DATA.jsonl NEW.safetensors [--steps N]\n"
         "  cfllm diffusion hybrid DIR PROMPT --adapter FILE [--cpu|--cuda]\n"
         "  cfllm diffusion clover DIR PROMPT [--strategy block|spec|ar] [--block-size N]\n"
