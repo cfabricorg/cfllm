@@ -123,6 +123,7 @@ cfllm: src/models/g4chat.h
 SERVER += src/models/flash.c src/models/ftoken.c src/models/fdecode.c src/models/frun.c src/models/fsession.c src/models/fimage.c src/kernels/ggdot.c
 SERVER += src/speculative.c src/prediction.c
 cfllm: src/prediction.h
+cfllm: src/models/overtone.h src/models/overtone.inc
 cfllm: src/models/fsession.h src/models/freply.inc
 cfllm: src/models/fdecode.h src/kernels/flash-metal.h
 cfllm: src/models/flash.h src/models/ftoken.h src/models/bpe.h

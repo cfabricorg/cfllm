@@ -88,9 +88,10 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->draft_time=g->verify_time=g->serial_time=0;
     g->tile_tokens=g->fallback=g->serial=0;
     g->queued=g->delivered=g->tiles=0;
-    int speculate=(dflash_enabled() || q_mtp_enabled()) && q_can_speculate(sampling,limit,q_context-n);
+    int speculate=(dflash_enabled() || q_mtp_enabled() || q_overtone_width()) && q_can_speculate(sampling,limit,q_context-n);
     g->mtp=speculate && q_mtp_enabled();
-    int draft=speculate && !g->mtp;
+    g->overtone=speculate ? q_overtone_width() : 0;
+    int draft=speculate && !g->mtp && !g->overtone;
     // A chat's last prompt tile must run again to predict the first
     // answer with this request's vocabulary. Never save generated rows.
     int edge=prefix ? (n-1)/Q_TILE*Q_TILE : 0;
@@ -116,7 +117,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         else g->lookup.width=0;
     }
     g->scores=malloc((speculate || g->history ? Q_TILE : 1)*width*sizeof(float));
-    if (!g->state || !g->scores || (speculate && !g->mtp && !g->draft)) {
+    if (!g->state || !g->scores || (draft && !g->draft)) {
         q_end(g);
         return -2;
     }
@@ -173,7 +174,7 @@ static int verify_next(QGeneration *g,int anchor) {
     // Entry still requires a full DFlash tile on CUDA. Once the draft
     // cache is live, even one guess plus its target bonus can share a pass.
     int minimum=g->batch || g->mtp ? 2 : 1;
-    if (g->fallback || remaining<minimum) {
+    if (g->fallback || remaining<minimum || (g->overtone && q_context+1-g->pos<g->overtone)) {
         double start=seconds();
         int id=q_step(g->state,anchor,1,g->scores);
         g->serial_time+=seconds()-start;
@@ -184,7 +185,12 @@ static int verify_next(QGeneration *g,int anchor) {
     if (!g->width) {
         double start=seconds();
         int count=1;
-        if (g->mtp) {
+        if (g->overtone) {
+            if (q_overtone_propose(g->state,anchor,g->guesses,g->scores)) return -1;
+            count=g->overtone-1;
+            if (count>=remaining) count=remaining-1;
+            wide=1;
+        } else if (g->mtp) {
             if (q_mtp_propose(g->state,anchor,g->guesses,g->scores)) return -1;
         } else {
             count=remaining-(g->batch ? 1 : 0);
@@ -211,7 +217,7 @@ static int verify_next(QGeneration *g,int anchor) {
         if (n<1) return -1;
         g->tiles++;
         // Drain all committed IDs before switching to the same target state.
-        g->fallback=q_verify_fallback(g->mtp,q_has_tiles(),g->tiles,n,&g->tile_tokens);
+        g->fallback=!g->overtone && q_verify_fallback(g->mtp,q_has_tiles(),g->tiles,n,&g->tile_tokens);
     } else {
         g->ready[0]=q_step_tapped(g->state,anchor,1,g->scores,taps);
         if (g->ready[0]<0) return -1;
@@ -223,7 +229,7 @@ static int verify_next(QGeneration *g,int anchor) {
         start=seconds();
         if (g->mtp) {
             if (q_mtp_append(g->state,g->ready,n-1)) return -1;
-        } else if (dflash_append(g->draft,n)) return -1;
+        } else if (g->draft && dflash_append(g->draft,n)) return -1;
         g->draft_time+=seconds()-start;
     }
     for (int i=0; i<n; i++) {
@@ -275,7 +281,7 @@ int q_next(QGeneration *g,const char **piece) {
     } else {
         if (best<0) {
             int anchor=-best-1;
-            if (g->draft || g->mtp) best=verify_next(g,anchor);
+            if (g->draft || g->mtp || g->overtone) best=verify_next(g,anchor);
             else best=q_step(g->state,anchor,1,g->scores);
         }
         id=choose(g,best,g->scores);
@@ -299,8 +305,8 @@ int q_next(QGeneration *g,const char **piece) {
 void q_report(QGeneration *g,const char *label) {
     if (quiet) return;
     double elapsed=seconds()-g->start;
-    const char *method=g->mtp ? "MTP" : "DFlash2";
-    if (g->draft || g->mtp)
+    const char *method=g->overtone ? "OVERTONE" : g->mtp ? "MTP" : "DFlash2";
+    if (g->draft || g->mtp || g->overtone)
         fprintf(stderr,"%s blocks=%d proposed=%d accepted=%d corrections=%d bonus=%d tiles=%d draft=%.1f ms verify=%.1f ms\n",
                 method,g->blocks,g->proposals,g->hits,g->corrections,g->bonuses,g->tiles,
                 g->draft_time*1000,g->verify_time*1000);

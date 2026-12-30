@@ -770,6 +770,8 @@ int inference(int argc,char **argv) {
     long flash_budget=0;
     const char *image=NULL,*projector=NULL;
     int thinking=-1;
+    const char *overtone_dir=NULL;
+    int bd_width=0;
     int args=1, automatic=0, dflash=-1, mtp=-1, expert_mass=-1, tensor_cores=-1, warmup=-1;
     for (int i=1; i<argc; i++) {
         if (!strcmp(argv[i],"-h") || !strcmp(argv[i],"--help")) {
@@ -866,6 +868,17 @@ int inference(int argc,char **argv) {
             }
             *budget=n>2147483647 ? 2147483647 : (int)n;
         }
+        else if (!strcmp(argv[i],"--diffusion")) {
+            if (overtone_dir || !argv[++i] || !*argv[i]) return 1;
+            overtone_dir=!strcmp(argv[i],"overtone") ? "build/models/overtone" : argv[i];
+        }
+        else if (!strcmp(argv[i],"--block-size")) {
+            if (bd_width || !argv[++i] || (strcmp(argv[i],"4") && strcmp(argv[i],"8"))) {
+                fprintf(stderr,"Use --block-size 4 or 8 with --diffusion overtone\n");
+                return 1;
+            }
+            bd_width=atoi(argv[i]);
+        }
         else if (!strcmp(argv[i],"--mtp") || !strcmp(argv[i],"--no-mtp")) {
             if (mtp>=0) { fprintf(stderr,"Specify only one MTP override\n"); return 1; }
             mtp=!strcmp(argv[i],"--mtp");
@@ -958,6 +971,7 @@ int inference(int argc,char **argv) {
     if (inspect && expert_mass>=0) { fprintf(stderr,"Expert routing overrides require generation\n"); return 1; }
     if (inspect && (device>=0 || automatic)) { fprintf(stderr,"Device selection requires generation\n"); return 1; }
     const char *path = run || inspect ? argv[2] : argc == 2 ? argv[1] : "etc/cfllm.toml";
+    if (!strcmp(path,"qwen4")) path="etc/qwen4.toml";
     char cache[1024];
     if ((run || inspect) && !(path=model_path(path,cache))) return 1;
     char projector_path[1024];
@@ -1024,6 +1038,14 @@ int inference(int argc,char **argv) {
     if (!inspect && controls && vocab) {
         fprintf(stderr,"Use an ID or group selection instead of a numeric row budget with --drop-caps\n");
         return 1;
+    }
+    if (overtone_dir || bd_width) {
+        if (!overtone_dir || !cfg.snapshot || inspect || dflash>=0 || mtp>=0 || vocab ||
+            draft_vocab || selection || controls || examples || learn || cfg.learn[0]) {
+            fprintf(stderr,"Use --diffusion overtone with a full CUDA Qwen4 profile and no other draft or vocabulary limits\n");
+            return 1;
+        }
+        dflash=mtp=0;
     }
     if (selection || (!inspect && controls)) {
         if (inspect || cfg.count || (cfg.profile==PROFILE_INKLING && !cfg.native_ink) ||
@@ -1508,7 +1530,12 @@ int inference(int argc,char **argv) {
         q_threads(cfg.threads);
         if (auto_draft && (mtp!=0 || cfg.dflash))
             use_dflash=auto_dflash(run,limit ? limit : 16);
-        if (use_mtp) {
+        if (overtone_dir) {
+            if (q_overtone_load(overtone_dir,bd_width ? bd_width : 8)) {
+                fprintf(stderr,"OVERTONE requires the full Qwen4 CUDA snapshot and both adapter files. Run cfllm pull overtone.\n");
+                return 1;
+            }
+        } else if (use_mtp) {
             if (q_mtp_load()) {
                 fprintf(stderr,"MTP requires the full Qwen4 target with one BF16 prediction layer\n");
                 return 1;
@@ -1532,7 +1559,7 @@ int inference(int argc,char **argv) {
         if (bench_stats) bench_stats->load_s=setup;
         if (automatic && !quiet)
             fprintf(stderr,"Qwen4 setup: %.3f s before prefill, %s, up to %d CPU threads, %s\n",
-                    setup,q_backend(),cfg.threads,use_mtp ? "MTP" : use_dflash ? "DFlash2" : "no draft model");
+                    setup,q_backend(),cfg.threads,overtone_dir ? "OVERTONE" : use_mtp ? "MTP" : use_dflash ? "DFlash2" : "no draft model");
         if (console) return converse(console,LOCAL_QWEN,16);
         if (run) return q_run(argv[3],limit ? limit : 16,&cfg.sampling);
         if (warmup<0) warmup=automatic ? q_on_cuda() : cfg.warmup;

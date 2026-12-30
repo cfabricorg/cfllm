@@ -187,3 +187,24 @@ export proc cf_hc_add(x: c_ptr(real(32)), block: c_ptrConst(real(32)),
         forall i in 0..<2048 do x[base+i] += scale*block[i];
     }
 }
+
+// Coupled block sampler. These weights are ordinary RMSNorm gains,
+// whereas the decoder's Gemma-style gains are offsets from one.
+export proc cf_sampler_norm(x: c_ptr(real(32)), w: c_ptrConst(uint(16)), n: int(32)) {
+    const ss = + reduce [i in 0..<n] x[i]*x[i];
+    const scale = 1.0:real(32) / sqrt(ss/n:real(32)+1e-6:real(32));
+    forall i in 0..<n do x[i] = x[i]*scale*__builtin_cfabric_bf16(w[i]);
+}
+
+export proc cf_sampler_gru(h: c_ptr(real(32)), x: c_ptrConst(real(32)),
+                           y: c_ptrConst(real(32)), bx: c_ptrConst(real(32)),
+                           by: c_ptrConst(real(32))) {
+    forall i in 0..<1024 {
+        const r = 1.0:real(32)/(1.0:real(32)+exp(-(x[i]+bx[i]+y[i]+by[i])));
+        const j = i+1024;
+        const z = 1.0:real(32)/(1.0:real(32)+exp(-(x[j]+bx[j]+y[j]+by[j])));
+        const k = i+2048;
+        const u = 2.0:real(32)/(1.0:real(32)+exp(-2.0:real(32)*(x[k]+bx[k]+r*(y[k]+by[k]))))-1.0:real(32);
+        h[i] = u + z*(h[i]-u);
+    }
+}

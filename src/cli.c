@@ -348,6 +348,8 @@ static void options(void) {
          "  --tensor-cores  --no-tensor-cores  Toggle lower-precision CUDA projections\n"
          "\nQwen4\n"
          "  --dflash  --no-dflash           Toggle DFlash2 instead of MTP\n"
+         "  --diffusion overtone|DIR        Use full Qwen4 CUDA with block drafts (4 or 8)\n"
+         "  --block-size 4|8                OVERTONE block width including the anchor\n"
          "  --draft-vocab N                 Limit DFlash2 proposal rows (minimum 4096)\n"
          "  --expert-mass P                 Keep 50 to 99% of top-eight mass (approximate)\n"
          "  --no-expert-mass                Use all eight experts");
@@ -462,7 +464,7 @@ int main(int argc,char **argv) {
         } else if (!cmd && (command(s) || !strcmp(s,"help"))) cmd=i;
         else if (cmd==1 && !strcmp(argv[1],"inspect") && !strcmp(s,"--vocab")) continue;
         else if (!strcmp(s,"-n") || !strcmp(s,"-p") || !strcmp(s,"-c") || !strcmp(s,"--context") ||
-                 !strcmp(s,"--steps") || !strcmp(s,"--block-size") || !strcmp(s,"--mode") ||
+                 !strcmp(s,"--diffusion") || !strcmp(s,"--steps") || !strcmp(s,"--block-size") || !strcmp(s,"--mode") ||
                  !strcmp(s,"--temperature") || !strcmp(s,"--threshold") || !strcmp(s,"--seed") ||
                  !strcmp(s,"--system") || !strcmp(s,"--adapter") || !strcmp(s,"--vocab") ||
                  !strcmp(s,"--draft-vocab") || !strcmp(s,"--expert-mass") || !strcmp(s,"--threads") ||

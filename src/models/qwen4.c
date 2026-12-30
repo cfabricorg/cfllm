@@ -2,6 +2,7 @@
 // Qwen4-35B-A3B native checkpoint CPU and CUDA decoder.
 #include "safetensors.h"
 #include "qwen4.h"
+#include "overtone.h"
 #include "q4gguf.h"
 #include "qindex.h"
 #include "qroute.h"
@@ -397,6 +398,7 @@ typedef struct {
     const void *mix_down,*mix_up;
     float *mix_injection;
     Q4Pending *pending;
+    BDLayer *bd;
 } Layer;
 
 static Index model;
@@ -1146,6 +1148,10 @@ static int moe(int n, Layer *f, float *x, float *out) {
         bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
         bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
         bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
+    if (f->bd) {
+        Tensor *m=f->bd->mlp;
+        router=m[0]; gate=m[1]; up=m[2]; down=m[3]; shared=m[4];
+    }
     if (gpu && f->mixer && f->number!=MTP_LAYER && !expert_policy.masked[f->number] && cuda_routing()) {
         CudaRoutes r;
         if (cuda_route_project(n,f->mixer,x,router.data,router.shape[0],shared.data,
@@ -1641,7 +1647,7 @@ static void pool_key(KV *kv,const float *key,float *knorm,int pos) {
 static _Thread_local float *index_scores;
 static _Thread_local int score_capacity;
 
-static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *selected) {
+static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *selected,int query_pos) {
     float q[Q_TILE*512];
     int limits[Q_TILE];
     int stride=(pos+n)/Q_GROUP;
@@ -1670,7 +1676,7 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
             continue;
         }
         float *query=q+r*512;
-        for (int h=0; h<512; h+=128) rope_norm(query+h,index+r*640+h,norm,pos+r,128);
+        for (int h=0; h<512; h+=128) rope_norm(query+h,index+r*640+h,norm,query_pos+r,128);
         if (r>=first) continue;
         if (metal && limits[r]>=16384) {
             if (metal->score(query,kv->metal_index,index_scores,limits[r])) return 1;
@@ -1734,6 +1740,10 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         bf16(l,ATTN "q_norm.weight",&qn,256,0) ||
         bf16(l,ATTN "k_norm.weight",&kn,256,0)) return 1;
     AttentionWork local;
+    if (l->bd) {
+        Tensor *a=l->bd->attn;
+        q=a[0]; k=a[1]; v=a[2]; o=a[3];
+    }
     AttentionWork *work=l->attention ? l->attention : &local;
     float *queries=work->inputs.attention.queries, all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
     // The persistent ARM64 CUDA path rotates keys directly in the KV cache.
@@ -1750,9 +1760,29 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
                        pos,Q_GROUP+Q_TILE,&work->launch)) return 1;
     }
     int *selected=work->inputs.attention.selected;
-    if (kv->index) for (int r=0; r<n; r++)
+    if (!l->bd && kv->index) for (int r=0; r<n; r++)
         pool_key(kv,index+(r+1)*stride-128,ik,pos+r);
-    if (search && select_rows(kv,index,iq,pos,n,selected)) return 1;
+    if (l->bd) {
+        // Keep only completed index groups. The active block is always
+        // visible, including future slots. Do not pool any draft keys.
+        if (search) {
+            for (int r=0;r<n;r++) {
+                int *list=selected+r*ATTENTION_STRIDE;
+                if (pos>Q_VISIBLE) {
+                    if (select_rows(kv,index+r*640,iq,pos-1,1,list,pos+r)) return 1;
+                    if (list[0]>Q_VISIBLE-n) list[0]=Q_VISIBLE-n;
+                } else {
+                    list[0]=Q_VISIBLE-n;
+                    for (int t=0;t<list[0];t++) list[t+1]=t;
+                }
+                for (int t=0;t<n;t++) list[++list[0]]=pos+t;
+            }
+        } else for (int r=0;r<n;r++) {
+            int *list=selected+r*ATTENTION_STRIDE;
+            list[0]=pos+n;
+            for (int t=0;t<pos+n;t++) list[t+1]=t;
+        }
+    } else if (search && select_rows(kv,index,iq,pos,n,selected,pos)) return 1;
     if (!device_rope) {
         widen(knorm,kn.data,256);
         if (out) widen(qnorm,qn.data,256);
@@ -1772,6 +1802,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (!out) { kv->mirror=0; return 0; }
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
+        if (l->bd) return cuda_bd_attention(n,queries,kv->keys,kv->values,pos+n,selected,&projection);
         return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,
                               NULL,&projection,l->attention ? &work->launch : NULL);
     }
@@ -1909,6 +1940,7 @@ static int ple(Layer *l,QState *s,const int *ids,int n,float *streams) {
     }
     Projection ops[]={{input,&p->key,keys},{input,&p->value,values}};
     if (q_projections(n,ops,2)) return 1;
+    if (l->bd) memset(values+2048,0,(n-1)*2048*sizeof(float));
     // The next mixer has not used its normalized rows yet. Keep gated
     // values there and replace each consumed key row with its normalized input.
     float *tile=gpu && n>1 ? l->normalized : NULL;
@@ -2120,6 +2152,8 @@ static void residual(int n,CudaMixer *next,float *x,float *out,float *injection)
 #endif
     for (int r=0; r<n; r++) cf_hc_add(x+r*8192,out+r*2048,injection+r*4);
 }
+
+#include "overtone.inc"
 
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    int *predictions,const DeltaRecord *trial) {
