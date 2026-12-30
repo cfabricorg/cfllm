@@ -86,6 +86,6 @@ static int hip_resident(const void *host,size_t bytes,size_t budget,void **resul
     }
     if (hip_waiters) pthread_cond_broadcast(&hip_published);
     pthread_mutex_unlock(&hip_writer);
-    return failed ? 1 : 0;
+    return failed ? -1 : 0;
 }
 #endif
