@@ -111,43 +111,6 @@ inline float4 g4_scales(device const uchar *p,uint pair) {
     return float4(scale,sub);
 }
 
-// Decode four Q4_K rows together. Each lane handles 16 packed bytes,
-// split into two 16-element vectors. Scale the activations once so the
-// nibbles can stay at their native bit positions for all four rows.
-kernel void g4_q4(device const uchar *w [[buffer(0)]],device const float4 *x [[buffer(1)]],
-    device float4 *out [[buffer(2)]],constant uint &cols [[buffer(3)]],
-    uint tid [[thread_position_in_grid]]) {
-    uint row=tid/32*4,lane=tid%32,stride=cols/256*144;
-    uint block=lane/8,pair=(lane%8)/2,off=(lane%2)*4;
-    w+=row*stride+144*block;
-    x+=block*64+pair*16+off;
-    float4 sum=0;
-    for (uint col=block*256;col<cols;col+=1024,w+=576,x+=256) {
-        float4 lo[4],hi[4];
-        float2 bias=0;
-        for (uint j=0;j<4;j++) {
-            lo[j]=x[j];
-            hi[j]=x[8+j];
-            bias+=float2(dot(lo[j],float4(1)),dot(hi[j],float4(1)));
-            lo[j]*=float4(1,1.f/256,1,1.f/256);
-            hi[j]*=float4(1.f/16,1.f/4096,1.f/16,1.f/4096);
-        }
-        for (uint r=0;r<4;r++) {
-            device const uchar *p=w+r*stride;
-            float4 params=g4_scales(p,pair);
-            float2 acc=0;
-            for (uint j=0;j<4;j++) {
-                ushort4 h=((device const ushort2 *)(p+16))[pair*8+off+j].xxyy;
-                acc+=float2(dot(lo[j],float4(h&ushort4(15,3840,15,3840))),
-                            dot(hi[j],float4(h&ushort4(240,61440,240,61440))));
-            }
-            sum[r]+=dot(acc,params.xy)-dot(bias,params.zw);
-        }
-    }
-    float4 total=simd_sum(sum);
-    if (!lane) out[row/4]=total;
-}
-
 // Reuse each packed byte and its two scale/min pairs across both
 // 32-column groups. The final fragment overlaps the preceding one
 // for partial tiles. Store only its new tokens.

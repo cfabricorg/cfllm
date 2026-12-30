@@ -19,15 +19,6 @@ inline float4 q4_scales(device const uchar *p,uint pair) {
     return float4(scale,sub);
 }
 
-inline float4x4 q4_pair(device const uchar *p,uint lane,bool wide) {
-    float4 params=q4_scales(p,lane/8);
-    float2 lo=params.xz,hi=params.yw;
-    device const uchar4 *bytes=(device const uchar4 *)(p+16+4*lane);
-    uchar4 pair=bytes[0], more=wide ? bytes[1] : uchar4(0);
-    return float4x4(float4(pair&15)*lo.x-lo.y,float4(pair>>4)*hi.x-hi.y,
-                    float4(more&15)*lo.x-lo.y,float4(more>>4)*hi.x-hi.y);
-}
-
 constant uint format [[function_constant(0)]];
 constant uint batch [[function_constant(1)]];
 kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *x [[buffer(1)]],
@@ -38,7 +29,7 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     if (shape.w>1) {
         // Matrices with the same input, stride and quantization share a
         // grid. A SIMD group always stays within a single matrix.
-        uint group=batch>12 ? 16 : (format==8 || (format==12 && batch>1) ? 4 : 2);
+        uint group=batch>12 ? 16 : (format==8 || format==12 ? 4 : 2);
         uint index=1;
         while (index<shape.w && row>=jobs[index].x) index++;
         uint4 job=jobs[index];
@@ -156,18 +147,62 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
         }
         return;
     }
-    if (format==12 && batch>1) {
+    // A lane shares the scaled activations and their sums across four
+    // rows. Leave the quantized nibbles in place and compensate for
+    // their bit positions in the activation factors.
+    if (format==12 && batch==1) {
+        row*=4;
+        if (row>=shape.x) return;
+        uint cols=shape.y,stride=shape.z;
+        device const float4 *v=(device const float4 *)x;
+        uint block=lane/8,pair=(lane%8)/2,off=(lane%2)*4;
+        w+=row*stride+144*block;
+        v+=block*64+pair*16+off;
+        float4 sum=0;
+        for (uint col=block*256;col<cols;col+=1024,w+=576,v+=256) {
+            float4 lo[4],hi[4];
+            float2 bias=0;
+            for (uint j=0;j<4;j++) {
+                lo[j]=v[j];
+                hi[j]=v[8+j];
+                bias+=float2(dot(lo[j],float4(1)),dot(hi[j],float4(1)));
+                lo[j]*=float4(1,1.f/256,1,1.f/256);
+                hi[j]*=float4(1.f/16,1.f/4096,1.f/16,1.f/4096);
+            }
+            for (uint r=0;r<4;r++) {
+                device const uchar *p=w+r*stride;
+                float4 params=q4_scales(p,pair);
+                float2 acc=0;
+                for (uint j=0;j<4;j++) {
+                    ushort4 h=((device const ushort2 *)(p+16))[pair*8+off+j].xxyy;
+                    acc+=float2(dot(lo[j],float4(h&ushort4(15,3840,15,3840))),
+                                dot(hi[j],float4(h&ushort4(240,61440,240,61440))));
+                }
+                sum[r]+=dot(acc,params.xy)-dot(bias,params.zw);
+            }
+        }
+        float4 total=simd_sum(sum);
+        if (!lane) *(device float4 *)(out+row)=total;
+        return;
+    }
+    if (format==12) {
         row*=4;
         if (row>=shape.x) return;
         w+=row*shape.z;
         uint g=2*(lane/8);
         float4 sum[FLASH_METAL_ROWS]={};
         for (uint col=0;col<shape.y;col+=256,w+=144) {
-            float4x4 a[4];
-            for (uint r=0;r<4;r++) a[r]=q4_pair(w+r*shape.z,lane,false);
+            float4 lo[4],hi[4];
+            for (uint r=0;r<4;r++) {
+                device const uchar *p=w+r*shape.z;
+                float4 params=q4_scales(p,lane/8);
+                uchar4 pair=*(device const uchar4 *)(p+16+4*lane);
+                lo[r]=float4(pair&15)*params.x-params.z;
+                hi[r]=float4(pair>>4)*params.y-params.w;
+            }
             for (uint t=0;t<batch;t++) {
                 device const float4 *v=(device const float4 *)(x+t*shape.y+col+32*g)+lane%8;
-                for (uint r=0;r<4;r++) sum[t][r]+=dot(a[r][0],v[0])+dot(a[r][1],v[8]);
+                for (uint r=0;r<4;r++) sum[t][r]+=dot(lo[r],v[0])+dot(hi[r],v[8]);
             }
         }
         for (uint t=0;t<batch;t++) {
@@ -180,41 +215,26 @@ kernel void packed_rows(device const uchar *w [[buffer(0)]],device const float *
     if (row>=shape.x) return;
     w+=row*shape.z;
     float2 sum[FLASH_METAL_ROWS]={};
-    if (format==12) {
-        // For decode, split the SIMD group across two superblocks to
-        // amortize each scale/min pair over sixteen weights per lane.
-        uint l=(lane%16)*2,g=2*(l/8);
-        w+=144*(lane/16);
-        for (uint col=256*(lane/16);col<shape.y;col+=512,w+=288) {
-            float4x4 a=q4_pair(w,l,true), b=q4_pair(w+shape.z,l,true);
-            for (uint t=0;t<batch;t++) {
-                device const float4 *v=(device const float4 *)(x+t*shape.y+col+32*g)+l%8;
-                sum[t]+=float2(dot(a[0],v[0])+dot(a[1],v[8])+dot(a[2],v[1])+dot(a[3],v[9]),
-                               dot(b[0],v[0])+dot(b[1],v[8])+dot(b[2],v[1])+dot(b[3],v[9]));
-            }
+    // Each high byte completes four nibbles spaced 32 columns apart.
+    uint h=(lane/8)%2, j=4*(lane%8);
+    for (uint col=256*(lane/16);col<shape.y;col+=512,w+=420) {
+        float4 w0[2],w1[2],w2[2],w3[2];
+        for (uint r=0;r<2;r++) {
+            device const uchar *base=w+r*shape.z+210*(lane/16);
+            device const uchar *p=base+64*h+j;
+            uchar4 a=*(device const packed_uchar4 *)p, b=*(device const packed_uchar4 *)(p+32);
+            uchar4 c=*(device const packed_uchar4 *)(base+128+32*h+j);
+            device const char *s=(device const char *)(base+192)+8*h+j/16;
+            float d=fp16_at(base+208);
+            w0[r]=(float4((a&15)|((c&3)<<4))-32.f)*(d*s[0]);
+            w1[r]=(float4((b&15)|((c&12)<<2))-32.f)*(d*s[2]);
+            w2[r]=(float4((a>>4)|(c&48))-32.f)*(d*s[4]);
+            w3[r]=(float4((b>>4)|((c&192)>>2))-32.f)*(d*s[6]);
         }
-    } else {
-        // Each high byte completes four nibbles spaced 32 columns apart.
-        uint h=(lane/8)%2, j=4*(lane%8);
-        for (uint col=256*(lane/16);col<shape.y;col+=512,w+=420) {
-            float4 w0[2],w1[2],w2[2],w3[2];
-            for (uint r=0;r<2;r++) {
-                device const uchar *base=w+r*shape.z+210*(lane/16);
-                device const uchar *p=base+64*h+j;
-                uchar4 a=*(device const packed_uchar4 *)p, b=*(device const packed_uchar4 *)(p+32);
-                uchar4 c=*(device const packed_uchar4 *)(base+128+32*h+j);
-                device const char *s=(device const char *)(base+192)+8*h+j/16;
-                float d=fp16_at(base+208);
-                w0[r]=(float4((a&15)|((c&3)<<4))-32.f)*(d*s[0]);
-                w1[r]=(float4((b&15)|((c&12)<<2))-32.f)*(d*s[2]);
-                w2[r]=(float4((a>>4)|(c&48))-32.f)*(d*s[4]);
-                w3[r]=(float4((b>>4)|((c&192)>>2))-32.f)*(d*s[6]);
-            }
-            for (uint t=0;t<batch;t++) {
-                device const float4 *v=(device const float4 *)(x+t*shape.y+col+128*h+j);
-                for (uint r=0;r<2;r++)
-                    sum[t][r]+=dot(w0[r],v[0])+dot(w1[r],v[8])+dot(w2[r],v[16])+dot(w3[r],v[24]);
-            }
+        for (uint t=0;t<batch;t++) {
+            device const float4 *v=(device const float4 *)(x+t*shape.y+col+128*h+j);
+            for (uint r=0;r<2;r++)
+                sum[t][r]+=dot(w0[r],v[0])+dot(w1[r],v[8])+dot(w2[r],v[16])+dot(w3[r],v[24]);
         }
     }
     for (uint t=0;t<batch;t++) {

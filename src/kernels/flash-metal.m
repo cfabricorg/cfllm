@@ -98,7 +98,7 @@ static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
 
 static int rows_per_simd(int type,int n) {
     if (n>12) return 16;
-    return type==GG_Q8_0 || (type==GG_Q4_K && n>1) ? 4 : 2;
+    return type==GG_Q8_0 || type==GG_Q4_K ? 4 : 2;
 }
 
 static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n,int first,int dst) {

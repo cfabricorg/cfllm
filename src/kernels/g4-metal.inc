@@ -3,7 +3,7 @@
 #include "g4-metal.h"
 _Static_assert(G4_METAL_TILE<=FLASH_METAL_ROWS,"Metal batch too large");
 
-static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4Q4,g4Prompt[3];
+static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4Prompt[3];
 static Buffer g4Cache[G4_LAYERS];
 
 static FlashMatrix g4_matrix(const G4Matrix *m) {
@@ -23,10 +23,16 @@ static int g4_project(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix **
             if (bind_weight(enc,w,0)) return 1;
             [enc setBuffer:x offset:0 atIndex:1];
             [enc setBuffer:out offset:dst*4 atIndex:2];
-            unsigned shape[]={w->cols,w->rows,n,0};
+            // The shared decode kernel takes the packed_rows job header.
+            unsigned shape[]={w->rows,w->cols,w->stride,1};
+            if (n>1) {
+                shape[0]=w->cols;
+                shape[1]=w->rows;
+                shape[2]=n;
+            }
             [enc setBytes:shape length:sizeof(shape) atIndex:3];
             // Gemma rows are multiples of 256, including compact FFNs.
-            [enc setComputePipelineState:n==1 ? g4Q4 : g4Prompt[(n-1)/8]];
+            [enc setComputePipelineState:n==1 ? packed[GG_Q4_K][1] : g4Prompt[(n-1)/8]];
             [enc dispatchThreadgroups:MTLSizeMake(w->rows/8,1,1) threadsPerThreadgroup:MTLSizeMake(n==1 ? 64 : 32,1,1)];
         } else if (encode_rows_at(enc,w,x,out,n,0,dst)) return 1;
         dst+=w->rows*n;
@@ -134,7 +140,6 @@ const G4Metal *g4_metal_open_v1(const G4Model *m,int cap) {
             {&g4Prepare,@"g4_prepare",0,0},
             {&g4Post,@"g4_post",0,0},
             {&g4Geglu,@"g4_geglu",0,0},
-            {&g4Q4,@"g4_q4",0,0},
             {&g4Prompt[0],@"g4_prompt_q4",0,1},
             {&g4Prompt[1],@"g4_prompt_q4",0,2},
             {&g4Prompt[2],@"g4_prompt_q4",0,3},

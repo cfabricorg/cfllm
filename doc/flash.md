@@ -96,8 +96,9 @@ Up to 24 prompt positions share a pass over each matrix in the shared
 Metal workspace. For 13–24 positions, each SIMD group multiplies sixteen
 packed Q8_0, Q4_K or Q6_K rows by blocks of eight tokens using FP32 matrix
 instructions. Host staging still uses up to eight positions.
-For smaller batches each SIMD group shares inputs across four Q8_0 rows, two Q6_K rows,
-or four Q4_K rows for prompts and two for single-token decode. A batch can cross the end of chat history and keep
+For smaller batches each SIMD group shares inputs across four Q8_0 or
+Q4_K rows, or two Q6_K rows. Q4_K decode shares scaled activations and
+their sums across all four rows. A batch can cross the end of chat history and keep
 that intermediate state for the next turn. Verification keeps four
 intermediate states for rollback.
 
