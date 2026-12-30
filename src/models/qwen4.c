@@ -1807,7 +1807,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (!out) { kv->mirror=0; return 0; }
     if (gpu) {
         CudaOutput projection={o.data,out,2048,4096};
-        if (l->bd) return cuda_bd_attention(n,queries,kv->keys,kv->values,pos+n,selected,&projection);
+        if (l->bd) return cuda_bd_attention(n,queries,kv->keys,kv->values,pos+n,selected,&projection,l->attention ? &work->launch : NULL);
         return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,
                               NULL,&projection,l->attention ? &work->launch : NULL);
     }

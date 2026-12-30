@@ -976,8 +976,13 @@ static int block_delta(void) {
     for (int i=0;i<HISTORY_FLOATS;i++) state.history[i]=(i%31-15)*.01f;
     memcpy(&saved,&state,sizeof(state));
     for (int n=4;n<=8;n+=4) {
-        if (cuda_bd_delta(n,x,z,&state,filter,cal,norm,out,NULL) ||
+        AttentionLaunch queued;
+        float scales[32];
+        for (int i=0;i<32;i++) scales[i]=i-12;
+        if (cuda_bd_delta(n,x,z,&state,filter,cal,norm,scales,out,NULL,n==8 ? &queued : NULL) ||
+            (n==8 && cuda_worker_wait()) ||
             memcmp(&state,&saved,sizeof(state))) return 1;
+        for (int i=0;i<32;i++) if (different(scales[i],i<4*n ? 2/(1+exp(-.25*(i-12))) : i-12)) return 1;
         for (int t=0;t<n;t++) for (int c=0;c<W;c++) {
             double u=0;
             for (int j=-3;j<=3 && t+j<n;j++)

@@ -47,6 +47,8 @@ static int bd_merge(TensorFile *f,Layer *l,const char *name,int r,int c,Tensor *
     snprintf(key,sizeof(key),"@%s.weight",name);
     if (bf16(l,key,w,r,c)) return 1;
     void *merged=malloc(w->bytes);
+    // Fault in the destination on CPU before the first mapped GPU write.
+    if (merged) memset(merged,0,w->bytes);
     if (!merged || cuda_bd_merge(w->data,a.data,b.data,merged,r,c,rank)) {
         free(merged);
         return 1;
@@ -217,16 +219,23 @@ static int bd_sample(const QVocab *selection,int anchor,int n,float *hidden,floa
 
 static int bd_delta(Layer *l,DeltaState *state,int n,float *input,float *out) {
     BDLayer *p=l->bd;
-    float raw[8192*Q_TILE],z[4096*Q_TILE];
+    float *raw=l->attention->inputs.delta.qkvz,*z=raw+n*8192;
     // Packed projections and the read-only convolution can run back to
-    // back. Their descriptor arrays live through cuda_bd_delta's wait.
+    // back. Worker scratch remains live through the next routing wait.
     l->mixer->tiled_qkv=p->packed[0];
     l->mixer->tiled_z=p->packed[1];
     l->mixer->async_qkv=p->packed[0]!=NULL;
     Projection ops[]={{input,p->attn,raw},{input,p->attn+1,z}};
     CudaOutput projection={p->attn[2].data,out,2048,4096};
+    float *scales=NULL;
+    AttentionLaunch *launch=NULL;
+#ifdef __aarch64__
+    scales=l->mixer->scales;
+    launch=&l->attention->launch;
+#endif
     return attention_inputs(l,n,input,ops,2) ||
-           cuda_bd_delta(n,raw,z,state,p->filter,p->calibration,recurrent[l->number].norm,NULL,&projection);
+           cuda_bd_delta(n,raw,z,state,p->filter,p->calibration,recurrent[l->number].norm,
+                         scales,NULL,&projection,launch);
 }
 
 // Share the target's committed KV prefix. Only the unused tail receives
@@ -238,6 +247,9 @@ int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
     float x[Q_TILE*8192],xn[Q_TILE*8192],out[Q_TILE*2048],injection[Q_TILE*4],hidden[Q_TILE*2048];
     CudaMixer mixer={NULL,NULL,NULL,xn,NULL,NULL};
     Layer l={NULL,0,&mixer,xn};
+    ExpertWork next;
+    l.attention=&decoder->attention;
+    for (int i=0;i<10;i++) if (reserve(s->kv+i,s->pos+n)) return 1;
     if (embedding(&l,vocab_size,anchor,x) || embedding(&l,vocab_size,BD_MASK,x+8192)) return 1;
     for (int j=0;j<8192;j++) x[8192+j]+=overtone.offset[j%2048];
     for (int r=1;r<n;r++) {
@@ -256,12 +268,21 @@ int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
             memcpy(copy.ple,s->ple,sizeof(copy.ple));
             if (ple(&l,&copy,tokens,n,x)) return 1;
         }
-        if (mix_streams(n,&l,"attn",x,input,injection)) return 1;
+        if (mix_streams(n,&l,"attn",x,input,injection)) goto fail;
         if (i%4==3) {
-            if (attention(n,&l,s->kv+i/4,s->pos,input,out)) return 1;
-        } else if (bd_delta(&l,s->delta+linear++,n,input,out)) return 1;
+            if (attention(n,&l,s->kv+i/4,s->pos,input,out)) goto fail;
+        } else if (bd_delta(&l,s->delta+linear++,n,input,out)) goto fail;
+#ifdef __aarch64__
+        if (i%4!=3) mixer.block=out;  // bdlocal already transformed the scales.
+        else residual(n,&mixer,x,out,injection);
+#else
+        if (cuda_worker_wait()) return 1;
         residual(n,&mixer,x,out,injection);
-        if (mix_streams(n,&l,"mlp",x,input,injection) || moe(n,&l,input,out)) return 1;
+#endif
+#ifdef __aarch64__
+        l.queued=i>0 && i<39 ? &next : NULL;
+#endif
+        if (mix_streams(n,&l,"mlp",x,input,injection) || moe(n,&l,input,out)) goto fail;
         mixer.block=NULL;
         residual(n,i==0 || i==39 ? NULL : &mixer,x,out,injection);
     }
@@ -270,4 +291,7 @@ int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
     if (mix_streams(n-1,&l,NULL,x+8192,hidden,NULL) || q_shared_weights(&emb,&head) ||
         q_project_head(selection,n-1,&head,hidden,scores,NULL,NULL)) return 1;
     return bd_sample(selection,anchor,n-1,hidden,scores,ids,&emb,&head);
+fail:
+    cuda_worker_wait();
+    return 1;
 }

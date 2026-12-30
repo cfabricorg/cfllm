@@ -3,8 +3,12 @@
 // One warp per query and value head. The last softmax entry is the
 // clean memory, scaled for the current number of slots. Keep its weight
 // and the query normalization together for the subsequent matrix read.
-void bdlocal(const float *qkv,const float *cal,float *out,float *weight,unsigned n) {
+void bdlocal(const float *qkv,const float *cal,float *out,float *weight,unsigned n,float *scales) {
     unsigned w=__cf_tid()/32, h=w%32, lane=cf_cuda_lane();
+    // Packed QKV can still be in flight on return to the CPU. Consume
+    // the raw mixer gates here, in stream order, before the next residual.
+    if (scales && !lane && w<4*n)
+        scales[w]=2.0f/(1.0f+cf_cuda_exp2(-0.36067376f*scales[w]));
     unsigned base=(h/2)*128+lane;
     const float *q=qkv+(w/32)*8192+base;
     float q0=q[0], q1=q[32], q2=q[64], q3=q[96];

@@ -1122,8 +1122,8 @@ int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int row
 // The normalized memory read uses the target's gate and output projection.
 // All four grids execute on the worker stream before returning to the host.
 int cuda_bd_delta(int n,const float *raw,const float *z,const DeltaState *state,
-                  const float *filter,const float *cal,const float *norm,
-                  float *out,const CudaOutput *projection) {
+                  const float *filter,const float *cal,const float *norm,float *scales,
+                  float *out,const CudaOutput *projection,AttentionLaunch *launch) {
     if (!bdmemory || n<1 || n>8 || !raw || !z || !state || !filter || !cal || !norm ||
         (!out && !projection) || (projection && !valid_projection(projection))) return 1;
     if (!out) out=scratch->hidden;
@@ -1131,14 +1131,22 @@ int cuda_bd_delta(int n,const float *raw,const float *z,const DeltaState *state,
     float *weights=qkv+8192*n;
     unsigned long a[]={(unsigned long)raw,(unsigned long)state->history,(unsigned long)filter,
                        (unsigned long)qkv,n};
-    unsigned long b[]={(unsigned long)qkv,(unsigned long)cal,(unsigned long)out,(unsigned long)weights,n};
+    unsigned long b[]={(unsigned long)qkv,(unsigned long)cal,(unsigned long)out,(unsigned long)weights,n,(unsigned long)scales};
     unsigned long c[]={(unsigned long)qkv,(unsigned long)state->memory,(unsigned long)weights,(unsigned long)out,n};
-    unsigned long d[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm,4096},args[5];
-    return finish(enqueue(bdconv,a,64*n,128,WORKER_STREAM) ||
-                  enqueue(bdlocal,b,8*n,128,WORKER_STREAM) ||
-                  enqueue(bdmemory,c,1024,128,WORKER_STREAM) ||
-                  enqueue(gate,d,8*n,128,WORKER_STREAM) ||
-                  (projection && enqueue_projection(n,out,projection,args)));
+    unsigned long d[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm,4096};
+    AttentionLaunch local;
+    AttentionLaunch *slots=launch ? launch : &local;
+    // The driver reads these arrays through the following routing wait.
+    memcpy(slots->first,a,sizeof(a));
+    memcpy(slots->first+5,d,sizeof(d));
+    memcpy(slots->rope,b,sizeof(b));
+    memcpy(slots->second,c,sizeof(c));
+    if (enqueue(bdconv,slots->first,64*n,128,WORKER_STREAM) ||
+        enqueue(bdlocal,slots->rope,8*n,128,WORKER_STREAM) ||
+        enqueue(bdmemory,slots->second,1024,128,WORKER_STREAM) ||
+        enqueue(gate,slots->first+5,8*n,128,WORKER_STREAM) ||
+        (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
+    return launch ? 0 : finish(0);
 }
 
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
@@ -1233,8 +1241,8 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
 }
 
 int cuda_bd_attention(int n,const float *queries,const float *keys,const float *values,
-                      int length,const int *indices,const CudaOutput *projection) {
-    return !indices || attention_rows(1,n,queries,keys,values,length,indices,NULL,projection,NULL);
+                      int length,const int *indices,const CudaOutput *projection,AttentionLaunch *launch) {
+    return !indices || attention_rows(1,n,queries,keys,values,length,indices,NULL,projection,launch);
 }
 
 #include "cuda/gemma4.inc"
