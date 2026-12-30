@@ -1364,12 +1364,16 @@ struct QState {
     int prompt_hits[MAX_PAGES], recent[MAX_PAGES];
 };
 
-int q_mlx_lookup(void) {
-    return gguf_source && gguf_source->verify && gguf_source->clone && gguf_source->state &&
-           !q_vocab_limit && !q_output_allowed && !expert_probe && !expert_policy.active && !q_expert_mass;
+int q_mlx_resident(void) {
+    return gguf_source && gguf_source->clone && gguf_source->state &&
+           !expert_probe && !expert_policy.active && !q_expert_mass;
 }
 
-void q_greedy_only(QState *s) { s->greedy_only=1; }
+int q_mlx_lookup(void) {
+    return q_mlx_resident() && gguf_source->verify && !q_vocab_limit && !q_output_allowed;
+}
+
+void q_greedy_only(QState *s,int enabled) { s->greedy_only=enabled; }
 
 int q_vocab(void) { return vocab_size; }
 int q_eos(void) { return eos_id; }

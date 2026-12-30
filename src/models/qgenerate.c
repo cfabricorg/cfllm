@@ -57,9 +57,18 @@ typedef struct {
 } Prefix;
 static _Thread_local Prefix tools,conversation;
 
-static int restore(QGeneration *g,const Prefix *p,const int *ids,int n,int draft) {
+static int restore(QGeneration *g,Prefix *p,const int *ids,int n,int draft,int advance) {
     if (!p->count || p->count>=n || (draft && !p->draft) ||
         memcmp(p->ids,ids,p->count*sizeof(int))) return 0;
+    // When the worker will replace this checkpoint with a longer one,
+    // take ownership instead of copying the entire KV prefix twice.
+    if (advance>p->count && !draft && !p->draft && !g->mtp && q_mlx_resident()) {
+        int count=p->count;
+        g->state=p->state;
+        p->state=NULL;
+        p->count=0;
+        return count;
+    }
     QState *state=q_clone_prefix(p->state,g->mtp);
     if (!state) return 0;
     if (draft) {
@@ -92,17 +101,22 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->mtp=speculate && q_mtp_enabled();
     g->overtone=speculate ? q_overtone_width() : 0;
     int draft=speculate && !g->mtp && !g->overtone;
-    // A chat's last prompt tile must run again to predict the first
+    // The last prompt tile must run again to predict the first
     // answer with this request's vocabulary. Never save generated rows.
-    int edge=prefix ? (n-1)/Q_TILE*Q_TILE : 0;
+    int cache=prefix!=0;
+    if (!cache && client>=0 && n>128 && q_mlx_resident()) {
+        const char *raw=getenv("CFLLM_Q4_MLX_CACHE_RAW");
+        cache=raw && !strcmp(raw,"1");
+    }
+    int edge=cache ? (n-1)/Q_TILE*Q_TILE : 0;
     if (edge>PREFIX_LIMIT) edge=PREFIX_LIMIT;
     prefix-=prefix%Q_TILE;
     if (prefix<128 || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
     if (edge<prefix+2*Q_TILE) edge=0;
     g->state=NULL;
     g->draft=NULL;
-    g->cached=edge && conversation.count>prefix ? restore(g,&conversation,ids,n,draft) : 0;
-    if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft);
+    g->cached=edge && conversation.count>prefix ? restore(g,&conversation,ids,n,draft,edge) : 0;
+    if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft,0);
     if (!g->state) g->state=q_new();
     if (draft && !g->draft) g->draft=dflash_new();
     g->batch=speculate && q_on_cuda();
@@ -132,8 +146,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         q_end(g);
         return -2;
     }
-    if (!sampling->guide && (!sampling->temperature || sampling->top_k==1))
-        q_greedy_only(g->state);
+    q_greedy_only(g->state,!sampling->guide && (!sampling->temperature || sampling->top_k==1));
     g->sampling=*sampling;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
