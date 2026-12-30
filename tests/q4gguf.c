@@ -59,8 +59,8 @@ static int check(int type,int width) {
 
 int main(void) {
     if (q3_block()) return 1;
-    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0};
-    for (int i=0;i<5;i++) for (int n=256;n<=8192;n*=2)
+    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS};
+    for (int i=0;i<6;i++) for (int n=256;n<=8192;n*=2)
         if (check(types[i],n)) return 1;
     puts("Qwen4 GGUF row kernels passed");
     return 0;

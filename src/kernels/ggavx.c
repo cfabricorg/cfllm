@@ -209,6 +209,52 @@ float gg_avx2_dot_q6k(const unsigned char *src, const float *x, int cols) {
     return hsum256(_mm256_add_ps(acc0,acc1));
 }
 
+static const float iq4_xs_levels[16]={
+    -127.0f,-104.0f,-83.0f,-65.0f,-49.0f,-35.0f,-22.0f,-10.0f,
+    1.0f,13.0f,25.0f,38.0f,53.0f,69.0f,89.0f,113.0f
+};
+
+__attribute__((target("avx2,fma"),always_inline))
+static inline __m256 iq4_xs_lookup(__m256i idx,__m256 t0,__m256 t1) {
+    __m256i low=_mm256_and_si256(idx,_mm256_set1_epi32(7));
+    __m256 a=_mm256_permutevar8x32_ps(t0,low);
+    __m256 b=_mm256_permutevar8x32_ps(t1,low);
+    __m256i high=_mm256_cmpgt_epi32(_mm256_srli_epi32(idx,3),_mm256_setzero_si256());
+    return _mm256_blendv_ps(a,b,_mm256_castsi256_ps(high));
+}
+
+__attribute__((target("avx2,fma")))
+float gg_avx2_dot_iq4_xs(const unsigned char *src, const float *x, int cols) {
+    __m256 acc0=_mm256_setzero_ps(),acc1=_mm256_setzero_ps();
+    __m256 t0=_mm256_loadu_ps(iq4_xs_levels);
+    __m256 t1=_mm256_loadu_ps(iq4_xs_levels+8);
+    const __m128i mask15=_mm_set1_epi8(15);
+    const unsigned char *p=src;
+    for (int i=0;i<cols;i+=256,p+=136,x+=256) {
+        float d=half(p);
+        for (int g=0;g<8;g++) {
+            int lo=(p[4+g/2]>>(4*(g%2)))&15;
+            int hi=(p[2+g/4]>>(2*(g%4)))&3;
+            __m256 scale=_mm256_set1_ps(d*(float)(lo+16*hi-32));
+            __m128i bytes=_mm_loadu_si128((const __m128i *)(p+8+16*g));
+            __m128i low=_mm_and_si128(bytes,mask15);
+            __m128i high=_mm_and_si128(_mm_srli_epi16(bytes,4),mask15);
+            const float *xg=x+32*g;
+            __m256i idx0=_mm256_cvtepu8_epi32(low);
+            __m256i idx1=_mm256_cvtepu8_epi32(_mm_srli_si128(low,8));
+            __m256 v0=iq4_xs_lookup(idx0,t0,t1);
+            __m256 v1=iq4_xs_lookup(idx1,t0,t1);
+            __m256 h0=iq4_xs_lookup(_mm256_cvtepu8_epi32(high),t0,t1);
+            __m256 h1=iq4_xs_lookup(_mm256_cvtepu8_epi32(_mm_srli_si128(high,8)),t0,t1);
+            acc0=_mm256_fmadd_ps(_mm256_mul_ps(v0,scale),_mm256_loadu_ps(xg),acc0);
+            acc1=_mm256_fmadd_ps(_mm256_mul_ps(v1,scale),_mm256_loadu_ps(xg+8),acc1);
+            acc0=_mm256_fmadd_ps(_mm256_mul_ps(h0,scale),_mm256_loadu_ps(xg+16),acc0);
+            acc1=_mm256_fmadd_ps(_mm256_mul_ps(h1,scale),_mm256_loadu_ps(xg+24),acc1);
+        }
+    }
+    return hsum256(_mm256_add_ps(acc0,acc1));
+}
+
 __attribute__((target("avx2,fma")))
 float gg_avx2_dot_q8_0(const unsigned char *src, const float *x, int cols) {
     __m256 acc0=_mm256_setzero_ps(), acc1=_mm256_setzero_ps();
