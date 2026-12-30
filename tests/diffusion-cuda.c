@@ -63,27 +63,28 @@ static int selection(LinearDriver *d,Address arena) {
     return 0;
 }
 
-// Two full groups and a tail exercise KV-head ordering and every loop remainder in causal
-// mode. Compare with a full scalar softmax over exactly the visible keys.
-static int attention(LinearDriver *d,Address arena) {
-    enum { N=19 };
-    static float q[N*2048],k[TOKENS*1024],v[TOKENS*1024];
+// Cross the one/two-head cutoff, including a partial group of query rows.
+// Compare with a scalar softmax over exactly the visible keys.
+static int attention(LinearDriver *d,Address arena,int n) {
+    enum { MAX_ROWS=65, KEYS=73 };
+    static float q[MAX_ROWS*2048],k[KEYS*1024],v[KEYS*1024];
     Address dq=arena,dk=dq+sizeof(q),dv=dk+sizeof(k),out=dv+sizeof(v);
-    for (int i=0;i<N*2048;i++) q[i]=(i*13%31-15)/16.f;
-    for (int i=0;i<TOKENS*1024;i++) {
+    for (int i=0;i<n*2048;i++) q[i]=(i*13%31-15)/16.f;
+    for (int i=0;i<KEYS*1024;i++) {
         k[i]=(i*7%23-11)/8.f;
         v[i]=(i*5%17-8)/8.f;
     }
     if (d->put(dq,q,sizeof(q)) || d->put(dk,k,sizeof(k)) || d->put(dv,v,sizeof(v))) return 1;
-    for (int end=N;end<=TOKENS;end+=TOKENS-N) for (int mode=0;mode<5;mode++) {
-        int causal=mode==1 ? N : 0;
-        int frozen=mode==2 ? 1 : mode==3 ? 9 : mode==4 ? N-1 : 0;
-        Address args[]={dq,dk,dv,out,end,causal,N,frozen};
-        if (cuda_diff_grid(DIFF_ATTEND,args,N*16*32) || d->get(y,out,sizeof(q))) return 1;
-        for (int h=0;h<N*16;h++) {
-            int visible=causal ? end-N+h/16+1 : h/16<frozen ? end-N+frozen : end;
+    for (int mode=0;mode<5;mode++) {
+        int end=mode==0 ? n : KEYS;
+        int causal=mode==1 ? n : 0;
+        int frozen=mode==2 ? 1 : mode==3 ? 9 : mode==4 ? n-1 : 0;
+        Address args[]={dq,dk,dv,out,end,causal,n,frozen};
+        if (cuda_diff_grid(DIFF_ATTEND,args,n*16*32) || d->get(y,out,n*2048*sizeof(float))) return 1;
+        for (int h=0;h<n*16;h++) {
+            int visible=causal ? end-n+h/16+1 : h/16<frozen ? end-n+frozen : end;
             int kv=h%16/2*128;
-            double mass=0,weights[TOKENS];
+            double mass=0,weights[KEYS];
             for (int t=0;t<visible;t++) {
                 double score=0;
                 for (int j=0;j<128;j++) score+=q[h*128+j]*k[t*1024+kv+j];
@@ -206,7 +207,8 @@ static int exercise(LinearDriver *d,Address arena) {
         for (int j=0;j<n*ROWS;j++) if (y[j]!=dot(j/ROWS,j%ROWS)) return 1;
     }
     return q4(d,input,partial,packed,out) || rotary(d,arena) ||
-        attention(d,arena) || selection(d,arena);
+        attention(d,arena,19) || attention(d,arena,63) || attention(d,arena,64) ||
+        attention(d,arena,65) || selection(d,arena);
 }
 
 int main(void) {

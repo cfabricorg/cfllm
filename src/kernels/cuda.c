@@ -1371,7 +1371,7 @@ int cuda_linear_driver(LinearDriver *d) {
 
 // A diffusion session owns the linear driver and its default stream.
 // Only ID and score copies cross the host boundary between iterations.
-static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm;
+static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm,*diff_dual;
 #ifdef CFLLM_PTX_diffinput
 static void *diff_input;
 #endif
@@ -1390,7 +1390,7 @@ int cuda_diff_start(LinearDriver *driver,Address scratch) {
         LOAD_KERNEL(diff_grid[DIFF_GLU],diffglu) || LOAD_KERNEL(diff_norm,diffnorm) ||
         LOAD_KERNEL(diff_pack,diffpack) || LOAD_KERNEL(diff_project,diffproject) ||
         LOAD_KERNEL(diff_grid[DIFF_POINT],diffpoint) || LOAD_KERNEL(diff_grid[DIFF_ATTEND],diffattend) ||
-        LOAD_KERNEL(diff_grid[DIFF_ROPE],diffrope) || LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
+        LOAD_KERNEL(diff_dual,diffdual) || LOAD_KERNEL(diff_grid[DIFF_ROPE],diffrope) || LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
 }
 
 int cuda_diff_capture(void) {
@@ -1424,6 +1424,8 @@ void cuda_diff_release(void *graph) {
 int cuda_diff_grid(int op,Address *args,int threads) {
     int width=op==DIFF_PICK ? 256 : 128;
     if (op<0 || op>DIFF_PICK || threads<=0 || threads%width) return 1;
+    if (op==DIFF_ATTEND && threads>=64*16*32)
+        return enqueue_values(diff_dual,args,threads/(2*width),width,diff_stream);
     return enqueue_values(diff_grid[op],args,threads/width,width,diff_stream);
 }
 
