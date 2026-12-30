@@ -154,6 +154,8 @@ typedef struct {
 } Command;
 
 static int diffusion_backend(int argc,char **argv) {
+    if (argc>2 && (!strcmp(argv[2],"clover") || !strcmp(argv[2],"hybrid")))
+        return python_tool("tools/block_cli.py",argc,argv);
     if (argc>2 && (!strcmp(argv[2],"gemma") || !strcmp(argv[2],"nemotron")))
         return python_tool("tools/diffusion_backends.py",argc,argv);
     if (argc>2 && !strcmp(argv[2],"train")) {
@@ -193,6 +195,7 @@ static const Command commands[]={
         "  cfllm train diffusion etc/diffusion-10m.toml TEXT [--cuda] [--steps N]\n"
         "  cfllm diffusion tune MODEL CHAT.jsonl NEW.adapter [--epochs N]\n"
         "  cfllm diffusion eval MODEL CHAT.jsonl [--adapter FILE]\n"
+        "  cfllm diffusion clover DIR PROMPT [--strategy block|spec|ar] [--block-size N]\n"
         "  cfllm diffusion gemma DIR PROMPT [-n N] [--steps N] [--entropy F] [--cpu|--cuda]\n"
         "  cfllm diffusion nemotron DIR PROMPT [--strategy spec|block|ar] [--block-size N]\n"
         "  MODEL can be mdlm:11m, a character SafeTensors file, qwen3-diffusion:0.6b (Q4),\n"
@@ -203,6 +206,7 @@ static const Command commands[]={
         "  Use --repeat N to time multiple runs and --threads N for CPU.",diffusion_cli},
     {"chat","Chat with a local model","[options] chat MODEL [MESSAGE]\n"
         "  cfllm [options] chat qwen3 MODEL_DIR [MESSAGE]\n"
+        "  cfllm chat clover:35b [MESSAGE] [--threshold F] [--steps N]\n"
         "  cfllm chat qwen3-bd3lm:0.6b [--steps N] [MESSAGE]\n"
         "  cfllm chat --system 'Keep replies short.' sophon:4b\n"
         "  Each line starts a turn. Use /clear, /system TEXT, /help or /bye.\n"
@@ -507,6 +511,12 @@ int main(int argc,char **argv) {
     if (cmd && cmd+1<argc) {
         int at=first_arg>cmd ? first_arg : cmd+1;
         const char *verb=argv[cmd],*model=argv[at];
+        if (!strcmp(model,"clover:35b") && (!strcmp(verb,"chat") || !strcmp(verb,"run"))) {
+            if (cli_json) return cli_usage(verb);
+            memmove(argv+2,argv+1,(cmd-1)*sizeof(*argv));
+            argv[1]=(char *)verb;
+            return python_tool("tools/block_cli.py",argc,argv);
+        }
         int explicit=!strcmp(model,"diffusion");
         int direct=!strcmp(verb,"infill") || diffusion_mode(model);
         if ((explicit || direct) && (!strcmp(verb,"run") || !strcmp(verb,"chat") || !strcmp(verb,"serve") ||
