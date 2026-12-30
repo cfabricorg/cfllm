@@ -44,7 +44,7 @@ With the plugin installed, `--auto` can also select HIP.
 
 At startup CFLLM reports how many of the 40 expert layers fit. It budgets
 free VRAM for worker buffers, 256 MiB of headroom and dense projections,
-then assigns whole Q3_K expert layers (330 MiB each). The Cyber checkpoint
+then assigns whole Q3_K or IQ4_XS expert layers (330 MiB or 272 MiB each). The Cyber checkpoint
 needs about 15.4 GiB for all projected weights. Weights upload on first use
 and stay cached across requests. Measure subsequent requests separately.
 The CPU handles remaining layers' experts, sparse embedding lookups, routing,

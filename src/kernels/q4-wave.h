@@ -23,6 +23,32 @@ static __device__ inline void q3_lane(const unsigned char *p,const float *x,
     }
 }
 
+template<int tile>
+static __device__ inline void xs_lane(const unsigned char *p,const float *x,
+                                     int cols,int lane,float *sum) {
+    for (int j=0;j<cols;j+=256,p+=136) {
+        float d=cf_cuda_from_f16(*(const unsigned short *)p);
+        #pragma unroll
+        for (int g=0;g<8;g++) {
+            unsigned lo=(p[4+g/2]>>(4*(g%2)))&15;
+            unsigned hi=(p[2+g/4]>>(2*(g%4)))&3;
+            float scale=d*(int)(lo+16*hi-32);
+            unsigned pair=p[8+16*g+lane%16];
+            float w=scale*iq4_level((pair>>(lane/16*4))&15);
+            int j0=32*g+lane;
+            #pragma unroll
+            for (int t=0;t<tile;t++) sum[t]+=w*x[t*cols+j+j0];
+        }
+    }
+}
+
+template<int type,int tile>
+static __device__ inline void bank_lane(const unsigned char *p,const float *x,
+                                        int cols,int lane,float *sum) {
+    if (type==GG_Q3_K) q3_lane<tile>(p,x,cols,lane,sum);
+    else xs_lane<tile>(p,x,cols,lane,sum);
+}
+
 template<int type,int tile>
 static __device__ inline void dense_row(Q4Matrix m,int stride,int row,const float *x,float *out) {
     int lane=cf_cuda_lane();
@@ -53,26 +79,30 @@ __global__ void dense(Q4Matrix m,int stride,const float *x,float *out,int n) {
 
 // Keep the selected expert intermediates on device. The host supplies
 // only active route IDs and masses, padded to eight slots per token.
+template<int type>
 __global__ void gate_up(const unsigned char *gate,const unsigned char *up,
                         const float *x,float *hidden,Routes routes) {
     int wave=__cf_tid()/32,slot=wave/512,t=slot/8;
     if (slot%8>=routes.widths[t]) return;
     int row=routes.ids[slot]*512+wave%512,lane=cf_cuda_lane();
+    const int stride=type==GG_Q3_K ? 880 : 1088;
     float g=0,u=0;
-    q3_lane<1>(gate+row*880,x+t*2048,2048,lane,&g);
-    q3_lane<1>(up+row*880,x+t*2048,2048,lane,&u);
+    bank_lane<type,1>(gate+row*stride,x+t*2048,2048,lane,&g);
+    bank_lane<type,1>(up+row*stride,x+t*2048,2048,lane,&u);
     g=cf_cuda_warp_sum(g);
     u=cf_cuda_warp_sum(u);
     if (!lane) hidden[wave]=g*u/(1.f+cf_cuda_exp2(-1.44269504f*g));
 }
 
+template<int type>
 __global__ void down(const unsigned char *bank,const float *hidden,float *out,Routes routes) {
     int wave=__cf_tid()/32,t=wave/2048,lane=cf_cuda_lane();
+    const int stride=type==GG_Q3_K ? 220 : 272;
     float sum=0;
     for (int k=0;k<routes.widths[t];k++) {
         int slot=t*8+k,row=routes.ids[slot]*2048+wave%2048;
         float v=0;
-        q3_lane<1>(bank+row*220,hidden+slot*512,512,lane,&v);
+        bank_lane<type,1>(bank+row*stride,hidden+slot*512,512,lane,&v);
         sum+=routes.weights[slot]*v;
     }
     sum=cf_cuda_warp_sum(sum);
