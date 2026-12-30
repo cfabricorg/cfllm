@@ -309,6 +309,26 @@ static void benchmark(const Q4MLX *api) {
     printf("MLX block median: separate %.1f us, chained %.1f us (%.2fx)\n",us[0][25],us[1][25],us[0][25]/us[1][25]);
 }
 
+static void routed(const Q4MLX *api,int type,const float *x,float *a) {
+    Q4Matrix m[]={matrix(type,256,512,3),matrix(GG_IQ4_XS,256,512,3),matrix(GG_Q5_K,512,256,3)};
+    int ids[16]={2,0,1,0,0,0,0,0,1},widths[]={3,1};
+    float mass[16]={.5,.3,.2,0,0,0,0,0,1};
+    if (api->moe(m,x,2,ids,widths,mass,a)) abort();
+    for (int t=0;t<2;t++) {
+        float ref[512]={};
+        for (int k=0;k<widths[t];k++) {
+            int id=ids[t*8+k];
+            float h[256];
+            for (int r=0;r<256;r++) {
+                float g=dot(m[0],id*256+r,x+t*512);
+                h[r]=g/(1+expf(-g))*dot(m[1],id*256+r,x+t*512);
+            }
+            for (int r=0;r<512;r++) ref[r]+=mass[t*8+k]*dot(m[2],id*512+r,h);
+        }
+        for (int r=0;r<512;r++) check(a[t*512+r],ref[r],-1);
+    }
+}
+
 int main() {
     auto api=q4_mlx_init();
     if (!api) return 1;
@@ -323,22 +343,23 @@ int main() {
                 check(out[j][i],dot(m[j],i%m[j].rows,x+(i/m[j].rows)*512),m[j].type);
         }
     }
-    Q4Matrix m[]={matrix(GG_Q4_K,256,512,3),matrix(GG_IQ4_XS,256,512,3),matrix(GG_Q5_K,512,256,3)};
-    int ids[16]={2,0,1,0,0,0,0,0,1},widths[]={3,1};
-    float mass[16]={.5,.3,.2,0,0,0,0,0,1};
-    if (api->moe(m,x,2,ids,widths,mass,a)) return 1;
-    for (int t=0;t<2;t++) {
-        float ref[512]={};
-        for (int k=0;k<widths[t];k++) {
-            int id=ids[t*8+k];
-            float h[256];
-            for (int r=0;r<256;r++) {
-                float g=dot(m[0],id*256+r,x+t*512);
-                h[r]=g/(1+expf(-g))*dot(m[1],id*256+r,x+t*512);
+    for (int type:{GG_Q4_K,GG_Q6_K}) routed(api,type,x,a);
+    if (getenv("CFLLM_Q4_MLX_BENCH")) {
+        Q4Matrix weights=matrix(GG_Q6_K,4096,4096,1);
+        std::vector<float> input(8*4096),output(8*4096);
+        for (int i=0;i<8*4096;i++) input[i]=x[i%4096];
+        float *dst[]={output.data()};
+        for (int n:{1,4,8}) {
+            double us[51];
+            for (int i=-5;i<51;i++) {
+                auto start=std::chrono::steady_clock::now();
+                if (api->project(&weights,1,input.data(),n,dst)) return 1;
+                if (i>=0) us[i]=std::chrono::duration<double,std::micro>(
+                    std::chrono::steady_clock::now()-start).count();
             }
-            for (int r=0;r<512;r++) ref[r]+=mass[t*8+k]*dot(m[2],id*512+r,h);
+            std::sort(us,us+51);
+            printf("MLX Q6_K 4096x4096 n=%d median %.1f us\n",n,us[25]);
         }
-        for (int r=0;r<512;r++) check(a[t*512+r],ref[r],-1);
     }
     mixer(api);
     benchmark(api);

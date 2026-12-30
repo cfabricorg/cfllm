@@ -85,13 +85,6 @@ inline float q4_value(const device uchar *p, uint j, int fmt) {
         int q=int((p[32+32*(g/4)+i]>>(2*(g%4)))&3)-((p[i]&(1u<<g)) ? 0 : 4);
         return q4_half(p+108)*float(int(lo+16*hi)-32)*float(q);
     }
-    if (fmt==14) {
-        uint h=j/128, k=g%4;
-        uint lo=p[h*64+(k%2)*32+i]>>((k/2)*4);
-        uint hi=p[128+h*32+i]>>(2*k);
-        int q=int((lo&15)|((hi&3)<<4))-32;
-        return q4_half(p+208)*float(as_type<char>(p[192+j/16]))*float(q);
-    }
     if (fmt==23 || fmt==20) {
         constexpr int levels[16]={-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113};
         float d=q4_half(p);
@@ -131,6 +124,25 @@ const char *body=R"MSL(
                 for (uint b=0;b<TILE;b++) {
                     uint i=start+b*cols+j;
                     acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+i));
+                }
+            }
+        } else if (FMT==14) {
+            // One SIMD group consumes a Q6_K block. The two planes
+            // share high bits and each lane reads four adjacent codes.
+            uint i=4*(lane%8), k=(lane/8)%2, halfBlock=lane/16;
+            for (uint j=0;j<cols;j+=256) {
+                const device uchar *p=w+(j/256)*BYTES;
+                uint4 pair=uint4(*reinterpret_cast<const device packed_uchar4 *>(p+64*halfBlock+32*k+i));
+                uint4 high=uint4(*reinterpret_cast<const device packed_uchar4 *>(p+128+32*halfBlock+i))>>(2*k);
+                float d=q4_half(p+208);
+                for (uint h=0;h<2;h++) {
+                    uint col=128*halfBlock+32*k+i+64*h;
+                    uint4 q=((pair>>(4*h))&15u)|(((high>>(4*h))&3u)<<4);
+                    float4 v=float4(int4(q)-32)*(d*float(as_type<char>(p[192+col/16])));
+                    for (uint b=0;b<TILE;b++) {
+                        uint at=start+b*cols+j+col;
+                        acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+at));
+                    }
                 }
             }
         } else if (FMT==12 || FMT==13) {
