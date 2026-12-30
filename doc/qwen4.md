@@ -508,8 +508,11 @@ target-only comparison.
 DFlash2 can skip its five-layer draft for a long repeated continuation
 already present in this request. On an immediate retry of an identical
 chat prompt, it can also propose up to 1,024 committed IDs from the
-worker's last retained turn. Each block needs an exact match through
-the latest emitted token. The CUDA verifier still checks every token
+worker's last retained turn. Each prompt slot also keeps up to eight
+greedy token IDs (32 bytes) as a first draft for a later retry after
+other chats. Replacing the prompt invalidates these IDs. Sampled replies
+never populate this per-prompt draft. Each block needs an exact match
+through the latest emitted token. The CUDA verifier still checks every token
 and samples the target with the new request's settings. After a
 mismatch, DFlash2 resumes with the committed target features.
 

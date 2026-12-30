@@ -43,6 +43,10 @@ if [ "$method" = DFlash2 ]; then
             .[1].usage.prompt_tokens_details.cached_tokens >
               .[2].usage.prompt_tokens_details.cached_tokens' \
         "$dir/cold" "$dir/warm" "$dir/other" >/dev/null
+    # After an intervening question, verify six guesses plus the bonus
+    # in one target pass for this eight-token reply.
+    grep -q '^DFlash2 used 1 history blocks' "$dir/server.log"
+    grep -q '^DFlash2 blocks=1 proposed=6 accepted=6 corrections=0 bonus=1 tiles=1 ' "$dir/server.log"
 fi
 chat search 'Say hello.' >"$dir/changed"
 jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/changed" >/dev/null

@@ -58,6 +58,7 @@ typedef struct {
     DFlash *draft;
     int ids[PREFIX_LIMIT],count;
     unsigned long used;
+    int guesses[Q_TILE],lookahead;
 } Prefix;
 static _Thread_local Prefix tools,conversation[PROMPTS],reply;
 static _Thread_local unsigned long sequence;
@@ -76,6 +77,17 @@ void q_retain_reply(QGeneration *g) {
     reply.count=n;
     reply_prompt=g->prompt;
     memcpy(reply.ids,g->history,n*sizeof(int));
+    // Keep at most one greedy proposal tile alongside the exact prompt.
+    // Sampled or guided outputs never replace these draft candidates.
+    if (g->draft && !g->sampling.guide && (!g->sampling.temperature || g->sampling.top_k==1)) {
+        for (int i=0;i<PROMPTS;i++) {
+            Prefix *p=conversation+i;
+            if (p->count!=g->prompt || memcmp(p->ids,reply.ids,p->count*sizeof(int))) continue;
+            p->lookahead=n-p->count<Q_TILE ? n-p->count : Q_TILE;
+            memcpy(p->guesses,reply.ids+p->count,p->lookahead*sizeof(int));
+            break;
+        }
+    }
     g->state=NULL;
     g->draft=NULL;
 }
@@ -147,6 +159,7 @@ static void snapshot(Prefix *p,const QGeneration *g,const int *ids,int n) {
     p->state=q_clone_prefix(g->state,g->mtp);
     p->draft=p->state && g->draft ? dflash_clone_prefix(g->draft) : NULL;
     p->count=p->state ? n : 0;
+    p->lookahead=0;
     if (p->count) memcpy(p->ids,ids,n*sizeof(int));
 }
 
@@ -208,11 +221,16 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     int lookup=limit>2 && q_context-n>=2 &&
                (speculate ? q_on_cuda() && !g->mtp : !lookup_disabled && (q_on_cuda() || mlx_lookup));
     cf_lookup_init_scored(&g->lookup,sampling,lookup ? Q_TILE : 0);
+    CfCopyDraft *copy=&g->lookup.copy;
     if (retry) {
-        CfCopyDraft *copy=&g->lookup.copy;
         copy->start=n;
         copy->count=retry<CF_COPY_TOKENS ? retry : CF_COPY_TOKENS;
         memcpy(copy->ids,reply.ids+n,copy->count*sizeof(int));
+    } else if (draft && prompt && prompt->lookahead && g->cached==n &&
+               prompt->count==n && !memcmp(prompt->ids,ids,n*sizeof(int))) {
+        copy->start=n;
+        copy->count=prompt->lookahead;
+        memcpy(copy->ids,prompt->guesses,copy->count*sizeof(int));
     }
     g->history=NULL;
     g->retain=g->retain && n<PREFIX_LIMIT;
