@@ -338,8 +338,12 @@ static int settings(CfPkgTomlValue *root, Config *cfg, const char *config) {
         if (tiles && tiles->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->tensor_cores=tiles && tiles->as.boolean;
         CfPkgTomlValue *wait=cfpkg_toml_table_get(snapshot,"cuda_blocking");
-        if (wait && wait->kind!=CFPKG_TOML_BOOL) return 1;
-        cfg->cuda_blocking=wait && wait->as.boolean;
+        if (wait && wait->kind!=CFPKG_TOML_BOOL) {
+            size_t len;
+            const char *mode=cfpkg_toml_table_get_string(snapshot,"cuda_blocking",&len);
+            if (!mode || len!=4 || memcmp(mode,"auto",4)) return 1;
+            cfg->cuda_blocking=-1;
+        } else cfg->cuda_blocking=wait && wait->as.boolean;
         CfPkgTomlValue *mtp=cfpkg_toml_table_get(snapshot,"mtp");
         if (mtp && mtp->kind!=CFPKG_TOML_BOOL) return 1;
         cfg->mtp=mtp && mtp->as.boolean;

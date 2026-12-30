@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "device.h"
 #include <math.h>
 
@@ -35,6 +36,7 @@ static int (*map_host)(unsigned long *,void *,unsigned);
 static unsigned long story_weights, story_adapter;
 static void *ctx;
 static int blocking_wait;
+static int (*stream_attribute)(void *,int,const void *);
 
 void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 // CU_STREAM_PER_THREAD lets each HTTP worker synchronize just its sequence.
@@ -190,7 +192,8 @@ static int open_device(int host_weights) {
     // The CUDA primary context fixes the wait policy when first retained.
     enum { SCHED_SPIN=1, SCHED_BLOCKING_SYNC=4 };
     int (*schedule)(int,unsigned)=dlsym(lib,"cuDevicePrimaryCtxSetFlags_v2");
-    if (host_weights && blocking_wait) {
+    if (host_weights && blocking_wait<0) stream_attribute=dlsym(lib,"cuStreamSetAttribute");
+    if (host_weights && blocking_wait>0) {
         if (!schedule) { fprintf(stderr,"CUDA blocking waits unavailable\n"); return 1; }
         if (check(schedule(device,SCHED_BLOCKING_SYNC),"enable blocking waits")) return 1;
     } else if (host_weights && schedule) schedule(device,SCHED_SPIN);
@@ -424,10 +427,45 @@ int cuda_story_wait(void) {
     return check(sync_stream(WORKER_STREAM),"synchronize Stories");
 }
 
+// Poll while this worker has a core to itself. Two consecutive intervals
+// with heavy preemption distinguish CPU contention from a gap between
+// requests. Block during GPU waits for half a second, then probe again.
+static void adapt_wait(void) {
+#ifdef __linux__
+    static _Thread_local int calls, delayed, disabled;
+    static _Thread_local double wall, cpu, until;
+    if (disabled || ++calls<32) return;
+    calls=0;
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return;
+    double now=t.tv_sec+t.tv_nsec*1e-9;
+    if (now<until) return;
+    // CFabric's Linux headers omit this clock ID.
+#ifndef CLOCK_THREAD_CPUTIME_ID
+#define CLOCK_THREAD_CPUTIME_ID 3
+#endif
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)) return;
+    double used=t.tv_sec+t.tv_nsec*1e-9;
+    int busy=wall && !until && used-cpu < .75*(now-wall);
+    wall=now;
+    cpu=used;
+    delayed=busy ? delayed+1 : 0;
+    if (!until && delayed<2) return;
+    // CUstreamAttrValue is a 64-byte union. Only the synchronization
+    // policy of this worker's per-thread stream changes.
+    enum { SYNC_POLICY=3, SPIN=2, BLOCKING=4 };
+    unsigned long attr[8]={until ? SPIN : BLOCKING};
+    if (stream_attribute(WORKER_STREAM,SYNC_POLICY,attr)) disabled=1;
+    until=until ? 0 : now+.5;
+#endif
+}
+
 // CFabric kernels dereference their argument arrays on device. Keep every
 // array alive through the stream wait, including after a later launch fails.
 static int finish(int failed) {
-    return check(sync_stream(WORKER_STREAM),"synchronize Qwen4") || failed;
+    if (check(sync_stream(WORKER_STREAM),"synchronize Qwen4") || failed) return 1;
+    if (stream_attribute) adapt_wait();
+    return 0;
 }
 
 static int run(void *fn,unsigned long *args,unsigned blocks,unsigned threads) {

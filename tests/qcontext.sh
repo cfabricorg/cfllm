@@ -60,6 +60,10 @@ reject
 write_profile 'cuda_blocking = true'
 expect 131072 --metal
 expect 131072
+write_profile 'cuda_blocking = "auto"'
+expect 131072
+write_profile 'cuda_blocking = "always"'
+reject
 write_profile 'cuda_blocking = 1'
 reject
 write_profile 'dflash = true'

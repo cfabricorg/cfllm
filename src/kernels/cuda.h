@@ -4,7 +4,8 @@
 #include "cuda/attention.h"
 #include "cuda/peaks.h"
 #include "cuda/replay.h"
-// Set before the first Qwen4 context is retained.
+// Set before the first Qwen4 context is retained. Negative selects
+// adaptive waiting, zero polls, positive always blocks.
 void cuda_set_blocking(int enabled);
 // A discrete GPU without shared host page tables can still run the
 // projection kernels through explicit copies.

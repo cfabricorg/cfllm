@@ -407,9 +407,13 @@ still load on demand. On CUDA, each block asks the OS to read the sixteen
 128-byte sparse embedding rows per token before layer zero. Layer one
 reads them in order using the committed token history.
 
-For lower CPU use, set `cuda_blocking = true` under `[snapshot]` before
-starting the CUDA server. By default the worker polls for GPU completion to
-minimize latency. Blocking lets the worker sleep, which can reduce throughput.
+The Exuo profile sets `cuda_blocking = "auto"` under `[snapshot]`.
+On Linux each CUDA worker polls for GPU completion while it has a CPU
+core available. If the worker gets less than 75% of a core for two
+consecutive intervals of 32 waits, it sleeps during GPU waits for the
+next half second, then retries polling. Drivers without per-stream wait
+control keep polling. Use `true` for consistently low CPU use or `false`
+to always poll. Profiles that omit the key default to polling.
 
 ## Expert routing and precision
 

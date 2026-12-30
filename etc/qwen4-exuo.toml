@@ -10,8 +10,8 @@ dflash = true
 draft_vocab = 32768
 # Approximate routing can change answers. Use --no-expert-mass for all eight experts.
 expert_mass = 82
-# Set to true to sleep during GPU waits at the cost of wakeup latency.
-cuda_blocking = false
+# Sleep during CUDA waits under CPU contention. Use false to always poll.
+cuda_blocking = "auto"
 target = "~/.cache/vllmqwen/qwen4-exuo/target"
 draft = "~/.cache/vllmqwen/qwen4-exuo/draft"
 tokenizer = "~/.cache/vllmqwen/qwen4-exuo/target"
