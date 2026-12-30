@@ -91,14 +91,11 @@ int cf_g4_window(int width,int rows,int used);
 int cf_g4_rows(const int *ids,int proposals,int room,int vocab);
 
 // Count all committed target IDs, including corrections and bonuses.
-// On Thor, keep packed DFlash2 at 1.5 committed tokens per tile.
+// On Thor, keep DFlash2 at 1.5 committed tokens per tile.
 // Marginal starts can recover before the next eight-tile check.
-static inline int q_verify_fallback(int mtp,int packed,int tiles,int used,int *committed) {
-    int window=4, limit=mtp ? 5 : 10;
-    if (!mtp && packed) {
-        window=8;
-        limit=11;
-    }
+static inline int q_verify_fallback(int mtp,int tiles,int used,int *committed) {
+    int window=mtp ? 4 : 8;
+    int limit=mtp ? 5 : 11;
     *committed+=used;
     if (tiles%window) return 0;
     int stop=*committed<=limit;

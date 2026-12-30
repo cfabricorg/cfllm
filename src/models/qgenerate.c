@@ -243,7 +243,7 @@ static int verify_next(QGeneration *g,int anchor) {
         g->tiles++;
         if (copy && 2*n<=rows) g->lookup.delay=8;
         // Drain all committed IDs before switching to the same target state.
-        g->fallback=!g->overtone && q_verify_fallback(g->mtp,q_has_tiles(),g->tiles,n,&g->tile_tokens);
+        g->fallback=!g->overtone && q_verify_fallback(g->mtp,g->tiles,n,&g->tile_tokens);
     } else {
         g->ready[0]=q_step_tapped(g->state,anchor,1,g->scores,taps);
         if (g->ready[0]<0) return -1;

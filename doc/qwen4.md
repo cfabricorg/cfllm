@@ -331,10 +331,13 @@ unless [learning or seed examples](tune.md#learn-from-completed-server-replies)
 are enabled. Set `CFLLM_NO_DRAFT=1` to disable all speculation for a
 target-only comparison.
 
-Packed DFlash2 switches to target-only generation if a window of eight
-CUDA tiles commits at most 11 tokens.
-With FP32 inputs DFlash2 checks every four tiles and stops at ten or fewer
-tokens. MTP checks every four tiles and stops at five or fewer. These
+DFlash2 can skip its five-layer draft for a long repeated continuation
+already present in this request. The CUDA verifier still checks every
+token, and DFlash2 receives the committed target features for the next block.
+
+DFlash2 switches to target-only generation if a window of eight CUDA
+tiles commits at most 11 tokens. Both FP32 and packed inputs use this
+window. MTP checks every four tiles and stops at five or fewer. These
 counts include corrections and bonuses. The next request starts fresh.
 Check the [paired timings and verification tests](speculation-thor.md)
 before choosing a mode for a workload.

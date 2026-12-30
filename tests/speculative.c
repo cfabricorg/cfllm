@@ -457,29 +457,27 @@ static int check_fallback(void) {
     // Six tokens in the first four tiles, then a highly predictable run.
     int used[]={1,2,1,2,4,4,8,4};
     for (int i=0;i<8;i++)
-        if (q_verify_fallback(0,1,i+1,used[i],&committed)) return 1;
+        if (q_verify_fallback(0,i+1,used[i],&committed)) return 1;
     if (committed) return 1;
     // A borderline opening (12 in eight tiles) can recover. A later
     // window with only 11 commits must still fall back to serial.
     for (int i=0;i<16;i++) {
         int n=1+(i%8<(i<8 ? 4 : 3));
-        if (q_verify_fallback(0,1,i+1,n,&committed)!=(i==15)) return 1;
+        if (q_verify_fallback(0,i+1,n,&committed)!=(i==15)) return 1;
     }
     if (committed) return 1;
     for (int mtp=0;mtp<=1;mtp++) {
-        for (int packed=0;packed<=1;packed++) {
-            int window=mtp || !packed ? 4 : 8;
-            int limit=mtp ? 5 : packed ? 11 : 10;
-            // The first window barely passes. The second stops at equality.
-            for (int pass=0;pass<2;pass++) {
-                int total=limit+1-pass;
-                for (int i=1;i<=window;i++) {
-                    int n=total/window+(i<=total%window);
-                    int stop=q_verify_fallback(mtp,packed,pass*window+i,n,&committed);
-                    if (stop!=(pass && i==window)) return 1;
-                }
-                if (committed) return 1;
+        int window=mtp ? 4 : 8;
+        int limit=mtp ? 5 : 11;
+        // The first window barely passes. The second stops at equality.
+        for (int pass=0;pass<2;pass++) {
+            int total=limit+1-pass;
+            for (int i=1;i<=window;i++) {
+                int n=total/window+(i<=total%window);
+                int stop=q_verify_fallback(mtp,pass*window+i,n,&committed);
+                if (stop!=(pass && i==window)) return 1;
             }
+            if (committed) return 1;
         }
     }
     return 0;
