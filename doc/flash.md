@@ -105,8 +105,10 @@ host compares 970 pairs per prediction, retaining the lowest token ID
 on ties and rejecting nonfinite scores. Sampling, guided generation
 and output adapters still receive all logits.
 
-For smaller batches each SIMD group shares inputs across four Q8_0 or
-Q4_K rows, or two Q6_K rows. Q4_K decode shares scaled activations and
+For smaller batches each SIMD group shares inputs across four rows,
+except for Q6_K with one or two tokens, which uses two rows. With three
+or four tokens, Q6_K transposes activations in registers to accumulate
+all tokens together. Q4_K decode shares scaled activations and
 their sums across all four rows. A batch can cross the end of chat history and keep
 that intermediate state for the next turn. Verification keeps four
 intermediate states for rollback.

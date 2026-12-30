@@ -110,7 +110,7 @@ static int rows_per_simd(int type,int n) {
     // Packed K formats amortize unpacking across a single 8-token
     // fragment. Q8_0 is faster with dot products through twelve rows.
     if (n>12 || (n>=5 && type!=GG_Q8_0)) return 16;
-    return type==GG_Q8_0 || type==GG_Q4_K ? 4 : 2;
+    return type==GG_Q6_K && n<=2 ? 2 : 4;
 }
 
 static int encode_rows_at(Encoder enc,const FlashMatrix *m,Buffer x,Buffer out,int n,int first,int dst) {
