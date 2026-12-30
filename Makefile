@@ -272,8 +272,8 @@ $(BUILD)/bench-ple: tests/bench-ple.c src/kernels/qwen4.c src/kernels/qwen4.h sr
 $(BUILD)/verify.o: src/kernels/verify.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
 
-$(BUILD)/speculative-test: tests/speculative.c src/prediction.c src/prediction.h $(BUILD)/json.o src/timing.h src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(GPT_DRAFT)
-	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/prediction.c $(BUILD)/json.o src/speculative.c src/train/continuation.c $(VERIFY) $(GPT_DRAFT)
+$(BUILD)/speculative-test: tests/speculative.c src/prediction.c src/prediction.h $(JSON) src/timing.h src/speculative.c src/speculative.h src/train/continuation.c src/train/continuation.h src/sampling.h $(VERIFY) $(GPT_DRAFT)
+	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ tests/speculative.c src/prediction.c $(filter-out %.h,$(JSON)) src/speculative.c src/train/continuation.c $(VERIFY) $(GPT_DRAFT)
 
 $(BUILD)/stories.o: src/models/stories.chpl $(CF) | $(BUILD)
 	$(CF) -c -o $@ $<
