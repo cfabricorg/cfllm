@@ -199,6 +199,7 @@ static void rows(void *data, int lane, int count) {
 static const Q4Source *gguf_source;
 static int gpu;
 static const QMetal *metal;
+static QMetalTile metal_tile;
 static HipProject hip;
 static Linear offload;
 static LinearFfn expert_ffn;
@@ -212,9 +213,10 @@ int q_offload(HipProject api,Linear packed,LinearFfn ffn,LinearWide wide) {
     hip=api;
     return 0;
 }
-int q_metal(const QMetal *api) {
+int q_metal(const QMetal *api,QMetalTile tile) {
     if (!api || gpu || hip || offload) return 1;
     metal=api;
+    metal_tile=tile;
     return 0;
 }
 int q_on_cuda(void) { return gpu; }
@@ -1660,6 +1662,7 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
     int first=n;
     for (int r=0; r<n; r++) {
         limits[r]=(pos+r+1)/Q_GROUP;
+        if (metal_tile && limits[r]>=16384 && first==n) first=r;
 #ifdef __aarch64__
         if (gpu && pos+r+1>Q_VISIBLE && first==n) first=r;
 #else
@@ -1693,9 +1696,13 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
     // Split only a tile spanning this boundary. Each row has its own limit.
     int wide=first;
     while (wide<n && limits[wide]<16384) wide++;
-    if (wide>first && cuda_qscore16(wide-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
-    if (wide<n && cuda_qscore_tile(n-wide,q+wide*512,kv->index,
-                                  index_scores+(wide-first)*stride,stride,limits+wide)) return 1;
+    if (metal_tile && first<n) {
+        if (metal_tile(q+first*512,kv->metal_index,index_scores,stride,limits+first,n-first)) return 1;
+    } else {
+        if (wide>first && cuda_qscore16(wide-first,q+first*512,kv->index,index_scores,stride,limits+first)) return 1;
+        if (wide<n && cuda_qscore_tile(n-wide,q+wide*512,kv->index,
+                                      index_scores+(wide-first)*stride,stride,limits+wide)) return 1;
+    }
     for (int r=first; r<n; r++) {
         int *list=selected+r*ATTENTION_STRIDE;
         list[0]=q_select(pos+r+1,index_scores+(r-first)*stride,list+1);

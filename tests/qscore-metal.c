@@ -25,6 +25,8 @@ int main(void) {
     const QMetal *api=init ? init() : NULL;
     if (!api) { fprintf(stderr,"Metal unavailable\n"); return 1; }
     void *storage=NULL;
+    QMetalTile tile=dlsym(lib,"qscore_metal_tile");
+    if (!tile) return 1;
     float q[512];
     for (int i=0;i<512;i++) q[i]=sample_value();
     int sizes[]={513,4096,8192,16384,32769,65536,131072,262144};
@@ -63,6 +65,28 @@ int main(void) {
         for (int i=0;i<n;i++) if (!(fabs(cpu[i]-gpu[i])<0.0001)) return 1;
         q[0]=original;
         keys[0]=0;
+        float queries[8*512];
+        int limits[8];
+        float *batch=malloc(8*n*sizeof(float));
+        if (!batch) return 1;
+        for (int r=0;r<8;r++) {
+            limits[r]=n-2+(r+1)/4;
+            for (int i=0;i<512;i++) queries[r*512+i]=sample_value();
+            batch[(r+1)*n-1]=-1;
+        }
+        if (tile(queries,storage,batch,n,limits,8)) return 1;
+        for (int r=0;r<8;r++) {
+            if (api->score(queries+r*512,storage,gpu,limits[r])) return 1;
+            for (int i=0;i<limits[r];i++) if (batch[r*n+i]!=gpu[i]) return 1;
+            if (limits[r]<n && batch[(r+1)*n-1]!=-1) return 1;
+        }
+        start=now();
+        for (int i=0;i<10;i++) for (int r=0;r<8;r++)
+            if (api->score(queries+r*512,storage,gpu,limits[r])) return 1;
+        mid=now();
+        for (int i=0;i<10;i++) if (tile(queries,storage,batch,n,limits,8)) return 1;
+        printf("8 queries: serial %.1f us, batch %.1f us\n",(mid-start)*1e5,(now()-mid)*1e5);
+        free(batch);
         free(cpu);
         free(gpu);
     }

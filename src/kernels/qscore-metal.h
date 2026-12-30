@@ -8,5 +8,8 @@ typedef struct {
     int (*score)(const float *queries,void *storage,float *scores,int groups);
 } QMetal;
 
+// Optional symbol so older scoring libraries still work.
+typedef int (*QMetalTile)(const float *,void *,float *,int,const int *,int);
+int qscore_metal_tile(const float *q,void *storage,float *out,int stride,const int *limits,int n);
 const QMetal *qscore_metal_init(void);
 #endif

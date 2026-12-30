@@ -1519,7 +1519,7 @@ int inference(int argc,char **argv) {
                 void *lib=dlopen("build/qscore.dylib",RTLD_NOW);
                 if (!lib) { fprintf(stderr,"Cannot load Qwen4 Metal backend (make metal): %s\n",dlerror()); return 1; }
                 const QMetal *(*init)(void)=dlsym(lib,"qscore_metal_init");
-                if (!init || q_metal(init())) {
+                if (!init || q_metal(init(),dlsym(lib,"qscore_metal_tile"))) {
                     fprintf(stderr,"Cannot initialize Qwen4 Metal scoring\n");
                     return 1;
                 }

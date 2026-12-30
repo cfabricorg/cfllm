@@ -7,7 +7,7 @@ extern int q_context;
 extern int q_expert_mass; // 0 selects all eight, otherwise 50..99 percent.
 #define Q_TILE 8
 typedef struct QState QState;
-int q_metal(const QMetal *api);
+int q_metal(const QMetal *api,QMetalTile tile);
 int q_cuda(void);
 // After loading the checkpoint and enabling CUDA, before the first request.
 int q_prepare_tiles(void);
