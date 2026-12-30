@@ -3,7 +3,7 @@
 #include "g4-metal.h"
 _Static_assert(G4_METAL_TILE<=FLASH_METAL_ROWS,"Metal batch too large");
 
-static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4PackPrompt,g4Prompt[3],g4Q4[3],g4Q6[4];
+static Pipeline g4Prepare,g4Attention[2],g4Post,g4Geglu,g4PackPrompt,g4Prompt[2][3],g4Q4[3],g4Q6[4];
 static Buffer g4Cache[G4_LAYERS];
 
 static FlashMatrix g4_matrix(const G4Matrix *m) {
@@ -18,38 +18,36 @@ static int g4_project(Encoder enc,Buffer x,Buffer out,int n,const FlashMatrix **
     // Fuse compatible QKV and gate/up matrices into one packed grid.
     if ((n==1 && (count>1 || mat[0]->type!=GG_Q6_K)) || (n>4 && n<8))
         return projections(enc,x,out,n,mat,count);
-    Buffer packed=nil;
+    // Pack the activation rows once for all QKV or gate/up matrices.
+    if (n>=8) {
+        unsigned shape[]={mat[0]->cols,n};
+        Buffer packed=scratch(@"g4.packed",shape[0]*((n+7)&~7)*sizeof(float));
+        if (!packed) return 1;
+        [enc setBuffer:x offset:0 atIndex:0];
+        [enc setBuffer:packed offset:0 atIndex:1];
+        [enc setBytes:shape length:sizeof(shape) atIndex:2];
+        launch(enc,g4PackPrompt,shape[0]);
+        x=packed;
+    }
     int dst=0;
     for (int i=0;i<count;i++) {
         const FlashMatrix *w=mat[i];
-        if (w->type==GG_Q4_K || n<=4) {
-            // All matrices in a projection share the same activation rows.
-            if (n>=8 && !packed) {
-                unsigned packShape[]={w->cols,n};
-                packed=scratch(@"g4.packed",w->cols*((n+7)&~7)*sizeof(float));
-                if (!packed) return 1;
-                [enc setBuffer:x offset:0 atIndex:0];
-                [enc setBuffer:packed offset:0 atIndex:1];
-                [enc setBytes:packShape length:sizeof(packShape) atIndex:2];
-                launch(enc,g4PackPrompt,w->cols);
-            }
-            if (bind_weight(enc,w,0)) return 1;
-            [enc setBuffer:(packed ? packed : x) offset:0 atIndex:1];
-            [enc setBuffer:out offset:dst*4 atIndex:2];
-            unsigned shape[]={w->cols,w->rows,n,0};
-            [enc setBytes:shape length:sizeof(shape) atIndex:3];
-            // Gemma rows are multiples of 256, including compact FFNs.
-            if (n<=4) {
-                int q6=w->type==GG_Q6_K;
-                int groups=w->rows/8;
-                if (q6 && n==2) groups*=2; // Two output rows per SIMD group.
-                [enc setComputePipelineState:(q6 ? g4Q6[n-1] : g4Q4[n-2])];
-                [enc dispatchThreadgroups:MTLSizeMake(groups,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
-            } else {
-                [enc setComputePipelineState:g4Prompt[(n-1)/8]];
-                [enc dispatchThreadgroups:MTLSizeMake(w->rows/8,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-            }
-        } else if (encode_rows_at(enc,w,x,out,n,0,dst)) return 1;
+        if (bind_weight(enc,w,0)) return 1;
+        [enc setBuffer:x offset:0 atIndex:1];
+        [enc setBuffer:out offset:dst*4 atIndex:2];
+        unsigned shape[]={w->cols,w->rows,n,0};
+        [enc setBytes:shape length:sizeof(shape) atIndex:3];
+        int q6=w->type==GG_Q6_K;
+        // Gemma rows are multiples of 256, including compact FFNs.
+        if (n<=4) {
+            int groups=w->rows/8;
+            if (q6 && n==2) groups*=2; // Two output rows per SIMD group.
+            [enc setComputePipelineState:(q6 ? g4Q6[n-1] : g4Q4[n-2])];
+            [enc dispatchThreadgroups:MTLSizeMake(groups,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+        } else {
+            [enc setComputePipelineState:g4Prompt[q6][(n-1)/8]];
+            [enc dispatchThreadgroups:MTLSizeMake(w->rows/(q6 ? 8 : 16),1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        }
         dst+=w->rows*n;
     }
     return 0;
@@ -184,9 +182,12 @@ const G4Metal *g4_metal_open_v2(const G4Model *m,int cap) {
             {&g4Post,@"g4_post",0,0},
             {&g4Geglu,@"g4_geglu",0,0},
             {&g4PackPrompt,@"g4_pack_prompt",0,0},
-            {&g4Prompt[0],@"g4_prompt_q4",0,1},
-            {&g4Prompt[1],@"g4_prompt_q4",0,2},
-            {&g4Prompt[2],@"g4_prompt_q4",0,3},
+            {&g4Prompt[0][0],@"g4_prompt_q4",0,1},
+            {&g4Prompt[0][1],@"g4_prompt_q4",0,2},
+            {&g4Prompt[0][2],@"g4_prompt_q4",0,3},
+            {&g4Prompt[1][0],@"g4_prompt_q6",0,1},
+            {&g4Prompt[1][1],@"g4_prompt_q6",0,2},
+            {&g4Prompt[1][2],@"g4_prompt_q6",0,3},
             {&g4Attention[0],@"g4_attention",1,256},
             {&g4Attention[1],@"g4_attention",1,512},
         };

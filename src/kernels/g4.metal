@@ -133,32 +133,86 @@ kernel void g4_pack_prompt(device const float *x [[buffer(0)]],device float *pac
     for (uint t=0;t<stride;t++) packed[col*stride+t]=t<shape.y ? x[t*shape.x+col] : 0.f;
 }
 
-// Reuse each packed byte and its two scale/min pairs across both
-// 32-column groups.
+// Two Q4 weight tiles share each activation fragment. Keep separate
+// accumulators so both eight-row tiles can stay in registers.
 constant uint fragments [[function_constant(0)]];
 kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float2 *x [[buffer(1)]],
     device float *out [[buffer(2)]],constant uint4 &shape [[buffer(3)]],
     uint tid [[thread_position_in_grid]]) {
-    uint row=tid/32*8,lane=tid%32,cols=shape.x,rows=shape.y;
+    uint row=tid/32*16,lane=tid%32,cols=shape.x,rows=shape.y;
     uint r=(lane/16)*4+((lane/4)%2)*2+(lane%4)/2;
     uint c=((lane/8)%2)*4+(lane%2)*2;
     w+=(row+r)*(cols/256*144);
-    simdgroup_float8x8 acc[3];
-    for (uint t=0;t<fragments;t++) acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
+    simdgroup_float8x8 acc[3],other[3];
+    for (uint t=0;t<fragments;t++) {
+        acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
+        other[t]=acc[t];
+    }
     for (uint col=0;col<cols;col+=64) {
         uint pair=col/64%4;
         device const uchar *p=w+col/256*144;
-        float4 params=g4_scales(p,pair);
+        device const uchar *p2=p+8*(cols/256*144);
+        float4 params=g4_scales(p,pair),params2=g4_scales(p2,pair);
         for (uint j=0;j<4;j++) {
             uchar2 q=*(device const uchar2 *)(p+16+pair*32+c+j*8);
+            uchar2 q2=*(device const uchar2 *)(p2+16+pair*32+c+j*8);
             for (uint high=0;high<2;high++) {
                 float2 v=float2(high ? q>>4 : q&15)*params[high]-params[high+2];
-                simdgroup_float8x8 b;
+                float2 v2=float2(high ? q2>>4 : q2&15)*params2[high]-params2[high+2];
+                simdgroup_float8x8 b,b2;
+                b2.thread_elements()[0]=v2.x;
+                b2.thread_elements()[1]=v2.y;
                 b.thread_elements()[0]=v.x;
                 b.thread_elements()[1]=v.y;
                 for (uint t=0;t<fragments;t++) {
                     simdgroup_float8x8 act;
                     uint k=col+32*high+8*j+r;
+                    float2 pairX=x[k*fragments*4+4*t+c/2];
+                    act.thread_elements()[0]=pairX.x;
+                    act.thread_elements()[1]=pairX.y;
+                    simdgroup_multiply_accumulate(acc[t],b,act,acc[t]);
+                    simdgroup_multiply_accumulate(other[t],b2,act,other[t]);
+                }
+            }
+        }
+    }
+    for (uint t=0;t<fragments;t++) {
+        uint token=8*t+c;
+        for (uint j=0;j<2;j++) if (token+j<shape.z) {
+            out[(token+j)*rows+row+r]=acc[t].thread_elements()[j];
+            out[(token+j)*rows+row+r+8]=other[t].thread_elements()[j];
+        }
+    }
+}
+
+// Q6 needs more registers for unpacking. Use one eight-row tile and
+// visit each half-superblock in column order to preserve FP32 sums.
+kernel void g4_prompt_q6(device const uchar *w [[buffer(0)]],device const float2 *x [[buffer(1)]],
+    device float *out [[buffer(2)]],constant uint4 &shape [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+    uint row=tid/32*8,lane=tid%32,cols=shape.x,rows=shape.y;
+    uint r=(lane/16)*4+((lane/4)%2)*2+(lane%4)/2;
+    uint c=((lane/8)%2)*4+(lane%2)*2;
+    w+=(row+r)*(cols/256*210);
+    simdgroup_float8x8 acc[3];
+    for (uint t=0;t<fragments;t++) acc[t]=make_filled_simdgroup_matrix<float,8,8>(0.f);
+    for (uint col=0;col<cols;col+=128) {
+        uint h=col/128%2;
+        device const uchar *p=w+col/256*210;
+        device const char *s=(device const char *)(p+192)+8*h;
+        float d=float(*(device const half *)(p+208));
+        for (uint part=0;part<4;part++) {
+            for (uint j=0;j<4;j++) {
+                uchar2 lo=*(device const uchar2 *)(p+64*h+c+8*j+32*(part%2));
+                uchar2 hi=*(device const uchar2 *)(p+128+32*h+c+8*j);
+                uchar2 bits=(part>=2 ? lo>>4 : lo&15)|(((hi>>(2*part))&3)<<4);
+                float2 v=(float2(bits)-32.f)*(d*s[2*part+j/2]);
+                simdgroup_float8x8 b;
+                b.thread_elements()[0]=v.x;
+                b.thread_elements()[1]=v.y;
+                for (uint t=0;t<fragments;t++) {
+                    simdgroup_float8x8 act;
+                    uint k=col+32*part+8*j+r;
                     float2 pairX=x[k*fragments*4+4*t+c/2];
                     act.thread_elements()[0]=pairX.x;
                     act.thread_elements()[1]=pairX.y;
