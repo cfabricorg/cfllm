@@ -39,10 +39,73 @@ chunk, so chunking can affect it. Compare total time for the same
 output length. A dash in the cache column means the server omitted the
 count.
 
-### Short replies and new questions
+### A verified first block for returning chats
 
-On the same Thor with CFabric `5655b109c`, run the two commands above in
-reverse order, starting with the eight-token limit. Insert port 9998
+With CFLLM `222fa52`, each prompt slot can supply a first draft of
+up to eight greedy IDs when a previous question returns. Every request
+scores the first token again and verifies the draft on the target.
+An eight-token limit leaves six guesses and one target bonus after
+the first token. The matching drafts reduced the sky example from
+three verification passes and a final target step to one pass.
+A changed sample can still reject the draft.
+
+Run the Exuo profile on port 9999 alongside the live vLLM server on
+8000. This two-server run used five measured rounds after warmup.
+The table shows median milliseconds for eight generated tokens.
+
+```sh
+python3 tools/bench-qwen4-chat.py 9999 8000 --limit 8 --rounds 5
+```
+
+| Alternating prompt | CFLLM first text | CFLLM total | vLLM first text | vLLM total |
+|---|---:|---:|---:|---:|
+| Code | 10.9 | 97.1 | 74.1 | 111.1 |
+| Sky | 5.8 | 55.4 | 73.4 | 183.3 |
+| Code, sampled | 11.7 | 92.9 | 77.0 | 114.4 |
+| Document | 14.9 | 92.2 | 187.6 | 249.3 |
+
+All 20 warm CFLLM requests finished in 52–104 ms. In a separate
+three-server comparison using the default three measured rounds,
+10 of 12 finished within 200 ms. Code took 278 ms and sky took
+200.3 ms in the first measured round. The log shows 250 and 195 ms
+in verification for those two requests. All four CFLLM medians
+stayed under 100 ms in both runs.
+
+These are total milliseconds from the three-server comparison. Run
+the eight-token test, default output lengths and `--workload distinct`
+in that order with ports `9999 9998 8000`. The two CFLLM versions
+matched on prompt and completion counts and output hashes for all
+44 requests. The [raw measurements](thor-exuo-reuse.csv) are labeled
+`look` for two servers and `short-look`, `mixed-look` and `other-look`
+for three. The CFLLM binaries used CFabric 1.6.0 on ARM64, with the
+sibling checkout at `bafbe1034`. Peak process RSS including shared
+mappings was 22,630,028 KiB for the baseline and 22,713,264 KiB
+for the updated server. The live vLLM model and precision settings
+are described [below](#earlier-streaming-comparison).
+
+| Workload | Tokens | CFLLM `c17f697` | CFLLM `222fa52` | vLLM |
+|---|---:|---:|---:|---:|
+| Code | 8 | 316 | 54 | 122 |
+| Sky | 8 | 348 | 93 | 195 |
+| Code, sampled | 8 | 321 | 58 | 123 |
+| Document | 8 | 212 | 73 | 275 |
+| Code | 128 | 1,192 | 1,019 | 600 |
+| Sky | 128 | 2,130 | 1,946 | 1,010 |
+| Code, sampled | 96 | 960 | 755 | 528 |
+| Document | 64 | 1,137 | 963 | 768 |
+| Distinct questions | 8 | 240 | 192 | 130 |
+
+Each distinct question reused just the 16-token header. Median time
+to first text fell from 144 to 84 ms, compared with 66 ms for vLLM.
+Six of the twelve eight-token replies finished within 200 ms, up from
+one on the CFLLM baseline. All twelve vLLM replies met that threshold.
+The long alternating cases still favor vLLM. A saved first block
+only covers the beginning of each answer.
+
+### Short replies before retaining the first draft
+
+On the same Thor with CFabric 1.6.0, run the mixed benchmark with
+`--limit 8` and then with default output limits. Insert port 9998
 between 9999 and 8000 for a third server running `c17f697` with the same
 Exuo profile. The updated server used `364c9eb`. The two CFLLM processes
 and the existing vLLM service stayed up for the following commands too.
@@ -132,7 +195,7 @@ in token counts and output hashes. The `followup` rows in the
 ### Earlier streaming comparison
 
 
-These are median seconds on AGX Thor with CFabric `5655b109c`. Both
+These are median seconds on AGX Thor with CFabric 1.6.0. Both
 CFLLM builds ran the same four-worker Exuo profile with the original
 precision, routing and vocabulary budgets. The baseline used polling
 on port 9998. For the default limits, we left all three servers running
