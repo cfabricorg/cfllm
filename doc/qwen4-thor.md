@@ -77,6 +77,84 @@ alternating synthetic pairs. Keeping the sort in a separate stack frame
 avoided spills in the ARM64 scatter loop. The index projection, score
 reduction and attention arithmetic are unchanged.
 
+### Sharing attention and batching prompt projections
+
+The ARM64 CUDA prompt path now launches one grid across the whole
+block for each residual mixer stage, grouped attention input projection,
+output projection and shared expert stage. The scan still reuses the
+same eight-row scratch in stream order. Each warp loads keys and values
+for four adjacent query heads, retaining separate softmax states and
+the original reduction order. Contiguous DFlash2 appends also share
+projections. These changes require no additional device allocations.
+
+On Thor, compare `fb470c7` with these changes using the
+[three-request replay](#processing-24-prompt-tokens-together), CFabric
+`5655b109c` and system-controlled clocks. Start a fresh warmed server
+per column with `./cfllm -j 4 -p PORT etc/qwen4-exuo.toml`. HTTP times
+include the last streaming event. All streamed choices and token counts
+matched after removing generated tool call IDs. In each session the
+three requests needed 1,380, 19 and 3,564 new prompt tokens.
+
+| Seconds, in run order | Previous | Updated | Updated | Previous |
+|---|---:|---:|---:|---:|
+| Startup through listening | 2.049 | 1.988 | 2.048 | 2.138 |
+| Greeting | 6.760 | 6.157 | 6.128 | 6.771 |
+| File call | 1.641 | 1.618 | 1.644 | 1.545 |
+| Answer | 17.532 | 15.645 | 15.654 | 16.528 |
+| Of which, answer prefill | 16.490 | 14.632 | 14.633 | 15.561 |
+| Of which, answer decode | 1.041 | 1.012 | 1.020 | 0.965 |
+| Both turns excluding startup | 25.934 | 23.420 | 23.426 | 24.844 |
+
+With two samples per build, median elapsed time fell from 25.39 to
+23.42 s (7.7%). Prompt processing across the three calls fell from
+22.20 to 20.17 s. Subsequent decode took 3.13 and 3.19 s respectively.
+A separate run through pmai 1.17.17 with `--tool-agent - --effort high`
+and file reading enabled took 6.21 s for `hi` and 17.45 s for
+`sumarize the readme in one sentence`. The project held only the
+10.8 kB radare2 README. The last call spent 14.66 s reading the prompt.
+
+In the same server order, the slowest of four simultaneous clients
+requesting the README excerpts below took 4.83, 4.77, 4.75 and 4.64 s
+in the first round and 4.34, 4.33, 4.31 and 4.31 s on repeat. All eight
+rounds processed 1,041 tokens and returned the same 32 tokens. Peak
+process RSS including mapped files ranged from 21.59 to 21.60 GiB
+for these rounds and 22.05 to 22.11 GiB for the two-turn replays.
+
+For a one-worker Nsight Systems trace, send the first 1,050 characters
+of the same README and then the whole file, allowing one output token
+each. Measure between the first `cf_ple` of consecutive full 96-row
+blocks with 39 routed layers and 30 recurrent layers. Each column
+shows independent medians over 35 intervals.
+
+| Per 96 tokens | Previous | Updated |
+|---|---:|---:|
+| Kernel launches | 5,418 | 974 |
+| Interval | 405.74 ms | 360.76 ms |
+| All kernels | 378.24 ms | 347.95 ms |
+| Gaps between kernels | 26.89 ms | 14.83 ms |
+| Attention scan | 36.16 ms | 25.83 ms |
+| Attention merge | 5.19 ms | 5.17 ms |
+| Residual update and normalization | 9.69 ms | 3.98 ms |
+| Mixer down and injection | 28.69 ms | 23.72 ms |
+| Mixer up and reduction | 8.43 ms | 6.34 ms |
+| Expert gate and up | 96.44 ms | 96.81 ms |
+| Expert down | 43.83 ms | 43.82 ms |
+
+Across the captured portions, `tools/thor-waits.py --waits` matched
+10,179 and 6,143 stream waits. The kernel spans were 14.918 and
+13.250 s, including 1.098 and 0.608 s of gaps. Of the 13.161 and
+12.000 s inside waits, just 10.1 and 6.2 ms followed the final kernel
+of each wait. Host waits overlap device work.
+
+To isolate the scan and merge, alternate launch order for ten samples
+after two warmups, with twelve pairs per stream wait. For eight rows
+ending at 2,048 dense keys, median time per pair fell from 595 to
+457 µs. Gathering up to 2,049 keys at stride 37 modulo 4,091 took
+632 and 481 µs. A single row with 128 keys took 16.1 and 18.2 µs.
+Outputs matched byte for byte. Offline `ptxas -arch=sm_110 -v` reported
+128 registers for `attention`, 96 for `promptproj`, 62 for `hcfull`
+and 40 for `hctiled`, with no spills. Serving used the driver JIT.
+
 ### Processing up to 96 prompt tokens
 
 The ARM64 Exuo Tensor Core path now processes up to twelve eight-token

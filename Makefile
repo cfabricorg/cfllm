@@ -481,6 +481,9 @@ PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx linearpeaks.ptx ffstage.ptx 
        fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fglu.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fbinary.ptx fquant.ptx fternary.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmlapair.ptx fmerge.ptx \
        vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
        ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4energy.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4long4.ptx g4long6.ptx g4call4.ptx g4call6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
+PTX += $(BUILD)/promptproj.ptx
+$(BUILD)/promptproj.ptx: src/kernels/cuda/prefill.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include -DPREFILL_ROWS=8 -DPROMPT_PROJ $(CUDA_ARGS) --gpu=cuda --gpu-kernel=prefill $< -o $@
 NV_PTX := $(addprefix $(BUILD)/,nvone.ptx nvrows.ptx $(if $(SM110),nvone110.ptx nvrows110.ptx))
 NV_MMA_PTX := $(addprefix $(BUILD)/,nvmma.ptx nvpack.ptx bfmma.ptx $(if $(SM110),nvmma110.ptx))
 ifneq ($(shell grep -E 'CF_CUDA_MMA_SLOTS ([3-9]|[1-9][0-9]+)$$' $(dir $(CF))include/cf_cuda.h),)
@@ -570,7 +573,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(BUILD)/promptqkv.ptx $(BUILD)/prompt48.ptx $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx qcopy.ptx split4.ptx split8.ptx split24.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(BUILD)/promptproj.ptx $(BUILD)/promptqkv.ptx $(BUILD)/prompt48.ptx $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx qcopy.ptx split4.ptx split8.ptx split24.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 

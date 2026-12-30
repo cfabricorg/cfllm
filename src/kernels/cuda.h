@@ -105,6 +105,7 @@ typedef struct {
     float *keys, *values;
 } CudaDraftLayer;
 // All five layers share the context projection of target features.
+// Accepts 1..8 rows or a contiguous prompt block of 24, 48, 72 or 96.
 int cuda_draft_context(int n,const float *taps,const void *fc,const float *context,
                        const CudaOutput *kv,const float **norm,const float *cosine,const float *sine);
 // Layer outputs, selector projection, and paged vocabulary scoring
@@ -169,12 +170,15 @@ typedef struct {
 int cuda_worker_wait(void);
 // Normalize the current Q and K rows in place, then rotate the first
 // 32 pairs using a ring of [slots,32] angles. Keys start at this tile.
+// Supply at least n slots, including for a wide prompt block.
 int cuda_qrope(int n,float *queries,float *keys,const void *qn,const void *kn,
                const float *cosine,const float *sine,int pos,int slots,AttentionLaunch *launch);
 // 1..8 consecutive positions, 16 query/gate heads each at stride 512.
 // indices holds a count and up to 2051 absolute positions per row.
 // NULL selects the dense causal prefix ending at length-n+row (inclusive).
 // Optionally project the gated [n,4096] rows before the worker stream waits.
+// For 24, 48, 72 or 96 prompt rows supply one launch per eight rows,
+// a 2048-channel projection and NULL out to keep merged rows on device.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection,
                    AttentionLaunch *launch);
@@ -187,8 +191,7 @@ int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
 int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 
-// Group across prompt blocks. Keep the final mixtures and their
-// packed widths in independent eight-row tiles.
+// One width mask per eight rows, including in a wide prompt block.
 #define EXPERT_ROWS 8
 #define EXPERT_TILES 12
 #define EXPERT_BATCH (EXPERT_ROWS*EXPERT_TILES)
@@ -204,7 +207,7 @@ typedef struct {
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
 // Host slots read by all grids of an in-flight expert layer.
 typedef struct {
-    unsigned long first[7], down[7], shared[EXPERT_TILES][5], mix[EXPERT_TILES][5];
+    unsigned long first[7], down[7], shared[5], mix[5];
     unsigned long routes[EXPERT_BATCH*8];
     unsigned widths[EXPERT_TILES];
     int groups;

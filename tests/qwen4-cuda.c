@@ -282,23 +282,28 @@ static int tiled_projections(void) {
 }
 
 static int target_rope(void) {
-    float q[8*8192+1], k[8*512+1], co[12*32], si[12*32];
+    enum { SLOTS=EXPERT_BATCH+4 };
+    static float q[EXPERT_BATCH*8192+1], k[EXPERT_BATCH*512+1], co[SLOTS*32], si[SLOTS*32];
     unsigned short qn[256], kn[256];
     for (int i=0; i<256; i++) {
         qn[i]=0x3c00+i;
         kn[i]=0xbf00-i;
     }
-    for (int i=0; i<12*32; i++) {
+    for (int i=0; i<SLOTS*32; i++) {
         co[i]=cos(i*0.041);
         si[i]=sin(i*0.041);
     }
     AttentionLaunch launch;
-    for (int n=1; n<=8; n++) {
+    if (!cuda_qrope(24,q,k,qn,kn,co,si,0,23,&launch) ||
+        !cuda_qrope(23,q,k,qn,kn,co,si,0,SLOTS,&launch)) return 1;
+    int lengths[]={1,2,3,4,5,6,7,8,24,48,72,96};
+    for (int l=0; l<12; l++) {
+        int n=lengths[l], slots=n<=8 ? 12 : SLOTS;
         for (int i=0; i<n*8192; i++) q[i]=(i%239-119)*0.013f;
         for (int i=0; i<n*512; i++) k[i]=(i%181-90)*0.021f;
         q[n*8192]=k[n*512]=17;
         int pos=22;
-        if (cuda_qrope(n,q,k,qn,kn,co,si,pos,12,&launch) || cuda_worker_wait() ||
+        if (cuda_qrope(n,q,k,qn,kn,co,si,pos,slots,&launch) || cuda_worker_wait() ||
             q[n*8192]!=17 || k[n*512]!=17) return 1;
         for (int r=0; r<n; r++) for (int h=0; h<18; h++) {
             int base=h<16 ? r*8192+h*512 : r*512+(h-16)*256;
@@ -308,7 +313,7 @@ static int target_rope(void) {
                 x[i]=h<16 ? ((base+i)%239-119)*0.013f : ((base+i)%181-90)*0.021f;
             cf_gemma_bf16(x,h<16 ? qn : kn,ref,256,1e-6f);
             for (int i=0; i<32; i++) {
-                int j=(pos+r)%12*32+i;
+                int j=(pos+r)%slots*32+i;
                 float a=ref[i], b=ref[i+32];
                 ref[i]=a*co[j]-b*si[j];
                 ref[i+32]=a*si[j]+b*co[j];
@@ -626,22 +631,27 @@ static int experts(void) {
             copy_matrix(&a,2*j+1,&first,2*src+1);
             copy_matrix(&b,j,&down,src);
         }
-        routed[EXPERT_BATCH*8*2048]=result[EXPERT_BATCH*2048]=123;
-        if (cuda_expert_launch(EXPERT_BATCH,&a,&b,all,routed,&wide,&plan) ||
-            routed[EXPERT_BATCH*8*2048]!=123 || result[EXPERT_BATCH*2048]!=123) return 1;
-        for (int t=0;t<EXPERT_BATCH;t++) {
-            int src=t%8;
-            for (int k=0;k<8;k++) {
-                float *v=routed+(t*8+k)*2048;
-                if (k>=widths[t] ? v[0]!=123 :
-                    memcmp(v,serial+(src*8+k)*2048,2048*sizeof(float))) return 1;
-            }
-            if (cuda_bf16(shared,all+t*512,ref,2048,512)) return 1;
-            for (int i=0;i<2048;i++) {
-                float expected=0;
-                for (int k=0;k<widths[t];k++)
-                    expected+=scores[t*8+k]*serial[(src*8+k)*2048+i];
-                if (different(result[t*2048+i],expected+gate[t]*ref[i])) return 1;
+        // A shifted shared input selects the one-channel prompt grid.
+        // Both layouts must retain the original router slots and widths.
+        for (int shift=0; shift<=1; shift++) {
+            wide.hidden=all+shift;
+            routed[EXPERT_BATCH*8*2048]=result[EXPERT_BATCH*2048]=123;
+            if (cuda_expert_launch(EXPERT_BATCH,&a,&b,all,routed,&wide,&plan) ||
+                routed[EXPERT_BATCH*8*2048]!=123 || result[EXPERT_BATCH*2048]!=123) return 1;
+            for (int t=0;t<EXPERT_BATCH;t++) {
+                int src=t%8;
+                for (int k=0;k<8;k++) {
+                    float *v=routed+(t*8+k)*2048;
+                    if (k>=widths[t] ? v[0]!=123 :
+                        memcmp(v,serial+(src*8+k)*2048,2048*sizeof(float))) return 1;
+                }
+                if (cuda_bf16(shared,wide.hidden+t*512,ref,2048,512)) return 1;
+                for (int i=0;i<2048;i++) {
+                    float expected=0;
+                    for (int k=0;k<widths[t];k++)
+                        expected+=scores[t*8+k]*serial[(src*8+k)*2048+i];
+                    if (different(result[t*2048+i],expected+gate[t]*ref[i])) return 1;
+                }
             }
         }
     }

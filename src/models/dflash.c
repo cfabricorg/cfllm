@@ -325,10 +325,11 @@ static int append_rows(DFlash *d,int rows,float *taps) {
     return 0;
 }
 
-// Grouping target rows never changes the draft projection width or
-// the circular cache boundary seen by each eight-token append.
+// Group contiguous prompt features. At wraparound keep the original
+// eight-token appends and split the crossing tile at the ring boundary.
 int dflash_append(DFlash *d,int rows) {
     if (!d || rows<1 || (rows>Q_TILE && (rows>Q_PROMPT_MAX || rows%Q_PROMPT)) || d->pos>q_context-rows) return 1;
+    if (rows>Q_TILE && contiguous_cuda(d,rows)) return append_rows(d,rows,d->taps);
     for (int i=0; i<rows; i+=Q_TILE)
         if (append_rows(d,rows-i>Q_TILE ? Q_TILE : rows-i,d->taps+i*DFLASH_FEATURES)) return 1;
     return 0;

@@ -36,7 +36,14 @@ void hcdown8(const unsigned *down,const unsigned *inject,const float *x,
              float *low,float *scales,unsigned n,unsigned activate) {
     unsigned lane=cf_cuda_lane();
     unsigned row=cf_cuda_block();
-#ifndef HC_FULL
+#ifdef HC_FULL
+    // Cover a pair of output channels across all eight-token tiles.
+    unsigned tiles=n/8, channel=row/tiles, tile=row-channel*tiles;
+    row=channel;
+    x+=tile*8*8192;
+    low+=tile*8*256;
+    scales+=tile*8*4;
+#else
     // The second 130 blocks cover the remaining tokens.
     if (row>=130) {
         row-=130;

@@ -35,10 +35,10 @@ static int gpu(int n) {
     return cuda_attention(n,query,keys,values,LEN,indices,out+1,NULL,NULL);
 }
 
+static unsigned short w[2048*4096];
+
 static int projected(int n,int bench) {
-    static unsigned short w[2048*4096];
     static float gated[8*4096], merged[8*4096], separate[8*2048], queued[8*2048];
-    if (n==1) for (int i=0; i<2048*4096; i++) w[i]=0x3c00+(i*37)%1021;
     CudaOutput a={w,separate,2048,4096}, b={w,queued,2048,4096};
     int trials=bench ? 50 : 1;
     double elapsed[2]={0};
@@ -107,6 +107,40 @@ static int compare(int n,int tokens,int sparse,int bench) {
 
 static void fill(float *p,int n) {
     for (int i=0; i<n; i++) p[i]=((int)(rand()%2001)-1000)/512.0f;
+}
+
+// Every tile has its own causal limit and split count. Compare the
+// single output projection with a sequence of eight-row projections.
+static int prompt_attention(void) {
+    static float q[EXPERT_BATCH*8192], expected[EXPERT_BATCH*2048], got[EXPERT_BATCH*2048+1];
+    static int lists[EXPERT_BATCH*ATTENTION_STRIDE];
+    AttentionLaunch launch[EXPERT_TILES];
+    CudaOutput projection={w,got,2048,4096};
+    fill(q,EXPERT_BATCH*8192);
+    for (int n=24; n<=EXPERT_BATCH; n+=24) {
+        for (int sparse=0; sparse<=1; sparse++) {
+            int length=sparse ? LEN : 129+n;
+            for (int r=0; sparse && r<n; r++) {
+                int *list=lists+r*ATTENTION_STRIDE;
+                list[0]=r==n-1 ? ATTENTION_STRIDE-1 : 1+r*17;
+                for (int i=1; i<=list[0]; i++) list[i]=i*37%(length-n+r+1);
+            }
+            for (int i=0; i<n; i+=8) {
+                CudaOutput part={w,expected+i*2048,2048,4096};
+                int *ids=sparse ? lists+i*ATTENTION_STRIDE : NULL;
+                if (cuda_attention(8,q+i*8192,keys,values,length-n+i+8,ids,NULL,&part,NULL)) return 1;
+            }
+            memset(got,0xff,sizeof(got));
+            got[n*2048]=17;
+            if (cuda_attention(n,q,keys,values,length,sparse ? lists : NULL,NULL,&projection,launch) ||
+                cuda_worker_wait() || got[n*2048]!=17 || memcmp(expected,got,n*2048*sizeof(float))) return 1;
+        }
+        if (!cuda_attention(n,q,keys,values,LEN,lists,NULL,&projection,NULL)) return 1;
+        // A future key in the last tile must invalidate the entire block.
+        lists[(n-2)*ATTENTION_STRIDE+1]=LEN-1;
+        if (!cuda_attention(n,q,keys,values,LEN,lists,NULL,&projection,launch)) return 1;
+    }
+    return 0;
 }
 
 static int scoring(int groups,int bench) {
@@ -221,6 +255,8 @@ int main(int argc,char **argv) {
     fill(query,8*8192);
     fill(keys,LEN*512);
     fill(values,LEN*512);
+    for (int i=0; i<2048*4096; i++) w[i]=0x3c00+(i*37)%1021;
+    if (prompt_attention()) { puts("CUDA wide prompt attention mismatch"); return 1; }
     int lengths[]={1,8,15,16,17,31,32,33,64,128,256,512,1024,2048};
     for (int n=1; n<=8; n++) {
         for (int i=0; i<14; i++)

@@ -381,10 +381,18 @@ before the next checkpoint or final prediction. Verification, partial
 tiles and MTP keep the eight-row limit. Precision and expert selection
 stay as configured.
 
+The residual mixers, attention projections and shared expert process
+the whole block. Each attention warp reuses a key and value across
+four query heads. The scan still runs in eight-row tiles, with a separate
+causal limit per query. Contiguous DFlash2 cache writes also use the
+whole block. A ring wrap falls back to eight-row appends.
+
 Each participating worker allocates 9.28 MiB of host workspace on first
 use. Compared with the 24-row version, this adds 6.77 MiB of host memory
 and 1.125 MiB of CUDA scratch per worker. The feature buffer grows by
-2.8125 MiB per DFlash2 state. See the [Thor replay](qwen4-thor.md#processing-up-to-96-prompt-tokens).
+2.8125 MiB per DFlash2 state. Batching the projections reuses that
+workspace and adds 22,880 bytes per thread for cached rotary angles
+and positions. See the [Thor replay](qwen4-thor.md#sharing-attention-and-batching-prompt-projections).
 
 The four-worker profiles enable [warmup](serving.md#warm-up-a-local-server).
 On CUDA, the calling thread reads the target's routed experts with one temporary

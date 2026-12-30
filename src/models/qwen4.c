@@ -854,6 +854,12 @@ typedef struct {
 } PleWeights;
 static PleWeights ple_weights;
 
+typedef struct {
+    float queries[Q_PROMPT_MAX*8192], index[Q_PROMPT_MAX*640];
+    int selected[Q_PROMPT_MAX*ATTENTION_STRIDE];
+    AttentionLaunch launch[Q_PROMPT_MAX/Q_TILE];
+} PromptAttention;
+
 // The worker borrows one block at a time. Mixer projections write the
 // union on the same stream as the previous reader. They finish before
 // the host uses the scores or rebinds any launch slots.
@@ -861,6 +867,7 @@ typedef struct {
     float x[Q_PROMPT_MAX*8192], mix[Q_PROMPT_MAX*2048], out[Q_PROMPT_MAX*2048];
     float inject[Q_PROMPT_MAX*4], normalized[Q_TILE*8192];
     union {
+        PromptAttention attention;
         struct {
             float qkvz[Q_PROMPT_MAX*12288], decay[Q_PROMPT_MAX*32], rate[Q_PROMPT_MAX*32];
             AttentionLaunch launch;
@@ -899,9 +906,10 @@ int q_worker_start(QWorker *warm) {
 
 // Every layer in a tile shares the same rotary angles, including the
 // compressed key at the start of the preceding (possibly partial) group.
-static _Thread_local float cosine[Q_GROUP+Q_TILE][32], sine[Q_GROUP+Q_TILE][32];
+enum { ROTARY_SLOTS=Q_GROUP+Q_PROMPT_MAX };
+static _Thread_local float cosine[ROTARY_SLOTS][32], sine[ROTARY_SLOTS][32];
 static double frequency[32];
-static _Thread_local int rotary_position[Q_GROUP+Q_TILE];
+static _Thread_local int rotary_position[ROTARY_SLOTS];
 
 static int cold_expert(Layer *f,int id,int slot,PackedBatch *first,PackedBatch *down,
                        ExpertReads *reads,ExpertView *view) {
@@ -1656,7 +1664,7 @@ int q_load(const char *dir) {
 }
 
 static int rotary_slot(int pos) {
-    int slot=pos%(Q_GROUP+Q_TILE);
+    int slot=pos%ROTARY_SLOTS;
     if (rotary_position[slot]!=pos+1) {
         for (int i=0; i<32; i++) {
             double angle=pos*frequency[i];
@@ -1780,8 +1788,12 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
 }
 
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
+    if (n>Q_TILE && (!gpu || !l->attention || l->bd || !decoder || !decoder->prompt ||
+                     n>Q_PROMPT_MAX || n%Q_PROMPT)) return 1;
     if (reserve(kv,pos+n)) return 1;
-    float index[Q_TILE*640], ik[128], iq[128];
+    PromptAttention *prompt=n>Q_TILE ? &decoder->prompt->work.attention : NULL;
+    float local_index[Q_TILE*640], ik[128], iq[128];
+    float *index=prompt ? prompt->index : local_index;
     // Only pooled keys survive a dense tile or an MTP KV-only append.
     // The last 128 rows of the packed index projection produce these keys.
     int search=out && pos+n>Q_VISIBLE;
@@ -1812,7 +1824,11 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         q=a[0]; k=a[1]; v=a[2]; o=a[3];
     }
     AttentionWork *work=l->attention ? l->attention : &local;
-    float *queries=work->inputs.attention.queries, all_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
+    AttentionLaunch *launch=prompt ? prompt->launch : &work->launch;
+    float *queries=prompt ? prompt->queries : work->inputs.attention.queries;
+    float local_keys[Q_TILE*512], knorm[256], qnorm[256], y[Q_TILE*4096];
+    // The last prompt layer has no queries. Borrow their storage for raw keys.
+    float *all_keys=prompt && !out ? prompt->queries : local_keys;
     // The persistent ARM64 CUDA path rotates keys directly in the KV cache.
     int device_rope=l->attention && out;
     float *tile_keys=device_rope ? kv->keys+pos*512 : all_keys;
@@ -1829,9 +1845,9 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (device_rope) {
         for (int r=0; r<n; r++) rotary_slot(pos+r);
         if (cuda_qrope(n,queries,tile_keys,qn.data,kn.data,cosine[0],sine[0],
-                       pos,Q_GROUP+Q_TILE,&work->launch)) return 1;
+                       pos,ROTARY_SLOTS,launch)) return 1;
     }
-    int *selected=work->inputs.attention.selected;
+    int *selected=prompt ? prompt->selected : work->inputs.attention.selected;
     if (!l->bd && kv->index) for (int r=0; r<n; r++)
         pool_key(kv,index+(r+1)*stride-128,ik,pos+r);
     if (l->bd) {
@@ -1854,7 +1870,12 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
             list[0]=pos+n;
             for (int t=0;t<pos+n;t++) list[t+1]=t;
         }
-    } else if (search && select_rows(kv,index,iq,pos,n,selected,pos)) return 1;
+    } else if (search) {
+        for (int i=0; i<n; i+=Q_TILE) {
+            int rows=n-i>Q_TILE ? Q_TILE : n-i;
+            if (select_rows(kv,index+i*640,iq,pos+i,rows,selected+i*ATTENTION_STRIDE,pos+i)) return 1;
+        }
+    }
     if (!device_rope) {
         widen(knorm,kn.data,256);
         if (out) widen(qnorm,qn.data,256);
@@ -1876,7 +1897,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         CudaOutput projection={o.data,out,2048,4096};
         if (l->bd) return cuda_bd_attention(n,queries,kv->keys,kv->values,pos+n,selected,&projection,l->attention ? &work->launch : NULL);
         return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,
-                              NULL,&projection,l->attention ? &work->launch : NULL);
+                              NULL,&projection,l->attention ? launch : NULL);
     }
     // A short prefix costs less on CPU than a synchronous Metal launch.
     // The host and GPU read the same storage on either side of the cutoff.
@@ -2324,12 +2345,9 @@ int q_prompt_block(QState *s,const int *ids,int rows,float *taps) {
                 if (ple(&l,s,ids+r,Q_TILE,w->x+r*8192)) return -1;
         }
         if (i%4==3) {
-            for (int r=0; r<rows; r+=Q_TILE) {
-                float *input=w->mix+r*2048, *out=w->out+r*2048;
-                mixer.block=out;
-                if (mix_streams(Q_TILE,&l,"attn",w->x+r*8192,input,w->inject+r*4) ||
-                    attention(Q_TILE,&l,s->kv+i/4,start+r,input,i==39 ? NULL : out)) goto fail;
-            }
+            mixer.block=w->out;
+            if (mix_streams(rows,&l,"attn",w->x,w->mix,w->inject) ||
+                attention(rows,&l,s->kv+i/4,start,w->mix,i==39 ? NULL : w->out)) goto fail;
             if (i==39) return 0;
         } else if (prompt_delta(&l,w,s->delta+(i-i/4),rows)) goto fail;
         if (taps && i>=20 && i<=36 && i%4==0)

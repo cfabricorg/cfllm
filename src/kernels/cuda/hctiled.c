@@ -18,7 +18,11 @@
 // existing packed weight planes and the same MMA order as tiled.chpl.
 void hctiled(const float *low,const unsigned *packed,const float *x,float *out,unsigned n) {
     unsigned lane=cf_cuda_lane(), thread=cf_cuda_thread();
-    unsigned head=thread/32, tile=cf_cuda_block();
+    unsigned head=thread/32, tile=cf_cuda_block()%128;
+    unsigned first=cf_cuda_block()/128*8;
+    low+=first*256;
+    x+=first*8192;
+    out+=first*2048;
     unsigned g=lane/4, pair=lane%4;
     const unsigned *a=packed+(head*128+tile)*2048+lane;
     const float *b=low+(g<n ? g : 0)*256+2*pair;

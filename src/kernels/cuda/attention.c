@@ -1,18 +1,33 @@
 #include "cf_cuda.h"
 #include "attention.h"
 
-// One full warp per (query, split, head). Consecutive groups of eight
-// warps read the same KV head. Keep all eight output channels per lane
-// live while merging each new score into an online softmax.
+// A warp reads one KV row for four consecutive query heads. For each
+// head, preserve the dot-product tree and merge scores in time order.
+// Each lane owns channels lane + 32*i for i in [0,8).
+#define LOAD(H,I) float q##H##I=q[(H)*512+(I)*32], v##H##I=0
+#define EACH(H,OP) OP(H,0); OP(H,1); OP(H,2); OP(H,3); OP(H,4); OP(H,5); OP(H,6); OP(H,7)
+#define UPDATE(H,I) v##H##I=v##H##I*old##H+weight##H*v[(I)*32]
+#define STORE(H,I) out[(H)*ATTENTION_PARTIAL+(I)*32]=v##H##I
+#define SCORE(H) \
+    float a##H=q##H##0*k[0]+q##H##1*k[32]; \
+    float b##H=q##H##2*k[64]+q##H##3*k[96]; \
+    float c##H=q##H##4*k[128]+q##H##5*k[160]; \
+    float d##H=q##H##6*k[192]+q##H##7*k[224]; \
+    float score##H=cf_cuda_warp_sum((a##H+b##H)+(c##H+d##H))*0.0625f
+#define WEIGHTS(H) \
+    float next##H=peak##H>score##H ? peak##H : score##H; \
+    float old##H=cf_cuda_exp2((peak##H-next##H)*1.44269504f); \
+    float weight##H=cf_cuda_exp2((score##H-next##H)*1.44269504f); \
+    mass##H=mass##H*old##H+weight##H; \
+    peak##H=next##H
+
 void attention(const float *queries,const float *keys,const float *values,
                const unsigned *indices,float *partial,unsigned parts,unsigned first) {
     unsigned warp=__cf_tid()/32;
     unsigned lane=cf_cuda_lane();
-    unsigned head=warp%16;
-    // Blocks of four warps tile the 16 heads exactly. Derive the split
-    // from the block so the compiler sees a uniform softmax loop bound.
-    unsigned group=cf_cuda_block()*(cf_cuda_block_size()/32)/16;
-    // Locate the query within a four-row group without variable division.
+    unsigned head=warp%4*4;
+    // Four warps cover all 16 heads. Each block has a common loop bound.
+    unsigned group=cf_cuda_block();
     unsigned base=group>=4*parts ? 4 : 0;
     group-=base*parts;
     unsigned local=(group>=parts)+(group>=2*parts)+(group>=3*parts);
@@ -26,35 +41,23 @@ void attention(const float *queries,const float *keys,const float *values,
     if (start>=end) return;
     if (end>start+ATTENTION_SPLIT) end=start+ATTENTION_SPLIT;
     const float *q=queries+(row*16+head)*512+lane;
-    float q0=q[0], q1=q[32], q2=q[64], q3=q[96];
-    float q4=q[128], q5=q[160], q6=q[192], q7=q[224];
-    float v0=0, v1=0, v2=0, v3=0, v4=0, v5=0, v6=0, v7=0;
-    float peak=-3.4e38f, mass=0;
+    EACH(0,LOAD); EACH(1,LOAD); EACH(2,LOAD); EACH(3,LOAD);
+    float peak0=-3.4e38f, mass0=0, peak1=-3.4e38f, mass1=0;
+    float peak2=-3.4e38f, mass2=0, peak3=-3.4e38f, mass3=0;
     for (unsigned t=start; t<end; t++) {
         unsigned offset=(indices ? indices[t+1] : t)*512+(head/8)*256+lane;
         const float *k=keys+offset;
         const float *v=values+offset;
-        float a=q0*k[0]+q1*k[32];
-        float b=q2*k[64]+q3*k[96];
-        float c=q4*k[128]+q5*k[160];
-        float d=q6*k[192]+q7*k[224];
-        float score=cf_cuda_warp_sum((a+b)+(c+d))*0.0625f;
-        float next=peak>score ? peak : score;
-        float old=cf_cuda_exp2((peak-next)*1.44269504f);
-        float weight=cf_cuda_exp2((score-next)*1.44269504f);
-        mass=mass*old+weight;
-        peak=next;
-        v0=v0*old+weight*v[0];
-        v1=v1*old+weight*v[32];
-        v2=v2*old+weight*v[64];
-        v3=v3*old+weight*v[96];
-        v4=v4*old+weight*v[128];
-        v5=v5*old+weight*v[160];
-        v6=v6*old+weight*v[192];
-        v7=v7*old+weight*v[224];
+        SCORE(0); SCORE(1); SCORE(2); SCORE(3);
+        WEIGHTS(0); WEIGHTS(1); WEIGHTS(2); WEIGHTS(3);
+        EACH(0,UPDATE); EACH(1,UPDATE); EACH(2,UPDATE); EACH(3,UPDATE);
     }
-    float *out=partial+warp*ATTENTION_PARTIAL+lane;
-    out[0]=v0; out[32]=v1; out[64]=v2; out[96]=v3;
-    out[128]=v4; out[160]=v5; out[192]=v6; out[224]=v7;
-    if (!lane) { out[256]=peak; out[257]=mass; }
+    float *out=partial+warp*4*ATTENTION_PARTIAL+lane;
+    EACH(0,STORE); EACH(1,STORE); EACH(2,STORE); EACH(3,STORE);
+    if (!lane) {
+        out[256]=peak0; out[257]=mass0;
+        out[ATTENTION_PARTIAL+256]=peak1; out[ATTENTION_PARTIAL+257]=mass1;
+        out[2*ATTENTION_PARTIAL+256]=peak2; out[2*ATTENTION_PARTIAL+257]=mass2;
+        out[3*ATTENTION_PARTIAL+256]=peak3; out[3*ATTENTION_PARTIAL+257]=mass3;
+    }
 }

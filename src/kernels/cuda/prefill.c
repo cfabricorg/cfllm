@@ -74,11 +74,28 @@
         ROW4(OP); ROW5(OP); ROW6(OP); ROW7(OP); \
     }
 
-void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigned cols) {
+#ifdef PROMPT_PROJ
+#define TILE_ARG ,unsigned tiles
+#else
+#define TILE_ARG
+#endif
+
+void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigned cols TILE_ARG) {
     unsigned lane=cf_cuda_lane();
     unsigned row=__cf_tid()/32;
+#ifdef PROMPT_PROJ
+    // Interleave eight-row tiles of a strip, including the scalar gate
+    // between the router and the two shared expert projections.
+    unsigned strip=row/128/tiles;
+    unsigned first=(row/128-strip*tiles)*8;
+    row=strip*128+row%128;
+#endif
     if (row>=rows) return;
     SELECT_PROJECTION();
+#ifdef PROMPT_PROJ
+    x+=first*cols;
+    y+=first*rows;
+#endif
     float a0=0,b0=0,c0=0,d0=0,e0=0,f0=0,g0=0,h0=0;
     float a1=0,b1=0,c1=0,d1=0,e1=0,f1=0,g1=0,h1=0;
 #if PREFILL_ROWS >= 3
