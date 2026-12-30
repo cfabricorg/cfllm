@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+extern void fabric_moe_pair(const float *, const float *, float *, float, float, int32_t, int32_t);
 extern int32_t cf_draft(const int32_t *, int32_t, int32_t *, int32_t);
 extern int32_t fabric_verified_rows(const int32_t *, const int32_t *, int32_t, int32_t, int32_t);
 extern int32_t fabric_draft_delay(int32_t *, int32_t, int32_t, int32_t);
@@ -20,6 +21,21 @@ static unsigned sample(void) {
 
 int main(int argc, char **argv) {
     chpl_library_init(argc, argv);
+    chpl__init_dense(0, 0);
+    float left[2049], right[2049], native[2049], fabric[2049];
+    for (int i=0;i<2049;i++) {
+        left[i]=i%23-11;
+        right[i]=i%19-9;
+    }
+    for (int k=0;k<4;k++) {
+        cf_moe_pair(left,right,native,0.25f,0.125f,2049,k==0);
+        fabric_moe_pair(left,right,fabric,0.25f,0.125f,2049,k==0);
+        if (memcmp(native,fabric,sizeof(native))) {
+            fprintf(stderr,"Routed sum mismatch after %d pairs\n",k+1);
+            return 1;
+        }
+    }
+    puts("chpl and CFabric agree on eight routed contributions");
     chpl__init_gpt_draft(0, 0);
     chpl__init_verify(0, 0);
     chpl__init_shortlist(0, 0);

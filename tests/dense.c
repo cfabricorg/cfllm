@@ -128,7 +128,33 @@ static int dense(int n) {
     return 0;
 }
 
+static int routed(void) {
+    float x[40*37],w[40],y[5*37];
+    int pos[40];
+    for (int i=0;i<40;i++) {
+        pos[i]=(17*i+3)%40;
+        w[i]=(i%7+1)*0.125f;
+        for (int j=0;j<37;j++) x[i*37+j]=(i*37+j)%29-14;
+    }
+    for (int count=2;count<=8;count+=2) {
+        for (int t=0;t<5;t++) for (int k=0;k<count;k+=2) {
+            int a=pos[t*count+k],b=pos[t*count+k+1];
+            cf_moe_pair(x+a*37,x+b*37,y+t*37,w[a],w[b],37,k==0);
+        }
+        for (int t=0;t<5;t++) for (int j=0;j<37;j++) {
+            float sum=0;
+            for (int k=0;k<count;k++) {
+                int row=pos[t*count+k];
+                sum+=w[row]*x[row*37+j];
+            }
+            if (y[t*37+j]!=sum) return 1;
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    if (routed()) { puts("Routed expert sum mismatch"); return 1; }
     if (packed() || mixed() || roundtrip(GG_Q4_K) || roundtrip(GG_Q6_K)) { puts("Packed row mismatch"); return 1; }
     if (dense(256) || dense(512)) { puts("Dense kernel mismatch"); return 1; }
     puts("GGML mixed quantization and dense FP32 rows passed");

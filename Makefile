@@ -724,6 +724,8 @@ check-chapel-tune: $(CF) | $(BUILD)
 	sh tests/chapel-tune.sh $(CF) $(BUILD)
 
 check-chapel-reference: $(BUILD)/chpl/libreference.a
+	sed 's/cf_/fabric_/g' src/kernels/dense.chpl >$(BUILD)/chpl/dense.chpl
+	$(CF) -c $(BUILD)/chpl/dense.chpl -o $(BUILD)/chpl/dense.o
 	sed -e 's/gpt_draft/cf_draft/g' -e 's/draft_width/fabric_draft_width/g' -e 's/gpt_winner/fabric_winner/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
 	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
 	sed 's/cf_/fabric_/g' src/kernels/verify.chpl >$(BUILD)/chpl/verify.chpl
@@ -736,7 +738,7 @@ check-chapel-reference: $(BUILD)/chpl/libreference.a
 	$(CF) -Msrc/kernels -c $(BUILD)/chpl/batch.chpl -o $(BUILD)/chpl/batch.o
 	$(MAKE) -f tests/chapel-reference.mk check-reference
 
-$(BUILD)/chpl/libreference.a: src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl src/kernels/verify.chpl src/kernels/shortlist.chpl $(GPT_WEIGHTS) tests/chapel-bf16.h | $(BUILD)
+$(BUILD)/chpl/libreference.a: src/kernels/dense.chpl src/kernels/gpt_draft.chpl src/kernels/gpt_head.chpl src/kernels/gpt_batch.chpl src/kernels/verify.chpl src/kernels/shortlist.chpl $(GPT_WEIGHTS) tests/chapel-bf16.h | $(BUILD)
 	mkdir -p $(BUILD)/chpl
 	chpl --fast --library --library-makefile --library-dir $(BUILD)/chpl -o reference $^
 

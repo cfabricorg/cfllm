@@ -74,3 +74,14 @@ export proc cf_attend_row(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
         forall j in 0..<width do y[j] /= mass;
     }
 }
+
+// Fuse adjacent top-k contributions without reordering the sum.
+export proc cf_moe_pair(a: c_ptrConst(real(32)), b: c_ptrConst(real(32)),
+                        y: c_ptr(real(32)), wa: real(32), wb: real(32),
+                        width: int(32), first: int(32)) {
+    if first != 0 {
+        forall j in 0..<width do y[j] = wa*a[j] + wb*b[j];
+    } else {
+        forall j in 0..<width do y[j] = (y[j] + wa*a[j]) + wb*b[j];
+    }
+}

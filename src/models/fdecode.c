@@ -1526,9 +1526,19 @@ static void moe_accum_rows(void *arg,int lane,int lanes) {
     MoeAccum *a=arg;
     for (int t=lane;t<a->n;t+=lanes) {
         float *dst=a->out+(long)t*a->d;
-        memset(dst,0,(size_t)a->d*sizeof(float));
-        for (int k=0;k<a->count;k++) {
-            int g=a->rpos[t*a->count+k];
+        const int *pos=a->rpos+t*a->count;
+        int k=0;
+#ifdef __aarch64__
+        // Other hosts retain the AVX or portable single-route path.
+        for (;k+1<a->count;k+=2) {
+            int i=pos[k],j=pos[k+1];
+            cf_moe_pair(a->eout+(long)i*a->d,a->eout+(long)j*a->d,dst,
+                        a->wts[i],a->wts[j],a->d,k==0);
+        }
+#endif
+        if (!k) memset(dst,0,(size_t)a->d*sizeof(float));
+        for (;k<a->count;k++) {
+            int g=pos[k];
             gg_axpy(dst,a->eout+(long)g*a->d,a->wts[g],a->d);
         }
     }

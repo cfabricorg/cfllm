@@ -531,6 +531,14 @@ order, so the pool runs only the row dispatch. Run `make build/ggemm-test`
 and `CF_GGEMM_BENCH=1 build/ggemm-test` to compare against per-row dots.
 Add `CF_GGEMM_FULL=1` for full projection heights on ARM64.
 
+Flash workers run `cf_swiglu` independently on each expert's gate and up
+buffers. After the expert barrier, each ARM64 worker owns whole token
+rows. It calls `cf_moe_pair` in top-k order, with independent channels
+in a Chapel `forall`. The first pair initializes the row and an odd final
+route uses a single scaled add. CFabric uses the existing worker pool
+for thread parallelism. Native Chapel schedules the channel loop in
+`make check-chapel-reference`.
+
 In [dense.chpl](../src/kernels/dense.chpl), `cf_rms_row` finishes the
 square reduction before any in-place writes. Each iteration of
 `cf_rotate_halves` owns one pair. `cf_geglu` updates the gate in place
