@@ -103,7 +103,9 @@ def main():
         histories = {port: [] for port in args.ports} if args.workload == "followup" else {}
         for i, (name, prompt, temperature, limit) in enumerate(cases):
             trial = number * len(cases) + i if distinct else number
-            reverse = number + i if args.workload == "followup" else trial
+            # For an even fixture, the global trial number alone always
+            # sends a given question to the same server first.
+            reverse = number + i if distinct or args.workload == "followup" else number
             for port in (args.ports[::-1] if reverse % 2 else args.ports):
                 usage, times = request(port, prompt, temperature, args.limit or limit, histories.get(port))
                 print(trial, name, port, *usage, *(f"{v:.4f}" for v in times), sep="\t", flush=True)

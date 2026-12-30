@@ -3,6 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 from support import Handler, cli, mock, root, story_fixture
@@ -55,6 +57,13 @@ class Model(Handler):
             choice = dict(text=req["prompt"])
         else:
             assert self.path == "/v1/chat/completions"
+            if mode == "qwen4" and req.get("stream"):
+                self.send_response(200)
+                self.end_headers()
+                event = dict(choices=[dict(delta=dict(content="x"))],
+                             usage=dict(prompt_tokens=5, completion_tokens=n))
+                self.wfile.write(f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode())
+                return
             text = req["messages"][0]["content"].split("\n")[-1]
             message = dict(content=text if mode != "empty" else "")
             if "tools" in req and mode == "fake":
@@ -77,6 +86,11 @@ class Model(Handler):
 
 with mock(Model) as a, mock(Model) as b:
     ports = [str(server.server_port) for server in (a, b)]
+    # Each distinct chat prompt should see both server orders over two passes.
+    output = subprocess.check_output([sys.executable, root/"tools/bench-qwen4-chat.py",
+                                      *ports, "--workload", "distinct", "--rounds", "2"], text=True)
+    order = [line.split("\t")[2] for line in output.splitlines()[1:] if not line.startswith("median")]
+    assert order == (ports + ports[::-1])*6 + (ports[::-1] + ports)*6, order
     for server in (a, b):
         server.barrier = threading.Barrier(2)
     data = root/"tests/data"
