@@ -377,7 +377,7 @@ int cli_help(const char *topic) {
         for (const Command *c=commands;c->name;c++) {
             printf("  %-10s %s",c->name,c->summary);
             // Pair related commands so the index fits a 24-line terminal.
-            if (!strcmp(c->name,"search") || !strcmp(c->name,"split")) {
+            if (!strcmp(c->name,"search") || !strcmp(c->name,"tune") || !strcmp(c->name,"split")) {
                 c++;
                 printf("    %-10s %s",c->name,c->summary);
             }
