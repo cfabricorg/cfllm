@@ -128,6 +128,10 @@ int gg_dot_supported(int type, int cols) {
 }
 
 float gg_dot(const unsigned char *src, int type, const float *x, int cols) {
+#ifdef __aarch64__
+    float dot;
+    if (gg_neon_q4_dot(src,type,x,cols,&dot)) return dot;
+#endif
     if (type==GG_Q3_K) {
         float sum=0;
         for (int i=0;i<cols;i+=256,src+=110) {

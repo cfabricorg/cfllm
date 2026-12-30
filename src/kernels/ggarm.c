@@ -151,7 +151,7 @@ int gg_neon_project4(const float *w,const float *x,float *y,int rows,int cols,in
 #endif
 }
 
-// Qwen4 GGUF decode. Apply block scales in FP32, keeping activations
+// GGUF decode. Apply block scales in FP32, keeping activations
 // unquantized and accumulating four independent groups of four lanes.
 #ifdef CFLLM_NEON
 #include "ggml.h"
@@ -177,6 +177,26 @@ int gg_neon_q4_dot(const unsigned char *p,int type,const float *x,int cols,float
             float d=gg_half(p);
             dot16(s,vreinterpretq_s8_u8(vld1q_u8(p+2)),x+i,d,0);
             dot16(s,vreinterpretq_s8_u8(vld1q_u8(p+18)),x+i+16,d,0);
+        }
+    } else if (type==GG_Q6_K && !(cols%256)) {
+        for (int i=0;i<cols;i+=256,p+=210) {
+            float d=gg_half(p+208);
+            const signed char *sc=(const signed char *)(p+192);
+            // Each high byte contributes two bits to four codes,
+            // separated by 32 columns in the unpacked row.
+            for (int g=0;g<4;g++) {
+                int offset=64*(g/2)+16*(g%2);
+                uint8x16_t a=vld1q_u8(p+offset),b=vld1q_u8(p+offset+32);
+                uint8x16_t high=vld1q_u8(p+128+16*g);
+                for (int k=0;k<4;k++) {
+                    uint8x16_t lo=k&1 ? b : a;
+                    lo=k<2 ? vandq_u8(lo,vdupq_n_u8(15)) : vshrq_n_u8(lo,4);
+                    uint8x16_t hi=vandq_u8(vshlq_u8(high,vdupq_n_s8(4-2*k)),vdupq_n_u8(48));
+                    int8x16_t q=vreinterpretq_s8_u8(vsubq_u8(vorrq_u8(lo,hi),vdupq_n_u8(32)));
+                    int group=8*(g/2)+g%2+2*k;
+                    dot16(s,q,x+i+16*group,d*sc[group],0);
+                }
+            }
         }
     } else if (type==GG_Q3_K && !(cols%256)) {
         for (int i=0;i<cols;i+=256,p+=110) {

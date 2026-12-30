@@ -34,6 +34,7 @@ static int check(int type,int width) {
         unsigned char *p=data+i*stride;
         for (int j=0;j<stride;j++) p[j]=i*61+j*113+27;
         if (type==GG_Q3_K) p[109]=0x10;
+        if (type==GG_Q6_K) p[209]=0x08+i%4;
         p[1]=0x20+i%8;
         if (type!=GG_Q8_0) p[3]=0x2a-i%5;
     }
@@ -41,14 +42,14 @@ static int check(int type,int width) {
     double ref=0;
     for (int i=0;i<width;i++) ref+=(double)x[i]*row[i];
     if (!gg_dot_supported(type,width)) return 1;
-    float portable=gg_dot(data,type,x,width);
-    if (!isfinite(portable) || fabs(portable-ref)>0.0001*(1+fabs(ref))) return 1;
+    float dispatched=gg_dot(data,type,x,width);
+    if (!isfinite(dispatched) || fabs(dispatched-ref)>0.0001*(1+fabs(ref))) return 1;
     float dot;
     int neon=gg_neon_q4_dot(data,type,x,width,&dot);
 #if defined(__aarch64__) || defined(__arm64__)
     if (!neon) return 1;
 #endif
-    if (!neon) dot=portable;
+    if (!neon) dot=dispatched;
     if (!isfinite(dot) || fabs(dot-ref)>0.0001*(1+fabs(ref))) {
         fprintf(stderr,"type=%d cols=%d dot=%g reference=%g\n",type,width,dot,ref);
         return 1;
@@ -58,8 +59,8 @@ static int check(int type,int width) {
 
 int main(void) {
     if (q3_block()) return 1;
-    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q8_0};
-    for (int i=0;i<4;i++) for (int n=256;n<=8192;n*=2)
+    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0};
+    for (int i=0;i<5;i++) for (int n=256;n<=8192;n*=2)
         if (check(types[i],n)) return 1;
     puts("Qwen4 GGUF row kernels passed");
     return 0;

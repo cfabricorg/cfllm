@@ -134,7 +134,6 @@ static int expert(int layer,int id,int part,const float *x,float *out) {
     for (int i=0;i<rows;i++) {
         long row=id*rows+i;
         const unsigned char *data=w->data+row*stride;
-        if (gg_neon_q4_dot(data,type,x,cols,out+i)) continue;
         if (fused) out[i]=gg_dot(data,type,x,cols);
         else {
             if (unpack(w,row,tmp)) return 1;
@@ -163,8 +162,7 @@ static void project_rows(void *arg,int lane,int lanes) {
         int row=p->pages ? vocab_token(p->pages,i) : i;
         const unsigned char *data=w->data+row*stride;
         if (fused) {
-            if (!gg_neon_q4_dot(data,type,p->x,cols,p->out+i))
-                p->out[i]=gg_dot(data,type,p->x,cols);
+            p->out[i]=gg_dot(data,type,p->x,cols);
         } else {
             // Dequantize once for all prompt tokens in this tile.
             unpack(w,row,tmp);
