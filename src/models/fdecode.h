@@ -40,6 +40,8 @@ typedef struct {
     // Persistent workspace for the batched projection, reused across
     // calls instead of allocating per projection.
     GgScratch gemm;
+    // Per-lane workspaces for expert-parallel routed projections.
+    GgScratch egemm[16];
     int parts;
     struct FlashGpu *gpu;
     const FlashMetal *metal;

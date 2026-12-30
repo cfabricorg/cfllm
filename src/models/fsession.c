@@ -339,6 +339,7 @@ void fs_free(FlashSession *q) {
     q->state.tile_ws=NULL;
     q->state.tile_ws_floats=0;
     gg_gemm_release(&q->state.gemm);
+    for (int i=0;i<16;i++) gg_gemm_release(&q->state.egemm[i]);
     if (q->state.gpu) fg_close(&q->state);
     else {
         free(q->state.partial);
@@ -584,7 +585,8 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
         if (chunk_ok && end-i>1) {
             int cnt=end-i-1;
             if (cnt>256) cnt=256;
-            if (fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+cnt)) {
+            if (!s->gpu ||
+                fg_schedule(s->model->shape,i+1)==fg_schedule(s->model->shape,i+cnt)) {
                 memcpy(q->history+i,q->prompt+i,cnt*sizeof(int));
                 if (flash_prefill_chunk(s,q->prompt+i,cnt)) { fg_drain(s); s->pos=0; return 1; }
                 i+=cnt;

@@ -48,8 +48,10 @@ static void reference(const unsigned char *W,long stride,int rows,int cols,int t
 // The two paths accumulate in different orders, so compare with a
 // tolerance relative to the magnitude of the results rather than an
 // absolute one.
+// The FP32 path matches to ~1e-4 relative; the quantised int8 activation
+// path carries ~1/254 relative error per element, ~1e-3 on a dot product.
 static int close_enough(float worst,float scale) {
-    return worst<=1e-4f*(scale>1.0f?scale:1.0f);
+    return worst<=2e-3f*(scale>1.0f?scale:1.0f);
 }
 
 static void check_type(int rows,int cols,int n,int type) {
@@ -68,8 +70,7 @@ static void check_type(int rows,int cols,int n,int type) {
         for (int j=0;j<cols;j++) w[j]=frand();
         for (int b=0;b<cols/256;b++)
             if (gg_pack_k(w+(long)b*256,type,W+(long)r*stride+(long)b*block)) {
-                printf("gg_pack_k failed at row %d block %d
-",r,b);
+                printf("gg_pack_k failed at row %d block %d\n",r,b);
                 failures++;
                 goto done;
             }

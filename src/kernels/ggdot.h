@@ -33,6 +33,8 @@ int gg_f16_pack(const float *src, unsigned short *dst, int n);
 float gg_f32_dot(const float *a, const float *b, int n);
 // y[i] = y[i]*sy + w*x[i], vectorized where available.
 void gg_fmadd_into(float *y, const float *x, float sy, float w, int n);
+// y += w*x, vectorized where available (routed-expert accumulation).
+void gg_axpy(float *y, const float *x, float w, int n);
 // Batched packed-weight projection: computes Y[t*rows+r] =
 // sum_j dequantised(W[r][j]) * X[t*cols+j] for a tile of nt activations,
 // so every packed weight row is dequantised once for the whole tile
@@ -53,6 +55,15 @@ void gg_fmadd_into(float *y, const float *x, float sy, float w, int n);
 typedef struct {
     float *xt,*yt;
     long xt_cap,yt_cap;
+    // Quantised activation tile for the integer path: per token tile of
+    // 16, per 256-column block, int8 values packed 16 tokens x 4 columns
+    // per 64-byte vector, plus block scales and group sums.
+    signed char *q8;
+    long q8_cap;
+    float *qd;
+    long qd_cap;
+    int *qs;
+    long qs_cap;
 } GgScratch;
 
 typedef struct {
@@ -65,6 +76,9 @@ typedef struct {
     GgScratch *ws;
     int active;
     int next_block;  // atomic row-block counter for dynamic stealing
+    int int8;        // 1 when the integer activation path is active
+    int ntt;         // token tiles of 16
+    int nb;          // 256-column blocks
 } GgGemm;
 
 int gg_gemm_supported(int type,int cols);
@@ -77,6 +91,16 @@ void gg_gemm_scatter_rows(void *arg,int lane,int lanes);
 void gg_gemm_end(GgGemm *g);
 void gg_gemm_release(GgScratch *ws);
 
+// Update one query position against one cached KV row for all query
+// heads sharing a KV head: key/val are F16 rows of length d.
+void gg_attend_row(const float *qbase,int qstep,int g,int d,
+                   const unsigned short *key,const unsigned short *val,
+                   float scale,float *peak,float *mass,float *y,int ystride);
+// Single query against an FP32 key/value cache, with optional circular
+// wrapping (Gemma local-attention ring).
+void gg_attend_f32(const float *q,const float *keys,const float *values,
+                   float *scores,float *y,int visible,int width,int stride,
+                   int first,int capacity);
 // Software prefetch of a cache line (no-op where unavailable).
 void gg_prefetch(const void *p);
 

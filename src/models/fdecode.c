@@ -525,20 +525,11 @@ static void attend_group(const FlashShape *p,const unsigned short *cache,int str
         peak[k]=-INFINITY; mass[k]=0;
         for (j=0;j<d;j++) y[k][j]=0;
     }
+    const float *qgroup=qbase+(long)kg*g*qstep;
     for (int t=first;t<visible;t++) {
         const unsigned short *row=cache+(long)t*stride;
-        float key[256],v[256];
-        unpack_f16((const unsigned char *)(row+kg*d),key,d);
-        unpack_f16((const unsigned char *)(row+p->kv*d+kg*d),v,d);
-        for (k=0;k<g;k++) {
-            const float *q=qbase+(long)(kg*g+k)*qstep;
-            float z=gg_f32_dot(q,key,d)*scale;
-            float high=z>peak[k] ? z : peak[k];
-            float old=expf(peak[k]-high),weight=expf(z-high);
-            mass[k]=mass[k]*old+weight;
-            peak[k]=high;
-            gg_fmadd_into(y[k],v,old,weight,d);
-        }
+        gg_attend_row(qgroup,qstep,g,d,row+kg*d,row+p->kv*d+kg*d,
+                      scale,peak,mass,&y[0][0],256);
     }
     for (k=0;k<g;k++) {
         float *o=out+(long)(kg*g+k)*outstep;
@@ -1370,7 +1361,7 @@ typedef struct {
     // scores and routing weights. The routed sum lands in out(), which
     // the attention residual has just released.
     float *gather,*eout,*rscores,*rprob,*wts;
-    int *rids,*cnt,*off,*cur,*toks;
+    int *rids,*cnt,*off,*cur,*toks,*rpos;
 } ChunkWs;
 
 static int chunk_ws(FlashState *s,ChunkWs *w,int nmax) {
@@ -1388,6 +1379,7 @@ static int chunk_ws(FlashState *s,ChunkWs *w,int nmax) {
         }
     }
     long count=routed ? (expert_policy.top ? expert_policy.top : 8) : 0;
+    long npair=routed ? (long)nmax*count : 0;
     // Size every region explicitly, then hand out pointers in the same
     // order. A mismatch between the two is caught below rather than
     // writing past the allocation.
@@ -1399,24 +1391,23 @@ static int chunk_ws(FlashState *s,ChunkWs *w,int nmax) {
     floats+=nmax*k;          // k
     floats+=nmax*k;          // v
     floats+=nmax*h;          // a
-    floats+=nmax*f;          // gate
-    floats+=nmax*f;          // up
+    floats+=(routed ? npair : nmax)*f; // gate
+    floats+=(routed ? npair : nmax)*f; // up
     floats+=nmax*p->rot;     // global
     floats+=nmax*p->rot;     // local
     if (routed) {
         floats+=nmax*router; // rscores
-        floats+=nmax*count;  // rprob
-        floats+=nmax*count;  // wts
-        floats+=nmax*d;      // gather
-        floats+=nmax*f;      // expert gate rows
-        floats+=nmax*f;      // expert up rows
-        floats+=nmax*d;      // eout
-        floats+=3;          // rounding the int region to a float boundary
-        ints+=nmax*count;    // rids
+        floats+=npair;       // rprob
+        floats+=npair;       // wts
+        floats+=npair*d;     // gather
+        floats+=npair*d;     // eout
+        floats+=3;           // rounding the int region to a float boundary
+        ints+=npair;         // rids
         ints+=router+1;      // cnt
         ints+=router+1;      // off
         ints+=router+1;      // cur
-        ints+=nmax*count;    // toks
+        ints+=npair;         // toks
+        ints+=npair;         // rpos
     }
     long total=floats+ints;
     if (!s->tile_ws || s->tile_ws_floats<total) {
@@ -1433,18 +1424,19 @@ static int chunk_ws(FlashState *s,ChunkWs *w,int nmax) {
     w->k=c; c+=nmax*k;
     w->v=c; c+=nmax*k;
     w->a=c; c+=nmax*h;
-    w->gate=c; c+=nmax*f;
-    w->up=c; c+=nmax*f;
+    long mul=routed ? npair : nmax;
+    w->gate=c; c+=mul*f;
+    w->up=c; c+=mul*f;
     w->global=c; c+=nmax*p->rot;
     w->local=c; c+=nmax*p->rot;
     w->gather=w->eout=w->rscores=w->rprob=w->wts=NULL;
-    w->rids=w->cnt=w->off=w->cur=w->toks=NULL;
+    w->rids=w->cnt=w->off=w->cur=w->toks=w->rpos=NULL;
     if (routed) {
         w->rscores=c; c+=nmax*router;
-        w->rprob=c; c+=nmax*count;
-        w->wts=c; c+=nmax*count;
-        w->gather=c; c+=nmax*d;
-        w->eout=c; c+=nmax*d;
+        w->rprob=c; c+=npair;
+        w->wts=c; c+=npair;
+        w->gather=c; c+=npair*d;
+        w->eout=c; c+=npair*d;
         long used=c-s->tile_ws;
         long base=(used+3)&~3L;
         // Every region must land inside the allocation. A stale count in
@@ -1452,21 +1444,100 @@ static int chunk_ws(FlashState *s,ChunkWs *w,int nmax) {
         // corrupted heap.
         if (used>floats || base+ints>total) return 0;
         int *iv=(int *)s->tile_ws+base;
-        w->rids=iv; iv+=nmax*count;
+        w->rids=iv; iv+=npair;
         w->cnt=iv; iv+=router+1;
         w->off=iv; iv+=router+1;
         w->cur=iv; iv+=router+1;
-        w->toks=iv;
+        w->toks=iv; iv+=npair;
+        w->rpos=iv;
     }
     return 1;
 }
 
-// Routed feed-forward for a chunk of n positions. Every expert is read
-// once with all the prompt positions that selected it, instead of once
-// per position, so expert traffic is bounded by the layer's expert count
-// rather than by n * top_k. Arithmetic and routing weights are the same
-// as the single-position path in feed().
-//
+// Serial packed projection for one routed expert on one lane. Uses the
+// lane's private GEMM workspace when the expert has enough tokens, and
+// the same per-row kernel the single-position path uses otherwise.
+static void project_serial(FlashState *s,GgScratch *scratch,const FlashMatrix *m,
+                           const float *x,float *out,int nact) {
+    if (nact>=8 && gg_gemm_supported(m->type,m->cols)) {
+        GgGemm g;
+        if (gg_gemm_begin(&g,scratch,m->type,m->data,m->stride,m->rows,m->cols,x,nact,out)) {
+            gg_gemm_pack_rows(&g,0,1);
+            gg_gemm_rows(&g,0,1);
+            gg_gemm_scatter_rows(&g,0,1);
+            gg_gemm_end(&g);
+            return;
+        }
+    }
+    Rows r={m,x,out,NULL,1,0,1,nact};
+    rows(&r,0,1);
+}
+
+typedef struct {
+    FlashState *s;
+    const FlashLayer *b;
+    ChunkWs *w;
+    int experts,width,d,next;
+} MoeExperts;
+
+static void moe_experts(void *arg,int lane,int lanes) {
+    MoeExperts *j=arg;
+    FlashState *s=j->s;
+    const FlashLayer *b=j->b;
+    ChunkWs *w=j->w;
+    int d=j->d,width=j->width;
+    GgScratch *scratch=&s->egemm[lane];
+    for (;;) {
+        int e=__atomic_fetch_add(&j->next,1,__ATOMIC_RELAXED);
+        if (e>=j->experts) break;
+        int m=w->cnt[e+1]-w->cnt[e];
+        if (!m) continue;
+        int base=w->off[e];
+        float *x=w->gather+(long)base*d;
+        for (int i=0;i<m;i++)
+            memcpy(x+(long)i*d,w->h+(long)w->toks[base+i]*d,(size_t)d*sizeof(float));
+        float *gate=w->gate+(long)base*width;
+        float *up=w->up+(long)base*width;
+        FlashMatrix view=b->eg;
+        view.data=b->eg.data+(long)e*b->eg.rows*b->eg.stride;
+        view.slices=1;
+        project_serial(s,scratch,&view,x,gate,m);
+        view=b->eu;
+        view.data=b->eu.data+(long)e*b->eu.rows*b->eu.stride;
+        view.slices=1;
+        project_serial(s,scratch,&view,x,up,m);
+        for (int i=0;i<m*width;i++) gate[i]=gate[i]/(1+expf(-gate[i]))*up[i];
+        view=b->ed;
+        view.data=b->ed.data+(long)e*b->ed.rows*b->ed.stride;
+        view.slices=1;
+        project_serial(s,scratch,&view,gate,w->eout+(long)base*d,m);
+    }
+}
+
+typedef struct {
+    const float *eout,*wts;
+    const int *rpos;
+    float *out;
+    int n,d,count;
+} MoeAccum;
+
+static void moe_accum_rows(void *arg,int lane,int lanes) {
+    MoeAccum *a=arg;
+    for (int t=lane;t<a->n;t+=lanes) {
+        float *dst=a->out+(long)t*a->d;
+        memset(dst,0,(size_t)a->d*sizeof(float));
+        for (int k=0;k<a->count;k++) {
+            int g=a->rpos[t*a->count+k];
+            gg_axpy(dst,a->eout+(long)g*a->d,a->wts[g],a->d);
+        }
+    }
+}
+
+// Routed feed-forward for a chunk of n positions. Experts are claimed
+// dynamically by the lane pool, each with its own GEMM workspace, so a
+// chunk of small expert batches costs one dispatch per layer instead of
+// three per expert projection. The weighted routed sum is accumulated
+// afterwards over query positions without races.
 static void moe_chunk_ffn(FlashState *s,const FlashLayer *b,ChunkWs *ws,int n) {
     const FlashShape *p=s->model->shape;
     int d=p->width,layer=(int)(b-s->model->layer);
@@ -1483,7 +1554,7 @@ static void moe_chunk_ffn(FlashState *s,const FlashLayer *b,ChunkWs *ws,int n) {
         choose_route(ws->rscores+(long)t*experts,bias,ids+t*count,prob+t*count,
                      experts,count,drop);
     // Counting sort of the (position, expert) pairs by expert.
-    int *cnt=ws->cnt,*off=ws->off,*cur=ws->cur,*toks=ws->toks;
+    int *cnt=ws->cnt,*off=ws->off,*cur=ws->cur,*toks=ws->toks,*rpos=ws->rpos;
     float *wts=ws->wts;
     memset(cnt,0,(size_t)(experts+1)*sizeof(int));
     for (int i=0;i<n*count;i++) cnt[ids[i]+1]++;
@@ -1494,46 +1565,13 @@ static void moe_chunk_ffn(FlashState *s,const FlashLayer *b,ChunkWs *ws,int n) {
         int e=ids[t*count+k],at=cur[e]++;
         toks[at]=t;
         wts[at]=prob[t*count+k];
+        rpos[t*count+k]=at;
     }
-    // The attention residual has already consumed out(), so the routed
-    // sum can be accumulated there directly.
-    memset(ws->out,0,(size_t)n*d*sizeof(float));
-    // One expert at a time. project_n() already spreads each projection
-    // over the lane pool by output row, which balances well and reads
-    // every weight row once for the whole group. Spreading the experts
-    // themselves over the pool measured slower: the per-lane rows crowd
-    // the cache and expert token counts are too uneven to balance.
-    for (int e=0;e<experts;e++) {
-        int m=cnt[e+1]-cnt[e];
-        if (!m) continue;
-        int base=off[e];
-        for (int i=0;i<m;i++)
-            memcpy(ws->gather+(long)i*d,ws->h+(long)toks[base+i]*d,(size_t)d*sizeof(float));
-        FlashMatrix view=b->eg;
-        view.data=b->eg.data+(long)e*b->eg.rows*b->eg.stride;
-        view.slices=1;
-        project_n(s,&view,ws->gather,ws->gate,m);
-        view=b->eu;
-        view.data=b->eu.data+(long)e*b->eu.rows*b->eu.stride;
-        view.slices=1;
-        project_n(s,&view,ws->gather,ws->up,m);
-        if (s->failed) return;
-        activate(s,ws->gate,ws->up,m*width);
-        view=b->ed;
-        view.data=b->ed.data+(long)e*b->ed.rows*b->ed.stride;
-        view.slices=1;
-        project_n(s,&view,ws->gate,ws->eout,m);
-        if (s->failed) return;
-        for (int i=0;i<m;i++) {
-            int t=toks[base+i];
-            float w=wts[base+i];
-            const float *src=ws->eout+(long)i*d;
-            float *dst=ws->out+(long)t*d;
-            for (int j=0;j<d;j++) dst[j]+=w*src[j];
-        }
-    }
+    MoeExperts job={s,b,ws,experts,width,d,0};
+    q_parallel(moe_experts,&job);
+    MoeAccum acc={ws->eout,ws->wts,ws->rpos,ws->out,n,d,count};
+    q_parallel(moe_accum_rows,&acc);
 }
-
 int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
     const Flash *m=s->model;
     const FlashShape *p=m->shape;

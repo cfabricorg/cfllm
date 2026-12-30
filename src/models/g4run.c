@@ -43,10 +43,10 @@ typedef struct {
     GgScratch gemm;
     unsigned long mirror[G4_LAYERS];
     float *cache;
-    float x[G4_WIDE*G4_D],h[G4_TILE*G4_D];
-    float q[G4_TILE*G4_HEADS*512],a[G4_TILE*G4_HEADS*512];
-    float gate[G4_TILE*G4_FF],up[G4_TILE*G4_FF];
-    float local[G4_WIDE*256],global[G4_WIDE*512],ones[512];
+    // CPU prefill uses a larger tile than GPU/Metal, so its per-row
+    // activation scratch is heap-allocated at the device's tile size.
+    int cpu,tile_cap,wide_cap;
+    float *x,*h,*q,*a,*gate,*up,*local,*global,ones[512];
     float *scores,logits[G4_VOCAB];
 } State;
 
@@ -159,7 +159,7 @@ static void attend(void *arg,int lane,int lanes) {
         int offset=(i%G4_HEADS)/group*width;
         int end=s->pos+i/G4_HEADS+1;
         int first=width==256 && end>G4_WINDOW ? end-G4_WINDOW : 0;
-        cf_attend_row(s->q+i*width,a->keys+offset,a->values+offset,
+        gg_attend_f32(s->q+i*width,a->keys+offset,a->values+offset,
                       s->scores+lane*s->cap,s->a+i*width,end-first,width,stride,
                       first,width==256 ? G4_RING : s->cap);
     }
@@ -263,8 +263,8 @@ static int greedy_target(const float *row) {
 }
 
 static int forward(const G4Model *m,State *s,const int *ids,int n,int *best,int outputs) {
-    if (n<1 || n>s->cap-s->pos || n>G4_WIDE ||
-        (n>G4_TILE && (!cuda_g4_uses_mma(s->gpu) || s->profile))) return 1;
+    if (n<1 || n>s->cap-s->pos || n>s->wide_cap ||
+        (n>s->tile_cap && (!cuda_g4_uses_mma(s->gpu) || s->profile))) return 1;
     const G4Matrix *w=&m->embed;
     if (g4_inputs(m,ids,s->pos,n,s->x,s->local,s->global)) return 1;
     int sample=best && (output_allowed || (s->sampling.temperature>0 && s->sampling.top_k!=1));
@@ -342,8 +342,20 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
     s->trace=cf_draft_trace() || (trace && !strcmp(trace,"1"));
     s->lookup=cf_draft_enabled();
     s->cap=cap;
+    s->cpu=device==DEVICE_CPU;
+    s->tile_cap=s->cpu ? G4_CPU_TILE : G4_TILE;
+    s->wide_cap=s->cpu ? G4_CPU_TILE : G4_WIDE;
     s->prompt=malloc((cap+1)*sizeof(int));
-    if (!s->prompt) return 1;
+    s->x=malloc((size_t)s->wide_cap*G4_D*sizeof(float));
+    s->h=malloc((size_t)s->tile_cap*G4_D*sizeof(float));
+    s->q=malloc((size_t)s->tile_cap*G4_HEADS*512*sizeof(float));
+    s->a=malloc((size_t)s->tile_cap*G4_HEADS*512*sizeof(float));
+    s->gate=malloc((size_t)s->tile_cap*G4_FF*sizeof(float));
+    s->up=malloc((size_t)s->tile_cap*G4_FF*sizeof(float));
+    s->local=malloc((size_t)s->wide_cap*256*sizeof(float));
+    s->global=malloc((size_t)s->wide_cap*512*sizeof(float));
+    if (!s->prompt || !s->x || !s->h || !s->q || !s->a || !s->gate || !s->up ||
+        !s->local || !s->global) return 1;
     if (device==DEVICE_CUDA) {
         int rc=m->staged ? CUDA_NEEDS_STAGING : cuda_g4_open(m,s->cap,tensor_cores,&s->gpu);
         if (rc==CUDA_NEEDS_STAGING) {
@@ -434,6 +446,8 @@ static void release(State *s) {
     free(s->prompt);
     free(s->scores);
     free(s->cache);
+    free(s->x); free(s->h); free(s->q); free(s->a);
+    free(s->gate); free(s->up); free(s->local); free(s->global);
     free(s);
 }
 
@@ -491,7 +505,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
     } else if (wide) reuse=cf_g4_prefix(reuse,s->count,n,G4_TILE,G4_WINDOW);
     // Metal stores independent KV rows even for partial tiles. Replay
     // the final token for fresh logits and keep the live common prefix.
-    else if (!s->metal) reuse-=reuse%G4_TILE;
+    else if (!s->metal) reuse-=reuse%s->tile_cap;
     if (reuse<s->earliest) reuse=0;
     if (!reuse) s->earliest=0;
     if (cached) *cached=reuse;
@@ -524,7 +538,7 @@ static int prefill(const G4Model *m,State *s,const int *ids,int n,int limit,int 
                      s->pos/G4_WINDOW!=(n-1)/G4_WINDOW))
             count=cf_g4_batch(s->pos,count,G4_TILE,G4_WINDOW);
         else if (s->metal && count>G4_METAL_TILE) count=G4_METAL_TILE;
-        else if (!wide && count>G4_TILE) count=G4_TILE;
+        else if (!wide && count>s->tile_cap) count=s->tile_cap;
         int contiguous=G4_RING-s->pos%G4_RING;
         if (count>contiguous) count=contiguous;
         int last=s->pos+count==n;
