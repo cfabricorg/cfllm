@@ -1041,7 +1041,7 @@ int inference(int argc,char **argv) {
     }
     if (overtone_dir || bd_width) {
         if (!overtone_dir || !cfg.snapshot || inspect || dflash>=0 || mtp>=0 || vocab ||
-            draft_vocab || selection || controls || examples || learn || cfg.learn[0]) {
+            selection || controls || examples || learn || cfg.learn[0]) {
             fprintf(stderr,"Use --diffusion overtone with a full CUDA Qwen4 profile and no other draft or vocabulary limits\n");
             return 1;
         }
@@ -1442,8 +1442,8 @@ int inference(int argc,char **argv) {
         return 1;
     }
     if (!cfg.learn[0] && !worker_examples && (dflash==0 || mtp==0)) q_disable_lookup();
-    if (draft_vocab && (draft_vocab<4096 || !cfg.snapshot || inspect || !use_dflash)) {
-        fprintf(stderr,"--draft-vocab requires DFlash2 generation and at least 4096 rows\n");
+    if (draft_vocab && (draft_vocab<4096 || !cfg.snapshot || inspect || (!use_dflash && !overtone_dir))) {
+        fprintf(stderr,"--draft-vocab requires DFlash2 or OVERTONE generation and at least 4096 rows\n");
         return 1;
     }
     if (cfg.snapshot) {
@@ -1548,12 +1548,12 @@ int inference(int argc,char **argv) {
             if (!quiet) fprintf(stderr,"Auto: incompatible DFlash2 checkpoint, continuing without it\n");
             use_dflash=0;
         }
-        if (use_dflash && (draft_vocab || cfg.draft_vocab)) {
+        if ((use_dflash || overtone_dir) && (draft_vocab || cfg.draft_vocab)) {
             int target=q_vocab_limit ? q_vocab_limit : q_vocab();
             int rows=vocab_budget(draft_vocab ? draft_vocab : cfg.draft_vocab,q_vocab());
             q_draft_vocab_limit=rows<target ? rows : target;
-            if (!quiet) fprintf(stderr,"DFlash2 vocabulary: %d rows, target: %d rows\n",
-                               q_draft_vocab_limit,target);
+            if (!quiet) fprintf(stderr,"%s vocabulary: %d rows, target: %d rows\n",
+                               overtone_dir ? "OVERTONE" : "DFlash2",q_draft_vocab_limit,target);
         }
         double setup=seconds()-setup_start;
         if (bench_stats) bench_stats->load_s=setup;

@@ -2271,7 +2271,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         return select_head(NULL,1,logits,best) ? -1 : best[0];
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
-    if (gpu && taps && !s->output.rows && s->draft.rows) {
+    if (gpu && (taps || overtone.width) && !s->output.rows && s->draft.rows) {
         int hints[Q_TILE*HEAD_HINTS];
         if (cuda_head(rows,head.data,mix,vocab_size,logits,best,NULL,NULL,hints) ||
             refresh_draft(s,rows,hints)) return -1;

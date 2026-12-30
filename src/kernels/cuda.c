@@ -870,7 +870,7 @@ static int hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count
     }
     if ((mix->tiled_up || mix->tiled_qkv) && !tiled) return 1;
     if (mix->tiled_qkv || mix->tiled_z || mix->join_qkvz) {
-        if (!mix->tiled_qkv || !mix->tiled_z || count!=4 ||
+        if (!mix->tiled_qkv || !mix->tiled_z || (count!=4 && count!=2) ||
             ops[0].rows!=8192 || ops[1].rows!=4096) return 1;
         if (mix->join_qkvz &&
             ((unsigned long)mix->tiled_z-(unsigned long)mix->tiled_qkv!=8192UL*2048*2 ||
@@ -911,7 +911,7 @@ static int hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count
     if (mix->tiled_qkv) {
         // The CPU can compute decay and rate while this same stream
         // produces QKV and Z for the subsequent DeltaNet kernels.
-        if (mix->async_qkv && project_group(n,rows,ops+2,2)) return 1;
+        if (mix->async_qkv && count>2 && project_group(n,rows,ops+2,2)) return 1;
         // Both weights end on a complete tile and share the same K.
         // The convolution and gate kernels consume the joined rows directly.
         int width=mix->join_qkvz ? 12288 : 8192;

@@ -3,6 +3,7 @@
 enum { BD_MASK=248077, BD_K=16 };
 typedef struct {
     Tensor attn[4], mlp[5];
+    const void *packed[2];
     float filter[7*8192], calibration[64];
 } BDLayer;
 
@@ -16,5 +17,6 @@ static struct {
     BDSampler sampler;
     TensorFile sampler_file;
     float offset[2048];
+    void *tiles;
     int width;
 } overtone;

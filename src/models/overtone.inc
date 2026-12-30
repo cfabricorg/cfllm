@@ -111,6 +111,16 @@ int q_overtone_load(const char *dir,int width) {
     int bad=bd_read(&stream,"block_diffusion.embed.mask_offset",2048,0,overtone.offset);
     for (int i=0;!bad && i<40;i++) bad=bd_layer(&stream,i,width,overtone.layers+i);
     tensor_close(&stream);
+    if (!bad && q_has_tiles()) {
+        CudaPack ops[60];
+        int count=0;
+        for (int i=0;i<40;i++) if (i%4!=3) {
+            BDLayer *p=overtone.layers+i;
+            for (int j=0;j<2;j++)
+                ops[count++]=(CudaPack){p->attn[j].data,j ? 4096 : 8192,2048,p->packed+j};
+        }
+        bad=cuda_pack(ops,count,&overtone.tiles);
+    }
     if (!bad) overtone.width=width;
     return bad;
 }
@@ -121,6 +131,7 @@ extern void cf_sampler_gru(float *,const float *,const float *,const float *,con
 typedef struct {
     int n;
     float *scores;
+    const QVocab *selection;
     Choice top[Q_TILE][BD_K];
     float stats[Q_TILE][4];
 } BDCandidates;
@@ -128,15 +139,21 @@ typedef struct {
 static void bd_candidates(void *data,int lane,int lanes) {
     BDCandidates *c=data;
     for (int r=lane;r<c->n;r+=lanes) {
-        float *scores=c->scores+r*vocab_size;
-        scores[BD_MASK]=-INFINITY;
+        int rows=q_output_rows(c->selection);
+        float *scores=c->scores+r*rows;
+        if (!c->selection) scores[BD_MASK]=-INFINITY;
+        else for (int i=0;i<rows;i+=VOCAB_PAGE) {
+            int offset=BD_MASK-q_output_token(c->selection,i);
+            if (offset>=0 && offset<VOCAB_PAGE && i+offset<rows) scores[i+offset]=-INFINITY;
+        }
         Choice *top=c->top[r];
-        top_choices(top,scores,vocab_size,BD_K);
+        top_choices(top,scores,rows,BD_K);
         double total=0,entropy=0;
-        for (int i=0;i<vocab_size;i++) total+=expf(scores[i]-top[0].score);
+        for (int i=0;i<rows;i++) total+=expf(scores[i]-top[0].score);
         double lse=log(total)+top[0].score;
         for (int i=0;i<BD_K;i++) {
             double lp=top[i].score-lse;
+            top[i].id=q_output_token(c->selection,top[i].id);
             top[i].mass=exp(lp);
             entropy-=top[i].mass*lp;
         }
@@ -153,9 +170,9 @@ static void bd_norm(float *v,const Tensor *gain) {
 
 // A small GRU couples otherwise independent top-k choices within the tile.
 // Its state starts from a learned pooling of just this block.
-static int bd_sample(int anchor,int n,float *hidden,float *scores,int *ids,Tensor *emb,Tensor *head) {
+static int bd_sample(const QVocab *selection,int anchor,int n,float *hidden,float *scores,int *ids,Tensor *emb,Tensor *head) {
     BDSampler *s=&overtone.sampler;
-    BDCandidates candidates={n,scores};
+    BDCandidates candidates={n,scores,selection};
     q_parallel(bd_candidates,&candidates);
     float u[Q_TILE*1024],pool[Q_TILE],high=-INFINITY,h[1024]={0};
     for (int r=0;r<n;r++) bd_norm(hidden+r*2048,&s->nh);
@@ -201,6 +218,11 @@ static int bd_sample(int anchor,int n,float *hidden,float *scores,int *ids,Tenso
 static int bd_delta(Layer *l,DeltaState *state,int n,float *input,float *out) {
     BDLayer *p=l->bd;
     float raw[8192*Q_TILE],z[4096*Q_TILE];
+    // Packed projections and the read-only convolution can run back to
+    // back. Their descriptor arrays live through cuda_bd_delta's wait.
+    l->mixer->tiled_qkv=p->packed[0];
+    l->mixer->tiled_z=p->packed[1];
+    l->mixer->async_qkv=p->packed[0]!=NULL;
     Projection ops[]={{input,p->attn,raw},{input,p->attn+1,z}};
     CudaOutput projection={p->attn[2].data,out,2048,4096};
     return attention_inputs(l,n,input,ops,2) ||
@@ -244,7 +266,8 @@ int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
         residual(n,i==0 || i==39 ? NULL : &mixer,x,out,injection);
     }
     Tensor emb,head;
+    const QVocab *selection=q_draft_vocab(s);
     if (mix_streams(n-1,&l,NULL,x+8192,hidden,NULL) || q_shared_weights(&emb,&head) ||
-        cuda_head(n-1,head.data,hidden,vocab_size,scores,NULL,NULL,NULL,NULL)) return 1;
-    return bd_sample(anchor,n-1,hidden,scores,ids,&emb,&head);
+        q_project_head(selection,n-1,&head,hidden,scores,NULL,NULL)) return 1;
+    return bd_sample(selection,anchor,n-1,hidden,scores,ids,&emb,&head);
 }

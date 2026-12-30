@@ -350,7 +350,7 @@ static void options(void) {
          "  --dflash  --no-dflash           Toggle DFlash2 instead of MTP\n"
          "  --diffusion overtone|DIR        Use full Qwen4 CUDA with block drafts (4 or 8)\n"
          "  --block-size 4|8                OVERTONE block width including the anchor\n"
-         "  --draft-vocab N                 Limit DFlash2 proposal rows (minimum 4096)\n"
+         "  --draft-vocab N                 Limit DFlash2 or OVERTONE proposal rows (minimum 4096)\n"
          "  --expert-mass P                 Keep 50 to 99% of top-eight mass (approximate)\n"
          "  --no-expert-mass                Use all eight experts");
 }
