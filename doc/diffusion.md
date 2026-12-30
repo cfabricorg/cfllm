@@ -5,8 +5,9 @@ a CPU demonstration. Build with `make -j5 cfllm` from the repository root.
 The native paths use the existing CFabric build, CPU pool and CUDA driver.
 The CUDA driver JIT compiles the embedded PTX.
 The packed Q/K/V reduction uses multiple outputs from one Chapel `forall`
-loop, introduced in CFabric `cf920eeff`. The tested sibling revision is
-`6df3009b7`.
+loop, introduced in CFabric `cf920eeff`. CFabric `01573b697` adds packed
+half arithmetic for Q4_0 weights. Older builds expand these weights to
+FP16 at load time.
 
 ```sh
 ./cfllm pull qwen3-bd3lm:0.6b

@@ -72,6 +72,7 @@ int linear_greedy_rows(int type,const void *weights,int rows,int cols,const floa
 int cuda_linear_peaks(Address scores,Address winners,int rows,int n);
 enum { DIFF_POINT,DIFF_ATTEND,DIFF_QKV,DIFF_ADD,DIFF_GLU,DIFF_PICK };
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16);
+long cuda_diff_bytes(int rows,int cols,int type);
 int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type);
 int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int parts);
 int cuda_diff_start(LinearDriver *driver,Address scratch);

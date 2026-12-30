@@ -1,10 +1,33 @@
 #include "cf_cuda.h"
 #include "ggvalue.h"
 
+#ifdef CF_CUDA_HAS_F16X2
+// Place adjacent nibbles in matching positions of two halfwords.
+// Each lane owns 16 consecutive codes from one Q4_0 scale block.
+static inline unsigned interleave(const unsigned short *p,unsigned shift) {
+    unsigned x=(p[0]|((unsigned)p[1]<<16))>>shift;
+    return (x&15)|((x>>12)&240)|((x<<8)&0xf0000)|((x>>4)&0xf00000);
+}
+#endif
+
 // Pack eight rows by 16 columns in warp operand order at model load.
 // A lane owns four consecutive channel values from the same 16-wide group.
 void diffpack(const unsigned char *w,unsigned long *packed,unsigned cols,unsigned type) {
     unsigned lane=cf_cuda_lane(),tile=__cf_tid()/32;
+#ifdef CF_CUDA_HAS_F16X2
+    if (type==GG_Q4_0) {
+        unsigned row=tile/(cols/64)*8+lane/4;
+        unsigned block=tile%(cols/64)*2+lane%4/2;
+        const unsigned short *p=(const unsigned short *)w+(row*(cols/32)+block)*9;
+        unsigned shift=(lane%2)*4;
+        unsigned a=interleave(p+1,shift)|(interleave(p+3,shift)<<8);
+        unsigned b=interleave(p+5,shift)|(interleave(p+7,shift)<<8);
+        packed+=40*tile;
+        packed[lane]=a|((unsigned long)b<<32);
+        ((unsigned short *)(packed+32))[lane]=p[0];
+        return;
+    }
+#endif
     unsigned row=tile/(cols/16)*8+lane/4;
     unsigned j=(tile%(cols/16)/4)*64+lane%4*16+tile%4*4;
     unsigned long pair;

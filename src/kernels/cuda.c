@@ -1368,7 +1368,13 @@ int cuda_linear_driver(LinearDriver *d) {
 // A diffusion session owns the linear driver and its default stream.
 // Only ID and score copies cross the host boundary between iterations.
 static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm;
+#ifdef CFLLM_PTX_diffq4
+static void *diff_q4;
+#endif
 int cuda_diff_start(LinearDriver *driver,Address scratch) {
+#ifdef CFLLM_PTX_diffq4
+    if (LOAD_KERNEL(diff_q4,diffq4)) return 1;
+#endif
     return cuda_linear_tensor(driver,scratch) || LOAD_KERNEL(diff_mma,diffmma) ||
         LOAD_KERNEL(diff_grid[DIFF_QKV],diffqkv) || LOAD_KERNEL(diff_grid[DIFF_ADD],diffadd) ||
         LOAD_KERNEL(diff_grid[DIFF_GLU],diffglu) || LOAD_KERNEL(diff_norm,diffnorm) ||
@@ -1413,9 +1419,20 @@ int cuda_diff_grid(int op,Address *args,int threads) {
 
 int cuda_diff_wait(void) { return check(sync_stream(NULL),"drain diffusion stream"); }
 
+long cuda_diff_bytes(int rows,int cols,int type) {
+#ifdef CFLLM_PTX_diffq4
+    if (type==LINEAR_Q4_0) return (long)rows*cols/16*10;
+#endif
+    return 2L*rows*cols;
+}
+
 int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type) {
     Address args[]={w,packed,cols,type};
-    return enqueue_values(diff_pack,args,rows*cols/1024,256,NULL);
+    int threads=rows*cols/4;
+#ifdef CFLLM_PTX_diffq4
+    if (type==LINEAR_Q4_0) threads/=4;
+#endif
+    return enqueue_values(diff_pack,args,threads/256,256,NULL);
 }
 
 int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int parts) {
@@ -1425,8 +1442,12 @@ int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n
 #if CFLLM_MMA_SLOTS >= 4
     blocks=((tiles+1)/2)*(rows/64);
 #endif
+    void *fn=diff_project;
+#ifdef CFLLM_PTX_diffq4
+    if (!bf16) fn=diff_q4;
+#endif
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,diff_stream) ||
-        enqueue_values(diff_project,args,parts*blocks,128,diff_stream);
+        enqueue_values(fn,args,parts*blocks,128,diff_stream);
 }
 
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16) {

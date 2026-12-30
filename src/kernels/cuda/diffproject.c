@@ -9,12 +9,15 @@
     unsigned long a=READ(p,64*(j)),c=READ(p,64*(j)+32); \
     op##_at(slot0,a,c,b0); op##_at(slot1,a,c,b1); \
 } while(0)
-#define STEP(j,op) do { \
-    unsigned long b0=READ(w,32*(j)),b1=READ(w+2*cols,32*(j)); \
+#define ISSUE(j,op) do { \
     PAIR(0,2,x,j,op); PAIR(0,2,x+offset,j,op); \
     if (n>16) { \
         PAIR(1,3,x+4*cols,j,op); PAIR(1,3,x+offset+4*cols,j,op); \
     } \
+} while(0)
+#define STEP(j,op) do { \
+    unsigned long b0=READ(w,32*(j)),b1=READ(w+2*cols,32*(j)); \
+    ISSUE(j,op); \
 } while(0)
 #define STORE(t,s0,s1,a,b) if (token+(t)<n) { \
     out[(t)*rows]=cf_cuda_mma_read_at(s0,a); out[(t)*rows+1]=cf_cuda_mma_read_at(s0,b); \
@@ -32,6 +35,21 @@
 }
 #endif
 
+#ifdef DIFF_Q4
+// The low ten mantissa bits of binary16 encode integers above 1024.
+// Subtract 1032 to recover signed Q4_0 values, then apply the original
+// half scale once. The result matches FP32 dequantization rounded to FP16.
+static inline unsigned long decode(unsigned bits,unsigned scale) {
+    unsigned a=cf_cuda_sub_f16x2(0x64006400u|(bits&0x000f000fu),0x64086408u);
+    unsigned b=cf_cuda_sub_f16x2(0x64006400u|((bits>>4)&0x000f000fu),0x64086408u);
+    return cf_cuda_mul_f16x2(a,scale)|((unsigned long)cf_cuda_mul_f16x2(b,scale)<<32);
+}
+#define QSTEP(j,shift) do { \
+    unsigned long b0=decode(c0>>(shift),s0),b1=decode(c1>>(shift),s1); \
+    ISSUE(j,cf_cuda_mma_accum_f16); \
+} while(0)
+#endif
+
 void diffproject(const unsigned long *w,const unsigned long *x,float *out,
                  unsigned rows,unsigned cols,unsigned n,unsigned bf16,unsigned parts) {
     unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
@@ -47,10 +65,14 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     cf_cuda_mma_zero_at(3);
 #endif
     cf_cuda_mma_zero();
-    w+=(unsigned long)base*cols/4+lane;
     x+=tile*4*cols+lane;
     unsigned span=cols/parts;
+#ifdef DIFF_Q4
+    w+=((unsigned long)base*cols/512+part*span/64)*40;
+#else
+    w+=(unsigned long)base*cols/4+lane;
     w+=part*span*2;
+#endif
     x+=part*span*4;
     // The packed Q/K/V and gate/up matrices share the input width.
     // Give each its own eight planes with its original token stride.
@@ -69,6 +91,17 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
     unsigned token=lane/4;
     out+=(16*tile+token)*rows+base+2*(lane%4);
     n-=16*tile;
+#ifdef DIFF_Q4
+    for (unsigned j=0;j<span;j+=64) {
+        const unsigned long *other=w+cols/64*40;
+        unsigned long c0=READ(w,lane),c1=READ(other,lane);
+        unsigned s0=((const unsigned short *)(w+32))[lane];
+        unsigned s1=((const unsigned short *)(other+32))[lane];
+        s0|=s0<<16; s1|=s1<<16;
+        QSTEP(0,0); QSTEP(1,8); QSTEP(2,32); QSTEP(3,40);
+        w+=40; x+=256;
+    }
+#else
 #define LOOP(op) for (unsigned j=0;j<span;j+=128) { \
     STEP(0,op); STEP(1,op); STEP(2,op); STEP(3,op); \
     STEP(4,op); STEP(5,op); STEP(6,op); STEP(7,op); \
@@ -76,6 +109,7 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
 }
     if (bf16) { LOOP(cf_cuda_mma_accum_bf16) }
     else { LOOP(cf_cuda_mma_accum_f16) }
+#endif
     STORE(0,0,2,0,1)
     STORE(8,0,2,2,3)
 #if CF_CUDA_MMA_SLOTS >= 4

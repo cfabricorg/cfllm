@@ -303,7 +303,8 @@ int diff_cuda_open(Diffusion *d,int cuda) {
     }
     matrices[count++]=&m->out;
     long bytes=0;
-    for (int i=0;i<count;i++) bytes+=2L*matrices[i]->cols*matrices[i]->rows;
+    for (int i=0;i<count;i++)
+        bytes+=cuda_diff_bytes(matrices[i]->rows,matrices[i]->cols,matrices[i]->type);
     d->device_bytes+=bytes;
     if (drv->alloc(&g->packed,bytes)) return 1;
     Address dest=g->packed;
@@ -315,7 +316,7 @@ int diff_cuda_open(Diffusion *d,int cuda) {
         long length=(long)w->stride*w->rows;
         if (length>size || drv->put(g->weights,w->data,length) ||
             cuda_diff_pack(g->weights,dest,w->rows,w->cols,w->type)) return 1;
-        dest+=2L*w->cols*w->rows;
+        dest+=cuda_diff_bytes(w->rows,w->cols,w->type);
     }
     dest=g->weights;
     for (int i=0;i<keep;i++) {

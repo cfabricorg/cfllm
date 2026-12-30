@@ -747,7 +747,10 @@ row per block. `diffattend` assigns a query head to a warp. It computes
 four independent scores together and applies online softmax in position
 order over the prefix and current block. `diffmma` unpacks Q4_0 weights
 into FP16 fragments in registers. Alternatively, `diffpack` prepares
-aligned 8 by 16 FP16 or BF16 weight fragments once. `diffproject` splits
+aligned BF16 fragments or 8 by 64 Q4 tiles once. With packed half
+arithmetic, `diffq4` consumes 16 nibbles and a scale per lane, converting
+pairs directly into FP16 MMA operands. Older compilers expand Q4 tiles
+to FP16 at load time. `diffproject` splits
 the inner dimension into eight independent sums for transformer layers.
 With at least four CFabric MMA slots, a warp covers 32 tokens by 16
 channels. Two neighboring weight fragments share each activation load

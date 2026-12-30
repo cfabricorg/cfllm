@@ -83,6 +83,40 @@ static float dot(int t,int r) {
     return z;
 }
 
+// Exercise all nibble positions with either sign of the block scale.
+// Each query selects one column in every K partition.
+static int q4(LinearDriver *d,Address input,Address raw,Address packed,Address out) {
+    enum { R=128 };
+    static unsigned char blocks[R*COLS/32*18];
+    for (int i=0;i<R*COLS/32;i++) {
+        unsigned char *p=blocks+i*18;
+        p[1]=i%3 ? 0x38 : 0xbc; // +0.5 or -1
+        for (int j=0;j<16;j++) p[j+2]=(i*71+j*53+i/32*19)&255;
+    }
+    for (int i=0;i<TOKENS*COLS;i++) x[i]=i%128==(i/COLS*23)%128 ? 1 : 0;
+    if (d->put(raw,blocks,sizeof(blocks)) || d->put(input,x,sizeof(x)) ||
+        cuda_diff_pack(raw,packed,R,COLS,LINEAR_Q4_0)) return 1;
+    for (int parts=1;parts<=8;parts*=8) {
+        if (cuda_diff_project(packed,input,out,R,COLS,TOKENS,0,parts) ||
+            d->get(y,out,4L*parts*R*TOKENS)) return 1;
+        for (int i=0;i<parts*R*TOKENS;i++) {
+            int r=i%R,t=i/R%TOKENS,part=i/R/TOKENS;
+            float expected=0;
+            for (int j=0;j<8/parts;j++) {
+                int col=part*(COLS/parts)+j*128+t*23%128;
+                unsigned char *p=blocks+(r*COLS+col)/32*18;
+                int code=(p[2+col%16]>>(col%32/16*4))&15;
+                expected+=(code-8)*(p[1]==0x38 ? .5f : -1.f);
+            }
+            if (y[i]!=expected) {
+                fprintf(stderr,"Q4 partition=%d row=%d token=%d got %g expected %g\n",part,r,t,y[i],expected);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int verify(LinearDriver *d,Address p,Address out,int op,int n) {
     int size=n*1024,count=op==DIFF_QKV ? 4*size : op==DIFF_GLU ? 3*size : size;
     Address q=out+4,args[]={p,q,count};
@@ -132,7 +166,7 @@ static int exercise(LinearDriver *d,Address arena) {
             d->get(y,out,4L*n*ROWS)) return 1;
         for (int j=0;j<n*ROWS;j++) if (y[j]!=dot(j/ROWS,j%ROWS)) return 1;
     }
-    return attention(d,arena) || selection(d,arena);
+    return q4(d,input,partial,packed,out) || attention(d,arena) || selection(d,arena);
 }
 
 int main(void) {
