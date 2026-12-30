@@ -289,4 +289,21 @@ __global__ void hc_apply(const float *x,const float *gates,float *out,int n) {
     out[t*2048+j]=sum*0.25f;
 }
 
+__global__ void delta_rates(const float *a,const float *b,const float *dt,
+                            const double *slope,float *alpha,float *beta,int n) {
+    int i=__cf_tid();
+    if (i>=n*32) return;
+    int h=i%32;
+    double u=(double)a[i]+(double)dt[h];
+    double step=u>20.0 ? u : log1p(exp(u));
+    alpha[i]=(float)exp(slope[h]*step);
+    beta[i]=(float)(1.0/(1.0+exp(-(double)b[i])));
+}
+
+__global__ void moe_combine(float *out,const float *y,const float *gate,int n) {
+    int id=__cf_tid();
+    if (id>=n*2048) return;
+    out[id]+=gate[id/2048]*y[id];
+}
+
 }

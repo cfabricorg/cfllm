@@ -192,6 +192,29 @@ static int group(const void **matrices,int count,const float *x,int n,float **ou
     return 0;
 }
 
+static int moe_shared(int layer,const float *x,int n,const int *ids,const int *widths,
+                      const float *weights,const void *shared_down,
+                      const float *shared_input,const float *shared_logit,float *out) {
+    if (!backend->moe_shared) return -1;
+    Q4Matrix m[3],shared=matrix((const Weight *)shared_down);
+    for (int i=0;i<3;i++) m[i]=matrix(banks[layer][i]);
+    return backend->moe_shared(layer,m,&shared,x,n,ids,widths,weights,
+                               shared_input,shared_logit,out);
+}
+
+static int linear_attn(void *state,const void *filter,const float *norm,
+                       const double *slope,const float *dt,
+                       const void *const *weights,const float *x,int n,float *out) {
+    if (!backend->linear_attn) return -1;
+    Q4Matrix m[5];
+    for (int i=0;i<5;i++) {
+        const Tensor *t=weights[i];
+        if (strcmp(t->dtype,"GGML")) return -1;
+        m[i]=matrix((const Weight *)t->data);
+    }
+    return backend->linear_attn(state,m,filter,norm,slope,dt,x,n,out);
+}
+
 static int mix_hc(const void *down,const void *up,const float *normalized,
                   int n,float *out,float *injection) {
     if (!backend->hc_mix) return -1;
@@ -238,7 +261,7 @@ static int mix(const void *down,const void *up,int ffn,const float *normalized,
 }
 
 int q4_enable_hip(void *lib,int workers,int quiet) {
-    Q4HipInit init=lib ? dlsym(lib,"cfllm_q4_hip_v2") : NULL;
+    Q4HipInit init=lib ? dlsym(lib,"cfllm_q4_hip_v3") : NULL;
     long dense=0,bytes[40]={0};
     // Embeddings are sparse CPU lookups, including the 11 GB PLE table.
     for (int i=0;i<count;i++) {
@@ -266,6 +289,8 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
     source.delta_copy=backend->delta_copy;
     source.delta_free=backend->delta_free;
     source.hc_mix=backend->hc_mix ? mix_hc : NULL;
+    source.linear_attn=backend->linear_attn ? linear_attn : NULL;
+    source.moe_shared=backend->moe_shared ? moe_shared : NULL;
     if (!quiet) fprintf(stderr,"Qwen4 GGUF: HIP projections and %d/40 Q3_K/IQ4_XS expert layers on device 0\n",
                         source.moe_layers);
     return 0;

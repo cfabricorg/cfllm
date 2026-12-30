@@ -30,6 +30,16 @@ typedef struct {
     // selected experts through the device cache.
     int (*moe_layer)(int layer,const Q4Matrix *banks,const float *x,int n,
                      const int *ids,const int *widths,const float *weights,float *out);
+    // Complete linear-attention block on device: QKV/Z/A/B projections,
+    // delta rates, recurrence and output projection.
+    int (*linear_attn)(void *state,const Q4Matrix *m,const void *filter,
+                       const float *norm,const double *slope,const float *dt,
+                       const float *x,int n,float *out);
+    // Routed experts plus shared-expert down projection and combine.
+    int (*moe_shared)(int layer,const Q4Matrix *banks,const Q4Matrix *shared,
+                      const float *x,int n,const int *ids,const int *widths,
+                      const float *weights,const float *shared_input,
+                      const float *shared_logit,float *out);
 } Q4Backend;
 
 // Reserve dense projections first, then whole expert layers in order.
