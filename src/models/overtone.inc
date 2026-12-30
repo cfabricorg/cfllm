@@ -233,11 +233,11 @@ static int bd_delta(Layer *l,DeltaState *state,int n,float *input,float *out) {
 
 // Share the target's committed KV prefix. Only the unused tail receives
 // temporary keys and values. The PLE history is small enough to copy.
-int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
+int q_overtone_hidden(QState *s,int anchor,float *hidden) {
     int n=overtone.width;
-    if (!n || !s || s->pos>q_context-n || !ids || !scores) return 1;
+    if (!n || !s || s->pos>q_context-n || !hidden || anchor<0 || anchor>=vocab_size) return 1;
     int tokens[Q_TILE]={anchor};
-    float x[Q_TILE*8192],xn[Q_TILE*8192],out[Q_TILE*2048],injection[Q_TILE*4],hidden[Q_TILE*2048];
+    float x[Q_TILE*8192],xn[Q_TILE*8192],out[Q_TILE*2048],injection[Q_TILE*4];
     CudaMixer mixer={NULL,NULL,NULL,xn,NULL,NULL};
     Layer l={NULL,0,&mixer,xn};
     ExpertWork next;
@@ -279,12 +279,18 @@ int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
         mixer.block=NULL;
         residual(n,i==0 || i==39 ? NULL : &mixer,x,out,injection);
     }
-    Tensor emb,head;
-    const QVocab *selection=q_draft_vocab(s);
-    if (mix_streams(n-1,&l,NULL,x+8192,hidden,NULL) || q_shared_weights(&emb,&head) ||
-        q_project_head(selection,n-1,&head,hidden,scores,NULL,NULL)) return 1;
-    return bd_sample(selection,anchor,n-1,hidden,scores,ids,&emb,&head);
+    return mix_streams(n-1,&l,NULL,x+8192,hidden,NULL);
 fail:
     cuda_worker_wait();
     return 1;
+}
+
+int q_overtone_propose(QState *s,int anchor,int *ids,float *scores) {
+    float hidden[Q_TILE*2048];
+    int n=overtone.width-1;
+    if (!ids || !scores || q_overtone_hidden(s,anchor,hidden)) return 1;
+    Tensor emb,head;
+    const QVocab *selection=q_draft_vocab(s);
+    if (q_shared_weights(&emb,&head) || q_project_head(selection,n,&head,hidden,scores,NULL,NULL)) return 1;
+    return bd_sample(selection,anchor,n,hidden,scores,ids,&emb,&head);
 }

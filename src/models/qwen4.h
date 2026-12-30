@@ -33,6 +33,7 @@ int q_worker_start(QWorker *warm);
 int q_load(const char *dir);
 int q_overtone_load(const char *dir,int width);
 int q_overtone_width(void);
+int q_overtone_hidden(QState *s,int anchor,float *hidden);
 int q_overtone_propose(QState *s,int anchor,int *ids,float *scores);
 int q_mtp_load(void);
 int q_mtp_enabled(void);

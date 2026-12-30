@@ -154,7 +154,10 @@ typedef struct {
     int (*run)(int,char **);
 } Command;
 
+int overtone_features(int argc,char **argv);
+
 static int diffusion_backend(int argc,char **argv) {
+    if (argc>2 && !strcmp(argv[2],"overtone-features")) return overtone_features(argc,argv);
     if (argc>2 && (!strcmp(argv[2],"clover") || !strcmp(argv[2],"hybrid")))
         return python_tool("tools/block_cli.py",argc,argv);
     if (argc>2 && (!strcmp(argv[2],"gemma") || !strcmp(argv[2],"nemotron")))
