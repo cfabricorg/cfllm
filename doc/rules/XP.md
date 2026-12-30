@@ -25,9 +25,10 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 ## Replay diffusion layers and keep Q4 weights compressed
 
 On Jetson AGX Thor, compare CFLLM `2c0684f` with `d0b15e8`. The latter
-used CFabric `61fdaacf1` before the compiler changes were rebased.
-Use CFabric `85146a163` for packed FP16 pairs and `57a7a2d84` for
-multidimensional grids on the current branch.
+used CFabric `61fdaacf1`. The measurements retain the original commit IDs.
+After rebasing, the corresponding changes are CFLLM `d68261e` and
+CFabric `57a7a2d84`. This compiler revision includes both packed FP16
+pairs and multidimensional grids.
 Use each model's default block size and keep greedy decoding unchanged.
 
 ```sh
