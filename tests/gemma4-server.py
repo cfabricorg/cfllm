@@ -60,7 +60,7 @@ with server(device, "--warmup", "etc/gemma4.toml", env=dict(os.environ, PATH="")
     assert fresh["choices"] == reply["choices"]
     if metal:
         # Only the four template tokens match. The 15 remaining tokens
-        # exercise overlapping 8-token fragments on the prompt path.
+        # exercise a padded final eight-token tile on the prompt path.
         short = dict(body, messages=[dict(role="user", content="Explain how a compiler works.")])
         initial = json.loads(request(chat, short))
         assert initial["timings"]["prompt_n"] == 15

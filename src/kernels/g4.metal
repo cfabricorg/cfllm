@@ -125,11 +125,18 @@ inline float4 g4_scales(device const uchar *p,uint pair) {
     return float4(scale,sub);
 }
 
+// Put adjacent tokens in adjacent floats for the SIMD matrix loads.
+// Each thread packs one column, padding the last eight-token tile.
+kernel void g4_pack_prompt(device const float *x [[buffer(0)]],device float *packed [[buffer(1)]],
+    constant uint2 &shape [[buffer(2)]],uint col [[thread_position_in_grid]]) {
+    uint stride=(shape.y+7)&~7u;
+    for (uint t=0;t<stride;t++) packed[col*stride+t]=t<shape.y ? x[t*shape.x+col] : 0.f;
+}
+
 // Reuse each packed byte and its two scale/min pairs across both
-// 32-column groups. The final fragment overlaps the preceding one
-// for partial tiles. Store only its new tokens.
+// 32-column groups.
 constant uint fragments [[function_constant(0)]];
-kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float *x [[buffer(1)]],
+kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float2 *x [[buffer(1)]],
     device float *out [[buffer(2)]],constant uint4 &shape [[buffer(3)]],
     uint tid [[thread_position_in_grid]]) {
     uint row=tid/32*8,lane=tid%32,cols=shape.x,rows=shape.y;
@@ -151,15 +158,18 @@ kernel void g4_prompt_q4(device const uchar *w [[buffer(0)]],device const float 
                 b.thread_elements()[1]=v.y;
                 for (uint t=0;t<fragments;t++) {
                     simdgroup_float8x8 act;
-                    simdgroup_load(act,x+min(8*t,shape.z-8)*cols+col+32*high+8*j,cols,ulong2(0),true);
+                    uint k=col+32*high+8*j+r;
+                    float2 pairX=x[k*fragments*4+4*t+c/2];
+                    act.thread_elements()[0]=pairX.x;
+                    act.thread_elements()[1]=pairX.y;
                     simdgroup_multiply_accumulate(acc[t],b,act,acc[t]);
                 }
             }
         }
     }
     for (uint t=0;t<fragments;t++) {
-        uint token=min(8*t,shape.z-8)+c;
-        for (uint j=0;j<2;j++) if (token+j>=8*t)
+        uint token=8*t+c;
+        for (uint j=0;j<2;j++) if (token+j<shape.z)
             out[(token+j)*rows+row+r]=acc[t].thread_elements()[j];
     }
 }
