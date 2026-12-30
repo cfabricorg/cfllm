@@ -63,6 +63,14 @@ int main(int argc,char **argv) {
     int sizes[]={4,5,2,3,1,8,7,16,16,16};
     for (int i=0; i<(argc>2 ? 10 : 5); i++)
         if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
+    // Both a fresh clone and one reusing a dirty CUDA decoder must be
+    // complete on return. Advance just the first copy before recycling it.
+    QState *copy=q_clone_prefix(serial,0);
+    if (!copy || !q_same_state(serial,copy) || q_step(copy,ids[0],0,NULL)<0) return 1;
+    q_free(copy);
+    copy=q_clone_prefix(serial,0);
+    if (!copy || !q_same_state(serial,copy)) return 1;
+    q_free(copy);
     free(a);
     free(b);
     q_free(serial);

@@ -1467,26 +1467,28 @@ static DeltaState *new_delta(void) {
     return state;
 }
 
-QState *q_new(void) {
-    // Reuse storage per CUDA decoder. A full reset also writes
-    // every recurrent page before the first GPU read on this request.
+static QState *allocate_state(int copy_delta) {
+    // A CUDA prefix copy fills all 30 recurrent layers before any GPU
+    // read, including the first touch of newly allocated pages.
     if (gpu && decoder && decoder->spare) {
         QState *s=decoder->spare;
         decoder->spare=NULL;
         DeltaState *delta=s->delta;
         memset(s,0,sizeof(*s));
         s->delta=delta;
-        memset(delta,0,DELTA_LAYERS*sizeof(DeltaState));
+        if (!copy_delta) memset(delta,0,DELTA_LAYERS*sizeof(DeltaState));
         s->previous[0]=s->previous[1]=eos_id;
         return s;
     }
     QState *s=calloc(1,sizeof(QState));
     if (!s) return NULL;
-    s->delta=new_delta();
+    s->delta=copy_delta ? malloc(DELTA_LAYERS*sizeof(DeltaState)) : new_delta();
     if (!s->delta) { free(s); return NULL; }
     s->previous[0]=s->previous[1]=eos_id;
     return s;
 }
+
+QState *q_new(void) { return allocate_state(0); }
 
 static void free_kv(KV *kv) {
     if (kv->mlx_cache) gguf_source->attention->resize(&kv->mlx_cache,0,NULL,NULL);
@@ -1538,9 +1540,14 @@ static int copy_kv(KV *dst,const KV *src,int rows) {
 // first uncached ID, so retain its four target streams and no shifted IDs.
 QState *q_clone_prefix(const QState *src,int with_mtp) {
     if (with_mtp && (!src->mtp || src->mtp->pos+Q_TILE!=src->pos)) return NULL;
-    QState *dst=q_new();
+    int reuse=gpu && decoder && decoder->spare;
+    QState *dst=allocate_state(gpu);
     if (!dst) return NULL;
-    for (int i=0;i<DELTA_LAYERS;i++) {
+    // Let the GPU copy a resident recurrent buffer alongside the host
+    // KV copy. First-touch fresh pages on the CPU to avoid GPU faults.
+    if (reuse) {
+        if (cuda_copy_delta(dst->delta,src->delta,DELTA_LAYERS)) { q_free(dst); return NULL; }
+    } else for (int i=0;i<DELTA_LAYERS;i++) {
         if (!src->mlx_delta[i]) {
             memcpy(dst->delta+i,src->delta+i,sizeof(DeltaState));
         } else {
@@ -1552,9 +1559,9 @@ QState *q_clone_prefix(const QState *src,int with_mtp) {
     memcpy(dst->ple,src->ple,sizeof(dst->ple));
     memcpy(dst->previous,src->previous,sizeof(dst->previous));
     dst->pos=src->pos;
-    for (int i=0; i<10; i++) {
-        if (copy_kv(&dst->kv[i],&src->kv[i],src->pos)) { q_free(dst); return NULL; }
-    }
+    int failed=0;
+    for (int i=0; i<10 && !failed; i++) failed=copy_kv(&dst->kv[i],&src->kv[i],src->pos);
+    if ((reuse && cuda_worker_wait()) || failed) { q_free(dst); return NULL; }
     if (with_mtp) {
         dst->mtp=calloc(1,sizeof(MtpState));
         if (!dst->mtp || copy_kv(&dst->mtp->kv,&src->mtp->kv,src->mtp->pos)) {

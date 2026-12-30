@@ -43,7 +43,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 static int (*error_name)(int,const char **);
 static void *qroute;
 static void *bdconv,*bdlocal,*bdmemory,*bdmerge;
-static void *packer, *tiled, *hctiled, *split4, *split8, *qrope;
+static void *packer, *tiled, *hctiled, *split4, *split8, *qrope, *qcopy;
 static void *ple, *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
@@ -282,6 +282,7 @@ int cuda_start(void) {
 #endif
     }
     return LOAD_KERNEL(peaks,peaks) ||
+           LOAD_KERNEL(qcopy,qcopy) ||
            LOAD_KERNEL(mtpbank,mtpbank) ||
            LOAD_KERNEL(qscore16,qscore16) ||
            LOAD_KERNEL(qscoretile,qscoretile) ||
@@ -1026,6 +1027,13 @@ int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x
 
 int cuda_worker_wait(void) {
     return finish(0);
+}
+
+int cuda_copy_delta(DeltaState *dst,const DeltaState *src,int layers) {
+    if (!dst || !src || layers<1 || layers>30 || (((unsigned long)dst|(unsigned long)src)&7)) return 1;
+    unsigned pairs=layers*sizeof(DeltaState)/8;
+    unsigned long args[]={(unsigned long)dst,(unsigned long)src,pairs};
+    return enqueue_values(qcopy,args,(pairs+255)/256,256,WORKER_STREAM);
 }
 
 // Pack up to four slots per expert. The first is zero-based, subsequent

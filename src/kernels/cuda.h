@@ -247,6 +247,10 @@ typedef struct {
     float memory[MATRIX_FLOATS];
 } DeltaState;
 
+// Copy into an existing, resident allocation. Keep both buffers alive
+// and disjoint through cuda_worker_wait().
+int cuda_copy_delta(DeltaState *dst,const DeltaState *src,int layers);
+
 // Coherent CUDA only. Initialize once before starting workers.
 int cuda_bd_start(void);
 int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int rows,int cols,int rank,int packed);
