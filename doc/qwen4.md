@@ -355,8 +355,9 @@ requires processing the following text again.
 User prompts and replies are private to each worker. A request handled
 by another worker can miss. With [warmup](#workers-and-warmup), packed
 CUDA DFlash2 workers share a read-only checkpoint of the default chat
-header. It never contains user text. Each additional 8,192-token checkpoint costs about
-415 MiB with DFlash2, including KV, recurrent state and the draft window.
+header. It never contains user text. Each additional 8,192-token
+checkpoint costs about 415 MiB with DFlash2, including KV, recurrent
+state and the draft window.
 A CUDA worker can also reuse one idle decoder allocation. It keeps at
 most 2,048 rows per target KV layer (82.5 MiB total) and one DFlash2
 workspace. Larger KV allocations are released. No previous positions
@@ -524,14 +525,19 @@ target-only comparison.
 DFlash2 can skip its five-layer draft for a long repeated continuation
 already present in this request. On an immediate retry of an identical
 chat prompt, it can also propose up to 1,024 committed IDs from the
-worker's last retained turn. For later retries after other chats, each
-prompt slot keeps a greedy draft and one seeded draft, each up to 1,024
-IDs (4 KiB). A shorter retry preserves the longer draft if the committed
-prefix agrees. Replacing the prompt invalidates both drafts. Each block
-needs an exact match through the latest emitted token. The CUDA
-verifier still checks every token
-and samples the target with the new request's settings. After a
-mismatch, DFlash2 resumes with the committed target features.
+worker's last retained turn. Each worker also keeps proposals for the
+32 most recently used eligible prompts, independently of the three
+full decoder checkpoints. This takes at most 1.3 MiB per worker.
+Each entry holds the exact prompt IDs, a greedy draft and one seeded
+draft of up to 1,024 IDs each. A shorter retry preserves the longer
+draft if the committed prefix agrees.
+
+When the full checkpoint is gone, the server processes the prompt
+again. Proposal IDs never count as cached prompt tokens. Each block
+requires an exact match through the latest emitted token. The CUDA
+verifier checks every token and samples the target with the new
+request's settings. After a mismatch, DFlash2 resumes with the
+committed target features.
 
 With packed CUDA projections, retries can verify 16 to 32 rows together.
 Sampled retries require the same seed, temperature, top-k and top-p

@@ -56,10 +56,18 @@ if [ "$method" = DFlash2 ]; then
     chat lookup "$list" 25 >"$dir/long"
     jq -es '.[0].choices == .[1].choices and .[1].timings.prompt_n == 0 and
             .[1].usage.completion_tokens == 25' "$dir/list" "$dir/long" >/dev/null
+    # Force both full prompt checkpoints out. The same 24 IDs can
+    # still be proposed, but only the tool header counts as cached.
+    chat lookup 'Which city is in Italy?' >/dev/null
+    chat lookup 'Name a tree.' >/dev/null
+    chat lookup "$list" 25 >"$dir/reloaded"
+    jq -es '.[0].choices == .[1].choices and .[1].timings.prompt_n > 0 and
+            .[1].usage.prompt_tokens_details.cached_tokens >= 128' \
+        "$dir/list" "$dir/reloaded" >/dev/null
     if grep -q 'Tensor Cores: BF16' "$dir/server.log"; then
-        grep -q '^DFlash2 blocks=1 proposed=23 accepted=23 corrections=0 bonus=1 tiles=1 ' "$dir/server.log"
+        test "$(grep -c '^DFlash2 blocks=1 proposed=23 accepted=23 corrections=0 bonus=1 tiles=1 ' "$dir/server.log")" -ge 2
     else
-        grep -q '^DFlash2 blocks=3 proposed=21 accepted=21 corrections=0 bonus=3 tiles=3 ' "$dir/server.log"
+        test "$(grep -c '^DFlash2 blocks=3 proposed=21 accepted=21 corrections=0 bonus=3 tiles=3 ' "$dir/server.log")" -ge 2
     fi
 fi
 chat search 'Say hello.' >"$dir/changed"
@@ -97,6 +105,6 @@ jq -es --arg method "$method" '.[0].usage.prompt_tokens_details.cached_tokens ==
     .[3].usage.prompt_tokens_details.cached_tokens == 0 and
     .[1].choices == .[3].choices' "$dir/first" "$dir/extended" "$dir/edit" "$dir/fresh" >/dev/null
 expected=8
-if [ "$method" = DFlash2 ]; then expected=15; fi
+if [ "$method" = DFlash2 ]; then expected=18; fi
 test "$(grep -c "^$method blocks=" "$dir/server.log")" = "$expected"
 echo "$method prompt reuse, edits and tool changes passed"

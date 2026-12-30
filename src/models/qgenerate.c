@@ -58,8 +58,6 @@ typedef struct {
     DFlash *draft;
     int ids[PREFIX_LIMIT],count;
     unsigned long used;
-    CfCopyDraft greedy,sampled;
-    Sampling sampler;
 } Prefix;
 // Published before the worker threads start. Always clone this state.
 static Prefix header;
@@ -76,6 +74,59 @@ static int same_sample(const Sampling *a,const Sampling *b) {
            a->top_k==b->top_k && a->top_p==b->top_p;
 }
 
+// Keep proposals independent of the much larger recurrent checkpoints.
+// A hit here saves drafting only. The prompt still needs its own prefill.
+enum { RECENT_PROMPTS=32 };
+typedef struct {
+    CfCopyDraft greedy,sampled;
+    Sampling sampler;
+    int count,ids[];
+} PromptDraft;
+static _Thread_local PromptDraft *recent[RECENT_PROMPTS];
+
+static PromptDraft *prompt_draft(const int *ids,int count,int create) {
+    int i=0;
+    for (;i<RECENT_PROMPTS && recent[i];i++) {
+        PromptDraft *d=recent[i];
+        if (d->count==count && !memcmp(d->ids,ids,count*sizeof(int))) {
+            if (i) {
+                memmove(recent+1,recent,i*sizeof(*recent));
+                recent[0]=d;
+            }
+            return d;
+        }
+    }
+    if (!create) return NULL;
+    PromptDraft *d=calloc(1,sizeof(*d)+count*sizeof(int));
+    if (!d) return NULL;
+    d->count=count;
+    memcpy(d->ids,ids,count*sizeof(int));
+    if (i==RECENT_PROMPTS) {
+        i--;
+        free(recent[i]);
+    }
+    memmove(recent+1,recent,i*sizeof(*recent));
+    return recent[0]=d;
+}
+
+static void remember_draft(const QGeneration *g,int count) {
+    if (!g->draft || g->sampling.guide) return;
+    int random=sampled(&g->sampling);
+    if (random && g->sampling.seed<0) return;
+    PromptDraft *p=prompt_draft(g->history,g->prompt,1);
+    if (!p) return;
+    CfCopyDraft *d=random ? &p->sampled : &p->greedy;
+    if (random && !same_sample(&g->sampling,&p->sampler)) d->count=0;
+    if (random) p->sampler=g->sampling;
+    // A shorter identical retry preserves the rest of the longer draft.
+    if (count>CF_COPY_TOKENS) count=CF_COPY_TOKENS;
+    const int *ids=g->history+g->prompt;
+    if (count<d->count && !memcmp(d->ids,ids,count*sizeof(int))) return;
+    d->start=g->prompt;
+    d->count=count;
+    memcpy(d->ids,ids,count*sizeof(int));
+}
+
 // Move a finished decoder into the next turn on this worker. Keep the
 // prompt checkpoint intact if the client edits or retokenizes the answer.
 void q_retain_reply(QGeneration *g) {
@@ -84,25 +135,7 @@ void q_retain_reply(QGeneration *g) {
     // anchor. At EOS all emitted tokens have entered the target.
     int n=q_position(g->state);
     if (n<=g->prompt || n>g->pos || n>PREFIX_LIMIT) return;
-    // Keep one reproducible sample alongside the greedy proposal.
-    // A shorter identical retry preserves the rest of the longer draft.
-    int random=sampled(&g->sampling);
-    if (g->draft && !g->sampling.guide && (!random || g->sampling.seed>=0)) {
-        for (int i=0;i<PROMPTS;i++) {
-            Prefix *p=conversation+i;
-            if (p->count!=g->prompt || memcmp(p->ids,g->history,p->count*sizeof(int))) continue;
-            CfCopyDraft *d=random ? &p->sampled : &p->greedy;
-            if (random && !same_sample(&g->sampling,&p->sampler)) d->count=0;
-            if (random) p->sampler=g->sampling;
-            int count=n-p->count;
-            if (count>CF_COPY_TOKENS) count=CF_COPY_TOKENS;
-            if (count<d->count && !memcmp(d->ids,g->history+p->count,count*sizeof(int))) break;
-            d->start=p->count;
-            d->count=count;
-            memcpy(d->ids,g->history+p->count,count*sizeof(int));
-            break;
-        }
-    }
+    remember_draft(g,n-g->prompt);
     // Serial fallback still produced committed IDs, but its draft
     // window stopped advancing. Never hand that state to the next turn.
     if (g->fallback) return;
@@ -182,7 +215,6 @@ static void snapshot(Prefix *p,const QGeneration *g,const int *ids,int n) {
     p->state=q_clone_prefix(g->state,g->mtp);
     p->draft=p->state && g->draft ? dflash_clone_prefix(g->draft) : NULL;
     p->count=p->state ? n : 0;
-    p->greedy.count=p->sampled.count=0;
     if (p->count) memcpy(p->ids,ids,n*sizeof(int));
 }
 
@@ -280,10 +312,10 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     // Reserve larger passes for a proposal with the same sampler.
     // Other matches still get the usual short, interruptible verifier.
     g->long_copy=0;
-    if (draft && prompt && g->cached==n && prompt->count==n &&
-        !memcmp(prompt->ids,ids,n*sizeof(int))) {
-        int seeded=prompt->sampled.count && same_sample(sampling,&prompt->sampler);
-        CfCopyDraft *saved=seeded ? &prompt->sampled : &prompt->greedy;
+    PromptDraft *prior=draft && g->retain && n<PREFIX_LIMIT ? prompt_draft(ids,n,0) : NULL;
+    if (prior) {
+        int seeded=prior->sampled.count && same_sample(sampling,&prior->sampler);
+        CfCopyDraft *saved=seeded ? &prior->sampled : &prior->greedy;
         g->long_copy=saved->count && (seeded || !sampled(sampling));
         if (g->long_copy || (!copy->count && saved->count)) *copy=*saved;
     }
