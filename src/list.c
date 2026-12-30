@@ -60,6 +60,19 @@ static Entry *append(Inventory *inv,const struct stat *st) {
 static int pinned(Inventory *inv) {
     char path[1024];
     const ModelPin *p;
+    int complete;
+    for (int i=0;(p=bundle_pin(i,path,&complete));i++) {
+        struct stat st;
+        int found=!stat(path,&st);
+        Entry *e=append(inv,found ? &st : NULL);
+        if (!e) return 1;
+        e->pin=p;
+        e->format="SafeTensors";
+        e->bytes=p->bytes;
+        strcpy(e->name,p->name);
+        e->state=!found ? AVAILABLE : complete ? CACHED : INCOMPLETE;
+        if (found) strcpy(e->path,path);
+    }
     for (int i=0;(p=model_pin(i,path));i++) {
         struct stat st;
         int found=!stat(path,&st) && S_ISREG(st.st_mode);

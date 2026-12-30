@@ -6,6 +6,7 @@
 typedef struct { const char *name,*url,*sha; long bytes; } ModelPin;
 // Enumerate the same pinned downloads, including Inkling, without fetching.
 const ModelPin *model_pin(int index,char path[1024]);
+const ModelPin *bundle_pin(int index,char path[1024],int *complete);
 int list_models(int argc,char **argv);
 int diffusion_mode(const char *source);
 int model_remote(const char *source);

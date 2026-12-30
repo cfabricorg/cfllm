@@ -363,26 +363,36 @@ const char *model_path(const char *source,char cache[1024]) {
 }
 
 // A bundle is a directory, never pass it to the single-file GGUF loader.
-static int pull_bundle(int b,int list) {
+const ModelPin *bundle_pin(int b,char path[1024],int *complete) {
+    static ModelPin views[sizeof(bundles)/sizeof(*bundles)];
+    if (b<0 || b>=sizeof(views)/sizeof(*views)) return NULL;
+    strcpy(path,bundles[b].dir);
+    *complete=1;
+    long bytes=0;
+    for (int i=0;i<sizeof(bundle_files)/sizeof(*bundle_files);i++) {
+        if (bundle_files[i].bundle!=b) continue;
+        char file[1024];
+        struct stat st;
+        snprintf(file,sizeof(file),"%s/%s",path,bundle_files[i].file);
+        bytes+=bundle_files[i].size;
+        if (stat(file,&st) || !S_ISREG(st.st_mode) || st.st_size!=bundle_files[i].size ||
+            access(file,R_OK)) *complete=0;
+    }
+    views[b]=(ModelPin){bundles[b].name,bundles[b].url,NULL,bytes};
+    return views+b;
+}
+
+static int pull_bundle(int b) {
     char path[1024],url[1024];
     const char *dir=bundles[b].dir;
-    long bytes=0;
-    int complete=1;
-    if (!list && (model_dir() || directory(dir,0700))) return 1;
+    if (model_dir() || directory(dir,0700)) return 1;
     for (int i=0;i<sizeof(bundle_files)/sizeof(*bundle_files);i++) {
         if (bundle_files[i].bundle!=b) continue;
         snprintf(path,sizeof(path),"%s/%s",dir,bundle_files[i].file);
-        if (list) {
-            struct stat st;
-            bytes+=bundle_files[i].size;
-            if (stat(path,&st) || !S_ISREG(st.st_mode) || st.st_size!=bundle_files[i].size) complete=0;
-        } else {
-            snprintf(url,sizeof(url),"%s%s",bundles[b].url,bundle_files[i].file);
-            if (fetch(url,path,bundle_files[i].digest,NULL,0)) return 1;
-        }
+        snprintf(url,sizeof(url),"%s%s",bundles[b].url,bundle_files[i].file);
+        if (fetch(url,path,bundle_files[i].digest,NULL,0)) return 1;
     }
-    if (list) printf("%-23s %7.2f  %s\n",bundles[b].name,bytes/1e9,complete ? dir : bundles[b].url);
-    else puts(dir);
+    puts(dir);
     return 0;
 }
 
@@ -392,11 +402,13 @@ int pull_model(int argc,char **argv) {
     if (argc>=3 && !strcmp(argv[2],"inkling:sq15")) return inkling(argc,argv);
     if (argc==3)
         for (int b=0;b<sizeof(bundles)/sizeof(*bundles);b++)
-            if (!strcmp(argv[2],bundles[b].name)) return pull_bundle(b,0);
+            if (!strcmp(argv[2],bundles[b].name)) return pull_bundle(b);
     if (argc==3 && !strcmp(argv[2],"--list")) {
         puts("Shortcut                 File GB  Source");
-        for (int b=0;b<sizeof(bundles)/sizeof(*bundles);b++) pull_bundle(b,1);
         const ModelPin *p;
+        int complete;
+        for (int b=0;(p=bundle_pin(b,path,&complete));b++)
+            printf("%-23s %7.2f  %s\n",p->name,p->bytes/1e9,complete ? path : p->url);
         for (int i=0;(p=model_pin(i,path));i++) {
             struct stat st;
             int cached=!stat(path,&st) && S_ISREG(st.st_mode) && st.st_size==p->bytes;
