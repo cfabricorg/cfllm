@@ -216,7 +216,7 @@ static int tiled_projections(void) {
         !cuda_prompt_qkvz(0,rows,m.tiled_qkv,m.tiled_z,block) ||
         !cuda_prompt_qkvz(23,rows,m.tiled_qkv,m.tiled_z,block) ||
         !cuda_prompt_qkvz(EXPERT_BATCH+24,rows,m.tiled_qkv,m.tiled_z,block)) return 1;
-    for (int n=24;n<=EXPERT_BATCH;n+=24) {
+    for (int n=16;n<=EXPERT_BATCH;n+=8) {
         block[n*12288]=123;
         if (cuda_prompt_qkvz(n,rows,m.tiled_qkv,m.tiled_z,block) || cuda_worker_wait() ||
             block[n*12288]!=123) return 1;

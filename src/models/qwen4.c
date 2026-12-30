@@ -267,7 +267,7 @@ static int project_tile(int n,const float *x,Tensor *w,float *y) {
 static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
     CudaOutput targets[CUDA_PROJECTIONS];
     if (n<1 || count<1 || count>CUDA_PROJECTIONS) return 1;
-    if (n>DFLASH_STEPS+1 && (!gpu || !mixer || !mixer->block || n>Q_PROMPT_MAX || n%Q_PROMPT)) return 1;
+    if (n>DFLASH_STEPS+1 && (!gpu || !mixer || !mixer->block || n>Q_PROMPT_MAX || n%Q_TILE)) return 1;
     const float *x=ops[0].x;
     if (gguf_source && gguf_source->group && count<=4) {
         const void *matrices[4];
@@ -758,7 +758,7 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
 
 // Warm up to 24 rows of new bindings at a time. Each cold expert
 // contributes three packed matrices and three scale arrays.
-enum { EXPERT_VIEWS=Q_PROMPT*8*6 };
+enum { EXPERT_VIEWS=24*8*6 };
 typedef struct {
     int count;
     Tensor views[EXPERT_VIEWS];
@@ -1038,7 +1038,7 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
     int widths[EXPERT_BATCH], ids[EXPERT_BATCH*8];
     float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
     float *weights=f->queued ? f->queued->weights : local_weights;
-    if (n>Q_TILE && (!gpu || !f->queued || n>EXPERT_BATCH || n%Q_PROMPT)) return 1;
+    if (n>Q_TILE && (!gpu || !f->queued || n>EXPERT_BATCH || n%Q_TILE)) return 1;
     for (int t=0; t<n; t++) {
         int *top=ids+t*8;
         float *row=scores+t*count;
@@ -1789,7 +1789,7 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
 
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (n>Q_TILE && (!gpu || !l->attention || l->bd || !decoder || !decoder->prompt ||
-                     n>Q_PROMPT_MAX || n%Q_PROMPT)) return 1;
+                     n>Q_PROMPT_MAX || n%Q_TILE)) return 1;
     if (reserve(kv,pos+n)) return 1;
     PromptAttention *prompt=n>Q_TILE ? &decoder->prompt->work.attention : NULL;
     float local_index[Q_TILE*640], ik[128], iq[128];
@@ -2279,7 +2279,7 @@ static void residual(int n,CudaMixer *next,float *x,float *out,float *injection)
 
 #include "overtone.inc"
 
-#if Q_PROMPT_MAX != EXPERT_BATCH || Q_PROMPT != 24
+#if Q_PROMPT_MAX != EXPERT_BATCH || Q_TILE != EXPERT_ROWS
 #error "CUDA prompt and routed expert capacities must agree"
 #endif
 
@@ -2293,9 +2293,9 @@ int q_prompt_enabled(const QState *s) {
 }
 
 int q_prompt_rows(int available) {
-    if (available<Q_PROMPT) return 0;
+    if (available<Q_PROMPT_MIN) return 0;
     if (available>Q_PROMPT_MAX) available=Q_PROMPT_MAX;
-    return available-available%Q_PROMPT;
+    return available-available%Q_TILE;
 }
 
 static int prompt_delta(Layer *l,PromptWork *w,DeltaState *state,int rows) {
@@ -2339,7 +2339,7 @@ static int prompt_experts(Layer *l,PromptWork *w,int rows) {
 // for future tokens. Its queries and feed-forward result have no reader.
 // Keep the original tile path for logits, MTP, probes and draft verification.
 int q_prompt_block(QState *s,const int *ids,int rows,float *taps) {
-    if (!q_prompt_enabled(s) || !ids || rows<1 || rows>Q_PROMPT_MAX || rows%Q_PROMPT || s->pos>q_context-rows) return -1;
+    if (!q_prompt_enabled(s) || !ids || rows<Q_PROMPT_MIN || rows>Q_PROMPT_MAX || rows%Q_TILE || s->pos>q_context-rows) return -1;
     if (!decoder->prompt) decoder->prompt=malloc(sizeof(PromptWork));
     PromptWork *w=decoder->prompt;
     if (!w) return -1;
@@ -2601,7 +2601,7 @@ int q_prefill(QState *s,const int *ids,int n,float *logits) {
     if (!s || !ids || n<1 || n>q_context-s->pos || !logits) return -1;
     for (int i=0; i<n; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     while (n>Q_TILE) {
-        int rows=n>Q_PROMPT && q_prompt_enabled(s) ? q_prompt_rows(n-1) : Q_TILE;
+        int rows=n>Q_PROMPT_MIN && q_prompt_enabled(s) ? q_prompt_rows(n-1) : Q_TILE;
         if ((rows>Q_TILE ? q_prompt_block(s,ids,rows,NULL) : q_tile(s,ids,rows,0,NULL,NULL))<0) return -1;
         ids+=rows;
         n-=rows;

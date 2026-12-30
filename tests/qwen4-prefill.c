@@ -102,15 +102,15 @@ int main(int argc,char **argv) {
     for (int i=0; i<(argc>2 ? 10 : 5); i++)
         if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
     if (q_prompt_enabled(batch)) {
-        if (q_prompt_rows(Q_PROMPT-1) || q_prompt_rows(Q_PROMPT_MAX+Q_PROMPT)!=Q_PROMPT_MAX ||
-            q_prompt_block(batch,ids,Q_PROMPT-1,NULL)>=0 ||
-            q_prompt_block(batch,ids,Q_PROMPT_MAX+Q_PROMPT,NULL)>=0 ||
+        if (q_prompt_rows(Q_PROMPT_MIN-1) || q_prompt_rows(Q_PROMPT_MAX+Q_TILE)!=Q_PROMPT_MAX ||
+            q_prompt_block(batch,ids,Q_PROMPT_MIN-1,NULL)>=0 ||
+            q_prompt_block(batch,ids,Q_PROMPT_MAX+Q_TILE,NULL)>=0 ||
             !q_same_state(serial,batch)) return 1;
-        int longer[Q_PROMPT+1];
-        for (int i=0;i<=Q_PROMPT;i++) longer[i]=ids[i%16];
-        if (compare(serial,batch,longer,Q_PROMPT+1,a,b)) return 1;
-        for (int n=Q_PROMPT; n<=Q_PROMPT_MAX; n+=Q_PROMPT)
-            if (q_prompt_rows(n)!=n || q_prompt_rows(n+Q_PROMPT-1)!=n ||
+        int longer[Q_PROMPT_MIN+1];
+        for (int i=0;i<=Q_PROMPT_MIN;i++) longer[i]=ids[i%16];
+        if (compare(serial,batch,longer,Q_PROMPT_MIN+1,a,b)) return 1;
+        for (int n=Q_PROMPT_MIN; n<=Q_PROMPT_MAX; n+=Q_TILE)
+            if (q_prompt_rows(n)!=n || q_prompt_rows(n+Q_TILE-1)!=n ||
                 prompt(batch,ids,n,a,b)) return 1;
         q_expert_mass=82;
         if (prompt(batch,ids,Q_PROMPT_MAX,a,b)) return 1;

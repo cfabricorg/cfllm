@@ -208,8 +208,9 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         // Each checkpoint needs its own complete draft window, including
         // when the next uncached suffix is longer than that window.
         int end=i<prefix ? prefix : i<edge ? edge : n;
-        if (rows==Q_TILE && end-i>=Q_PROMPT && n-i>Q_PROMPT && q_prompt_enabled(g->state))
-            rows=q_prompt_rows((end<n ? end : n-1)-i);
+        int available=(end<n ? end : n-1)-i;
+        if (rows==Q_TILE && available>=Q_PROMPT_MIN && q_prompt_enabled(g->state))
+            rows=q_prompt_rows(available);
         float *taps=dflash_prompt_taps(g->draft,rows,end);
         g->next=rows>Q_TILE ? q_prompt_block(g->state,ids+i,rows,taps) :
             q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);

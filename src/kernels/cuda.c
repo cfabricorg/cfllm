@@ -43,7 +43,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 static int (*error_name)(int,const char **);
 static void *qroute;
 static void *bdconv,*bdlocal,*bdmemory,*bdmerge;
-static void *packer, *tiled, *promptqkv, *prompt48, *promptproj, *hctiled, *split4, *split8, *split24, *qrope, *qcopy;
+static void *packer, *tiled, *promptqkv[7], *promptproj, *hctiled, *split4, *split8, *split24, *qrope, *qcopy;
 static void *ple, *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
@@ -451,9 +451,10 @@ int cuda_pack(const CudaPack *ops,int count,void **allocation) {
     }
     if (!packer) {
 #ifdef CFLLM_PTX_promptqkv
-        if (LOAD_KERNEL(promptqkv,promptqkv)) return 1;
+        if (LOAD_KERNEL(promptqkv[2],prompt16) || LOAD_KERNEL(promptqkv[3],promptqkv)) return 1;
 #ifdef CFLLM_PTX_prompt48
-        if (LOAD_KERNEL(prompt48,prompt48)) return 1;
+        if (LOAD_KERNEL(promptqkv[4],prompt32) || LOAD_KERNEL(promptqkv[5],prompt40) ||
+            LOAD_KERNEL(promptqkv[6],prompt48)) return 1;
 #endif
 #endif
         if (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(hctiled,hctiled) || LOAD_KERNEL(packer,pack)) return 1;
@@ -499,20 +500,25 @@ static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int ro
 }
 
 static int prompt_rows(int n) {
-    return n>=24 && n<=EXPERT_BATCH && !(n%24);
+    return n>EXPERT_ROWS && n<=EXPERT_BATCH && !(n%EXPERT_ROWS);
 }
 
 int cuda_prompt_qkvz(int n,const float *x,const void *packed,const void *z,float *qkvz) {
     if (!prompt_rows(n) || !tiled || !x || !packed || !z || !qkvz || ((unsigned long)x&7) ||
         (((unsigned long)packed|(unsigned long)qkvz)&3) ||
         (unsigned long)z-(unsigned long)packed!=8192UL*2048*2) return 1;
-    if (!promptqkv) return enqueue_tiled(n,x,packed,qkvz,12288,2048);
+    if (!promptqkv[2]) return enqueue_tiled(n,x,packed,qkvz,12288,2048);
+    // Each grid shares the packed weights across two to six tiles.
+    // Leave at least two tiles for the next grid, including at 56 rows.
+    int limit=promptqkv[6] ? 6 : 3;
     for (int i=0; i<n;) {
-        int rows=n-i>=48 && prompt48 ? 48 : 24;
-        void *fn=rows==48 ? prompt48 : promptqkv;
+        int tiles=(n-i)/EXPERT_ROWS;
+        if (tiles==limit+1) tiles=limit-1;
+        else if (tiles>limit) tiles=limit;
+        void *fn=promptqkv[tiles];
         unsigned long args[]={(unsigned long)(x+i*2048),(unsigned long)packed,(unsigned long)(qkvz+i*12288)};
         if (enqueue_values(fn,args,12288/64,128,WORKER_STREAM)) return finish(1);
-        i+=rows;
+        i+=tiles*EXPERT_ROWS;
     }
     return 0;
 }

@@ -105,7 +105,7 @@ typedef struct {
     float *keys, *values;
 } CudaDraftLayer;
 // All five layers share the context projection of target features.
-// Accepts 1..8 rows or a contiguous prompt block of 24, 48, 72 or 96.
+// Accepts 1..8 rows or 16..96 contiguous prompt rows in multiples of eight.
 int cuda_draft_context(int n,const float *taps,const void *fc,const float *context,
                        const CudaOutput *kv,const float **norm,const float *cosine,const float *sine);
 // Layer outputs, selector projection, and paged vocabulary scoring
@@ -158,7 +158,7 @@ float *cuda_mixed_rows(void);
 // current as scratch and update streams and the nine history rows in place.
 int cuda_ple(int n,int start,float *streams,const float *input,float *current,
              float *history,const float *filter);
-// Also accepts 24..96 prompt rows in multiples of 24 with a packed
+// Also accepts 16..96 prompt rows in multiples of eight with a packed
 // residual mixer and up to four projections. Wait once for all tiles.
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // A non-null launch queues attention or DeltaNet through projection.
@@ -177,7 +177,7 @@ int cuda_qrope(int n,float *queries,float *keys,const void *qn,const void *kn,
 // indices holds a count and up to 2051 absolute positions per row.
 // NULL selects the dense causal prefix ending at length-n+row (inclusive).
 // Optionally project the gated [n,4096] rows before the worker stream waits.
-// For 24, 48, 72 or 96 prompt rows supply one launch per eight rows,
+// For blocks of 16..96 prompt rows supply one launch per eight rows,
 // a 2048-channel projection and NULL out to keep merged rows on device.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection,
@@ -196,7 +196,7 @@ int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 #define EXPERT_TILES 12
 #define EXPERT_BATCH (EXPERT_ROWS*EXPERT_TILES)
 // Enqueue the packed [8192,2048] and adjacent [4096,2048] matrices
-// on n pair-aligned input rows in multiples of 24 up to EXPERT_BATCH.
+// on n pair-aligned input rows in multiples of eight from 16 to EXPERT_BATCH.
 // Keep x and the disjoint FP32 [n,12288] output live until the next wait.
 int cuda_prompt_qkvz(int n,const float *x,const void *packed,const void *z,float *qkvz);
 typedef struct {

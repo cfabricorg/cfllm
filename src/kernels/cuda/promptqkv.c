@@ -3,11 +3,21 @@
 // Independent 16-by-8 products share one packed BF16 weight fragment.
 // Match tiled.chpl's 128 ordered MMA steps and FP32 outputs. Each
 // token has 12288 contiguous channels, with Z at channel 8192.
-#define FIRST(OP) OP(0); OP(1); OP(2)
-#ifdef PROMPT_48
-#define TILES(OP) FIRST(OP); OP(3); OP(4); OP(5)
-#else
-#define TILES(OP) FIRST(OP)
+#ifndef PROMPT_ROWS
+#define PROMPT_ROWS 24
+#endif
+#define TWO(OP) OP(0); OP(1)
+#define FOUR(OP) TWO(OP); OP(2); OP(3)
+#if PROMPT_ROWS == 16
+#define TILES(OP) TWO(OP)
+#elif PROMPT_ROWS == 24
+#define TILES(OP) TWO(OP); OP(2)
+#elif PROMPT_ROWS == 32
+#define TILES(OP) FOUR(OP)
+#elif PROMPT_ROWS == 40
+#define TILES(OP) FOUR(OP); OP(4)
+#elif PROMPT_ROWS == 48
+#define TILES(OP) FOUR(OP); OP(4); OP(5)
 #endif
 #define ACCUM(T) do { \
     const float *p=x+(T)*8*2048; \

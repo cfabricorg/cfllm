@@ -61,7 +61,7 @@ int main(int argc,char **argv) {
         // Compare wide appends spanning ring wrap to independent tiles.
         int until=i<128 ? 128 : i<DRAFT_WINDOW ? DRAFT_WINDOW : i<prefix ? prefix : end;
         int rows=end-i<Q_TILE ? end-i : Q_TILE;
-        if (i>=128 && until-i>=Q_PROMPT && (i<prefix || i>=prefix+16)) rows=q_prompt_rows(until-i);
+        if (i>=128 && until-i>=Q_PROMPT_MIN && (i<prefix || i>=prefix+16)) rows=q_prompt_rows(until-i);
         float *all=dflash_taps(a);
         float *live=dflash_prompt_taps(b,rows,i<prefix ? prefix : end);
         dflash_host_filters=1;

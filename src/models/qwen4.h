@@ -6,8 +6,9 @@
 extern int q_context;
 extern int q_expert_mass; // 0 selects all eight, otherwise 50..99 percent.
 #define Q_TILE 8
-#define Q_PROMPT (3*Q_TILE)
-#define Q_PROMPT_MAX (4*Q_PROMPT)
+// A prompt block contains two to twelve complete eight-row tiles.
+#define Q_PROMPT_MIN (2*Q_TILE)
+#define Q_PROMPT_MAX (12*Q_TILE)
 typedef struct QState QState;
 int q_metal(const QMetal *api,QMetalTile tile);
 int q_cuda(void);
