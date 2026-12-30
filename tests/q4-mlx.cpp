@@ -458,6 +458,9 @@ static void routed(const Q4MLX *api,int type,const float *x,float *a) {
     int ids[16]={2,0,1,0,0,0,0,0,1},widths[]={3,1};
     float mass[16]={.5,.3,.2,0,0,0,0,0,1};
     if (api->moe(m,x,2,ids,widths,mass,a)) abort();
+    float single[512];
+    if (api->moe(m,x,1,ids,widths,mass,single)) abort();
+    for (int j=0;j<512;j++) check(single[j],a[j],-16);
     for (int t=0;t<2;t++) {
         float ref[512]={};
         for (int k=0;k<widths[t];k++) {
@@ -559,7 +562,7 @@ int main() {
         for (int i=0;i<3*m.rows;i++)
             check(a[i],dot(m,i%m.rows,x+(i/m.rows)*m.cols),type);
     }
-    for (int type:{GG_Q3_K,GG_Q4_K,GG_Q6_K}) routed(api,type,x,a);
+    for (int type:{GG_Q3_K,GG_Q4_K,GG_Q6_K,GG_IQ4_XS}) routed(api,type,x,a);
     if (getenv("CFLLM_Q4_MLX_BENCH")) for (int type:{GG_Q3_K,GG_Q6_K,GG_IQ4_XS,GG_Q8_0}) {
         Q4Matrix weights=matrix(type,4096,4096,1);
         std::vector<float> input(8*4096),output(8*4096);

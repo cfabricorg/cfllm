@@ -390,7 +390,7 @@ clean:
 	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(BUILD)/flash-metal.dylib $(FLASH_METAL_SHADERS)
 	rm -f $(BUILD)/q4-hip-test $(BUILD)/q4-hip-ggml.o
-	rm -f $(BUILD)/mlx-gate.inc $(BUILD)/mlx-gate.metal $(BUILD)/q4-mlx.dylib $(BUILD)/q4-mlx-test $(BUILD)/q4-mlx-ggml.o
+	rm -f $(BUILD)/mlx-swiglu.inc $(BUILD)/mlx-swiglu.metal $(BUILD)/mlx-gate.inc $(BUILD)/mlx-gate.metal $(BUILD)/q4-mlx.dylib $(BUILD)/q4-mlx-test $(BUILD)/q4-mlx-ggml.o
 	rm -f $(BUILD)/gptoss.dylib $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/bench-chapel $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
@@ -1068,11 +1068,11 @@ MLX_FLAGS = -std=c++20 -O3 -DNDEBUG -I$(MLX_ROOT)/include -L$(MLX_ROOT)/lib -Wl,
 .PHONY: mlx
 mlx: cfllm $(BUILD)/q4-mlx.dylib $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
 
-$(BUILD)/mlx-gate.inc: src/kernels/mlx_gate.chpl $(CF) | $(BUILD)
-	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=mlx_gate $< -o $(BUILD)/mlx-gate.metal
-	{ echo 'R"MSL('; cat $(BUILD)/mlx-gate.metal; echo ')MSL"'; } > $@.new && mv $@.new $@
+$(BUILD)/mlx-%.inc: src/kernels/mlx_%.chpl $(CF) | $(BUILD)
+	$(CF) --gpu=metal --gpu-auto-loop --gpu-kernel=mlx_$* $< -o $(BUILD)/mlx-$*.metal
+	{ echo 'R"MSL('; cat $(BUILD)/mlx-$*.metal; echo ')MSL"'; } > $@.new && mv $@.new $@
 
-$(BUILD)/q4-mlx.dylib: src/kernels/q4-mlx.cpp $(BUILD)/mlx-gate.inc src/kernels/cuda/attention.h src/kernels/q4-backend.h src/kernels/q4-mlx.h src/kernels/ggml.h | $(BUILD)
+$(BUILD)/q4-mlx.dylib: src/kernels/q4-mlx.cpp $(BUILD)/mlx-gate.inc $(BUILD)/mlx-swiglu.inc src/kernels/cuda/attention.h src/kernels/q4-backend.h src/kernels/q4-mlx.h src/kernels/ggml.h | $(BUILD)
 	@test -f "$(MLX_ROOT)/include/mlx/fast.h" || { echo 'Install MLX under build/mlx or set MLX_ROOT (see doc/qwen4.md)'; exit 1; }
 	$(CXX) $(MLX_FLAGS) -I$(BUILD) -dynamiclib -o $@ $<
 

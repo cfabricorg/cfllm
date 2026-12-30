@@ -528,6 +528,11 @@ Chapel `mlx_gate` loop into an inline Metal helper for the final division
 and sigmoid. Each lane supplies its own eight channels. A tile that
 crosses the sparse threshold uses each query's own causal list.
 
+During single-token MoE decode, matching gate and up formats let adjacent
+SIMD groups share a row. A threadgroup barrier makes both reductions
+visible to the Chapel `mlx_swiglu` helper before writing one activated
+value. Mixed formats and wider tiles use separate projections.
+
 ## Dense CPU rows
 
 [Packed GGML rows](../src/kernels/ggml.c) expand one whole number of

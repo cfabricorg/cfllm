@@ -99,14 +99,20 @@ inline float q4_value(const device uchar *p, uint j, int fmt) {
 
 // Each SIMD group owns one output row. The same kernel selects experts by
 // bank index for gate/up and down, without gathering or copying matrices.
-const char *body=R"MSL(
+const char *swiglu=R"MSL(
+#define CFABRIC_MLX
+#define CFABRIC_MLX_THREAD_ARGS
+)MSL"
+#include "mlx-swiglu.inc"
+;
+
+const std::string dot_loop=R"MSL(
     uint lane=thread_position_in_grid.x%32;
-    uint r=thread_position_in_grid.x/32;
     uint t=thread_position_in_grid.y*TILE;
     int id=routes[t];
     float acc[TILE]={};
     if (id>=0) {
-        const device uchar *w=packed+params[0]+(uint(id)*params[1]+r)*params[2];
+        const device uchar *w=weights+(uint(id)*params[1]+r)*params[2];
         uint cols=params[4], start=(t/uint(params[3]))*cols;
         // Share four widened weights across the batch. Keep the scalar
         // reduction order for decode and handle unaligned slices below.
@@ -225,15 +231,44 @@ const char *body=R"MSL(
             }
         }
     }
+)MSL";
+
+const std::string body=R"MSL(
+    uint r=thread_position_in_grid.x/32;
+    const device uchar *weights=packed+params[0];
+)MSL"+dot_loop+R"MSL(
     for (uint b=0;b<TILE;b++) {
         float result=simd_sum(acc[b]);
         if (lane==0) y[(t+b)*params[1]+r]=result;
     }
 )MSL";
 
-array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repeat) {
+// Adjacent SIMD groups evaluate the same row of gate and up without
+// materializing either projection. Two row pairs per threadgroup.
+const std::string pair_body=R"MSL(
+    uint r=thread_position_in_grid.x/64;
+    uint side=(thread_position_in_grid.x/32)%2;
+    const device uchar *weights=side ? other+params[5] : packed+params[0];
+)MSL"+dot_loop+R"MSL(
+    threadgroup float partial[4];
+    uint slot=(r%2)*2;
+    float sum=simd_sum(acc[0]);
+    if (!lane) partial[slot+side]=sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (!side && !lane) {
+        float a=partial[slot],b=partial[slot+1],result;
+        uint64_t args[]={uint64_t(&a),uint64_t(&b),uint64_t(&result),1};
+        cf_mlx_0(args,0,1);
+        y[t*params[1]+r]=result;
+    }
+)MSL";
+
+array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repeat,
+             const Q4Matrix *up=nullptr) {
     static auto kernel=mx::fast::metal_kernel("cf_q4_dot",{"packed","x","routes","params"},
                                              {"y"},body,helpers);
+    static auto paired=mx::fast::metal_kernel("cf_q4_pair",{"packed","x","routes","params","other"},
+                                             {"y"},pair_body,std::string(helpers)+swiglu);
     int block=32;
     switch (m.type) {
     case GG_Q3_K: case GG_Q4_K: case GG_Q5_K: case GG_Q6_K: case GG_IQ4_XS: block=256; break;
@@ -242,7 +277,9 @@ array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repe
     }
     int offset;
     const auto& w=buffer(m,offset);
-    array params({offset,m.rows,int(gg_row_bytes(m.type,m.cols)),repeat,m.cols},mx::int32);
+    int extra=0;
+    const auto& other=up ? buffer(*up,extra) : w;
+    array params({offset,m.rows,int(gg_row_bytes(m.type,m.cols)),repeat,m.cols,extra},mx::int32);
     // Cache the traced graph, passing the weight buffer and byte offset
     // as inputs so all layers of one shape reuse the same compiled kernel.
     using Fn=std::function<std::vector<array>(const std::vector<array>&)>;
@@ -256,15 +293,17 @@ array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repe
         else if (n==6 && (m.type==GG_Q3_K || m.type==GG_Q6_K)) tile=2;
         else tile=n;
     }
-    auto& run=compiled[{m.type,m.rows,n,tile}];
+    auto& run=compiled[{m.type,m.rows,n,up ? -1 : tile}];
     if (!run) {
         int type=m.type,rows=m.rows;
+        bool pair=up!=nullptr;
         run=mx::compile(Fn([=](const std::vector<array>& args) {
-            return kernel(args,{{n,rows}},{mx::float32},{rows*32,n/tile,1},{128,1,1},
+            return (pair ? paired : kernel)(args,{{n,rows}},{mx::float32},{rows*(pair ? 64 : 32),n/tile,1},{128,1,1},
                           {{"TILE",tile},{"VEC3",type==GG_Q3_K && (n!=4 || tile==1)},{"BLOCK",block},{"BYTES",int(gg_row_bytes(type,block))},{"FMT",type}},
                           std::nullopt,false,mx::Device::gpu);
         }));
     }
+    if (up) return run({w,x,routes,params,other})[0];
     return run({w,x,routes,params})[0];
 }
 
@@ -286,6 +325,12 @@ int project(const Q4Matrix *m,int count,const float *x,int n,float **out) try {
 }
 
 array feed(const Q4Matrix *m,const array& input,const array& routes,int n,int k) {
+    // Wider tiles already saturate the GPU on M1 Max.
+    if (n==1 && m[0].banks>1 && m[0].type==m[1].type && m[0].banks==m[1].banks &&
+        m[0].cols==m[1].cols && m[0].rows==m[1].rows && m[0].rows%2==0) {
+        auto hidden=matvec(m[0],input,routes,n*k,k,m+1);
+        return matvec(m[2],hidden,routes,n*k,1);
+    }
     auto gate=matvec(m[0],input,routes,n*k,k);
     auto up=matvec(m[1],input,routes,n*k,k);
     auto hidden=mx::multiply(mx::multiply(gate,mx::sigmoid(gate)),up);
