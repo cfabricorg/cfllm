@@ -397,7 +397,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
                 timing.predicted_ms/1000,timing.predicted_per_second);
     if (deferred && send_text(o->fd,headers)) return;
     if (finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing)) return;
-    if (qwen && o->answer) q_retain_reply(g);
+    if (qwen && o->chat) q_retain_reply(g);
     if (gemma && g4_chat_complete(gc)) g4_learn_finish();
     if (complete_reply && !invalid_call) {
         if (qwen3) q3_learn_finish();

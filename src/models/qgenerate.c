@@ -55,10 +55,11 @@ typedef struct {
     DFlash *draft;
     int ids[PREFIX_LIMIT],count;
 } Prefix;
-static _Thread_local Prefix tools,conversation,reply;
+static _Thread_local Prefix tools,conversation[2],reply;
+static _Thread_local int recent;
 
-// The terminal owns one conversation. Move its finished decoder into the
-// next turn, leaving the prompt checkpoint intact if text is retokenized.
+// Move a finished decoder into the next turn on this worker. Keep the
+// prompt checkpoint intact if the client edits or retokenizes the answer.
 void q_retain_reply(QGeneration *g) {
     if (!g->retain || g->fallback) return;
     // At a length stop the last emitted token is still an unprocessed
@@ -122,7 +123,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     int draft=speculate && !g->mtp && !g->overtone;
     // The last prompt tile must run again to predict the first
     // answer with this request's vocabulary.
-    g->retain=client<0 && prefix && q_on_cuda() && !q_mtp_enabled() && !g->overtone;
+    g->retain=prefix && q_on_cuda() && !q_mtp_enabled() && !g->overtone;
     int cache=prefix!=0;
     if (!cache && client>=0 && n>128 && q_mlx_resident()) {
         const char *raw=getenv("CFLLM_Q4_MLX_CACHE_RAW");
@@ -143,7 +144,19 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         reply.draft=NULL;
         reply.count=0;
     }
-    if (!g->cached && edge && conversation.count>prefix) g->cached=restore(g,&conversation,ids,n,draft,edge);
+    Prefix *prompt=conversation+recent;
+    if (!g->cached && edge && prompt->count>prefix) {
+        g->cached=restore(g,prompt,ids,n,draft,edge);
+        // A tool selector and a chat model can alternate on the same
+        // worker with different system instructions after identical tools.
+        // Keep both prompt boundaries. Each must still match in full.
+        if (!g->cached && client>=0 && g->retain && prefix &&
+            !memcmp(prompt->ids,ids,prefix*sizeof(int))) {
+            recent^=1;
+            prompt=conversation+recent;
+            if (prompt->count>prefix) g->cached=restore(g,prompt,ids,n,draft,edge);
+        }
+    }
     if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft,0);
     if (!g->state) g->state=q_new();
     if (draft && !g->draft) g->draft=dflash_new();
@@ -199,7 +212,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
             return -2;
         }
         if (i+rows==prefix) snapshot(&tools,g,ids,prefix);
-        if (i+rows==edge) snapshot(&conversation,g,ids,edge);
+        if (i+rows==edge) snapshot(prompt,g,ids,edge);
         // MTP input t consumes ID t+1. Cache before crossing the boundary.
         if (g->mtp && q_mtp_append(g->state,ids+i+1,rows-(i+rows==n))) {
             q_end(g);

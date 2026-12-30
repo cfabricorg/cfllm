@@ -28,13 +28,22 @@ chat() {
             -H 'Content-Type: application/json' --data-binary @- |
         jq -ce 'select(.usage.completion_tokens>0)'
 }
-chat lookup 'Say hello.' >"$dir/cold"
-chat lookup 'What is two plus two?' >"$dir/other"
-chat lookup 'Say hello.' >"$dir/warm"
+chat lookup 'Repeat red, green, blue and yellow twice in a row.' >"$dir/cold"
+chat lookup 'What is two plus two? Explain how to add two numbers.' >"$dir/other"
+chat lookup 'Repeat red, green, blue and yellow twice in a row.' >"$dir/warm"
 jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/cold" >/dev/null
 jq -e '.usage.prompt_tokens_details.cached_tokens >= 128' "$dir/other" >/dev/null
 jq -es '.[0].choices == .[1].choices and .[1].usage.prompt_tokens_details.cached_tokens >= 128' \
     "$dir/cold" "$dir/warm" >/dev/null
+if [ "$method" = DFlash2 ]; then
+    # Alternating instructions with the same tools should not evict both
+    # conversations. The warm request still needs the last prediction.
+    jq -es '.[1].usage.prompt_tokens_details.cached_tokens ==
+              (((.[0].usage.prompt_tokens-1)/8|floor)*8) and
+            .[1].usage.prompt_tokens_details.cached_tokens >
+              .[2].usage.prompt_tokens_details.cached_tokens' \
+        "$dir/cold" "$dir/warm" "$dir/other" >/dev/null
+fi
 chat search 'Say hello.' >"$dir/changed"
 jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/changed" >/dev/null
 
@@ -52,9 +61,9 @@ turn() {
             .timings.prompt_n + .usage.prompt_tokens_details.cached_tokens == .usage.prompt_tokens)'
 }
 turn Red "" >"$dir/first"
-turn Red "Hello!" >"$dir/extended"
-turn Green "Hello!" >"$dir/edit"
-turn Red "Hello!" >"$dir/fresh"
+turn Red "Edited answer." >"$dir/extended"
+turn Green "Edited answer." >"$dir/edit"
+turn Red "Edited answer." >"$dir/fresh"
 jq -es '.[0].usage.prompt_tokens_details.cached_tokens == 0 and
     .[1].usage.prompt_tokens_details.cached_tokens == (((.[0].usage.prompt_tokens-1)/8|floor)*8) and
     .[2].usage.prompt_tokens_details.cached_tokens == 0 and

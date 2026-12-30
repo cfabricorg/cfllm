@@ -18,6 +18,65 @@ to reproduce Exuo's earlier FP32 measurements.
 - For a kernel change, [reproduce the run](#reproduce) and compare
   [verification costs](#dflash2-verification) with [GPU traces](#what-the-gpu-trace-shows).
 
+## PMAI README latency
+
+Decode starts after token one. Output throughput also includes the time
+spent reading the prompt. A single pmai turn can make several HTTP calls,
+each with its own prompt. Use the client's elapsed time to compare turns.
+
+On Thor, pmai 1.17.17 sent a greeting followed by a request for a
+one-sentence README summary. The isolated test project held a 10.8 kB
+README. The agent had file reading enabled, high effort and a fresh home
+per run. Each run used a warmed four-worker Exuo server. The baseline
+was `049fa55`. These are single observations including the pmai client.
+
+| Server | Tool assignment | HTTP calls for both turns | Greeting | Summary |
+|---|---|---:|---:|---:|
+| Baseline | `--tool-agent qwen4` | 5 | 12.40 s | 59.88 s |
+| Baseline | `--tool-agent -` | 3 | 7.29 s | 27.82 s |
+| Updated | `--tool-agent -` | 3 | 6.88 s | 24.29 s |
+
+All three runs read the file and returned identical visible answers. With a
+separate tool agent, two calls after the read sent 4,722 and 4,715
+prompt tokens. The instructions differed near the start. Only 608
+tokens of the second prompt could be reused. With the updated server
+and a single agent, the one pass over the file still took 21.74 s
+before the first answer token. See [pmai setup](qwen4.md#chat-with-pmai).
+
+### Server changes with fixed input
+
+Replay the three single-agent requests over fresh loopback connections
+with the same CFabric build (`5655b109c`). Start a warm server for each
+session, in baseline, updated, updated, baseline order. The table shows
+individual wall times through the last SSE event, excluding startup.
+The streamed answers, reasoning, tool names, arguments and token counts
+matched across all four sessions.
+
+| Request | Input | Output | Baseline seconds | Updated seconds |
+|---|---:|---:|---:|---:|
+| Greeting | 1,090 | 31 | 7.22, 6.69 | 7.15, 6.81 |
+| File call | 1,140 | 79 | 1.44, 1.38 | 1.36, 1.20 |
+| Answer after reading | 4,691 | 74 | 26.24, 24.38 | 24.02, 22.86 |
+
+The file call reused 1,121 tokens after the change, up from 1,088.
+The answer still required 3,555 fresh tokens. The two requests together
+averaged 26.72 s before and 24.71 s after. Clock speeds were uncontrolled.
+This small sample only describes this workload.
+
+To exercise reply reuse over HTTP, send the first two prompts from
+[the follow-up test](#exuo-follow-up-latency-and-partial-tiles) with
+`max_tokens` of 192 and 16 respectively. The second request reused
+233 of 253 tokens, up from 40. Its wall time fell from 1.58 and 1.44 s
+to 0.42 and 0.39 s. The outputs matched in both runs per build.
+
+For sparse attention the host now ranks up to 4,096 nonnegative group
+scores by stable radix sort. Equal scores retain group order and the
+causal tail follows the best 512 groups. At 1,320 groups the selection
+alone averaged 10 µs against 69 µs for the heap and sort over 200
+alternating synthetic pairs. Keeping the sort in a separate stack frame
+avoided spills in the ARM64 scatter loop. The index projection, score
+reduction and attention arithmetic are unchanged.
+
 ## Exuo follow-up latency and partial tiles
 
 On Thor with CFabric `5655b109c`, compare `c5d69f0` and `c3e2c99` in
@@ -44,7 +103,7 @@ EOF
 | Wall time | 4.144 s | 3.131 s |
 
 The terminal saves work when the new prompt contains the exact committed
-answer tokens. HTTP workers continue to cache prompts only. On 30 warm
+answer tokens. HTTP workers at that revision cached prompts only. On 30 warm
 clones of an eight-token prefix, median clone time fell from 4.68 to
 1.92 ms with the Chapel CUDA copy into a reused decoder. Fresh destinations
 still use a host copy.

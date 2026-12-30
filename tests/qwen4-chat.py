@@ -1,24 +1,51 @@
 #!/usr/bin/env python3
-"""Check CUDA chat continuation across a partial tile, a stop and /clear."""
+"""Check CUDA continuation across a partial tile, a stop and fresh sockets."""
 import json
 import subprocess
+from support import events, request, server
+
+
+turns = [
+    "Write a Python function to find the first unique element in a list. Include a short example.",
+    "Answer with one word. What is the capital of Italy?",
+    "Which country is that in?",
+]
 
 
 def chat(draft):
-    turns = [
-        "Write a Python function to find the first unique element in a list. Include a short example.",
-        "Answer with one word. What is the capital of Italy?",
-        "Which country is that in?",
-        "/clear",
-        "Which country is that in?",
-        "/bye",
-    ]
     command = ["./cfllm", "--json", "--timings", "--cuda", "-n", "48",
                "--dflash" if draft else "--no-dflash", "chat", "etc/qwen4-exuo.toml"]
-    output = subprocess.check_output(command, input="\n".join(turns)+"\n", text=True)
+    lines = turns + ["/clear", turns[-1], "/bye"]
+    output = subprocess.check_output(command, input="\n".join(lines)+"\n", text=True)
     rows = [json.loads(line) for line in output.splitlines()]
     assert len(rows) == 4
     return [r["content"] for r in rows], [r["timings"] for r in rows]
+
+
+def http_chat(draft, expected, timings):
+    with server("--cuda", "--dflash" if draft else "--no-dflash", "etc/qwen4-exuo.toml") as port:
+        messages = []
+        for i, prompt in enumerate(turns):
+            messages.append(dict(role="user", content=prompt))
+            body = dict(model="qwen4", messages=messages, temperature=0, max_tokens=48)
+            if i == 1:
+                body.update(stream=True, stream_options={"include_usage": True})
+            raw = request(port, "/v1/chat/completions", body)
+            if i == 1:
+                chunks = events(raw)
+                reply = chunks[-1]
+                text = "".join(choice["delta"].get("content", "")
+                               for chunk in chunks for choice in chunk["choices"])
+            else:
+                reply = json.loads(raw)
+                text = reply["choices"][0]["message"]["content"]
+            usage = reply["usage"]
+            cached = usage["prompt_tokens_details"]["cached_tokens"]
+            assert cached == timings[i]["cached_n"], usage
+            assert cached + reply["timings"]["prompt_n"] == usage["prompt_tokens"]
+            assert usage["completion_tokens"] == timings[i]["generated"]
+            assert text == expected[i], text
+            messages.append(dict(role="assistant", content=text))
 
 
 reference, plain = chat(False)
@@ -33,4 +60,6 @@ for timing in (plain, speculative):
         prev = timing[i-1]
         processed = prev["prompt_n"] + prev["cached_n"] + prev["generated"]
         assert timing[i]["cached_n"] == processed - (i == 1), timing
-print("CUDA and DFlash2 chat reuse agree after length and EOS stops")
+http_chat(False, reference, plain)
+http_chat(True, reference, speculative)
+print("CUDA and DFlash2 terminal, HTTP and SSE chat reuse agree after length and EOS stops")

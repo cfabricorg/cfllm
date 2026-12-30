@@ -303,8 +303,22 @@ can disable speculation, and other GPU jobs can slow decode.
 With the server running, open a second terminal.
 
 ```sh
-pmai -q --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off 'What is 2+2? Answer with one digit.'
+pmai -q --base-url http://127.0.0.1:9999/v1 --model qwen4 --tool-agent - --effort off 'What is 2+2? Answer with one digit.'
 ```
+
+For project work with tools, let Qwen4 read files and answer in the same
+chat. If pmai also assigns Qwen4 to tool selection, the selector can read
+a long tool result, then hand the result to the main model for another
+pass with different instructions. `--tool-agent -` skips that separate
+pass for this invocation. It leaves the main agent's tools available.
+
+```sh
+pmai --base-url http://127.0.0.1:9999/v1 --model qwen4 --tool-agent -
+```
+
+In the pmai REPL, `/model` shows the assignments. `/model -tool -` clears
+the tool assignment in the active configuration. Keep a separate assignment
+if you want a specialist to choose tools.
 
 For interactive chat without project context or tools, run
 `pmai -i --base-url http://127.0.0.1:9999/v1 --model qwen4 --effort off`.
@@ -315,11 +329,19 @@ matching tool template of up to 8,192 tokens. It keeps user messages out
 of this cache. DFlash2 reuses both models’ tool prefixes. MTP reuses its KV
 rows and recomputes its last tile using the new request’s first uncached ID.
 
-CUDA terminal chat can also carry the committed Qwen4 and DFlash2 state
-from one answer to the next turn, up to 8,192 tokens. It checks every
-cached token against the new prompt. If the assistant text tokenizes
-differently, it falls back to the prompt checkpoints. The HTTP server
-keeps prompt checkpoints only.
+CUDA terminal and HTTP chat can also carry the committed Qwen4 and
+DFlash2 state from one answer to the next turn, up to 8,192 tokens.
+Each worker checks every cached token against the new prompt. If the
+assistant text tokenizes differently, it falls back to a prompt checkpoint.
+When two prompts share a tool template and differ in their instructions,
+the HTTP worker can keep both prompt checkpoints. Changes to earlier
+tokens still require processing the following text again.
+
+These caches are private to each worker. A request handled by another
+worker can miss. Each additional 8,192-token checkpoint costs about
+415 MiB with DFlash2, including KV, recurrent state and the draft window.
+The [Thor measurements](qwen4-thor.md#pmai-readme-latency) separate
+the effect of fewer pmai calls from faster prompt processing.
 
 ## Context size
 
