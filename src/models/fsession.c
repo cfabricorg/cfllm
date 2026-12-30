@@ -338,6 +338,7 @@ void fs_free(FlashSession *q) {
     free(q->state.tile_ws);
     q->state.tile_ws=NULL;
     q->state.tile_ws_floats=0;
+    gg_gemm_release(&q->state.gemm);
     if (q->state.gpu) fg_close(&q->state);
     else {
         free(q->state.partial);

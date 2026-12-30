@@ -40,6 +40,7 @@ typedef struct {
     G4Adapter *adapter;
     int emitted,learn_delay,verified_first;
     Linear linear;
+    GgScratch gemm;
     unsigned long mirror[G4_LAYERS];
     float *cache;
     float x[G4_WIDE*G4_D],h[G4_TILE*G4_D];
@@ -99,8 +100,10 @@ static int project(State *s,const G4Matrix *w,const float *x,float *y,int n) {
     // The GEMM splits the work by output row over the same lane pool.
     if (n>=8 && gg_gemm_supported(w->type,w->cols)) {
         GgGemm g;
-        if (gg_gemm_begin(&g,w->type,w->data,w->stride,w->rows,w->cols,x,n,y)) {
+        if (gg_gemm_begin(&g,&s->gemm,w->type,w->data,w->stride,w->rows,w->cols,x,n,y)) {
+            q_parallel(gg_gemm_pack_rows,&g);
             q_parallel(gg_gemm_rows,&g);
+            q_parallel(gg_gemm_scatter_rows,&g);
             gg_gemm_end(&g);
             return 0;
         }
@@ -421,6 +424,7 @@ static int prepare(const G4Model *m,State *s,int cap,int device) {
 
 static void release(State *s) {
     if (!s) return;
+    gg_gemm_release(&s->gemm);
     if (s->metal) s->metal->close();
     if (s->linear) linear_close();
     g4_profile_free(s->profile);

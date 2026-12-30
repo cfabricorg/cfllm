@@ -44,6 +44,11 @@ struct Pool {
     ParallelFn task;
     void *data;
     Lane lane[16];
+    // Hybrid spin/sleep dispatch state. Workers spin briefly for the next
+    // generation before blocking on the condvar, so a burst of dispatches
+    // does not pay a futex round trip each time. owner_waiting tells the
+    // last worker whether the owner is blocked on done.
+    int sleepers,owner_waiting;
 };
 static _Thread_local Pool pool;
 static _Thread_local QPoolStats *pool_stats;
@@ -56,18 +61,51 @@ static double pool_time(void) {
     return (double)t.tv_sec+(double)t.tv_nsec*1e-9;
 }
 
+static void pause_cpu(void) { __asm__ volatile("pause"); }
+
 static void *compute(void *arg) {
     Lane *lane=arg;
     Pool *p=lane->pool;
     unsigned seen=0;
-    pthread_mutex_lock(&p->lock);
     for (;;) {
-        while (p->generation==seen) pthread_cond_wait(&p->ready,&p->lock);
-        seen=p->generation;
-        pthread_mutex_unlock(&p->lock);
+        unsigned g=__atomic_load_n(&p->generation,__ATOMIC_ACQUIRE);
+        if (g==seen) {
+            int spins=60000;
+            do {
+                pause_cpu();
+                g=__atomic_load_n(&p->generation,__ATOMIC_ACQUIRE);
+            } while (g==seen && --spins>0);
+            if (g==seen) {
+                // Sleep, but announce it first and recheck the generation
+                // afterwards. Paired with the publisher's store-generation
+                // then load-sleepers, one of the two always observes the
+                // other, so a wakeup cannot be lost even though the
+                // publisher takes no lock on the common path.
+                pthread_mutex_lock(&p->lock);
+                for (;;) {
+                    __atomic_fetch_add(&p->sleepers,1,__ATOMIC_SEQ_CST);
+                    g=__atomic_load_n(&p->generation,__ATOMIC_SEQ_CST);
+                    if (g!=seen) {
+                        __atomic_fetch_sub(&p->sleepers,1,__ATOMIC_SEQ_CST);
+                        break;
+                    }
+                    pthread_cond_wait(&p->ready,&p->lock);
+                    __atomic_fetch_sub(&p->sleepers,1,__ATOMIC_SEQ_CST);
+                    g=__atomic_load_n(&p->generation,__ATOMIC_SEQ_CST);
+                    if (g!=seen) break;
+                }
+                pthread_mutex_unlock(&p->lock);
+            }
+        }
+        seen=g;
         p->task(p->data,lane->id,p->lanes);
-        pthread_mutex_lock(&p->lock);
-        if (!--p->pending) pthread_cond_signal(&p->done);
+        if (__atomic_fetch_sub(&p->pending,1,__ATOMIC_SEQ_CST)==1) {
+            if (__atomic_exchange_n(&p->owner_waiting,0,__ATOMIC_SEQ_CST)) {
+                pthread_mutex_lock(&p->lock);
+                pthread_cond_signal(&p->done);
+                pthread_mutex_unlock(&p->lock);
+            }
+        }
     }
     return NULL;
 }
@@ -82,6 +120,10 @@ static void start_lanes(Pool *p) {
     pthread_mutex_init(&p->lock,NULL);
     pthread_cond_init(&p->ready,NULL);
     pthread_cond_init(&p->done,NULL);
+    p->sleepers=0;
+    p->owner_waiting=0;
+    p->pending=0;
+    p->generation=0;
     p->lanes=1;
     while (p->lanes<p->requested && p->lanes<16) {
         pthread_t id;
@@ -99,34 +141,44 @@ void q_parallel(ParallelFn fn, void *data) {
     if (p->lanes<2) { fn(data,0,1); return; }
     QPoolStats *stats=pool_stats;
     double start=stats ? pool_time() : 0;
-    pthread_mutex_lock(&p->lock);
-    if (stats) {
-        stats->jobs++;
-        stats->locks++;
-        stats->lock_s+=pool_time()-start;
-    }
+    if (stats) stats->jobs++;
     p->task=fn;
     p->data=data;
-    p->pending=p->lanes-1;
-    p->generation++;
-    pthread_cond_broadcast(&p->ready);
-    pthread_mutex_unlock(&p->lock);
+    __atomic_store_n(&p->pending,p->lanes-1,__ATOMIC_RELAXED);
+    __atomic_store_n(&p->generation,p->generation+1,__ATOMIC_SEQ_CST);
+    // Only workers that actually went to sleep need a condvar wake; the
+    // rest see the new generation while spinning. In a compute burst
+    // sleepers stays zero and no mutex is taken at all.
+    if (__atomic_load_n(&p->sleepers,__ATOMIC_SEQ_CST)>0) {
+        double l0=stats ? pool_time() : 0;
+        pthread_mutex_lock(&p->lock);
+        pthread_cond_broadcast(&p->ready);
+        pthread_mutex_unlock(&p->lock);
+        if (stats) { stats->locks++; stats->lock_s+=pool_time()-l0; }
+    }
     fn(data,0,p->lanes);
-    if (stats) start=pool_time();
-    pthread_mutex_lock(&p->lock);
-    if (stats) {
-        stats->locks++;
-        stats->lock_s+=pool_time()-start;
-    }
-    while (p->pending) {
+    int spins=200000;
+    while (__atomic_load_n(&p->pending,__ATOMIC_ACQUIRE)!=0 && --spins>0)
+        pause_cpu();
+    if (__atomic_load_n(&p->pending,__ATOMIC_ACQUIRE)!=0) {
+        // Announce that we are going to block, then recheck under the
+        // lock; a worker that drains pending after the announcement
+        // signals done, so no wakeup can be lost.
+        __atomic_store_n(&p->owner_waiting,1,__ATOMIC_SEQ_CST);
         if (stats) start=pool_time();
-        pthread_cond_wait(&p->done,&p->lock);
-        if (stats) {
-            stats->waits++;
-            stats->wait_s+=pool_time()-start;
+        pthread_mutex_lock(&p->lock);
+        if (stats) { stats->locks++; stats->lock_s+=pool_time()-start; }
+        while (__atomic_load_n(&p->pending,__ATOMIC_SEQ_CST)!=0) {
+            if (stats) start=pool_time();
+            pthread_cond_wait(&p->done,&p->lock);
+            if (stats) {
+                stats->waits++;
+                stats->wait_s+=pool_time()-start;
+            }
         }
+        pthread_mutex_unlock(&p->lock);
+        __atomic_store_n(&p->owner_waiting,0,__ATOMIC_RELAXED);
     }
-    pthread_mutex_unlock(&p->lock);
 }
 
 static void rows(void *data, int lane, int count) {

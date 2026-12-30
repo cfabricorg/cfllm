@@ -2,6 +2,7 @@
 #define CFLLM_FDECODE_H
 #include "flash.h"
 #include "../kernels/flash-metal.h"
+#include "../kernels/ggdot.h"
 
 // One request owns its scratch, cache and stream. All row lengths and
 // slice counts have been checked against the shape table before entry.
@@ -36,6 +37,9 @@ typedef struct {
     int prefix_pos,prefix_row;
     float *tile_ws;
     long tile_ws_floats;
+    // Persistent workspace for the batched projection, reused across
+    // calls instead of allocating per projection.
+    GgScratch gemm;
     int parts;
     struct FlashGpu *gpu;
     const FlashMetal *metal;

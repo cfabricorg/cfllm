@@ -77,15 +77,19 @@ static void check_type(int rows,int cols,int n,int type) {
     for (int i=0;i<n*cols;i++) X[i]=frand();
     memset(Y,0,(size_t)n*rows*sizeof(float));
     GgGemm g;
-    if (!gg_gemm_begin(&g,type,W,stride,rows,cols,X,n,Y)) {
+    GgScratch ws={0};
+    if (!gg_gemm_begin(&g,&ws,type,W,stride,rows,cols,X,n,Y)) {
         // Not supported on this host: nothing to compare, and the caller
         // would use the reference path anyway.
         printf("rows=%5d cols=%5d n=%4d: gemm unsupported here, skipped\n",rows,cols,n);
         goto done;
     }
-    // Serial: gg_gemm_rows(arg,0,1) covers every row.
+    // Serial: lane 0 with lanes=1 covers every tile.
+    gg_gemm_pack_rows(&g,0,1);
     gg_gemm_rows(&g,0,1);
+    gg_gemm_scatter_rows(&g,0,1);
     gg_gemm_end(&g);
+    gg_gemm_release(&ws);
     reference(W,stride,rows,cols,type,X,n,R);
     float worst=0,scale=0;
     long worst_at=0;
@@ -138,9 +142,13 @@ int main(void) {
         for (int i=0;i<n*cols;i++) X[i]=frand();
         memset(Y,0,(size_t)n*rows*sizeof(float));
         GgGemm g;
-        if (gg_gemm_begin(&g,GG_Q4_K,W,stride,rows,cols,X,n,Y)) {
+        GgScratch ws={0};
+        if (gg_gemm_begin(&g,&ws,GG_Q4_K,W,stride,rows,cols,X,n,Y)) {
+            for (int lane=0;lane<7;lane++) gg_gemm_pack_rows(&g,lane,7);
             for (int lane=0;lane<7;lane++) gg_gemm_rows(&g,lane,7);
+            for (int lane=0;lane<7;lane++) gg_gemm_scatter_rows(&g,lane,7);
             gg_gemm_end(&g);
+            gg_gemm_release(&ws);
             reference(W,stride,rows,cols,GG_Q4_K,X,n,R);
             float worst=0,scale=0;
             for (long i=0;i<(long)n*rows;i++){

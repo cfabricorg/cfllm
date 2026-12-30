@@ -179,26 +179,41 @@ void gg_dot4(const unsigned char *src, int type, const float *x, int cols, float
 // caller keeps using the per-row dot kernels, which stay the portable
 // path and the correctness reference.
 extern int gg_avx512_gemm_supported(int type,int cols);
-extern int gg_avx512_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
+extern int gg_avx512_gemm_begin(GgGemm *g,GgScratch *ws,int type,const unsigned char *W,long wstride,
                                 int rows,int cols,const float *X,int nt,float *Y);
+extern void gg_avx512_gemm_pack_rows(void *arg,int lane,int lanes);
 extern void gg_avx512_gemm_rows(void *arg,int lane,int lanes);
+extern void gg_avx512_gemm_scatter_rows(void *arg,int lane,int lanes);
 extern void gg_avx512_gemm_end(GgGemm *g);
+extern void gg_avx512_gemm_release(GgScratch *ws);
 
 int gg_gemm_supported(int type,int cols) {
     return gg_avx512_available() ? gg_avx512_gemm_supported(type,cols) : 0;
 }
 
-int gg_gemm_begin(GgGemm *g,int type,const unsigned char *W,long wstride,
+int gg_gemm_begin(GgGemm *g,GgScratch *ws,int type,const unsigned char *W,long wstride,
                    int rows,int cols,const float *X,int nt,float *Y) {
-    g->owned=0; g->Xt=NULL; g->Yt=NULL;
+    g->active=0; g->Xt=NULL; g->Yt=NULL;
     if (!gg_avx512_available()) return 0;
-    return gg_avx512_gemm_begin(g,type,W,wstride,rows,cols,X,nt,Y);
+    return gg_avx512_gemm_begin(g,ws,type,W,wstride,rows,cols,X,nt,Y);
+}
+
+void gg_gemm_pack_rows(void *arg,int lane,int lanes) {
+    if (gg_avx512_available()) gg_avx512_gemm_pack_rows(arg,lane,lanes);
 }
 
 void gg_gemm_rows(void *arg,int lane,int lanes) {
     if (gg_avx512_available()) gg_avx512_gemm_rows(arg,lane,lanes);
 }
 
+void gg_gemm_scatter_rows(void *arg,int lane,int lanes) {
+    if (gg_avx512_available()) gg_avx512_gemm_scatter_rows(arg,lane,lanes);
+}
+
 void gg_gemm_end(GgGemm *g) {
-    if (g->owned) gg_avx512_gemm_end(g);
+    if (g->active) gg_avx512_gemm_end(g);
+}
+
+void gg_gemm_release(GgScratch *ws) {
+    if (ws) gg_avx512_gemm_release(ws);
 }

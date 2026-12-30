@@ -27,6 +27,7 @@ static int phase_on(void) {
     return cached;
 }
 
+static double phase_gemm[3];  // pack, rows, scatter wall time
 static double phase_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC,&ts);
@@ -899,8 +900,20 @@ static void project_n(FlashState *s,const FlashMatrix *m,const float *x,float *o
     if (!s->gpu && !s->linear) {
         if (nact>=8 && gg_gemm_supported(m->type,m->cols)) {
             GgGemm g;
-            if (gg_gemm_begin(&g,m->type,m->data,m->stride,m->rows,m->cols,x,nact,out)) {
+            if (gg_gemm_begin(&g,&s->gemm,m->type,m->data,m->stride,m->rows,m->cols,x,nact,out)) {
+                int prof=phase_on();
+                double a=prof ? phase_now() : 0;
+                q_parallel(gg_gemm_pack_rows,&g);
+                double b=prof ? phase_now() : 0;
                 q_parallel(gg_gemm_rows,&g);
+                double c=prof ? phase_now() : 0;
+                q_parallel(gg_gemm_scatter_rows,&g);
+                double d=prof ? phase_now() : 0;
+                if (prof) {
+                    phase_gemm[0]+=b-a;
+                    phase_gemm[1]+=c-b;
+                    phase_gemm[2]+=d-c;
+                }
                 gg_gemm_end(&g);
                 return;
             }
@@ -1617,8 +1630,10 @@ int flash_prefill_chunk(FlashState *s,const int *tokens,int n) {
     }
     if (prof) {
         ttot=tqkv+tattn+to+tffn;
-        fprintf(stderr,"chunk n=%d start=%d qkv=%.3f attn=%.3f o=%.3f ffn=%.3f total=%.3f (attn %.1f%%)\n",
-                n,start,tqkv,tattn,to,tffn,ttot,100.0*tattn/ttot);
+        fprintf(stderr,"chunk n=%d start=%d qkv=%.3f attn=%.3f o=%.3f ffn=%.3f total=%.3f (attn %.1f%%) gemm pack=%.3f rows=%.3f scatter=%.3f\n",
+                n,start,tqkv,tattn,to,tffn,ttot,100.0*tattn/ttot,
+                phase_gemm[0],phase_gemm[1],phase_gemm[2]);
+        phase_gemm[0]=phase_gemm[1]=phase_gemm[2]=0;
     }
     s->pos=start+n;
     return 0;
