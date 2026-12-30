@@ -1395,6 +1395,8 @@ struct QState {
     KV kv[10];
     float ple[9][8192];
     int pos, previous[2],greedy_only;
+    float final[2048];
+    int scored;
     // Prompt hits and recent target predictions belong to this request.
     QVocab output, draft;
     int prompt_hits[MAX_PAGES], recent[MAX_PAGES];
@@ -1595,6 +1597,10 @@ QState *q_clone_prefix(const QState *src,int with_mtp) {
     memcpy(dst->ple,src->ple,sizeof(dst->ple));
     memcpy(dst->previous,src->previous,sizeof(dst->previous));
     dst->pos=src->pos;
+    if (q_has_prediction(src)) {
+        memcpy(dst->final,src->final,sizeof(dst->final));
+        dst->scored=src->pos;
+    }
     int failed=0;
     for (int i=0; i<10 && !failed; i++) failed=copy_kv(&dst->kv[i],&src->kv[i],src->pos);
     if ((reuse && cuda_worker_wait()) || failed) { q_free(dst); return NULL; }
@@ -2380,6 +2386,28 @@ fail:
     return -1;
 }
 
+static int target_head(QState *s,int rows,Tensor *head,float *mix,float *logits,int *best,int draft) {
+    if (gpu && draft && !s->output.rows && s->draft.rows) {
+        int hints[Q_TILE*HEAD_HINTS];
+        if (cuda_head(rows,head->data,mix,vocab_size,logits,best,NULL,NULL,hints) ||
+            refresh_draft(s,rows,hints)) return -1;
+    } else if (q_project_head(q_target_vocab(s),rows,head,mix,logits,best,NULL)) return -1;
+    return best[rows-1];
+}
+
+int q_has_prediction(const QState *s) {
+    return gpu && s && s->pos && s->scored==s->pos;
+}
+
+int q_rescore(QState *s,float *logits,int draft) {
+    Layer layer={NULL,39};
+    Tensor head;
+    int best;
+    if (!q_has_prediction(s) || !logits ||
+        bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
+    return target_head(s,1,&head,s->final,logits,&best,draft);
+}
+
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    int *predictions,const DeltaRecord *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
@@ -2484,12 +2512,11 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         return select_head(NULL,1,logits,best) ? -1 : best[0];
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
         bf16(&layer,"lm_head.weight",&head,vocab_size,2048)) return -1;
-    if (gpu && (taps || overtone.width) && !s->output.rows && s->draft.rows) {
-        int hints[Q_TILE*HEAD_HINTS];
-        if (cuda_head(rows,head.data,mix,vocab_size,logits,best,NULL,NULL,hints) ||
-            refresh_draft(s,rows,hints)) return -1;
-    } else if (q_project_head(q_target_vocab(s),rows,&head,mix,logits,best,NULL)) return -1;
-    return best[rows-1];
+    if (gpu && !trial) {
+        memcpy(s->final,mix,sizeof(s->final));
+        s->scored=s->pos;
+    }
+    return target_head(s,rows,&head,mix,logits,best,taps || overtone.width);
 fail:
     // Validation or KV growth can fail before the first consumer launches.
     if (layer.queued || layer.attention) cuda_worker_wait();

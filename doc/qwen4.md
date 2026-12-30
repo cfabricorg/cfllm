@@ -335,6 +335,12 @@ CUDA terminal and HTTP chat can also carry the committed Qwen4 and
 DFlash2 state from one answer to the next turn, up to 8,192 tokens.
 Each worker checks every cached token against the new prompt. If the
 assistant text tokenizes differently, it falls back to a prompt checkpoint.
+On an exact match, CUDA reuses the complete prompt, including its last
+partial tile. Each checkpoint stores an extra 8 KiB for the final 2,048
+FP32 values. The output head scores them with the current vocabulary and
+the sampler starts with the current seed. Usage can show zero fresh
+prompt tokens. MTP still replays the partial tile.
+
 Each CUDA HTTP worker has two prompt slots for this path. A long prompt
 of at least 128 cached tokens can survive unrelated short chats. Changes
 to earlier tokens still require processing the following text again.

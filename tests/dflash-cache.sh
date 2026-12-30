@@ -37,9 +37,9 @@ jq -es '.[0].choices == .[1].choices and .[1].usage.prompt_tokens_details.cached
     "$dir/cold" "$dir/warm" >/dev/null
 if [ "$method" = DFlash2 ]; then
     # Alternating instructions with the same tools should not evict both
-    # conversations. The warm request still needs the last prediction.
+    # conversations. Re-score the final hidden row on an exact hit.
     jq -es '.[1].usage.prompt_tokens_details.cached_tokens ==
-              (((.[0].usage.prompt_tokens-1)/8|floor)*8) and
+              .[0].usage.prompt_tokens and .[1].timings.prompt_n == 0 and
             .[1].usage.prompt_tokens_details.cached_tokens >
               .[2].usage.prompt_tokens_details.cached_tokens' \
         "$dir/cold" "$dir/warm" "$dir/other" >/dev/null
@@ -47,8 +47,8 @@ fi
 chat search 'Say hello.' >"$dir/changed"
 jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/changed" >/dev/null
 
-# Extend a plain conversation without a session ID. The last partial tile
-# must be evaluated using the current request, including the MTP boundary.
+# Extend a plain conversation without a session ID. MTP must replay
+# the last partial tile to supply the next ID for its shifted inputs.
 turn() {
     jq -nc --arg start "$1" --arg answer "$2" '{
         model:"qwen4",temperature:0,max_tokens:8,
@@ -64,8 +64,9 @@ turn Red "" >"$dir/first"
 turn Red "Edited answer." >"$dir/extended"
 turn Green "Edited answer." >"$dir/edit"
 turn Red "Edited answer." >"$dir/fresh"
-jq -es '.[0].usage.prompt_tokens_details.cached_tokens == 0 and
-    .[1].usage.prompt_tokens_details.cached_tokens == (((.[0].usage.prompt_tokens-1)/8|floor)*8) and
+jq -es --arg method "$method" '.[0].usage.prompt_tokens_details.cached_tokens == 0 and
+    .[1].usage.prompt_tokens_details.cached_tokens ==
+      (.[0].usage.prompt_tokens | if $method=="MTP" then ((.-1)/8|floor)*8 else . end) and
     .[2].usage.prompt_tokens_details.cached_tokens == 0 and
     .[3].usage.prompt_tokens_details.cached_tokens == 0 and
     .[1].choices == .[3].choices' "$dir/first" "$dir/extended" "$dir/edit" "$dir/fresh" >/dev/null

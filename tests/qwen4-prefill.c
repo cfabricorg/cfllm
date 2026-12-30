@@ -22,6 +22,15 @@ static int compare(QState *serial,QState *batch,const int *ids,int n,float *a,fl
         fprintf(stderr,"prefill mismatch for %d tokens, best %d vs %d\n",n,best,got);
         return 1;
     }
+    if (q_on_cuda()) {
+        QState *copy=q_clone_prefix(batch,0);
+        if (!copy || !q_has_prediction(copy)) return 1;
+        memset(b,0,q_vocab()*sizeof(float));
+        if (q_rescore(copy,b,0)!=best || memcmp(a,b,q_vocab()*sizeof(float)) ||
+            !q_same_state(copy,batch) || q_step(copy,ids[0],0,NULL)<0 ||
+            q_has_prediction(copy) || q_rescore(copy,b,0)>=0) return 1;
+        q_free(copy);
+    }
     printf("%s %d prompt tokens, serial %.2f tok/s, batched %.2f tok/s, identical logits and state\n",
            q_backend(),n,n/(mid-start),n/(end-mid));
     return 0;

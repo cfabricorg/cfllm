@@ -59,6 +59,10 @@ int q_output_token(const QVocab *s,int row);
 int q_eos(void);
 QState *q_new(void);
 int q_position(const QState *s);
+// Re-project the last CUDA prompt row after selecting a new vocabulary.
+// The caller owns sampling. No target or draft KV rows are appended.
+int q_has_prediction(const QState *s);
+int q_rescore(QState *s,float *logits,int draft);
 void q_greedy_only(QState *state,int enabled);
 int q_mlx_resident(void);
 int q_mlx_lookup(void);

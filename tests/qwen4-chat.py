@@ -50,7 +50,7 @@ def check_prefixes(port):
     ask("Explain tides.")
     ask("What is the capital of Italy?")
     warm, cached, _ = ask(document)
-    assert cached == (size-1)//8*8 and warm == cold, (cached, size, cold, warm)
+    assert cached == size and warm == cold, (cached, size, cold, warm)
     assert ask("Edited. " + document)[1] == 0
 
 

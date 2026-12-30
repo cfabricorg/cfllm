@@ -78,7 +78,8 @@ void q_retain_reply(QGeneration *g) {
 }
 
 static int restore(QGeneration *g,Prefix *p,const int *ids,int n,int draft,int advance) {
-    if (!p->count || p->count>=n || (draft && !p->draft) ||
+    if (!p->count || p->count>n || (draft && !p->draft) ||
+        (p->count==n && (!g->retain || !q_has_prediction(p->state))) ||
         memcmp(p->ids,ids,p->count*sizeof(int))) return 0;
     // When the worker will replace this checkpoint with a longer one,
     // take ownership instead of copying the entire KV prefix twice.
@@ -124,8 +125,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->mtp=speculate && q_mtp_enabled();
     g->overtone=speculate ? q_overtone_width() : 0;
     int draft=speculate && !g->mtp && !g->overtone;
-    // The last prompt tile must run again to predict the first
-    // answer with this request's vocabulary.
+    // CUDA can re-project a completed prompt with this request's
+    // vocabulary. MTP still needs an aligned, shifted input boundary.
     g->retain=prefix && q_on_cuda() && !q_mtp_enabled() && !g->overtone;
     int cache=prefix!=0;
     if (!cache && client>=0 && n>128 && q_mlx_resident()) {
@@ -137,6 +138,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     prefix-=prefix%Q_TILE;
     if (prefix<PREFIX_MIN || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
     if (edge<prefix+2*Q_TILE) edge=0;
+    else if (g->retain && n<=PREFIX_LIMIT) edge=n;
     g->state=NULL;
     g->draft=NULL;
     g->cached=g->retain && draft==!!reply.draft ? restore(g,&reply,ids,n,draft,n) : 0;
@@ -198,6 +200,10 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     g->rng=sampling->seed<0 ? (unsigned)t.tv_nsec : (unsigned)sampling->seed;
+    if (g->cached==n) {
+        g->next=q_rescore(g->state,g->scores,draft);
+        if (g->next<0) { q_end(g); return -2; }
+    }
     for (int i=g->cached; i<n;) {
         struct pollfd fd={client,0,0};
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) {
