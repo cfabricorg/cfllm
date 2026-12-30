@@ -86,7 +86,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->limit=limit;
     g->width=g->cursor=g->proposals=g->hits=g->corrections=g->bonuses=g->blocks=0;
     g->draft_time=g->verify_time=g->serial_time=0;
-    g->tile_tokens=g->fallback=g->serial=0;
+    g->tile_tokens=g->fallback=g->serial=g->copies=0;
     g->queued=g->delivered=g->tiles=0;
     int speculate=(dflash_enabled() || q_mtp_enabled() || q_overtone_width()) && q_can_speculate(sampling,limit,q_context-n);
     g->mtp=speculate && q_mtp_enabled();
@@ -107,7 +107,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     if (draft && !g->draft) g->draft=dflash_new();
     g->batch=speculate && q_on_cuda();
     int width=q_vocab_limit ? q_vocab_limit : q_vocab();
-    int lookup=!lookup_disabled && !speculate && q_on_cuda() && limit>2 && q_context-n>=2;
+    int lookup=q_on_cuda() && limit>2 && q_context-n>=2 &&
+               (speculate ? !g->mtp : !lookup_disabled);
     cf_lookup_init_scored(&g->lookup,sampling,lookup ? Q_TILE : 0);
     g->history=NULL;
     if (g->lookup.width) {
@@ -164,6 +165,19 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     return n;
 }
 
+// A failed copy costs a full verifier tile. For the cheap DFlash2
+// drafter only skip the network for continuations already seen verbatim.
+// OVERTONE also benefits from Chapel's extrapolation of regular sequences.
+static int copy_block(QGeneration *g) {
+    if (!g->history || cf_lookup_plan(&g->lookup,g->history,g->pos,Q_TILE,
+                                      q_vocab(),q_eos(),q_eos()+2)!=Q_TILE) return 0;
+    if (g->overtone) return 1;
+    for (int i=g->pos-Q_TILE;i>=0 && i>=g->pos-4096;i--)
+        if (g->history[i]==g->lookup.ids[0] &&
+            !memcmp(g->history+i,g->lookup.ids,Q_TILE*sizeof(int))) return 1;
+    return 0;
+}
+
 // A fresh, confident draft can use up to eight rows.
 // Otherwise verify up to four at a time and skip the tail on rejection.
 // Drain only target-selected IDs and never stage beyond the request budget.
@@ -173,7 +187,9 @@ static int verify_next(QGeneration *g,int anchor) {
     if (remaining>q_context+1-g->pos) remaining=q_context+1-g->pos;
     // Entry still requires a full DFlash tile on CUDA. Once the draft
     // cache is live, even one guess plus its target bonus can share a pass.
-    int minimum=g->batch || g->mtp ? 2 : 1;
+    // A full OVERTONE preview costs more than one target step on Thor.
+    // With only two tokens left, even a perfect guess cannot pay for it.
+    int minimum=g->overtone ? 3 : (g->batch || g->mtp ? 2 : 1);
     if (g->fallback || remaining<minimum || (g->overtone && q_context+1-g->pos<g->overtone)) {
         double start=seconds();
         int id=q_step(g->state,anchor,1,g->scores);
@@ -181,11 +197,20 @@ static int verify_next(QGeneration *g,int anchor) {
         g->serial++;
         return id;
     }
-    int wide=0;
+    int wide=0,copy=0;
     if (!g->width) {
         double start=seconds();
         int count=1;
-        if (g->overtone) {
+        // A full-width Chapel match comes from a long repeated suffix
+        // or a regular sequence. Keep exactly the same verifier, including
+        // DFlash feature taps, so a failed copy can resume neural drafting.
+        copy=copy_block(g);
+        if (copy) {
+            count=remaining<Q_TILE ? remaining-1 : Q_TILE-1;
+            memcpy(g->guesses,g->lookup.ids+1,count*sizeof(int));
+            g->copies++;
+            wide=1;
+        } else if (g->overtone) {
             if (q_overtone_propose(g->state,anchor,g->guesses,g->scores)) return -1;
             count=g->overtone-1;
             if (count>=remaining) count=remaining-1;
@@ -216,6 +241,7 @@ static int verify_next(QGeneration *g,int anchor) {
         n=q_verify_tile(g->state,ids,rows,g->scores,taps,g->ready);
         if (n<1) return -1;
         g->tiles++;
+        if (copy && 2*n<=rows) g->lookup.delay=8;
         // Drain all committed IDs before switching to the same target state.
         g->fallback=!g->overtone && q_verify_fallback(g->mtp,q_has_tiles(),g->tiles,n,&g->tile_tokens);
     } else {
@@ -275,7 +301,7 @@ static int lookup_next(QGeneration *g,int anchor) {
 int q_next(QGeneration *g,const char **piece) {
     if (g->pos>q_context || g->generated>=g->limit) return 0;
     int best=g->next,id;
-    if (best<0 && g->history) {
+    if (best<0 && g->history && !g->batch) {
         // The entire ready prefix already passed through the sampler.
         id=lookup_next(g,-best-1);
     } else {
@@ -310,6 +336,7 @@ void q_report(QGeneration *g,const char *label) {
         fprintf(stderr,"%s blocks=%d proposed=%d accepted=%d corrections=%d bonus=%d tiles=%d draft=%.1f ms verify=%.1f ms\n",
                 method,g->blocks,g->proposals,g->hits,g->corrections,g->bonuses,g->tiles,
                 g->draft_time*1000,g->verify_time*1000);
+    if (g->copies) fprintf(stderr,"%s used %d history blocks\n",method,g->copies);
     if (g->serial)
         fprintf(stderr,"%s %s: %d target steps in %.1f ms\n",method,
                 g->fallback ? "low acceptance" : "tail",g->serial,g->serial_time*1000);
