@@ -531,6 +531,14 @@ and concurrent lanes need private score rows. The caller must finish
 appending keys and values before dispatch. Run `make kernels` for packed
 group order, rotation, normalization, gating and masked-tail checks.
 
+## Gemma 4 Metal
+
+`g4_prepare` assigns a Q, K or V head to each SIMD group.
+`g4_attention` splits a head's visible positions across SIMD groups.
+`g4_geglu` processes four channels per lane and `g4_post` normalizes
+one row per threadgroup. `g4_prompt_q4` maps eight output rows to
+a SIMD group for prompt projection.
+
 ## Gemma 4 CUDA
 
 [`ggq4`, `ggq5` and `ggq6`](../src/kernels/cuda/ggproject.c) assign a warp to
@@ -633,6 +641,9 @@ gradient and accumulates key and value gradients across those queries.
 The two probability scratch rows are private to the worker.
 
 ## Flash GGUF
+
+For Metal greedy selection, `greedy_peak` assigns 256 scores to each
+SIMD group. Each lane uses `flash_peak` to reduce eight integer keys.
 
 On Metal, `packed_rows` keeps each SIMD group inside one matrix and
 shares input channels across neighboring rows. `convolve` runs
