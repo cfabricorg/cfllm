@@ -235,6 +235,15 @@ typedef struct {
     float memory[MATRIX_FLOATS];
 } DeltaState;
 
+// Coherent CUDA only. Initialize once before starting workers.
+int cuda_bd_start(void);
+int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int rows,int cols,int rank);
+int cuda_bd_delta(int n,const float *raw,const float *z,const DeltaState *state,
+                  const float *filter,const float *cal,const float *norm,
+                  float *out,const CudaOutput *projection);
+int cuda_bd_attention(int n,const float *queries,const float *keys,const float *values,
+                      int length,const int *indices,const CudaOutput *projection);
+
 // One entry per speculative row, including the anchor. When last is
 // non-null, write the final state there and leave the input untouched.
 // Otherwise commit the anchor in place.

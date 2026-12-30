@@ -950,6 +950,60 @@ static int head(int vocab,int n,int bench) {
     return bad;
 }
 
+extern float cf_dot(const float *,const float *,int);
+static int block_delta(void) {
+    enum { W=8192 };
+    static DeltaState state, saved;
+    static float x[8*W], v[8*W], z[8*4096], filter[7*W], norm[128], cal[64], out[8*4096];
+    static unsigned short a[128], b[2], base[256], merged[256];
+    for (int i=0;i<128;i++) a[i]=0x3f80;
+    b[0]=0x4000;
+    b[1]=0xbf80;
+    if (cuda_bd_start() || cuda_bd_merge(base,a,b,merged,2,128,1)) return 1;
+    for (int i=0;i<256;i++) if (merged[i]!=b[i/128]) return 1;
+    for (int i=0;i<8*W;i++) x[i]=(i%41-20)*.03f;
+    for (int i=0;i<7*W;i++) filter[i]=(i%17-8)*.04f;
+    for (int i=0;i<8*4096;i++) z[i]=(i%23-11)*.03f;
+    for (int i=0;i<128;i++) norm[i]=1+i*.001f;
+    for (int i=0;i<64;i++) cal[i]=(i-12)*.1f;
+    for (int i=0;i<MATRIX_FLOATS;i++) state.memory[i]=(i%37-18)*.04f;
+    for (int i=0;i<HISTORY_FLOATS;i++) state.history[i]=(i%31-15)*.01f;
+    memcpy(&saved,&state,sizeof(state));
+    for (int n=4;n<=8;n+=4) {
+        if (cuda_bd_delta(n,x,z,&state,filter,cal,norm,out,NULL) ||
+            memcmp(&state,&saved,sizeof(state))) return 1;
+        for (int t=0;t<n;t++) for (int c=0;c<W;c++) {
+            double u=0;
+            for (int j=-3;j<=3 && t+j<n;j++)
+                u+=filter[(j+3)*W+c]*(t+j<0 ? state.history[c*3+t+j+3] : x[(t+j)*W+c]);
+            v[t*W+c]=u/(1+exp(-u));
+        }
+        for (int t=0;t<n;t++) for (int h=0;h<32;h++) {
+            double p[8],ref[128],hist=exp(cal[h]),sum=hist,ss=0;
+            float *q=v+W*t+(h/2)*128;
+            double qs=1/sqrt(cf_dot(q,q,128)+1e-6);
+            for (int j=0;j<n;j++) {
+                float *k=v+W*j+2048+(h/2)*128;
+                p[j]=exp(cf_dot(q,k,128)*qs*cal[h+32]/sqrt(cf_dot(k,k,128)+1e-6));
+                sum+=p[j];
+            }
+            for (int c=0;c<128;c++) {
+                int row=h*128+c;
+                double u=hist*cf_dot(q,state.memory+row*128,128)*qs/sqrt(128.);
+                for (int j=0;j<n;j++) u+=p[j]*v[W*j+4096+row];
+                ref[c]=u/sum;
+                ss+=ref[c]*ref[c];
+            }
+            for (int c=0;c<128;c++) {
+                int i=t*4096+h*128+c;
+                double u=ref[c]*norm[c]/sqrt(ss/128+1e-6)/(1+exp(-z[i]));
+                if (different(out[i],u)) { printf("BD-GDN %d %d %g %g\n",n,i,out[i],u); return 1; }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     if (cuda_start()) return 1;
     if (argc==2 && !strcmp(argv[1],"--router")) return router();
@@ -972,6 +1026,7 @@ int main(int argc,char **argv) {
     if (hc_mix()) { puts("CUDA hyper-connection mix mismatch"); return 1; }
     if (experts()) { puts("CUDA NVFP4 mismatch"); return 1; }
     if (convolution()) { puts("CUDA convolution mismatch"); return 1; }
+    if (block_delta()) { puts("CUDA block diffusion mismatch"); return 1; }
     if (delta()) { puts("CUDA recurrence mismatch"); return 1; }
     puts("CUDA BF16, hyper-connection mixing, eight NVFP4 experts and four recurrent updates passed");
     return 0;

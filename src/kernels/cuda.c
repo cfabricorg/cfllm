@@ -42,6 +42,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 #define CU_MEMHOSTALLOC_DEVICEMAP 2
 static int (*error_name)(int,const char **);
 static void *qroute;
+static void *bdconv,*bdlocal,*bdmemory,*bdmerge;
 static void *packer, *tiled, *hctiled, *split4, *split8, *qrope;
 static void *ple, *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
@@ -1105,6 +1106,41 @@ static int valid_projection(const CudaOutput *op) {
     return op && op->out && op->cols==4096 && valid_dense(op->weights,op->rows,op->cols);
 }
 
+int cuda_bd_start(void) {
+    return LOAD_KERNEL(bdconv,bdconv) || LOAD_KERNEL(bdlocal,bdlocal) ||
+           LOAD_KERNEL(bdmemory,bdmemory) || LOAD_KERNEL(bdmerge,bdmerge);
+}
+
+int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int rows,int cols,int rank) {
+    if (!bdmerge || !base || !a || !b || !out || rows<1 || rows>8192 ||
+        cols<128 || cols>4096 || cols%128 || rank<1 || rank>128) return 1;
+    unsigned long args[]={(unsigned long)base,(unsigned long)a,(unsigned long)b,
+                          (unsigned long)out,cols,rank};
+    return run(bdmerge,args,rows*(cols/128),128);
+}
+
+// The normalized memory read uses the target's gate and output projection.
+// All four grids execute on the worker stream before returning to the host.
+int cuda_bd_delta(int n,const float *raw,const float *z,const DeltaState *state,
+                  const float *filter,const float *cal,const float *norm,
+                  float *out,const CudaOutput *projection) {
+    if (!bdmemory || n<1 || n>8 || !raw || !z || !state || !filter || !cal || !norm ||
+        (!out && !projection) || (projection && !valid_projection(projection))) return 1;
+    if (!out) out=scratch->hidden;
+    float *qkv=scratch->work.partial;
+    float *weights=qkv+8192*n;
+    unsigned long a[]={(unsigned long)raw,(unsigned long)state->history,(unsigned long)filter,
+                       (unsigned long)qkv,n};
+    unsigned long b[]={(unsigned long)qkv,(unsigned long)cal,(unsigned long)out,(unsigned long)weights,n};
+    unsigned long c[]={(unsigned long)qkv,(unsigned long)state->memory,(unsigned long)weights,(unsigned long)out,n};
+    unsigned long d[]={(unsigned long)out,(unsigned long)z,(unsigned long)norm,4096},args[5];
+    return finish(enqueue(bdconv,a,64*n,128,WORKER_STREAM) ||
+                  enqueue(bdlocal,b,8*n,128,WORKER_STREAM) ||
+                  enqueue(bdmemory,c,1024,128,WORKER_STREAM) ||
+                  enqueue(gate,d,8*n,128,WORKER_STREAM) ||
+                  (projection && enqueue_projection(n,out,projection,args)));
+}
+
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                const DeltaRecord *record,const CudaOutput *projection,AttentionLaunch *launch) {
@@ -1160,7 +1196,7 @@ int cuda_replay(float *layers,const float *steps,int count,int stride,int depth)
 
 
 // Each worker reuses its own stream and bounded split storage.
-int cuda_attention(int n,const float *queries,const float *keys,const float *values,
+static int attention_rows(int bidir,int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection,
                    AttentionLaunch *launch) {
     if (n<1 || n>8 || !queries || !keys || !values || (!out && !projection) || length<n || length>1048576) return 1;
@@ -1170,7 +1206,7 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
     for (int i=0; indices && i<n; i++) {
         const int *list=indices+i*ATTENTION_STRIDE;
         if (list[0]<1 || list[0]>=ATTENTION_STRIDE) return 1;
-        for (int t=1; t<=list[0]; t++) if (list[t]<0 || list[t]>length-n+i) return 1;
+        for (int t=1; t<=list[0]; t++) if (list[t]<0 || list[t]>(bidir ? length-1 : length-n+i)) return 1;
         int blocks=(list[0]+ATTENTION_SPLIT-1)/ATTENTION_SPLIT;
         if (blocks>parts) parts=blocks;
     }
@@ -1188,6 +1224,17 @@ int cuda_attention(int n,const float *queries,const float *keys,const float *val
         enqueue(attnmerge,slots->second,n*32,128,WORKER_STREAM) ||
         (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
     return launch ? 0 : finish(0);
+}
+
+int cuda_attention(int n,const float *queries,const float *keys,const float *values,
+                   int length,const int *indices,float *out,const CudaOutput *projection,
+                   AttentionLaunch *launch) {
+    return attention_rows(0,n,queries,keys,values,length,indices,out,projection,launch);
+}
+
+int cuda_bd_attention(int n,const float *queries,const float *keys,const float *values,
+                      int length,const int *indices,const CudaOutput *projection) {
+    return !indices || attention_rows(1,n,queries,keys,values,length,indices,NULL,projection,NULL);
 }
 
 #include "cuda/gemma4.inc"
