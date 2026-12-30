@@ -104,9 +104,18 @@ typedef struct {
     const float *input, *post, *qnorm, *knorm;
     float *keys, *values;
 } CudaDraftLayer;
+// Layer outputs, selector projection, and paged vocabulary scoring
+// share one stream wait. Skip the anchor when scoring the draft.
+typedef struct {
+    const float *norm;
+    const void *selector,*weights;
+    float *features,*logits,*peaks;
+    const int *pages;
+    int vocab;
+} CudaDraftHead;
 // One contiguous KV write per layer. Angles start at pos and span n rows.
 int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
-                      const float *cosine,const float *sine);
+                      const float *cosine,const float *sine,const CudaDraftHead *head);
 // For draft attention, full attention and DeltaNet, pass NULL for out
 // with a projection to keep the unprojected values in device memory.
 // Causal draft heads [n,16,128], two circular KV heads per position.

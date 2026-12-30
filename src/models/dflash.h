@@ -21,6 +21,7 @@ int dflash_append(DFlash *d,int rows);
 // A null selection requests the full vocabulary for standalone draft tests.
 // wide recommends verifying the entire block in the first CUDA tile.
 int dflash_propose(DFlash *d,const QVocab *selection,int anchor,int count,int *ids,float *scores,int *wide);
+const int *q_output_pages(const QVocab *s);
 int q_project_head(const QVocab *s,int n,Tensor *head,float *x,float *logits,int *best,float *maxima);
 int q_on_cuda(void);
 int q_has_tiles(void);

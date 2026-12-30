@@ -1437,6 +1437,7 @@ const QVocab *q_draft_vocab(const QState *s) {
     return s && s->draft.rows ? &s->draft : q_target_vocab(s);
 }
 
+const int *q_output_pages(const QVocab *s) { return s ? s->pages : NULL; }
 int q_output_rows(const QVocab *s) { return s ? s->rows : vocab_size; }
 int q_output_token(const QVocab *s,int row) {
     return s ? vocab_token(s->pages,row) : row;

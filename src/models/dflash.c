@@ -371,7 +371,7 @@ static int run_block(DFlash *d,int layer,int rows) {
     return 0;
 }
 
-static int run_layers(DFlash *d,int rows) {
+static int run_layers(DFlash *d,int rows,const QVocab *selection,float *scores,float *peaks) {
     // At ring wrap convolve the whole input before splitting the KV write.
     int slot=d->pos%N, device=q_on_cuda() && slot+rows<=N;
 #ifdef CFLLM_TEST
@@ -379,7 +379,10 @@ static int run_layers(DFlash *d,int rows) {
 #endif
     if (!device) {
         for (int i=0; i<DRAFT_LAYERS; i++) if (run_block(d,i,rows)) return 1;
-        return 0;
+        float *hidden=d->x+H;
+        for (int i=0;i<rows-1;i++) norm(hidden+i*H,model.norm,H);
+        return project_rows(hidden,&model.hidden,d->q,rows-1) ||
+               q_project_head(selection,rows-1,&model.head,hidden,scores,NULL,peaks);
     }
     for (int r=0; r<rows; r++) angles(d,d->pos+r);
     CudaDraftLayer layers[DRAFT_LAYERS];
@@ -393,7 +396,9 @@ static int run_layers(DFlash *d,int rows) {
         };
         layers[i]=layer;
     }
-    return cuda_draft_layers(rows,d->pos,layers,d->cosine[slot],d->sine[slot]);
+    CudaDraftHead head={model.norm,model.hidden.data,model.head.data,d->q,scores,peaks,
+                        q_output_pages(selection),q_output_rows(selection)};
+    return cuda_draft_layers(rows,d->pos,layers,d->cosine[slot],d->sine[slot],&head);
 }
 
 // A slice outside the first 16 by peak already has 16 tokens ahead
@@ -464,15 +469,11 @@ int dflash_propose(DFlash *d,const QVocab *selection,int anchor,int count,int *i
     unpack(d->x,model.embed.data+anchor*H*2,H);
     unpack(d->x+H,model.embed.data+model.mask*H*2,H);
     for (int i=2; i<=count; i++) memcpy(d->x+i*H,d->x+H,H*sizeof(float));
-    if (run_layers(d,count+1)) return 1;
-    float *hidden=d->x+H;
-    for (int i=0; i<count; i++) norm(hidden+i*H,model.norm,H);
-    if (project_rows(hidden,&model.hidden,d->q,count)) return 1;
     // Reuse the target's logit storage for all seven proposals.
     float peaks[Q_TILE*HEAD_PARTS];
     int gpu=q_on_cuda();
     int rows=q_output_rows(selection);
-    if (q_project_head(selection,count,&model.head,hidden,scores,NULL,gpu ? peaks : NULL)) return 1;
+    if (run_layers(d,count+1,selection,scores,gpu ? peaks : NULL)) return 1;
     float corrected[DFLASH_STEPS*16];
     for (int j=0; j<count; j++) {
         anchor=select_id(selection,scores+j*rows,d->q+j*256,anchor,gpu ? peaks+j*HEAD_PARTS : NULL,corrected+j*16);

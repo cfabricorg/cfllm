@@ -743,8 +743,11 @@ static int draft_normalize(int n,const CudaDraftFilter *filter,const float *scal
 }
 
 int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
-                      const float *cosine,const float *sine) {
-    if (!scratch || n<1 || n>8 || pos<0 || !layers || !cosine || !sine) return 1;
+                      const float *cosine,const float *sine,const CudaDraftHead *head) {
+    if (!scratch || n<2 || n>8 || pos<0 || !layers || !cosine || !sine ||
+        !head || !head->norm || !head->features || !head->logits || !head->peaks ||
+        !valid_dense(head->selector,256,2048) || !valid_dense(head->weights,head->vocab,2048) ||
+        head->vocab>HEAD_SLICE*HEAD_PARTS) return 1;
     int slot=pos%DRAFT_CAPACITY;
     if (slot+n>DRAFT_CAPACITY) return 1;
     DraftLaunch launch[DRAFT_LAYERS];
@@ -775,7 +778,16 @@ int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
             draft_normalize(n,&l->mlp,l->post,a->post) ||
             enqueue_draft_mlp(n,x,l->gate,l->up,l->down,&l->mlp,&a->mlp)) return finish(1);
     }
-    return finish(0);
+    // The final residual is ready on this stream. Normalize in place
+    // and feed both projections before returning slice peaks to the CPU.
+    float *hidden=layers[DRAFT_LAYERS-1].mlp.residual+2048;
+    unsigned long norm[]={(unsigned long)hidden,(unsigned long)head->norm,(unsigned long)hidden};
+    CudaOutput selector={head->selector,head->features,256,2048};
+    unsigned long projection[5];
+    if (enqueue(draftnorm,norm,n-1,256,WORKER_STREAM) ||
+        enqueue_projection(n-1,hidden,&selector,projection)) return finish(1);
+    return cuda_head(n-1,head->weights,hidden,head->vocab,head->logits,
+                     NULL,head->peaks,head->pages,NULL);
 }
 
 static int enqueue_hcdown(int n,unsigned long *args) {
