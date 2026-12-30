@@ -65,9 +65,15 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
                  unsigned rows,unsigned cols,unsigned n,unsigned bf16,unsigned parts) {
     unsigned lane=cf_cuda_lane(),warp=__cf_tid()/32;
     // Neighboring warps reuse the same activation partition.
+#ifdef CF_CUDA_HAS_GRID_YZ
+    unsigned base=warp*WIDTH,part=cf_cuda_block_y(),tile=cf_cuda_block_z();
+    unsigned span=parts==1 ? cols : cols/8;
+#else
     unsigned base=warp%(rows/WIDTH)*WIDTH;
     warp/=rows/WIDTH;
     unsigned tile=warp/parts,part=warp%parts;
+    unsigned span=cols/parts;
+#endif
     unsigned offset=((n+15)/16)*4*cols;
 #if CF_CUDA_MMA_SLOTS >= 4
     tile*=2;
@@ -81,7 +87,6 @@ void diffproject(const unsigned long *w,const unsigned long *x,float *out,
 #endif
     cf_cuda_mma_zero();
     x+=tile*4*cols+lane;
-    unsigned span=cols/parts;
 #ifdef DIFF_Q4
     w+=((unsigned long)base*cols/512+part*span/64)*40;
 #else

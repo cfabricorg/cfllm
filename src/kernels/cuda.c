@@ -317,10 +317,14 @@ int cuda_start(void) {
 
 // The driver copies inline PTX parameters at launch. Pointees still
 // belong to the stream until the last consumer completes.
-static int enqueue_values(void *fn,void *args,unsigned blocks,unsigned threads,void *stream) {
+static int enqueue_grid(void *fn,void *args,unsigned x,unsigned y,unsigned z,unsigned threads,void *stream) {
     unsigned long globals=0;
     void *params[]={args,&globals};
-    return check(launch(fn,blocks,1,1,threads,1,1,0,stream,params,NULL),"launch");
+    return check(launch(fn,x,y,z,threads,1,1,0,stream,params,NULL),"launch");
+}
+
+static int enqueue_values(void *fn,void *args,unsigned blocks,unsigned threads,void *stream) {
+    return enqueue_grid(fn,args,blocks,1,1,threads,stream);
 }
 
 // The pointer ABI copies only the address of the live argument array.
@@ -1368,10 +1372,16 @@ int cuda_linear_driver(LinearDriver *d) {
 // A diffusion session owns the linear driver and its default stream.
 // Only ID and score copies cross the host boundary between iterations.
 static void *diff_grid[DIFF_PICK+1],*diff_pack,*diff_project,*diff_norm;
+#ifdef CFLLM_PTX_diffinput
+static void *diff_input;
+#endif
 #ifdef CFLLM_PTX_diffq4
 static void *diff_q4;
 #endif
 int cuda_diff_start(LinearDriver *driver,Address scratch) {
+#ifdef CFLLM_PTX_diffinput
+    if (LOAD_KERNEL(diff_input,diffinput)) return 1;
+#endif
 #ifdef CFLLM_PTX_diffq4
     if (LOAD_KERNEL(diff_q4,diffq4)) return 1;
 #endif
@@ -1436,18 +1446,25 @@ int cuda_diff_pack(Address w,Address packed,int rows,int cols,int type) {
 }
 
 int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n,int bf16,int parts) {
+    if (parts!=1 && parts!=8) return 1;
     Address pack[]={x,nv_scratch,cols,n,bf16};
     Address args[]={packed,nv_scratch,y,rows,cols,n,bf16,parts};
-    int tiles=(n+15)/16,blocks=tiles*(rows/32);
+    int tiles=(n+15)/16,groups=tiles,blocks=rows/32;
 #if CFLLM_MMA_SLOTS >= 4
-    blocks=((tiles+1)/2)*(rows/64);
+    groups=(tiles+1)/2;
+    blocks=rows/64;
 #endif
     void *fn=diff_project;
 #ifdef CFLLM_PTX_diffq4
     if (!bf16) { fn=diff_q4; blocks/=2; }
 #endif
+#ifdef CFLLM_PTX_diffinput
+    return enqueue_grid(diff_input,pack,cols/16,tiles,1,128,diff_stream) ||
+        enqueue_grid(fn,args,blocks,parts,groups,128,diff_stream);
+#else
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,diff_stream) ||
-        enqueue_values(fn,args,parts*blocks,128,diff_stream);
+        enqueue_values(fn,args,parts*groups*blocks,128,diff_stream);
+#endif
 }
 
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16) {

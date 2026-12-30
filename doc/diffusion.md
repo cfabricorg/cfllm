@@ -7,7 +7,8 @@ The CUDA driver JIT compiles the embedded PTX.
 The packed Q/K/V reduction uses multiple outputs from one Chapel `forall`
 loop, introduced in CFabric `cf920eeff`. CFabric `01573b697` adds packed
 half arithmetic for Q4_0 weights. Older builds expand these weights to
-FP16 at load time.
+FP16 at load time. CFabric `61fdaacf1` also supports multidimensional
+projection grids, avoiding integer division in the CUDA kernels.
 
 ```sh
 ./cfllm pull qwen3-bd3lm:0.6b

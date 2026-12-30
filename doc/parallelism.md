@@ -757,6 +757,10 @@ With at least four CFabric MMA slots, a dense warp covers 32 tokens by
 four weight fragments using eight slots for 32 tokens by 32 channels.
 Adjacent warps read the same partition. The single-slot path covers
 16 tokens by eight channels. All paths mask stores on partial tiles.
+With multidimensional grid support, `diffinput` uses grid Y for the
+16-token activation tile. Projections use X for the row group, Y for
+the K partition and Z for the token tile. The only supported partition
+counts are one and eight. Older compilers use flattened grids.
 Q/K/V share a launch, as do gate/up. Each matrix owns eight consecutive
 FP32 planes of its original token stride. They borrow the unused logits
 buffer on the same stream until the final projection. The Chapel CUDA

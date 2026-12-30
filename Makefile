@@ -489,8 +489,11 @@ $(NV_PTX): src/kernels/cuda/nvfp4.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUIL
 	$(CF) -I$(dir $(CF))include $(if $(findstring nvone,$@),-DNV_SINGLE) $(if $(findstring 110.ptx,$@),-DNV_NATIVE --gpu-sm=110a) $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvfp4 src/kernels/cuda/nvfp4.c -o $@
 DIFF_REDUCE_PTX := $(addprefix $(BUILD)/,diffqkv.ptx diffadd.ptx diffglu.ptx)
 HALF_PAIRS := $(shell grep -q CF_CUDA_HAS_F16X2 $(dir $(CF))include/cf_cuda.h && echo yes)
-DIFF_PTX := $(DIFF_REDUCE_PTX) $(addprefix $(BUILD)/,diffpoint.ptx diffattend.ptx diffpick.ptx diffmma.ptx diffpack.ptx diffproject.ptx diffnorm.ptx $(if $(HALF_PAIRS),diffq4.ptx))
+GRID_YZ := $(shell grep -q CF_CUDA_HAS_GRID_YZ $(dir $(CF))include/cf_cuda.h && echo yes)
+DIFF_PTX := $(DIFF_REDUCE_PTX) $(addprefix $(BUILD)/,diffpoint.ptx diffattend.ptx diffpick.ptx diffmma.ptx diffpack.ptx diffproject.ptx diffnorm.ptx $(if $(HALF_PAIRS),diffq4.ptx) $(if $(GRID_YZ),diffinput.ptx))
 PTX += $(DIFF_PTX)
+$(BUILD)/diffinput.ptx: src/kernels/cuda/nvpack.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include -DDIFF_INPUT $(CUDA_ARGS) --gpu=cuda --gpu-kernel=nvpack $< -o $@
 $(BUILD)/diffq4.ptx: src/kernels/cuda/diffproject.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DDIFF_Q4 $(CUDA_ARGS) --gpu=cuda --gpu-kernel=diffproject $< -o $@
 $(BUILD)/diffpack.ptx $(BUILD)/diffpoint.ptx: src/kernels/cuda/ggvalue.h src/kernels/ggml.h

@@ -153,6 +153,7 @@ static int exercise(LinearDriver *d,Address arena) {
     for (int i=0;i<TOKENS*COLS;i++) x[i]=((i*117)%8191-4096)/4096.f;
     if (cuda_diff_start(d,scratch) || d->put(input,x,sizeof(x)) ||
         d->put(partial,w,sizeof(w)) || cuda_diff_pack(partial,packed,ROWS,COLS,LINEAR_BF16)) return 1;
+    if (!cuda_diff_project(packed,input,partial,1024,COLS,1,1,4)) return 1;
     int lengths[]={1,15,16,17,31,32,33};
     for (int i=0;i<7;i++) {
         int n=lengths[i];
