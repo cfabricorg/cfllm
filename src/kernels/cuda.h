@@ -237,7 +237,7 @@ typedef struct {
 
 // Coherent CUDA only. Initialize once before starting workers.
 int cuda_bd_start(void);
-int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int rows,int cols,int rank);
+int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int rows,int cols,int rank,int packed);
 int cuda_bd_delta(int n,const float *raw,const float *z,const DeltaState *state,
                   const float *filter,const float *cal,const float *norm,float *scales,
                   float *out,const CudaOutput *projection,AttentionLaunch *launch);

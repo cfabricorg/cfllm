@@ -4,7 +4,7 @@
 // B is [out, rank]. Gather the transposed A fragment in registers.
 // The rank-one shared gate has just one output row.
 void bdmerge(const unsigned short *base,const unsigned short *a,const unsigned short *b,
-             unsigned short *out,unsigned cols,unsigned rank) {
+             unsigned short *out,unsigned cols,unsigned rank,unsigned packed) {
     unsigned lane=cf_cuda_lane(), tile=__cf_tid()/32;
     if (rank==1) {
         unsigned i=__cf_tid();
@@ -27,9 +27,13 @@ void bdmerge(const unsigned short *base,const unsigned short *a,const unsigned s
         v+=16*cols;
     }
     unsigned pos=row*cols+col+2*pair;
-    out[pos]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos])+cf_cuda_mma_read(0));
-    out[pos+1]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos+1])+cf_cuda_mma_read(1));
+    // A warp already owns one 16 x 8 plane of the packed Chapel
+    // projection. Write it directly, bypassing a second full-size copy.
+    unsigned dest=packed ? tile*128+g*8+2*pair : pos;
+    out[dest]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos])+cf_cuda_mma_read(0));
+    out[dest+1]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos+1])+cf_cuda_mma_read(1));
     pos+=8*cols;
-    out[pos]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos])+cf_cuda_mma_read(2));
-    out[pos+1]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos+1])+cf_cuda_mma_read(3));
+    dest+=packed ? 64 : 8*cols;
+    out[dest]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos])+cf_cuda_mma_read(2));
+    out[dest+1]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos+1])+cf_cuda_mma_read(3));
 }

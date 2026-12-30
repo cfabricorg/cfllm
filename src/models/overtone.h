@@ -17,6 +17,5 @@ static struct {
     BDSampler sampler;
     TensorFile sampler_file;
     float offset[2048];
-    void *tiles;
     int width;
 } overtone;

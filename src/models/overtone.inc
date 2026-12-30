@@ -46,14 +46,17 @@ static int bd_merge(TensorFile *f,Layer *l,const char *name,int r,int c,Tensor *
     if (bd_tensor(f,key,r,rank,&b)) return 1;
     snprintf(key,sizeof(key),"@%s.weight",name);
     if (bf16(l,key,w,r,c)) return 1;
+    BDLayer *p=overtone.layers+l->number;
+    int packed=q_has_tiles() && l->number%4!=3 && (w==p->attn || w==p->attn+1);
     void *merged=malloc(w->bytes);
     // Fault in the destination on CPU before the first mapped GPU write.
     if (merged) memset(merged,0,w->bytes);
-    if (!merged || cuda_bd_merge(w->data,a.data,b.data,merged,r,c,rank)) {
+    if (!merged || cuda_bd_merge(w->data,a.data,b.data,merged,r,c,rank,packed)) {
         free(merged);
         return 1;
     }
-    w->data=merged;
+    if (packed) p->packed[w-p->attn]=merged;
+    else w->data=merged;
     return 0;
 }
 
@@ -113,16 +116,6 @@ int q_overtone_load(const char *dir,int width) {
     int bad=bd_read(&stream,"block_diffusion.embed.mask_offset",2048,0,overtone.offset);
     for (int i=0;!bad && i<40;i++) bad=bd_layer(&stream,i,width,overtone.layers+i);
     tensor_close(&stream);
-    if (!bad && q_has_tiles()) {
-        CudaPack ops[60];
-        int count=0;
-        for (int i=0;i<40;i++) if (i%4!=3) {
-            BDLayer *p=overtone.layers+i;
-            for (int j=0;j<2;j++)
-                ops[count++]=(CudaPack){p->attn[j].data,j ? 4096 : 8192,2048,p->packed+j};
-        }
-        bad=cuda_pack(ops,count,&overtone.tiles);
-    }
     if (!bad) overtone.width=width;
     return bad;
 }
