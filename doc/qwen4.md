@@ -325,17 +325,19 @@ For interactive chat without project context or tools, run
 Follow-up questions keep the chat history. Use `/new` to clear it.
 Normal mode can send thousands of tokens of tool definitions and project
 instructions before the first question. The target worker caches one
-matching tool template of up to 8,192 tokens. It keeps user messages out
-of this cache. DFlash2 reuses both models’ tool prefixes. MTP reuses its KV
+matching tool template of up to 8,192 tokens. Without tools, the same
+slot can cache the leading system and developer messages across different
+questions. This checkpoint starts at 128 tokens and excludes user messages.
+DFlash2 reuses both models’ prefixes. MTP reuses its KV
 rows and recomputes its last tile using the new request’s first uncached ID.
 
 CUDA terminal and HTTP chat can also carry the committed Qwen4 and
 DFlash2 state from one answer to the next turn, up to 8,192 tokens.
 Each worker checks every cached token against the new prompt. If the
 assistant text tokenizes differently, it falls back to a prompt checkpoint.
-When two prompts share a tool template and differ in their instructions,
-the HTTP worker can keep both prompt checkpoints. Changes to earlier
-tokens still require processing the following text again.
+Each CUDA HTTP worker has two prompt slots for this path. A long prompt
+of at least 128 cached tokens can survive unrelated short chats. Changes
+to earlier tokens still require processing the following text again.
 
 These caches are private to each worker. A request handled by another
 worker can miss. Each additional 8,192-token checkpoint costs about

@@ -52,7 +52,7 @@ void q_disable_lookup(void) { lookup_disabled=1; }
 
 // Keep separate bounded checkpoints so editing a message does not evict
 // a costly tool template. Workers never share mutable decoder state.
-enum { PREFIX_LIMIT=8192 };
+enum { PREFIX_MIN=128, PREFIX_LIMIT=8192 };
 typedef struct {
     QState *state;
     DFlash *draft;
@@ -135,7 +135,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     int edge=cache ? (n-1)/Q_TILE*Q_TILE : 0;
     if (edge>PREFIX_LIMIT) edge=PREFIX_LIMIT;
     prefix-=prefix%Q_TILE;
-    if (prefix<128 || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
+    if (prefix<PREFIX_MIN || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
     if (edge<prefix+2*Q_TILE) edge=0;
     g->state=NULL;
     g->draft=NULL;
@@ -148,16 +148,18 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         reply.count=0;
     }
     Prefix *prompt=conversation+recent;
-    if (!g->cached && edge && prompt->count>prefix) {
-        g->cached=restore(g,prompt,ids,n,draft,edge);
-        // A tool selector and a chat model can alternate on the same
-        // worker with different system instructions after identical tools.
-        // Keep both prompt boundaries. Each must still match in full.
-        if (!g->cached && client>=0 && g->retain && prefix &&
-            !memcmp(prompt->ids,ids,prefix*sizeof(int))) {
-            recent^=1;
-            prompt=conversation+recent;
-            if (prompt->count>prefix) g->cached=restore(g,prompt,ids,n,draft,edge);
+    if (!g->cached && edge) {
+        if (prompt->count>prefix) g->cached=restore(g,prompt,ids,n,draft,edge);
+        // Reuse the two worker-local slots for long chats without tools
+        // too. Keep a large checkpoint across unrelated short requests.
+        if (!g->cached && client>=0 && g->retain) {
+            Prefix *other=conversation+(recent^1);
+            if (other->count>prefix && other->count>=PREFIX_MIN)
+                g->cached=restore(g,other,ids,n,draft,edge);
+            if (g->cached || prompt->count>=PREFIX_MIN) {
+                recent^=1;
+                prompt=other;
+            }
         }
     }
     if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft,0);

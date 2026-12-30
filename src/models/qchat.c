@@ -147,7 +147,7 @@ static int previous_call(Json *j,size_t call,QTokens *t) {
     return bad;
 }
 
-static int message(Json *j,size_t msg,QTokens *t,int *last,int *start) {
+static int message(Json *j,size_t msg,QTokens *t,int *last,int *start,int *prefix) {
     size_t r=json_get(j,msg,"role"), c=json_get(j,msg,"content");
     size_t calls=json_get(j,msg,"tool_calls");
     int assistant=equal(j,r,"assistant"), tool=equal(j,r,"tool");
@@ -180,7 +180,9 @@ static int message(Json *j,size_t msg,QTokens *t,int *last,int *start) {
         if (previous_call(j,i,t)) return 1;
     if (start) return t->count<=*start;
     *last=user || tool;
-    return (tool && q_text(t,"\n")) || q_special(t,Q_END) || q_text(t,"\n");
+    if ((tool && q_text(t,"\n")) || q_special(t,Q_END) || q_text(t,"\n")) return 1;
+    if (prefix && !user && !assistant && !tool) *prefix=t->count;
+    return 0;
 }
 
 static const char *render(QChat *chat,QTokens *t,const char *body,int target,int *start) {
@@ -206,7 +208,9 @@ static const char *render(QChat *chat,QTokens *t,const char *body,int target,int
     int last=0,turn=0;
     for (size_t i=json_first(j,messages); i; i=json_next(j,messages,i),turn++) {
         int label=turn==target;
-        if (message(j,i,t,&last,label ? start : NULL)) return "Invalid text message";
+        // Without tools, share only the leading system and developer messages.
+        int *prefix=!chat->tools && t->count==chat->prefix ? &chat->prefix : NULL;
+        if (message(j,i,t,&last,label ? start : NULL,prefix)) return "Invalid text message";
         if (label) return chat->thinking ? "Expected a non-thinking example" : NULL;
     }
     if (start) return "Missing assistant example";

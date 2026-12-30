@@ -22,6 +22,38 @@ def chat(draft):
     return [r["content"] for r in rows], [r["timings"] for r in rows]
 
 
+def check_prefixes(port):
+    def ask(question, instructions=""):
+        messages = []
+        if instructions:
+            messages.extend([dict(role="system", content="Keep answers brief."),
+                             dict(role="developer", content=instructions)])
+        messages.append(dict(role="user", content=question))
+        body = dict(model="qwen4", messages=messages, temperature=.6, top_p=.95,
+                    top_k=20, seed=42, max_tokens=8, enable_thinking=False)
+        reply = json.loads(request(port, "/v1/chat/completions", body))
+        usage = reply["usage"]
+        cached = usage["prompt_tokens_details"]["cached_tokens"]
+        assert cached + reply["timings"]["prompt_n"] == usage["prompt_tokens"]
+        return reply["choices"], cached, usage["prompt_tokens"]
+
+    instructions = "Use this list of colors. " + "red green blue " * 56
+    assert ask("Which color is first?", instructions)[1] == 0
+    assert ask("How many distinct colors are there?", instructions)[1] >= 128
+    assert ask("Which color is first?", "Edited. " + instructions)[1] == 0
+
+    # Keep a long user prompt across unrelated short chats, while still
+    # evaluating the final prediction and sampling with this request's seed.
+    document = instructions + "Which color is last?"
+    cold, cached, size = ask(document)
+    assert cached == 0
+    ask("Explain tides.")
+    ask("What is the capital of Italy?")
+    warm, cached, _ = ask(document)
+    assert cached == (size-1)//8*8 and warm == cold, (cached, size, cold, warm)
+    assert ask("Edited. " + document)[1] == 0
+
+
 def http_chat(draft, expected, timings):
     with server("--cuda", "--dflash" if draft else "--no-dflash", "etc/qwen4-exuo.toml") as port:
         messages = []
@@ -46,6 +78,7 @@ def http_chat(draft, expected, timings):
             assert usage["completion_tokens"] == timings[i]["generated"]
             assert text == expected[i], text
             messages.append(dict(role="assistant", content=text))
+        check_prefixes(port)
 
 
 reference, plain = chat(False)
