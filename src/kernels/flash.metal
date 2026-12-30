@@ -411,13 +411,14 @@ kernel void prepare_qkv(device float *q [[buffer(0)]],device const float *k [[bu
 // their softmax numerators and denominators at a shared maximum.
 kernel void causal_attention(device const float4 *q [[buffer(0)]],
     device const half4 *kv [[buffer(1)]],device float4 *out [[buffer(2)]],
-    constant uint &pos [[buffer(3)]],uint head [[threadgroup_position_in_grid]],
+    constant uint2 &scan [[buffer(3)]],uint group [[threadgroup_position_in_grid]],
     uint local [[thread_position_in_threadgroup]]) {
-    uint lane=local%32, part=local/32, visible=pos+head/16+1;
+    uint head=group/scan.y, split=group%scan.y;
+    uint lane=local%32, part=local/32, visible=scan.x+head/16+1;
     q+=head*128+lane;
     float4 qa=q[0],qb=q[32],a=0,b=0;
     float peak=-FLT_MAX,mass=0;
-    for (uint t=part;t<visible;t+=8) {
+    for (uint t=split*8+part;t<visible;t+=8*scan.y) {
         device const half4 *p=kv+t*512+(head%16/4)*64+lane;
         float z=simd_sum(dot(qa,float4(p[0]))+dot(qb,float4(p[32])))/16.f;
         float high=max(z,peak),old=exp(peak-high),scale=exp(z-high);
@@ -442,6 +443,35 @@ kernel void causal_attention(device const float4 *q [[buffer(0)]],
         b+=sums[j*32+lane+256]*w;
         mass+=masses[j]*w;
     }
+    if (scan.y>1) {
+        out+=group*65;
+        out[lane]=a;
+        out[lane+32]=b;
+        if (!lane) out[64]=float4(high,mass,0,0);
+        return;
+    }
+    out[head*64+lane]=(a/mass)/(1.f+exp(-q[64]));
+    out[head*64+lane+32]=(b/mass)/(1.f+exp(-q[96]));
+}
+
+// Combine independent softmax partitions before applying the gate.
+kernel void merge_attention(device const float4 *q [[buffer(0)]],
+    device const float4 *partials [[buffer(1)]],device float4 *out [[buffer(2)]],
+    constant uint2 &scan [[buffer(3)]],uint tid [[thread_position_in_grid]]) {
+    uint head=tid/32,lane=tid%32;
+    partials+=head*scan.y*65;
+    float high=-FLT_MAX;
+    for (uint j=0;j<scan.y;j++) high=max(high,partials[j*65+64].x);
+    float4 a=0,b=0;
+    float mass=0;
+    for (uint j=0;j<scan.y;j++) {
+        float4 p=partials[j*65+64];
+        float w=exp(p.x-high);
+        a+=partials[j*65+lane]*w;
+        b+=partials[j*65+lane+32]*w;
+        mass+=p.y*w;
+    }
+    q+=head*128+lane;
     out[head*64+lane]=(a/mass)/(1.f+exp(-q[64]));
     out[head*64+lane+32]=(b/mass)/(1.f+exp(-q[96]));
 }

@@ -90,7 +90,10 @@ The Chapel helpers operate on lane-local arrays and the SIMD group
 combines their partial sums. Only live state, checkpoints and rollback
 rows need a persistent recurrent matrix. A shared Metal workspace keeps
 the recurrent state, attention keys and values on the GPU. Each batch
-runs all 32 layers in one command buffer. If the workspace cannot fit
+runs all 32 layers in one command buffer. For single-token decoding with
+at least 512 cached tokens, four threadgroups scan each attention head.
+A second kernel combines their softmax sums at a common maximum and
+applies the output gate in the same command buffer. If the workspace cannot fit
 a single Metal buffer, the decoder stages the state and uses CPU attention.
 Up to 24 prompt positions share a pass over each matrix in the shared
 Metal workspace. Packed projections use 64 threads per threadgroup.

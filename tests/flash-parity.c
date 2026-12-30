@@ -373,7 +373,7 @@ static int metal_parity(Flash *m) {
     if (!api) return 1;
     FlashState serial={0},batch={0};
     serial.model=batch.model=m;
-    serial.cap=batch.cap=80;
+    serial.cap=batch.cap=524;
     int bad=1, n=m->shape->vocab;
     size_t bytes=sizeof(FlashWork)+flash_cache(m->shape,batch.cap);
     skip=1;
@@ -473,6 +473,28 @@ static int metal_parity(Flash *m) {
     if (flash_step(&batch,input[3],&b) || flash_step(&serial,input[3],&a) || a!=b ||
         !(relative(serial.w->logits,batch.w->logits,n)<0.001f) ||
         !(relative(serial.w->h,batch.w->h,m->shape->width)<0.001f)) goto done;
+    // Repeat the existing KV rows to exercise a long, uneven scan
+    // without evaluating another 450 tokens on the serial path.
+    unsigned short *kv=batch.w->cache,*ref=serial.w->cache;
+    int width=2*m->shape->kv*m->shape->head;
+    for (int l=0;l<32;l++) {
+        const FlashLayer *layer=m->layer+l;
+        if (layer->conv.data) {
+            int words=2*(3*layer->conv.rows+layer->decay.cols*128*128);
+            kv+=words;
+            ref+=words;
+            continue;
+        }
+        for (int t=batch.pos;t<batch.cap-1;t++) {
+            memcpy(kv+t*width,kv+(t%batch.pos)*width,width*sizeof(*kv));
+            memcpy(ref+t*width,ref+(t%serial.pos)*width,width*sizeof(*ref));
+        }
+        kv+=batch.cap*width;
+        ref+=serial.cap*width;
+    }
+    batch.pos=serial.pos=batch.cap-1;
+    if (flash_step(&batch,input[4],&b) || flash_step(&serial,input[4],&a) || a!=b ||
+        !(relative(serial.w->logits,batch.w->logits,n)<0.001f)) goto done;
     puts("Metal prompt, sampling, rollback and decode match serial Metal");
     bad=0;
 done:

@@ -90,7 +90,7 @@ static int finish(id<MTLCommandBuffer> cmd,id<MTLComputeCommandEncoder> enc) {
 }
 
 typedef id<MTLComputeCommandEncoder> Encoder;
-static Pipeline swiglu,conv,coefficients,normalize,residual,prepare,attend,peak;
+static Pipeline swiglu,conv,coefficients,normalize,residual,prepare,attend,mergeAttention,peak;
 
 static int bind_weight(Encoder enc,const FlashMatrix *m,int index) {
     NSUInteger offset;
@@ -359,11 +359,19 @@ static int encode_attention(Encoder enc,const FlashLayer *b,Buffer h,Buffer delt
     [enc setBuffer:angles offset:0 atIndex:6];
     launch(enc,prepare,n*20*32);
     [enc setBuffer:banks offset:offset atIndex:1];
-    [enc setBuffer:a offset:0 atIndex:2];
-    [enc setBytes:&pos length:sizeof(pos) atIndex:3];
-    if (stats) stats->dispatches++;
-    [enc setComputePipelineState:attend];
-    [enc dispatchThreadgroups:MTLSizeMake(n*16,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+    // Each partition stores 64 float4 numerator vectors and one peak/mass pair.
+    unsigned splits=n==1 && pos>=512 ? 4 : 1;
+    unsigned scan[]={pos,splits};
+    Buffer partials=splits>1 ? scratch(@"cfllm.flash.partials",16*splits*65*16) : a;
+    if (!partials) return 1;
+    [enc setBuffer:partials offset:0 atIndex:2];
+    [enc setBytes:scan length:sizeof(scan) atIndex:3];
+    launch_groups(enc,attend,n*16*splits*256,256);
+    if (splits>1) {
+        [enc setBuffer:partials offset:0 atIndex:1];
+        [enc setBuffer:a offset:0 atIndex:2];
+        launch(enc,mergeAttention,16*32);
+    }
     return encode_rows(enc,&b->o,a,delta,n);
 }
 
@@ -484,8 +492,8 @@ static int open_packed(void *map,long bytes,const int *hist) {
                 packed[type][n]=p;
             }
         }
-        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize,&residual,&prepare,&attend,&peak};
-        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta",@"residual_norm",@"prepare_qkv",@"causal_attention",@"greedy_peak"];
+        Pipeline __strong *pipes[]={&recurrentRow,&swiglu,&conv,&coefficients,&normalize,&residual,&prepare,&attend,&mergeAttention,&peak};
+        NSArray *names=@[@"recurrent_row",@"swiglu",@"convolve",@"coefficients",@"normalize_delta",@"residual_norm",@"prepare_qkv",@"causal_attention",@"merge_attention",@"greedy_peak"];
         for (int i=0;i<names.count;i++) {
             id<MTLFunction> fn=[lib newFunctionWithName:names[i]];
             Pipeline p=fn ? [gpu newComputePipelineStateWithFunction:fn error:&err] : nil;
