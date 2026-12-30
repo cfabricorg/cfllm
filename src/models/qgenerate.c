@@ -1,7 +1,7 @@
 #include "qgenerate.h"
 #include "../guide.h"
 #include "../speculative.h"
-#include "qtoken.h"
+#include "qchat.h"
 #include "../timing.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +61,8 @@ typedef struct {
     CfCopyDraft greedy,sampled;
     Sampling sampler;
 } Prefix;
+// Published before the worker threads start. Always clone this state.
+static Prefix header;
 static _Thread_local Prefix tools,conversation[PROMPTS],reply;
 static _Thread_local unsigned long sequence;
 static _Thread_local int reply_prompt;
@@ -184,6 +186,31 @@ static void snapshot(Prefix *p,const QGeneration *g,const int *ids,int n) {
     if (p->count) memcpy(p->ids,ids,n*sizeof(int));
 }
 
+// Warm a complete prompt block and exercise the real draft and verifier.
+// Only the template through the first user role marker is shared.
+int q_warm_header(void) {
+    QChat chat={0};
+    QTokens t={0};
+    if (q_tokens(&t,q_context)) { q_tokens_free(&t); return 1; }
+    const char *error=q_chat(&chat,&t,"{\"messages\":[{\"role\":\"user\",\"content\":\"\"}]}");
+    int n=chat.user_start;
+    json_free(&chat.json);
+    QGeneration g;
+    Sampling greedy={0};
+    int bad=error || n<1 || n>PREFIX_LIMIT || q_begin(&g,t.ids,n,0,Q_TILE+1,&greedy,-1)<0;
+    if (!bad) {
+        snapshot(&header,&g,t.ids,n);
+        const char *piece;
+        int rc=q_next(&g,&piece);
+        if (rc>0) rc=q_next(&g,&piece);
+        bad=rc<0;
+        q_end(&g);
+        if (!bad) q_prime_prefixes();
+    }
+    q_tokens_free(&t);
+    return bad;
+}
+
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client) {
     if (n<1 || n>q_context) return -1;
     g->start=seconds();
@@ -234,6 +261,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     Prefix *prompt=edge ? prompt_slot(g,ids,n,prefix,draft,edge,slots) : NULL;
     if (!g->cached && prefix && tools.count==prefix && matches(g,&tools,ids,n,draft))
         g->cached=restore(g,&tools,draft,0);
+    if (!g->cached && prefix && header.count==prefix && matches(g,&header,ids,n,draft))
+        g->cached=restore(g,&header,draft,0);
     if (!g->state) g->state=q_new();
     if (draft && !g->draft) g->draft=dflash_new();
     g->batch=speculate && q_on_cuda();

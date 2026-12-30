@@ -29,6 +29,7 @@ void q_pool_profile(QPoolStats *stats);
 int q_prepare_workers(void);
 // Optional CUDA server warmup. Complete before starting any decoder threads.
 int q_warm_experts(void);
+void q_prime_prefixes(void);
 typedef struct QWorker QWorker;
 // Transfer the completed startup workspace to one CUDA serving thread.
 QWorker *q_worker_detach(void);

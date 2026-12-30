@@ -97,8 +97,7 @@ static int metal_open(int warmup,int rows) {
     return 0;
 }
 
-// Warm shared weights and kernels before accepting requests. Use private
-// generation state so the first real prompt always starts with an empty cache.
+// Warm shared weights and kernels before accepting requests.
 static int warm_model(int story_gpu) {
     if (metal_chat) return !metal_warmup || metal_warmup();
     if (cfg.gptoss) {
@@ -112,6 +111,8 @@ static int warm_model(int story_gpu) {
         int ids[Q_TILE]={0};
         int n=q_context<Q_TILE ? q_context : Q_TILE;
         if (q_warm_experts()) return 1;
+        if (q_has_tiles() && dflash_enabled() && q_context>=64 && q_can_speculate(&greedy,Q_TILE+1,Q_TILE))
+            return q_warm_header();
         if (q_begin(&g,ids,n,0,2,&greedy,-1)<0) return 1;
         const char *piece;
         int rc=q_next(&g,&piece);

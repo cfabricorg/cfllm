@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check CUDA continuation across a partial tile, a stop and fresh sockets."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 from support import events, request, server
@@ -89,7 +90,9 @@ def http_chat(draft, expected, timings):
                 text = reply["choices"][0]["message"]["content"]
             usage = reply["usage"]
             cached = usage["prompt_tokens_details"]["cached_tokens"]
-            assert cached == timings[i]["cached_n"], usage
+            # Only the packed DFlash2 server warms the default header.
+            expected_cache = 16 if draft and i == 0 else timings[i]["cached_n"]
+            assert cached == expected_cache, usage
             assert cached + reply["timings"]["prompt_n"] == usage["prompt_tokens"]
             assert usage["completion_tokens"] == timings[i]["generated"]
             assert text == expected[i], text
@@ -97,6 +100,26 @@ def http_chat(draft, expected, timings):
         check_prefixes(port)
 
 
+def check_warmup():
+    questions = ["Name a bird.", "What is a rainbow?", "How does rain form?", "Name a mammal."]
+
+    def ask(question):
+        body = dict(model="qwen4", messages=[dict(role="user", content=question)],
+                    temperature=0, max_tokens=8, enable_thinking=False)
+        reply = json.loads(request(port, "/v1/chat/completions", body))
+        cached = reply["usage"]["prompt_tokens_details"]["cached_tokens"]
+        return reply["choices"], cached
+
+    with server("--no-warmup", "-j", "1", "etc/qwen4-exuo.toml") as port:
+        cold = list(map(ask, questions))
+        assert cold[0][1] == 0
+    with server("--warmup", "-j", "4", "etc/qwen4-exuo.toml") as port:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            warm = list(pool.map(ask, questions))
+        assert warm == [(choices, 16) for choices, _ in cold], (cold, warm)
+
+
+check_warmup()
 reference, plain = chat(False)
 text, speculative = chat(True)
 assert text == reference

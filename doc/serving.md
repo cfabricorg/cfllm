@@ -96,8 +96,10 @@ compares aggregate throughput and checks the text for every prompt.
 Set `warmup = true` in `[server]` or pass `--warmup` to run a short
 inference before listening. The two four-worker Qwen4 profiles enable
 it by default. Override with `--no-warmup`. Startup pays for kernel
-initialization and initial weight reads. The first client still has to
-process its own prompt. Wait for the listening message or `GET /health`.
+initialization and initial weight reads. Packed CUDA Qwen4 with DFlash2
+also prepares the default chat header. Matching header tokens count as
+cached even on the first request. Wait for the listening message or
+`GET /health`.
 
 Flash, Qwen3 NVFP4, Gemma 4, native GPT-OSS, Qwen4 and TinyStories
 support server warmup. Forwarders and Inkling do not. `run` and `inspect`

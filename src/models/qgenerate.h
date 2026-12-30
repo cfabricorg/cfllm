@@ -25,6 +25,8 @@ typedef struct {
     double start, first, last;
 } QGeneration;
 
+// Build the read-only chat template once, before starting HTTP workers.
+int q_warm_header(void);
 void q_disable_lookup(void);
 int q_can_speculate(const Sampling *sampling,int limit,int room);
 int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampling *sampling,int client);

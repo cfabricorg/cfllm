@@ -1531,6 +1531,36 @@ static QState *allocate_state(int copy_delta) {
     return s;
 }
 
+// The worker that inherits the startup stream may be waiting in accept.
+// Keep the drained host buffers for the first prefix copies, independent
+// of which worker gets the connections. Nothing returns to this pool.
+static QState *initial[3];
+static DeltaState *initial_candidate;
+static PromptWork *initial_prompt;
+
+void q_prime_prefixes(void) {
+    if (!gpu || !decoder) return;
+    initial[0]=decoder->spare;
+    decoder->spare=NULL;
+    initial[1]=allocate_state(0);
+    initial[2]=allocate_state(0);
+    initial_candidate=decoder->candidate ? decoder->candidate : new_delta();
+    decoder->candidate=NULL;
+    initial_prompt=decoder->prompt;
+    decoder->prompt=NULL;
+}
+
+static void claim_prefix(void) {
+    for (int i=0;i<3;i++) {
+        if (!__atomic_load_n(initial+i,__ATOMIC_RELAXED)) continue;
+        decoder->spare=__atomic_exchange_n(initial+i,NULL,__ATOMIC_RELAXED);
+        if (!decoder->spare) continue;
+        if (!decoder->candidate) decoder->candidate=__atomic_exchange_n(&initial_candidate,NULL,__ATOMIC_RELAXED);
+        if (!decoder->prompt) decoder->prompt=__atomic_exchange_n(&initial_prompt,NULL,__ATOMIC_RELAXED);
+        break;
+    }
+}
+
 QState *q_new(void) { return allocate_state(0); }
 
 static void free_kv(KV *kv) {
@@ -1594,6 +1624,7 @@ static int copy_kv(KV *dst,const KV *src,int rows) {
 // first uncached ID, so retain its four target streams and no shifted IDs.
 QState *q_clone_prefix(const QState *src,int with_mtp) {
     if (with_mtp && (!src->mtp || src->mtp->pos+Q_TILE!=src->pos)) return NULL;
+    if (gpu && decoder && !decoder->spare) claim_prefix();
     int reuse=gpu && decoder && decoder->spare;
     QState *dst=allocate_state(gpu);
     if (!dst) return NULL;

@@ -352,8 +352,10 @@ used one of that size. The worker checks for the longest matching prompt
 before trying the shared header. Changing an earlier token still
 requires processing the following text again.
 
-These caches are private to each worker. A request handled by another
-worker can miss. Each additional 8,192-token checkpoint costs about
+User prompts and replies are private to each worker. A request handled
+by another worker can miss. With [warmup](#workers-and-warmup), packed
+CUDA DFlash2 workers share a read-only checkpoint of the default chat
+header. It never contains user text. Each additional 8,192-token checkpoint costs about
 415 MiB with DFlash2, including KV, recurrent state and the draft window.
 A CUDA worker can also reuse one idle decoder allocation. It keeps at
 most 2,048 rows per target KV layer (82.5 MiB total) and one DFlash2
@@ -428,6 +430,14 @@ read-only mappings. Sparse embedding tables and the MTP expert banks
 still load on demand. On CUDA, each block asks the OS to read the sixteen
 128-byte sparse embedding rows per token before layer zero. Layer one
 reads them in order using the committed token history.
+
+With packed projections and DFlash2, warmup also runs the default chat
+header through the target and exercises the draft and verifier. On Exuo
+the first plain chat can report 16 cached tokens. A worker checks every
+ID before copying this checkpoint. The first copies can claim three
+preallocated states and a verifier buffer once across the whole server,
+independent of which thread receives the connections. Each recurrent
+buffer occupies about 63 MiB. Use `--no-warmup` for lazy startup.
 
 The Exuo profile sets `cuda_blocking = "auto"` under `[snapshot]`.
 On Linux each CUDA worker polls for GPU completion while it has a CPU
