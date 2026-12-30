@@ -654,7 +654,9 @@ expert, and each expert's gate/up/down run as one projection over its
 gathered positions. Routing weights and arithmetic match the
 single-position path. Layers that also carry a shared dense branch keep
 the existing single-position route. Qwen3-Coder-30B-A3B Q4_K_M on a
-764-token prompt went from 22.4 to 39.8 tok/s prefill on its own.
+764-token prompt went from 22.4 to 39.8 tok/s prefill on its own. The
+later per-lane expert version below keeps the same counting-sort order
+but runs whole experts in parallel with private workspaces.
 
 **Batched packed-weight projection.** For a tile of eight or more
 activations, a packed Q4_K matrix is expanded once for the whole tile
@@ -702,11 +704,11 @@ are the measurement and correctness gates used above; both compare two
 binaries in one session so drift in page cache and clock affects both
 sides equally.
 
-Measured and rejected (see [XP](rules/XP.md)): spreading the experts
-themselves over the lane pool (slower than parallelising each projection
-over its own output rows), and two cache-blocked GEMM formulations that
-accumulated into a full-size buffer read and written per microkernel
-call.
+Measured and rejected (see [XP](rules/XP.md)): spreading experts over
+one shared projection workspace (slower than parallelising each
+projection over rows; later per-lane workspaces made expert-parallel
+win), and two cache-blocked GEMM formulations that accumulated into a
+full-size buffer read and written per microkernel call.
 
 ### Shared KV rows and batched chunk attention
 
@@ -803,46 +805,84 @@ next candidate for the projection itself.
 ### Integer prefill, fused attention and chunk fixes
 
 **Packed-weight integer GEMM.** Prefill projections now use a VNNI
-`vpdpbusd` path when the host has AVX-512 VNNI (and VL), the matrix is
+`vpdpbusd` path when the host has AVX-512 VNNI and VL, the matrix is
 Q4_K or Q6_K, and the column count is a multiple of 256. Activations are
 quantised per 16-token tile and 256-column block into a 64-step layout:
-each 64-byte vector is one 4-column slice for all 16 tokens. Weights
-stay packed; each lane claims four-row blocks, unpacks the row panel once
-in L1 and reuses it over pairs of 16-token tiles. Q4_K accumulates the
-scale and min terms in int32. Q6_K weights are signed, so activation
-bytes are biased by +128 and multiplied with the signed weight in a
-`vpbroadcastd`-fed VNNI instruction; the constant bias is removed by one
-scalar correction per row and block, eliminating the per-group accumulator
-entirely. Persistent `GgScratch` buffers hold the quantised activations,
-scales and group sums, and the existing pack/scatter lane jobs handle the
-transposes. The kernel reaches roughly 200 GMAC/s per core, about two
-thirds of this core's ~302 GMAC/s single-core integer roof (FP32 FMA
-measures ~75 GMAC/s). A host-compiled object using 64-byte aligned AVX-512
-constants and tail calls to libm/memset required two CFabric x86-64 linker
-fixes: preserve the maximum input code/RO section alignment in the output
-image, and treat `PLT32` relocations preceded by either `call` (E8) or
-tail `jmp` (E9) as five-byte rel32 branches.
+each 64-byte vector is one 4-column slice for all 16 tokens, and a
+32-bit weight word is broadcast across those 16 token lanes. Weights
+stay packed; each lane claims four-row blocks, unpacks the row panel
+once in L1 and reuses it over pairs of 16-token tiles. The FP32 path is
+unchanged for other formats and non-VNNI hosts.
+
+Q4_K keeps unsigned nibbles and signed activation bytes, matching
+`vpdpbusd`'s unsigned×signed order, and accumulates its scale and min
+terms in int32. Q6_K weights are signed (6-bit value minus 32), so the
+activation bytes are biased by +128 and the operands are swapped; the
+resulting `dp - 128 * sum_g(sc_g * sum_w_s_g)` bias term is one scalar
+correction per row and block, eliminating the per-group `macc`
+accumulator entirely. Persistent `GgScratch` buffers hold the quantised
+activations, per-tile scales and group sums, so pack and scatter reuse
+the same lane jobs as the FP32 path. The kernel reaches roughly
+200 GMAC/s per core, about two thirds of this core's ~302 GMAC/s
+single-core integer roof (FP32 FMA measures ~75 GMAC/s). Q4_K alone
+measured ~180-200 GMAC/s and Q6_K ~205 GMAC/s in isolation.
+
+The host-compiled object exposed two CFabric x86-64 linker bugs
+(`cfabricorg/cfabric` `f289a155f`). First, merged `.rodata` was placed
+only at 16-byte alignment, so a 64-byte-aligned AVX-512 constant pool
+(the gather indices in the quantiser) ended up 32 bytes off modulo 64
+and `vmovdqa32` segfaulted; the linker now propagates the maximum input
+code and read-only section alignment into the output image. Second,
+`R_X86_64_PLT32` relocations preceded by a tail `jmp` (opcode E9) to
+`memset`/`expf` were treated as raw PC-relative references and rejected
+silently with exit status 1; both `call` (E8) and `jmp` (E9) five-byte
+rel32 forms are now relocated to the PLT stub. `tests/ggemm.c` also
+covers the integer path on ragged row/token shapes; its relative
+tolerance is 2e-3 for the quantised activations (the previous 1e-4 was
+for the FP32 path), and a literal newline in an error string was fixed.
 
 **Attention and chunk scheduling.** The Flash attention path now calls
-one fused AVX2/F16C helper that unpacks a KV row once and updates all
-query heads sharing it, with separate vector-dot, scalar-`expf` and vector
--update phases so libm calls do not force accumulator spills. Only one
-`expf` is computed per score, with the peak-increasing branch rescaled and
-the common branch using a single FMA. Gemma4's FP32 cache got a matching
-helper that keeps 64 output accumulators in registers across the KV scan.
+one fused AVX2/F16C helper per KV row that unpacks the row once and
+updates all query heads sharing it. It splits into three phases: all
+vector dot products, all scalar `expf` calls, then call-free vector
+updates, so libm calls do not force accumulator spills. Only one `expf`
+is computed per score: if the score exceeds the running peak, the old
+sum is rescaled and the new value is added with weight 1; otherwise the
+existing sum stays and the new value is added with the exponential
+weight. The common branch and peak branch each use one FMA; summation
+order for the dot product is unchanged. Gemma4's FP32 cache got a
+matching `gg_attend_f32` helper that handles the circular local-cache
+wrap, keeps a 64-float (`eight ymm`) block of `y` in registers across
+the whole KV scan, and reproduces the two-pass peak/softmax order.
+
 On CPU the prefill chunk gate was still applying the CUDA attention
-schedule boundary at 32 visible tokens, so the first 32 prompt tokens ran
-through the old four-token path; the schedule check is now GPU-only.
+schedule boundary at 32 visible tokens. It rejected every chunk crossing
+that boundary, so the first 32 prompt tokens went through the old
+four-token path while later tokens used 256-token chunks. The schedule
+check is now GPU-only; removing that stall took Qwen3-Coder's first chunk
+from the 4-token path into the chunk engine and saved roughly a second
+per prompt.
 
 **Gemma4 CPU tile and routed experts.** Gemma4 CPU prefill keeps a
-heap-allocated per-position workspace sized for 1024 positions instead of
-fixed 32-row arrays that forced 24 complete weight passes for a 755-token
-prompt. Offsets outside the CPU path keep the existing 32-row tile. For
-Qwen3 MoE chunks, each lane now claims whole experts with a private
-`GgScratch` and runs gather, gate/up, SiLU and down serially; a second
-parallel pass accumulates the weighted expert outputs per token without
-races. That cut Qwen3-Coder's prefill from ~96k lane-pool dispatches to a
-few thousand and lifted it from 140 to ~215 tok/s.
+heap-allocated per-position workspace sized for 1024 positions instead
+of fixed 32-row arrays that forced 24 complete weight passes for a
+755-token prompt. The CPU workspace is about 340 MiB for the 31B model
+(roughly 64 MiB each for `q` and `a`, 84 MiB each for `gate` and `up`,
+plus hidden/local buffers); GPU/Metal keep the existing 32-row tile and
+allocation sizes. A 755-token prompt now fits in one forward pass, and
+CPU attention was optimized separately as above.
+
+For Qwen3 MoE chunks, each lane now claims whole experts dynamically
+with a private `GgScratch` and runs gather, gate/up, SiLU and down
+serially, writing to disjoint sorted-token slices; a second parallel
+pass accumulates the weighted expert outputs per token in original top-k
+order, avoiding cross-lane races. The larger routed workspace holds
+`nmax * top_k` token rows (about 44 MiB for Qwen3-Coder at `nmax=256`,
+`d=2048`, `top_k=8`). `CF_POOL_STATS=1` shows Qwen3-Coder prefill
+dispatches dropping from 96,530 to 3,745 jobs; prefill rose from about
+140 to 218 tok/s. Routing small experts (fewer than 32 tokens) back to
+the scalar per-row path with fewer dispatches was slower (about 115
+tok/s), so experts keep the batched GEMM from eight tokens upward.
 
 Measured on this machine, 7x paragraph prompt (755-768 tokens),
 alternating medians against `build/cfllm-d4base` (pre-integer master),
@@ -855,11 +895,24 @@ very-long oracles for all three models:
 | Qwen3-Coder-30B-A3B Q4_K_M | 103.0 tok/s | 218.1 tok/s | 2.12x |
 | Gemma4-31B Q4_K_M | 16.0 tok/s | 41.5 tok/s | 2.60x |
 
+A phase-timing run over an 839-token prompt split the 20.4 s Gemma4
+forward pass into 2.9 s QKV, 2.7 s attention, 1.4 s output and 13.3 s
+FFN, versus 4.2 s attention before the FP32 attention helper. The
+remaining Gemma gap is mostly the 31B FFN projection arithmetic.
+
 `tests/ggemm-test` covers the integer GEMM on ragged row/token shapes
 and both K formats; `tools/check-greedy.py` gates byte-identical greedy
 output for all three models, and `tools/bench-cpu-prefill.py` alternates
-baseline and candidate within one session. See
-[XP](rules/XP.md) for the rejected variants and measurements.
+baseline and candidate within one session. Phase timers are available
+with `CF_PHASE=1`, dispatch/pool counters with `CF_POOL_STATS=1`; the
+short prompt benchmark is:
+
+```sh
+python3 tools/check-greedy.py --baseline build/cfllm-d4base --candidate build/cfllm-int
+python3 tools/bench-cpu-prefill.py --baseline build/cfllm-d4base --candidate build/cfllm-int --repeat 3
+```
+
+See [XP](rules/XP.md) for the rejected variants and measurements.
 
 Reproduce:
 

@@ -3923,6 +3923,13 @@ lost end-to-end on the 7950X3D, and were reverted:
   across sessions are not evidence. Alternate within one session
   and distrust outliers above trend.
 
+Update from the batched integer prefill work below: keeping Q4_K/Q6_K
+weights packed and expanding one four-row panel per 256-column block in
+L1 for all token tiles of a 16-token tile pair did clear the gate; the
+earlier formulations either quantised per row or streamed expanded
+weight bytes. The distinction is packed weight bytes kept at 4/6 bits,
+not whether VNNI itself is fast.
+
 AVX-512 dot1/dot4 for decode also measured parity with AVX2 on this
 CPU (Zen 4 double-pumps 512-bit ops), so the AVX2 forms remain the
 default there; AVX-512 pays only where register count matters
@@ -3989,7 +3996,12 @@ kernels saturate, the int8 kernel's bytes-per-MAC disadvantage
 how cheap the dpbusd is. A viable integer kernel must keep weights
 packed at 4 bits in memory and expand in registers — which is the
 cost the FP kernel already pays efficiently via widening converts.
-See [GEMM research](../gemm-research.md).
+The later packed-weight VNNI prefill path did exactly that: it streams
+the original packed bytes once per four-row block, fills a tiny L1
+panel, and reuses it across the 16-token tile pairs; that reached
+~200 GMAC/s per core and 2.05-2.60x end-to-end prefill. Expanded INT8
+repacking remains the wrong direction. See
+[GEMM research](../gemm-research.md).
 
 ## Sharing activation loads across rows loses to register pressure
 
@@ -4094,8 +4106,14 @@ than leaving the expert loop serial and letting each projection
 parallelise over its own output rows: 38.6 against 40.2 tok/s on a
 764-token Qwen3-Coder prompt on an idle machine, and considerably worse
 under load. Per-lane gather and intermediate rows crowd the cache and
-expert token counts are too uneven to balance. Parallelise the
-projection, not the expert loop.
+expert token counts are too uneven to balance. Update: that negative
+used one shared projection workspace. Giving every lane its own
+`GgScratch` and letting a lane run one complete expert removed the
+shared-buffer contention and the per-expert lane barriers; with dynamic
+expert claiming it cut Qwen3-Coder prefill from 96,530 to 3,745
+dispatches and raised it from ~140 to 218 tok/s. The rule is to measure
+the workspace and dispatch structure, not to reject expert parallelism
+in general.
 
 ## A wrong test can look like a broken kernel
 
@@ -4227,15 +4245,21 @@ transposing, make the innermost loop write contiguous memory.
 
 CFabric's x86-64 object linker merged `.rodata` sections with their
 internal 64-byte alignment but placed the whole constant segment only
-at 16-byte alignment. GCC emits `vmovdqa64` constants for AVX-512
-intrinsics, so a host-compiled object with 64-byte aligned constants
-segfaulted in the linked binary even though the `.o` was valid. Track
-the maximum input code/RO alignment and use it for the output text and
-constant offsets. Separately, the linker treated every `R_X86_64_PLT32`
-as a direct `call` (opcode E8); GCC also emits tail calls as `jmp`
-(opcode E9) to libm/memset, which were then treated as raw PC-relative
-references and silently failed on an external symbol. Handle both
-opcodes; both are five-byte rel32 instructions.
+at 16-byte alignment. GCC emits aligned `vmovdqa32`/`vmovdqa64` constant
+loads for AVX-512 intrinsics; a 64-byte-aligned constant pool (the
+gather index vector in the activation quantiser) ended up 32 mod 64 in
+the linked binary and segfaulted, even though the `.o` had correct
+alignment. Track the maximum input code/RO alignment and use it for the
+output text and constant offsets.
+
+Separately, the linker treated every `R_X86_64_PLT32` as a direct
+`call` (opcode E8). GCC also emits tail calls as `jmp` (opcode E9) to
+`memset`/`expf`; those were treated as raw PC-relative references to an
+unresolved import, and the linker exited 1 with no diagnostic at all.
+Handle both opcodes; both are five-byte rel32 instructions. A minimal
+link of `main()` plus the offending host `.o` reproduced the silent
+failure, and `readelf -r` showing a `PLT32` whose preceding byte was
+`e9` located the case.
 
 ## The VNNI GEMM only paid off after matching operand signs
 
@@ -4252,31 +4276,47 @@ reaches ~200 GMAC/s, roughly two thirds of the integer roof.
 has unsigned nibbles and signed activations, so `_mm512_dpbusd_epi32`
 must receive the broadcast weight as the first (unsigned) operand and
 the activation as the second. Q6_K weights are signed (6-bit minus 32),
-so flipping the operand order with a +128 activation bias turns the
-constant offset into one scalar correction per row and removes the
-per-group sum accumulator entirely; that alone took Q6_K from 175 to
-205 GMAC/s. Expanding weights into pre-broadcast 64-byte vectors was
-slower than `vpbroadcastd` because the extra stores and loads ate the
-gain, and an inline-asm folded memory-broadcast form performed the same
-as the compiler's separate broadcast. Test both signs and count real
-vector instructions before assuming the roof.
+so flipping the operand order with a +128 activation bias makes the
+accumulator `sum(w_s * (q + 128)) = sum(w_s * q) + 128*sum(w_s)`. The
+constant term is one scalar correction per row and block:
+`sum_g(sc_g * sum_w_s_g)`, because the per-group block scales multiply
+it. It removes the per-group `macc` accumulator entirely; Q6_K rose
+from 175 to 205 GMAC/s. Q4_K's min term still needs a second integer
+accumulator.
+
+The first clean kernel reached only 161 GMAC/s because `R=a` was a
+runtime loop bound on a four-row tile; the compiler emitted masked tail
+branches inside the hot loop. Padding the last block to a compile-time
+four-row tile (zero weights and scales for absent rows, discard the
+extra stores) raised it to ~190 GMAC/s. Splitting the eight-step chain
+into two accumulators changed nothing (115 -> 115 GMAC/s before the
+loop cleanup), so dependency latency was not the limit. Expanding
+weights into pre-broadcast 64-byte vectors dropped throughput from 187
+to 160 GMAC/s because the extra stores and loads ate the gain, and an
+inline-asm folded memory-broadcast `vpdpbusd {1to16}` performed the
+same as the compiler's separate broadcast (~204-205 GMAC/s). Test both
+signs and count real vector instructions before assuming the roof.
 
 ## Attention vector loops must not call expf inside the head loop
 
 The grouped attention loop did one dot product and one rescale per
 query head per KV token, calling external dot and update helpers each
-time. Moving the whole head group into one AVX2/F16C
-helper and splitting it into three phases (all vector dots, all scalar
-`expf` calls, then pure vector updates) cut single-thread kernel time
-24% and removed the repeated AVX2-availability checks. Only one `expf`
-is needed per score: when the score does not exceed the running peak,
+time. Moving the whole head group into one AVX2/F16C helper and
+splitting it into three phases (all vector dots, all scalar `expf` calls,
+then pure vector updates) cut isolated single-thread kernel time 24%
+and removed the repeated AVX2-availability checks. Only one `expf` is
+needed per score: when the score does not exceed the running peak,
 `old` is exactly 1 and the update is one FMA; when it does, `weight` is
 1 and the rescale is one FMA. The branch changed no greedy output.
-For Gemma4's FP32 cache, keeping a block of 8 ymm registers for `y`
-while streaming tokens avoids reloading and storing the output for every
-key/value row; attention time dropped 4.2 s to 2.7 s on a 755-token
-prompt. Numerically equivalent vector accumulation order is part of
-the correctness gate (byte-identical greedy output on five prompts).
+
+For Gemma4's FP32 cache, keep a 64-float (`eight ymm`) block of the
+output `y` in registers while streaming the KV scan (blocking the width
+axis, not just reusing the loaded value), so `y` is loaded and stored
+once per block instead of once per KV row. Attention measured 4.2 s to
+2.7 s in a 839-token Gemma forward pass. Handle the circular local-cache
+offset in every block loop and keep the two-pass peak/softmax order;
+numerically equivalent vector accumulation order is part of the
+correctness gate (byte-identical greedy output on five prompts).
 
 ## CPU prefill was silently missing its first 32 tokens
 
@@ -4295,11 +4335,18 @@ A previous attempt to spread experts over the lane pool lost because
 the workers contended on one shared projection workspace and each
 expert was split around the pool's barriers. Giving each of the 16
 lanes a private `GgScratch` and letting a lane run one complete expert
-(gather, serial gate/up/down, SiLU, accumulate later by token) reduces
-Qwen3-Coder's 96,530 prefill dispatches to a handful per layer and
-raised prefill from 140 to 211 tok/s. The weighted sum still runs as a
-separate per-token parallel pass to avoid cross-lane races. Re-measure
-an old negative when its resource or dispatch structure changes.
+(gather, serial gate/up/down, SiLU, accumulate later by token) drops
+Qwen3-Coder's prefill dispatch count from 96,530 to 3,745
+(`CF_POOL_STATS=1`) and raises prefill from ~140 to 218 tok/s. The
+weighted sum runs as a separate per-token parallel pass with the sorted
+`rpos[t*count+k]` map so contributions accumulate in original top-k
+order without cross-lane races. This needs a routed workspace holding
+`nmax*top_k` token rows (~44 MiB for Qwen3-Coder at 256 positions).
+Also do not send small expert batches (<32 tokens) back to the scalar
+per-row path just to cut dispatches: that measured 115 vs 140 tok/s
+before the expert-parallel change, because the batched GEMM still wins
+from eight tokens upward. Re-measure an old negative when its resource
+or dispatch structure changes.
 
 ## Larger Gemma4 CPU tiles need dynamic workspace
 
@@ -4308,6 +4355,10 @@ so a prompt streamed every 31B weight matrix once per 32 tokens. Moving
 the per-position q/a/gate/up/h/local/global buffers to heap storage sized
 by a device-specific tile cap and using 1024 positions on CPU cut the
 number of complete weight passes for a 755-token prompt from 24 to one,
-with its attention kernel optimized separately. The larger
-workspace costs ~350 MB for the 31B model and is limited to CPU so
-GPU/Metal tile geometry stays unchanged.
+with its attention kernel optimized separately. Tile sizes 256, 512 and
+1024 measured 34.7, 37.5 and 39.3 tok/s respectively in the same
+pre-attention-optimization session; 1024 was kept because the benchmark
+prompt fits in one batch. The larger CPU workspace costs about 340 MiB
+for the 31B model and is limited to CPU so GPU/Metal tile geometry stays
+unchanged. `reuse` alignment in prefill also uses the device tile cap,
+not the GPU constant.
