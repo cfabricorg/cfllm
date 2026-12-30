@@ -1506,6 +1506,8 @@ static void mlx_states(const QState *src,DeltaState *dst,int release) {
                           dst ? dst[i].memory : NULL,release);
 }
 
+int q_position(const QState *s) { return s->pos; }
+
 void q_free(QState *s) {
     if (!s) return;
     mlx_states(s,NULL,1);

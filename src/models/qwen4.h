@@ -55,6 +55,7 @@ int q_output_rows(const QVocab *s);
 int q_output_token(const QVocab *s,int row);
 int q_eos(void);
 QState *q_new(void);
+int q_position(const QState *s);
 void q_greedy_only(QState *state,int enabled);
 int q_mlx_resident(void);
 int q_mlx_lookup(void);

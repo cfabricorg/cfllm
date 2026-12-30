@@ -397,6 +397,7 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
                 timing.predicted_ms/1000,timing.predicted_per_second);
     if (deferred && send_text(o->fd,headers)) return;
     if (finish_reply(o,prompt,generated,reasoning,finish,req->usage,&timing)) return;
+    if (qwen && o->answer) q_retain_reply(g);
     if (gemma && g4_chat_complete(gc)) g4_learn_finish();
     if (complete_reply && !invalid_call) {
         if (qwen3) q3_learn_finish();
@@ -438,7 +439,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         else if (chat) error=q_chat(&c,&t,req.prompt);
         else if (q_text(&t,req.prompt)) error="Invalid prompt or context exceeded";
         prompt=error ? -1 : q_begin(&g,t.ids,t.count,c.prefix,req.limit,&req.sampling,client);
-        if (prompt>0 && worker_memory && g.history) {
+        if (prompt>0 && worker_memory && g.lookup.width) {
             cf_lookup_begin(&g.lookup,worker_memory,t.ids,t.count);
             CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
             cf_lookup_copy(&g.lookup,t.ids,t.count,&tool);

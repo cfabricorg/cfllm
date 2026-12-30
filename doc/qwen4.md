@@ -315,6 +315,12 @@ matching tool template of up to 8,192 tokens. It keeps user messages out
 of this cache. DFlash2 reuses both models’ tool prefixes. MTP reuses its KV
 rows and recomputes its last tile using the new request’s first uncached ID.
 
+CUDA terminal chat can also carry the committed Qwen4 and DFlash2 state
+from one answer to the next turn, up to 8,192 tokens. It checks every
+cached token against the new prompt. If the assistant text tokenizes
+differently, it falls back to the prompt checkpoints. The HTTP server
+keeps prompt checkpoints only.
+
 ## Context size
 
 Set `context` under `[snapshot]` or pass `-c` or `--context` for one

@@ -55,17 +55,36 @@ typedef struct {
     DFlash *draft;
     int ids[PREFIX_LIMIT],count;
 } Prefix;
-static _Thread_local Prefix tools,conversation;
+static _Thread_local Prefix tools,conversation,reply;
+
+// The terminal owns one conversation. Move its finished decoder into the
+// next turn, leaving the prompt checkpoint intact if text is retokenized.
+void q_retain_reply(QGeneration *g) {
+    if (!g->retain || g->fallback) return;
+    // At a length stop the last emitted token is still an unprocessed
+    // anchor. At EOS all emitted tokens have entered the target.
+    int n=q_position(g->state);
+    if (n<=g->prompt || n>g->pos || n>PREFIX_LIMIT) return;
+    reply.state=g->state;
+    reply.draft=g->draft;
+    reply.count=n;
+    memcpy(reply.ids,g->history,n*sizeof(int));
+    g->state=NULL;
+    g->draft=NULL;
+}
 
 static int restore(QGeneration *g,Prefix *p,const int *ids,int n,int draft,int advance) {
     if (!p->count || p->count>=n || (draft && !p->draft) ||
         memcmp(p->ids,ids,p->count*sizeof(int))) return 0;
     // When the worker will replace this checkpoint with a longer one,
     // take ownership instead of copying the entire KV prefix twice.
-    if (advance>p->count && !draft && !p->draft && !g->mtp && q_mlx_resident()) {
+    if (advance>p->count && !g->mtp && draft==!!p->draft &&
+        ((q_on_cuda() && !q_mtp_enabled()) || (!draft && q_mlx_resident()))) {
         int count=p->count;
         g->state=p->state;
+        g->draft=p->draft;
         p->state=NULL;
+        p->draft=NULL;
         p->count=0;
         return count;
     }
@@ -102,7 +121,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->overtone=speculate ? q_overtone_width() : 0;
     int draft=speculate && !g->mtp && !g->overtone;
     // The last prompt tile must run again to predict the first
-    // answer with this request's vocabulary. Never save generated rows.
+    // answer with this request's vocabulary.
+    g->retain=client<0 && prefix && q_on_cuda() && !q_mtp_enabled() && !g->overtone;
     int cache=prefix!=0;
     if (!cache && client>=0 && n>128 && q_mlx_resident()) {
         const char *raw=getenv("CFLLM_Q4_MLX_CACHE_RAW");
@@ -115,7 +135,15 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     if (edge<prefix+2*Q_TILE) edge=0;
     g->state=NULL;
     g->draft=NULL;
-    g->cached=edge && conversation.count>prefix ? restore(g,&conversation,ids,n,draft,edge) : 0;
+    g->cached=g->retain && draft==!!reply.draft ? restore(g,&reply,ids,n,draft,n) : 0;
+    if (reply.count) {
+        q_free(reply.state);
+        dflash_free(reply.draft);
+        reply.state=NULL;
+        reply.draft=NULL;
+        reply.count=0;
+    }
+    if (!g->cached && edge && conversation.count>prefix) g->cached=restore(g,&conversation,ids,n,draft,edge);
     if (!g->cached && prefix && tools.count==prefix) g->cached=restore(g,&tools,ids,n,draft,0);
     if (!g->state) g->state=q_new();
     if (draft && !g->draft) g->draft=dflash_new();
@@ -126,13 +154,14 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
                (speculate ? q_on_cuda() && !g->mtp : !lookup_disabled && (q_on_cuda() || mlx_lookup));
     cf_lookup_init_scored(&g->lookup,sampling,lookup ? Q_TILE : 0);
     g->history=NULL;
-    if (g->lookup.width) {
+    g->retain=g->retain && n<PREFIX_LIMIT;
+    if (g->lookup.width || g->retain) {
         int size=limit>q_context-n ? q_context : n+limit;
         g->history=malloc(size*sizeof(int));
         if (g->history) memcpy(g->history,ids,n*sizeof(int));
-        else g->lookup.width=0;
+        else g->lookup.width=g->retain=0;
     }
-    g->scores=malloc((speculate || g->history ? Q_TILE : 1)*width*sizeof(float));
+    g->scores=malloc((speculate || g->lookup.width ? Q_TILE : 1)*width*sizeof(float));
     if (!g->state || !g->scores || (draft && !g->draft)) {
         q_end(g);
         return -2;
@@ -151,13 +180,15 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     g->rng=sampling->seed<0 ? (unsigned)t.tv_nsec : (unsigned)sampling->seed;
-    for (int i=g->cached; i<n; i+=Q_TILE) {
+    for (int i=g->cached; i<n;) {
         struct pollfd fd={client,0,0};
         if (client>=0 && poll(&fd,1,0)>0 && (fd.revents&(POLLHUP|POLLERR))) {
             q_end(g);
             return -3;
         }
-        int rows=n-i<Q_TILE ? n-i : Q_TILE;
+        // A retained answer may end partway through a prompt tile.
+        int rows=Q_TILE-i%Q_TILE;
+        if (rows>n-i) rows=n-i;
         // Each checkpoint needs its own complete draft window, including
         // when the next uncached suffix is longer than that window.
         int end=i<prefix ? prefix : i<edge ? edge : n;
@@ -174,6 +205,7 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
             q_end(g);
             return -2;
         }
+        i+=rows;
     }
     g->prompt=n;
     g->pos=n;
@@ -208,7 +240,9 @@ static int verify_next(QGeneration *g,int anchor) {
     int minimum=g->overtone ? 3 : (g->batch || g->mtp ? 2 : 1);
     if (g->fallback || remaining<minimum || (g->overtone && q_context+1-g->pos<g->overtone)) {
         double start=seconds();
-        int id=q_step(g->state,anchor,1,g->scores);
+        float *taps=g->retain && !g->fallback ? dflash_taps(g->draft) : NULL;
+        int id=q_step_tapped(g->state,anchor,1,g->scores,taps);
+        if (id>=0 && taps && dflash_append(g->draft,1)) g->retain=0;
         g->serial_time+=seconds()-start;
         g->serial++;
         return id;
@@ -266,12 +300,15 @@ static int verify_next(QGeneration *g,int anchor) {
     }
     g->verify_time+=seconds()-start;
     int last=g->ready[n-1];
-    if (!g->fallback && remaining-n>=minimum &&
-        last!=q_eos() && last!=q_eos()+2) {
+    int more=remaining-n>=minimum && last!=q_eos() && last!=q_eos()+2;
+    if (!g->fallback && (more || g->retain)) {
         start=seconds();
         if (g->mtp) {
             if (q_mtp_append(g->state,g->ready,n-1)) return -1;
-        } else if (g->draft && dflash_append(g->draft,n)) return -1;
+        } else if (g->draft && dflash_append(g->draft,n)) {
+            if (more) return -1;
+            g->retain=0;
+        }
         g->draft_time+=seconds()-start;
     }
     for (int i=0; i<n; i++) {
@@ -317,7 +354,7 @@ static int lookup_next(QGeneration *g,int anchor) {
 int q_next(QGeneration *g,const char **piece) {
     if (g->pos>q_context || g->generated>=g->limit) return 0;
     int best=g->next,id;
-    if (best<0 && g->history && !g->batch) {
+    if (best<0 && g->lookup.width && !g->batch) {
         // The entire ready prefix already passed through the sampler.
         id=lookup_next(g,-best-1);
     } else {
