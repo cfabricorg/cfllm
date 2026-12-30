@@ -768,6 +768,31 @@ static void attention(FlashState *s,const FlashLayer *b,unsigned short *cache) {
     }
 }
 
+typedef struct {
+    const FlashLayer *b;
+    const float *x,*rates,*logits;
+    float *state,*target,*out;
+    int pos;
+} DeltaJob;
+
+// Convolution has finished for all shared query and key channels.
+// Heads own disjoint state matrices, including in-place decode.
+static void delta_heads(void *arg,int lane,int lanes) {
+    DeltaJob *job=arg;
+    const FlashLayer *b=job->b;
+    for (int h=lane;h<b->decay.cols;h+=lanes) {
+        const float *q=job->x+h%16*128,*k=q+2048;
+        float beta=1/(1+expf(-job->rates[h]));
+        float alpha=job->logits[h]+((const float *)b->dt.data)[h];
+        float soft=alpha>20 ? alpha : log1pf(expf(alpha));
+        float decay=expf(soft*((const float *)b->decay.data)[h]);
+        float *state=job->state+h*128*128;
+        if (!job->pos) memset(state,0,128*128*sizeof(float));
+        cf_flash_delta(q,k,job->x+4096+h*128,state,job->target+h*128*128,
+                       job->out+h*128,decay,beta);
+    }
+}
+
 // A normal step updates in place. Verification keeps its intermediate
 // states by writing each position into a different buffer.
 static void delta_step(FlashState *s,const FlashLayer *b,float *x,const float *rates,
@@ -790,22 +815,8 @@ static void delta_step(FlashState *s,const FlashLayer *b,float *x,const float *r
             r[0]=p[1]; r[1]=p[2]; r[2]=x[i];
             x[i]=v/(1+expf(-v));
         }
-        for (int h=0;h<n;h++) {
-            float *q=x+h%16*128,*k=q+2048;
-            float qs=1/sqrtf(128*(cf_dot(q,q,128)+1e-6f)),ks=1/sqrtf(cf_dot(k,k,128)+1e-6f);
-            float beta=1/(1+expf(-rates[h]));
-            float alpha=logits[h]+((const float *)b->dt.data)[h];
-            float soft=alpha>20 ? alpha : log1pf(expf(alpha));
-            float decay=expf(soft*((const float *)b->decay.data)[h]);
-            for (int j=h*128;j<(h+1)*128;j++) {
-                float *p=state+j*128;
-                if (!pos) memset(p,0,128*sizeof(float));
-                float error=(x[4096+j]-cf_dot(p,k,128)*ks*decay)*beta*ks;
-                float *r=target+j*128;
-                for (int i=0;i<128;i++) r[i]=p[i]*decay+error*k[i];
-                out[j]=cf_dot(r,q,128)*qs;
-            }
-        }
+        DeltaJob job={b,x,rates,logits,state,target,out,pos};
+        q_parallel(delta_heads,&job);
     }
 }
 

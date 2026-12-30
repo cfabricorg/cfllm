@@ -1,8 +1,11 @@
 // Link chpl's library with a renamed CFabric build of the same Chapel source.
 #include "reference.h"
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
+extern void fabric_flash_delta(const float *, const float *, const float *, const float *,
+                               float *, float *, float, float);
 extern void fabric_moe_pair(const float *, const float *, float *, float, float, int32_t, int32_t);
 extern int32_t cf_draft(const int32_t *, int32_t, int32_t *, int32_t);
 extern int32_t fabric_verified_rows(const int32_t *, const int32_t *, int32_t, int32_t, int32_t);
@@ -19,9 +22,46 @@ static unsigned sample(void) {
     return seed >> 8;
 }
 
+static int delta_check(void) {
+    float q[128],k[128],v[128],a[128],b[128];
+    static float state[128*128],native[128*128],fabric[128*128];
+    for (int i=0;i<128;i++) {
+        q[i]=(i%13-6)/32.f;
+        k[i]=(i%7-3)/16.f;
+        v[i]=(i%11-5)/8.f;
+    }
+    for (int i=0;i<128*128;i++) state[i]=(i%23-11)/32.f;
+    for (int step=0;step<4;step++) {
+        cf_flash_delta(q,k,v,step ? native : state,native,a,.75f,.25f);
+        fabric_flash_delta(q,k,v,step ? fabric : state,fabric,b,.75f,.25f);
+        for (int j=0;j<128;j++) {
+            float qq=0,kk=0,pred=0,sum=0;
+            float *row=state+128*j;
+            for (int i=0;i<128;i++) {
+                qq+=q[i]*q[i];
+                kk+=k[i]*k[i];
+                pred+=row[i]*k[i];
+            }
+            float ks=1/sqrtf(kk+1e-6f);
+            float delta=(v[j]-pred*ks*.75f)*.25f*ks;
+            for (int i=0;i<128;i++) {
+                row[i]=row[i]*.75f+delta*k[i];
+                if (!(fabsf(row[i]-native[128*j+i])<1e-6f &&
+                      fabsf(row[i]-fabric[128*j+i])<1e-6f)) return 1;
+                sum+=row[i]*q[i];
+            }
+            float ref=sum/sqrtf(128*(qq+1e-6f));
+            if (!(fabsf(ref-a[j])<1e-6f && fabsf(ref-b[j])<1e-6f)) return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     chpl_library_init(argc, argv);
     chpl__init_dense(0, 0);
+    if (delta_check()) { fprintf(stderr,"Delta state mismatch\n"); return 1; }
+    puts("chpl, CFabric and C agree on snapshot and in-place delta updates");
     float left[2049], right[2049], native[2049], fabric[2049];
     for (int i=0;i<2049;i++) {
         left[i]=i%23-11;

@@ -531,6 +531,13 @@ order, so the pool runs only the row dispatch. Run `make build/ggemm-test`
 and `CF_GGEMM_BENCH=1 build/ggemm-test` to compare against per-row dots.
 Add `CF_GGEMM_FULL=1` for full projection heights on ARM64.
 
+Qwen3.5 CPU recurrence waits for convolution before dispatching independent
+heads. Each worker calls `cf_flash_delta` on a private 128 by 128 state
+slice. The Chapel row loop computes the prediction before overwriting
+that row, so decode may update in place. Verification supplies a separate
+destination for each step. The worker barrier precedes the next token.
+`make check-chapel-reference` compares both modes with a scalar C loop.
+
 Flash workers run `cf_swiglu` independently on each expert's gate and up
 buffers. After the expert barrier, each ARM64 worker owns whole token
 rows. It calls `cf_moe_pair` in top-k order, with independent channels

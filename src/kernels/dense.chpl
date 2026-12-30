@@ -85,3 +85,23 @@ export proc cf_moe_pair(a: c_ptrConst(real(32)), b: c_ptrConst(real(32)),
         forall j in 0..<width do y[j] = (y[j] + wa*a[j]) + wb*b[j];
     }
 }
+
+// One Qwen3.5 head. Verification writes into a separate snapshot.
+// During decode state and target may point to the same matrix.
+export proc cf_flash_delta(q: c_ptrConst(real(32)), k: c_ptrConst(real(32)),
+                           v: c_ptrConst(real(32)), state: c_ptrConst(real(32)),
+                           target: c_ptr(real(32)), y: c_ptr(real(32)),
+                           decay: real(32), beta: real(32)) {
+    const qq = + reduce [i in 0..<128] q[i]*q[i];
+    const kk = + reduce [i in 0..<128] k[i]*k[i];
+    const qs = 1.0:real(32)/sqrt(128.0:real(32)*(qq+1e-6:real(32)));
+    const ks = 1.0:real(32)/sqrt(kk+1e-6:real(32));
+    forall j in 0..<128 {
+        const base = j*128;
+        const pred = + reduce [i in 0..<128] state[base+i]*k[i];
+        const delta = (v[j]-pred*ks*decay)*beta*ks;
+        foreach i in 0..<128 do target[base+i] = state[base+i]*decay+delta*k[i];
+        const value = + reduce [i in 0..<128] target[base+i]*q[i];
+        y[j] = value*qs;
+    }
+}
