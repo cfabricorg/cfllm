@@ -1,5 +1,51 @@
 # Qwen4 speculative decoding on Thor
 
+## Full Qwen4 with CUDA DFlash2
+
+On Jetson AGX Thor, CFLLM `64abc5e` and CFabric `5655b109c`, one client
+sent 48-token greedy completions to three warm servers, one worker each.
+The full RadixArk target used FP32 projection inputs, 82% expert mass and
+all 248,320 output tokens. The earlier DFlash2 binary at `1bc2143` used
+its original 65,536-row draft budget. The new one used 32,768 rows.
+Round zero warmed every prompt. The request order reversed between
+measured rounds. Each mode returned the same text and token count for
+every request, including warmup.
+
+| HTTP output tokens/s | Plain Qwen4 | Earlier DFlash2 | Updated DFlash2 |
+|---|---:|---:|---:|
+| Round 1 | 32.06 | 42.30 | 68.10 |
+| Round 2 | 21.05 | 28.44 | 49.26 |
+| Both rounds | 25.42 | 34.01 | 57.17 |
+
+Each combined rate divides 960 generated tokens by total request time,
+including prompt processing. All modes slowed in the second round. Across
+the suite the updated path achieved 2.25× plain Qwen4 and 1.68× the
+earlier DFlash2. Gains varied by prompt. The C `main` continuation rose
+from 24.75 to 54.25 tokens/s, while quicksort went from 87.82 to 84.38.
+
+The largest gain came from waiting eight verifier tiles before switching
+to serial generation. In a separate warm pass with the same 65,536-row
+budget, the ten prompts took 11.11 seconds with the old fallback and
+7.05 seconds with the updated schedule and queued output projections.
+The smaller draft budget preserved 336 accepted proposals out of 863
+and reduced drafting from 5.30 to 4.54 ms per block on that pass.
+The verifier still took about 38 ms per tile. The budget can change
+acceptance, especially when the prompt spans multiple languages.
+
+Run the suite from the repository root. Omit the second command unless
+you have saved a comparison binary. The script starts local servers,
+checks the chosen decoder, emits per-request hashes and returns a
+nonzero status on a mismatch. Add `--tensor-cores` to test packed inputs
+for every server in the comparison.
+
+```sh
+python3 tools/bench-dflash-cuda.py
+python3 tools/bench-dflash-cuda.py --baseline /path/to/old/cfllm --baseline-vocab 65536
+make check-dflash-window check-qwen4-cuda check-qwen4-tiles
+```
+
+## Earlier code completions
+
 These early greedy code-completion tests paired Exuo with DFlash2 and
 the full checkpoint with MTP. Both [current four-worker profiles](qwen4.md)
 use DFlash2. Each historical pair held the target, vocabulary, eight-expert
