@@ -338,6 +338,7 @@ typedef struct {
     int position;
     const void *mix_down,*mix_up;
     float *mix_injection;
+    Q4Pending *pending;
 } Layer;
 
 static Index model;
@@ -467,7 +468,9 @@ static int mix_block(int n,Layer *f,const char *block,float *x,float *mix,float 
     float *xn=block && (f->mixer || chain) ? f->normalized : local;
     float low[Q_TILE*256], activated[Q_TILE*256];
     const unsigned short *row=(const unsigned short *)w[0].data;
-    if (block && f->mixer && f->mixer->block) {
+    if (chain && f->pending && f->pending->projection) {
+        f->pending->next_norm=row;
+    } else if (block && f->mixer && f->mixer->block) {
         f->mixer->norm=row;
         f->mixer->residual=x;
     } else {
@@ -594,12 +597,23 @@ static int attention_inputs(Layer *l,int n,float *x,Projection *ops,int count) {
         matrices[packed]=ops[i].w->data;
         out[packed++]=ops[i].out;
     }
-    int bad=gguf_source->mix(l->mix_down,l->mix_up,-1,l->normalized,n,x,
+    int bad=l->pending && l->pending->projection ?
+        gguf_source->finish(l->pending,n,l->mix_down,l->mix_up,x,matrices,packed,out) :
+        gguf_source->mix(l->mix_down,l->mix_up,-1,l->normalized,n,x,
                              l->mix_injection,matrices,packed,out);
     l->mix_down=NULL;
     if (bad) return 1;
     for (int i=0;i<count;i++) if (strcmp(ops[i].w->dtype,"GGML") &&
         project_tile(n,x,ops[i].w,ops[i].out)) return 1;
+    return 0;
+}
+
+// Delay the projection until the next GPU consumer is known. The
+// previous normalized input has already been consumed at this point.
+static int attention_output(Layer *l,int n,float *context,Tensor *w,float *out) {
+    if (!l->pending) return project_tile(n,context,w,out);
+    l->pending->projection=w->data;
+    memcpy(l->pending->context,context,n*4096*sizeof(float));
     return 0;
 }
 
@@ -649,7 +663,7 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
                           alphas,betas,joined ? NULL : gates,p->norm,NULL,
                           record,&projection,f->attention ? &work->launch : NULL);
     }
-    return project_tile(n,outputs,&p->proj,out);
+    return attention_output(f,n,outputs,&p->proj,out);
 }
 
 // One tile selects up to eight experts per row. Each expert contributes
@@ -1682,7 +1696,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
             else cf_attention_values(scores,kv->values+base,gate,dst,count,high);
         }
     }
-    return project_tile(n,y,&o,out);
+    return attention_output(l,n,y,&o,out);
 }
 
 #define PLE LAYER "ple."
@@ -2018,6 +2032,14 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
         if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
+    Q4Pending pending={0};
+    if (gguf_source && gguf_source->finish && !expert_probe && !expert_policy.active &&
+        !q_expert_mass && !taps && !trial) {
+        pending.streams=x;
+        pending.context=normalized;
+        pending.injection=injection;
+        layer.pending=&pending;
+    }
     int linear=0;
     int start=s->pos;
     for (int i=0; i<40; i++) {
@@ -2040,6 +2062,18 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         // Only the five draft taps need host-visible attention inputs.
         if (tap) for (int r=0; r<n; r++)
             memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,input+r*2048,2048*sizeof(float));
+        if (layer.pending) {
+            MixerWeights *m=&mixers[i+1][1];
+            if (!m->ready && prepare_mixer(&layer,"mlp",m)) goto fail;
+            pending.layer=i;
+            pending.norm=m->w[0].data;
+            pending.down=m->w[1].data;
+            pending.up=m->w[2].data;
+            // PLE and the final mixer need the new residual on the CPU.
+            if ((i==0 || i==39) &&
+                gguf_source->finish(&pending,n,NULL,NULL,NULL,NULL,0,NULL)) goto fail;
+            continue;
+        }
         residual(n,layer.mixer,x,out,injection);
         input=gpu ? cuda_mixed_rows() : mix;
         // CPU prepares the next layer while the GPU finishes this one.

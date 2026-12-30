@@ -70,8 +70,10 @@ For an offline Mac, copy the matching `build/mlx/mlx` directory including
 
 `--mlx` requires the plugin. For Qwen4 GGUF, `--metal` uses that plugin
 when built and otherwise accelerates long-context index scoring only.
-MLX reads packed weights from the mappings, groups attention projections
-with their stream mixer and evaluates shared and routed experts together.
+MLX reads packed weights from the mappings. It compiles each layer and
+tile size on first use, then runs the attention output projection, both
+residual updates, shared and routed experts and the next attention inputs
+in one graph. The embedding lookup and final head interrupt this chain.
 The CPU updates DeltaNet state and evaluates attention. Expert policies
 that require host routing use a separate batched expert pass. Selected
 vocabulary pages use the CPU output head.
@@ -80,6 +82,12 @@ Compare decode separately from prefill. The optional profile counts
 synchronous MLX evaluations, input rows and elapsed time by stage,
 including first-use compilation and page faults. Use `--cpu` for a
 reference run. Floating point reduction order can change close rankings.
+
+Set `CFLLM_Q4_MLX_SPLIT=1` to compare separate MLX evaluations on the
+same checkpoint. For a smaller test, run `CFLLM_Q4_MLX_BENCH=1 make check-q4-mlx`.
+It alternates the two paths with synthetic weights and reports median
+microseconds per block over 51 trials. This excludes the CPU attention
+step and vocabulary projection.
 
 ## SafeTensors profiles
 

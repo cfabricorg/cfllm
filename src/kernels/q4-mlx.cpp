@@ -33,13 +33,14 @@ struct Stats {
         rows+=n;
         ms+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     }
-} dense_stats,moe_stats,head_stats,mix_stats,ffn_stats;
+} dense_stats,moe_stats,head_stats,mix_stats,ffn_stats,block_stats;
 
 void report() {
     auto show=[](const char *name,const Stats &s) {
         if (s.calls) fprintf(stderr,"MLX %s: %ld evals, %ld rows, %.3f ms total, %.1f us/eval\n",
                              name,s.calls,s.rows,s.ms,1000*s.ms/s.calls);
     };
+    show("chained blocks",block_stats);
     show("mixers + attention inputs",mix_stats);
     show("mixer + shared and routed experts",ffn_stats);
     show("projections",dense_stats);
@@ -128,7 +129,31 @@ const char *body=R"MSL(
                 float4 v=float4(*reinterpret_cast<const device packed_char4 *>(p+2+j%32))*q4_half(p);
                 for (uint b=0;b<TILE;b++) {
                     uint i=start+b*cols+j;
-                    acc[b]+=dot(v,float4(x[i],x[i+1],x[i+2],x[i+3]));
+                    acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+i));
+                }
+            }
+        } else if (FMT==12 || FMT==13) {
+            // Eight lanes read one 32-byte plane. Its two nibbles hold
+            // consecutive groups of 32 values with separate scale/min.
+            uint g=2*(lane/8),i=4*(lane%8);
+            for (uint j=0;j<cols;j+=256) {
+                const device uchar *p=w+(j/256)*BYTES;
+                const device uchar *s=p+4;
+                const device uchar *lo=p+(FMT==13 ? 48 : 16)+16*g+i;
+                uint4 pair=uint4(*reinterpret_cast<const device packed_uchar4 *>(lo));
+                uint4 high=0;
+                if (FMT==13) high=uint4(*reinterpret_cast<const device packed_uchar4 *>(p+16+i))>>g;
+                float d=q4_half(p),m=q4_half(p+2);
+                for (uint h=0;h<2;h++) {
+                    uint k=g+h;
+                    uint a=k<4 ? s[k]&63 : (s[k+4]&15)|((s[k-4]>>6)<<4);
+                    uint z=k<4 ? s[k+4]&63 : (s[k+4]>>4)|((s[k]>>6)<<4);
+                    uint4 q=((pair>>(4*h))&15u)|(((high>>h)&1u)<<4);
+                    float4 v=float4(q)*(d*a)-m*z;
+                    for (uint b=0;b<TILE;b++) {
+                        uint at=start+b*cols+j+32*k+i;
+                        acc[b]+=dot(v,*reinterpret_cast<const device float4 *>(x+at));
+                    }
                 }
             }
         } else {
@@ -197,6 +222,76 @@ array feed(const Q4Matrix *m,const array& input,const array& routes,int n,int k)
     return matvec(m[2],hidden,routes,n*k,1);
 }
 
+// Keep each 256-way router row in one SIMD group. Only the eight
+// winners need softmax. Equal scores choose the smaller expert ID.
+static std::vector<array> top8(const array& scores,int n) {
+    static auto kernel=mx::fast::metal_kernel("cf_q4_top8",{"scores"},{"ids","mass"},R"MSL(
+        uint t=thread_position_in_grid.x/32,lane=thread_position_in_grid.x%32;
+        float v[8];
+        for (uint j=0;j<8;j++) v[j]=scores[t*256+j*32+lane];
+        float peak=0.f,sum=0.f,weight=0.f;
+        for (uint k=0;k<8;k++) {
+            float best=v[0];
+            uint id=lane;
+            for (uint j=1;j<8;j++) {
+                if (v[j]>best) { best=v[j]; id=32*j+lane; }
+            }
+            float high=simd_max(best);
+            uint winner=simd_min(best==high ? id : 256u);
+            for (uint j=0;j<8;j++) if (j*32+lane==winner) v[j]=-INFINITY;
+            if (!k) peak=high;
+            float w=exp(high-peak);
+            if (lane==k) { ids[t*8+k]=int(winner); weight=w; }
+            sum+=w;
+        }
+        if (lane<8) mass[t*8+lane]=weight/sum;
+    )MSL");
+    return kernel({scores},{{n*8},{n,8}},{mx::int32,mx::float32},
+                  {n*32,1,1},{32,1,1},{},std::nullopt,false,mx::Device::gpu);
+}
+
+static array stream_mix(const array& xn,const array& up,int n) {
+    static auto kernel=mx::fast::metal_kernel("cf_q4_streams",{"xn","up"},{"mixed"},R"MSL(
+        uint i=thread_position_in_grid.x;
+        uint j=(i/2048)*8192+i%2048;
+        float v=0;
+        for (uint h=0;h<4;h++,j+=2048) v+=xn[j]/(1.f+exp(-up[j]));
+        mixed[i]=.25f*v;
+    )MSL");
+    return kernel({xn,up},{{n,2048}},{mx::float32},{n*2048,1,1},{256,1,1},
+                  {},std::nullopt,false,mx::Device::gpu)[0];
+}
+
+static array combine(const array& expert,const array& mass,const array& shared,const array& gate,int n) {
+    static auto kernel=mx::fast::metal_kernel("cf_q4_combine",{"expert","mass","common","gate"},
+        {"result"},R"MSL(
+        uint i=thread_position_in_grid.x,t=i/2048;
+        float v=0.f;
+        for (uint k=0;k<8;k++) v=fma(mass[t*8+k],expert[(t*8+k)*2048+i%2048],v);
+        result[i]=v+common[i]/(1.f+exp(-gate[t]));
+    )MSL");
+    return kernel({expert,mass,shared,gate},{{n,2048}},{mx::float32},{n*2048,1,1},{256,1,1},
+                  {},std::nullopt,false,mx::Device::gpu)[0];
+}
+
+static std::pair<array,array> mixer(const Q4Matrix *hc,const Q4FeedForward *ffn,
+                                    const array& xn,const array& routes,int n) {
+    auto down=matvec(hc[0],xn,routes,n,1);
+    auto inject=mx::slice(down,{0,256},{n,260});
+    auto low=mx::multiply(mx::slice(down,{0,0},{n,256}),array(0.25f));
+    auto up=matvec(hc[1],mx::multiply(low,mx::sigmoid(low)),routes,n,1);
+    auto y=stream_mix(xn,up,n);
+    if (ffn) {
+        auto scores=matvec(ffn->router,y,routes,n,1);
+        auto selected=top8(scores,n);
+        auto expert=feed(ffn->experts,y,selected[0],n,8);
+        auto shared=feed(ffn->shared,y,routes,n,1);
+        auto gate=matvec(ffn->shared_gate,y,routes,n,1);
+        y=combine(expert,selected[1],shared,gate,n);
+    }
+    return {y,inject};
+}
+
 // Keep HC down/injection, SiLU, HC up, stream gating and optionally the
 // complete MoE in one graph. The CPU needs only the residual and four scales.
 int mix(const Q4Matrix *hc,const Q4FeedForward *ffn,const float *normalized,
@@ -206,24 +301,7 @@ int mix(const Q4Matrix *hc,const Q4FeedForward *ffn,const float *normalized,
     int zero[8]={};
     array routes(zero,{n},mx::int32);
     array xn(normalized,{n,8192},mx::float32);
-    auto down=matvec(hc[0],xn,routes,n,1);
-    auto inject=mx::slice(down,{0,256},{n,260});
-    auto low=mx::multiply(mx::slice(down,{0,0},{n,256}),array(0.25f));
-    auto up=matvec(hc[1],mx::multiply(low,mx::sigmoid(low)),routes,n,1);
-    auto gated=mx::reshape(mx::multiply(xn,mx::sigmoid(up)),{n,4,2048});
-    auto y=mx::multiply(mx::sum(gated,1),array(0.25f));
-    if (ffn) {
-        auto scores=matvec(ffn->router,y,routes,n,1);
-        // Stable ordering preserves the lower-ID tie break of select_experts.
-        auto ids=mx::slice(mx::argsort(mx::negative(scores),1),{0,0},{n,8});
-        auto mass=mx::softmax(mx::take_along_axis(scores,ids,1),1,true);
-        auto selected=mx::astype(mx::reshape(ids,{n*8}),mx::int32);
-        auto expert=feed(ffn->experts,y,selected,n,8);
-        auto weighted=mx::multiply(mx::reshape(expert,{n,8,2048}),mx::reshape(mass,{n,8,1}));
-        auto shared=feed(ffn->shared,y,routes,n,1);
-        auto gate=mx::sigmoid(matvec(ffn->shared_gate,y,routes,n,1));
-        y=mx::add(mx::sum(weighted,1),mx::multiply(shared,gate));
-    }
+    auto [y,inject]=mixer(hc,ffn,xn,routes,n);
     std::vector<array> outputs={y,inject};
     for (int i=0;i<count;i++) outputs.push_back(matvec(next[i],y,routes,n,1));
     mx::eval(outputs);
@@ -235,6 +313,99 @@ int mix(const Q4Matrix *hc,const Q4FeedForward *ffn,const float *normalized,
     return 0;
 } catch (const std::exception& e) {
     fprintf(stderr,"MLX mixer: %s\n",e.what());
+    return 1;
+}
+
+// Update the four residual streams and normalize each 2048-wide row.
+// One threadgroup owns a row, so the normalized input never visits the CPU.
+static std::vector<array> residual(const array& x,const array& y,const array& inject,
+                                   const unsigned short *norm,int n) {
+    static auto kernel=mx::fast::metal_kernel("cf_q4_residual",{"x","y","inject","gamma"},
+        {"updated","normalized"},R"MSL(
+        uint row=thread_position_in_grid.x/256, i=thread_position_in_grid.x%256;
+        float gain=2.f/(1.f+exp(-.25f*inject[row]));
+        float v[8],ss=0;
+        for (uint j=0;j<8;j++) {
+            uint k=i+256*j;
+            uint pos=row*2048+k;
+            v[j]=fma(gain,y[(row/4)*2048+k],x[pos]);
+            updated[pos]=v[j];
+            ss=fma(v[j],v[j],ss);
+        }
+        threadgroup float partial[8];
+        float part=simd_sum(ss);
+        if (i%32==0) partial[i/32]=part;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float sum=simd_sum(i%32<8 ? partial[i%32] : 0.f);
+        float scale=rsqrt(sum/2048.f+1e-6f);
+        for (uint j=0;j<8;j++) {
+            uint k=i+256*j;
+            float w=as_type<float>(uint(gamma[(row%4)*2048+k])<<16);
+            float z=v[j]*scale;
+            normalized[row*2048+k]=fma(z,w,z);
+        }
+    )MSL");
+    array weights(norm,{8192},mx::uint16);
+    return kernel({x,y,inject,weights},{{n,8192},{n,8192}},{mx::float32,mx::float32},
+                  {n*4*256,1,1},{256,1,1},{},std::nullopt,false,mx::Device::gpu);
+}
+
+// Each GGUF layer has immutable packed weights. Trace once per layer
+// and tile size so that decode reuses the graph and its constant arguments.
+using BlockFn=std::function<std::vector<array>(const std::vector<array>&)>;
+static std::vector<array> block_graph(const Q4MLXBlock *b,int n,const std::vector<array>& args) {
+    const auto& x=args[0];
+    const auto& input=args[1];
+    const auto& inject=args[2];
+    int zero[8]={};
+    array routes(zero,{n},mx::int32);
+    auto attention=matvec(b->output,input,routes,n,1);
+    auto h=residual(x,attention,inject,b->ffn_norm,n);
+    auto [ffn,scale]=mixer(b->ffn,b->feed,h[1],routes,n);
+    if (b->attn_norm) {
+        auto r=residual(h[0],ffn,scale,b->attn_norm,n);
+        auto [y,gates]=mixer(b->attn,nullptr,r[1],routes,n);
+        std::vector<array> outputs={r[0],y,gates};
+        for (int i=0;i<b->count;i++) outputs.push_back(matvec(b->next[i],y,routes,n,1));
+        return outputs;
+    } else {
+        auto gain=mx::multiply(mx::sigmoid(mx::multiply(scale,array(.25f))),array(2.f));
+        auto delta=mx::multiply(mx::reshape(gain,{n,4,1}),mx::reshape(ffn,{n,1,2048}));
+        auto result=mx::add(h[0],mx::reshape(delta,{n,8192}));
+        return {result};
+    }
+}
+
+// The CPU supplies attention values. Submit everything up to the next
+// recurrent update or KV lookup together, including both residuals.
+extern "C" int q4_mlx_block(const Q4MLXBlock *b,int n,const float *context,float *streams,
+                            float *injection,float *mixed,float **projected) try {
+    std::lock_guard lock(queue_lock);
+    auto start=profile ? Clock::now() : Clock::time_point{};
+    static std::map<std::tuple<const void *,const void *,int,int>,BlockFn> compiled;
+    auto& run=compiled[{b->feed,b->output.data,n,b->count}];
+    if (!run) {
+        run=mx::compile(BlockFn([block=*b,n](const std::vector<array>& args) {
+            return block_graph(&block,n,args);
+        }));
+    }
+    array x(streams,{n,8192},mx::float32),input(context,{n,4096},mx::float32);
+    array inject(injection,{n,4},mx::float32);
+    auto outputs=run({x,input,inject});
+    mx::eval(outputs);
+    if (b->attn_norm) {
+        const auto& y=outputs[1];
+        const auto& gates=outputs[2];
+        for (int i=0;i<b->count;i++)
+            memcpy(projected[i],outputs[i+3].data<float>(),n*b->next[i].rows*sizeof(float));
+        memcpy(mixed,y.data<float>(),n*2048*sizeof(float));
+        for (int i=0;i<n;i++) memcpy(injection+4*i,gates.data<float>()+i*gates.strides()[0],4*sizeof(float));
+    }
+    memcpy(streams,outputs[0].data<float>(),n*8192*sizeof(float));
+    block_stats.add(start,n);
+    return 0;
+} catch (const std::exception& e) {
+    fprintf(stderr,"MLX Qwen4 block: %s\n",e.what());
     return 1;
 }
 

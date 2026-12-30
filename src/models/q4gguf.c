@@ -238,6 +238,29 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
     return 0;
 }
 
+static int (*mlx_block)(const Q4MLXBlock *,int,const float *,float *,float *,float *,float **);
+
+static int finish(Q4Pending *p,int n,const void *down,const void *up,
+                  float *mixed,const void **next,int count,float **projected) {
+    Q4MLXBlock b={0};
+    b.output=matrix(p->projection);
+    b.feed=feed_forward+p->layer;
+    b.ffn[0]=matrix(p->down);
+    b.ffn[0].rows+=4;
+    b.ffn[1]=matrix(p->up);
+    b.ffn_norm=p->norm;
+    if (down) {
+        b.attn[0]=matrix(down);
+        b.attn[0].rows+=4;
+        b.attn[1]=matrix(up);
+        b.attn_norm=p->next_norm;
+        b.count=count;
+        for (int i=0;i<count;i++) b.next[i]=matrix(next[i]);
+    }
+    p->projection=NULL;
+    return mlx_block(&b,n,p->context,p->streams,p->injection,mixed,projected);
+}
+
 int q4_enable_mlx(void) {
     void *lib=dlopen("build/q4-mlx.dylib",RTLD_NOW|RTLD_LOCAL);
     if (!lib) { fprintf(stderr,"Cannot load Qwen4 MLX (make mlx): %s\n",dlerror()); return 1; }
@@ -257,6 +280,8 @@ int q4_enable_mlx(void) {
         f->shared[2]=matrix(weight(l,"ffn_down_shexp.weight",512,2048,0));
         for (int i=0;i<3;i++) f->experts[i]=matrix(banks[l][i]);
     }
+    mlx_block=dlsym(lib,"q4_mlx_block");
+    if (mlx_block && !getenv("CFLLM_Q4_MLX_SPLIT")) source.finish=finish;
     source.moe_layers=40;
     source.mix=mix;
     source.group=group;

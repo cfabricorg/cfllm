@@ -2,13 +2,16 @@
 extern "C" {
 #include "../src/kernels/ggml.h"
 }
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <cstdio>
 #include <cstdlib>
 #include <sys/mman.h>
 #include <unistd.h>
 
-static Q4Matrix matrix(int type,int rows,int cols,int banks) {
+static Q4Matrix matrix(int type,int rows,int cols,int banks,bool ranked=false) {
     long stride=gg_row_bytes(type,cols);
     long len=stride*rows*banks+getpagesize();
     auto p=(unsigned char *)mmap(nullptr,len,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
@@ -28,6 +31,7 @@ static Q4Matrix matrix(int type,int rows,int cols,int banks) {
     if (type==GG_F32) {
         auto f=(float *)data;
         for (int i=0;i<rows*cols;i++) f[i]=0;
+        if (ranked) for (int i=0;i<10;i++) f[i*cols]=float(i+1);
     }
     if (mprotect(p,len,PROT_READ)) abort();
     return {data,type,rows,cols,banks};
@@ -97,6 +101,122 @@ static void mixer(const Q4MLX *api) {
         }
         for (int i=0;i<2048;i++) check(b[t*2048+i],ref[i],-2);
     }
+    // Rank ten banks by increasing score and check the weighted top eight.
+    ff.router=matrix(GG_F32,256,2048,1,true);
+    for (int t=0;t<2;t++) {
+        x[t*8192]=x[t*8192+2048]=x[t*8192+4096]=x[t*8192+6144]=.5f;
+    }
+    if (api->mix(hc,nullptr,x,2,a,inject,nullptr,0,nullptr) ||
+        api->mix(hc,&ff,x,2,b,inject,nullptr,0,nullptr)) abort();
+    int ids[16],widths[]={8,8};
+    float weights[16],routed[4096];
+    for (int t=0;t<2;t++) {
+        float total=0;
+        for (int k=0;k<8;k++) {
+            ids[8*t+k]=9-k;
+            total+=weights[8*t+k]=expf(dot(ff.router,9-k,a+t*2048));
+        }
+        for (int k=0;k<8;k++) weights[8*t+k]/=total;
+    }
+    if (api->moe(ff.experts,a,2,ids,widths,weights,routed)) abort();
+    for (int t=0;t<2;t++) {
+        float h[32];
+        for (int j=0;j<32;j++) {
+            float g=dot(ff.shared[0],j,a+t*2048);
+            h[j]=g/(1+expf(-g))*dot(ff.shared[1],j,a+t*2048);
+        }
+        for (int i=0;i<2048;i++) check(b[t*2048+i],routed[t*2048+i]+.5f*dot(ff.shared[2],i,h),-8);
+    }
+
+    // Compare the batched graph with isolated projections and CPU
+    // residual/RMS normalization, both inside a chain and at a boundary.
+    unsigned short norm[8192];
+    for (int i=0;i<8192;i++) norm[i]=(i%2 ? 0x3d80 : 0xbd80);
+    Q4MLXBlock block={matrix(GG_Q8_0,2048,4096,1),{hc[0],hc[1]},
+                      {hc[0],hc[1]},{ff.shared[0]},&ff,norm,norm,1};
+    float ctx[8192],streams[16384],ref[16384],xn[16384],ys0[4096],gate0[8],pred[64];
+    float *result[]={ys0},*next[]={pred};
+    for (int n:{1,2,1}) for (int chain:{0,1}) {
+        block.attn_norm=chain ? norm : nullptr;
+        block.count=chain;
+        for (int i=0;i<8192;i++) ctx[i]=x[i]*.125f;
+        for (int i=0;i<16384;i++) streams[i]=ref[i]=x[i];
+        x[7]+=.01f; // Reuse compiled graphs with changed input.
+        for (int i=0;i<8;i++) gate0[i]=inject[i]=.25f*i-1;
+        if (api->project(&block.output,1,ctx,n,result)) abort();
+        for (int step=0;step<2;step++) {
+            for (int r=0;r<n*4;r++) {
+                float gain=2.f/(1+expf(-.25f*gate0[r]));
+                double ss=0;
+                for (int j=0;j<2048;j++) {
+                    float v=ref[r*2048+j]+=gain*ys0[r/4*2048+j];
+                    ss+=v*v;
+                }
+                float scale=1/sqrt(ss/2048+1e-6);
+                for (int i=r*2048;i<(r+1)*2048;i++)
+                    xn[i]=ref[i]*scale*(i%2 ? 1.0625f : .9375f);
+            }
+            if (!step && api->mix(hc,&ff,xn,n,ys0,gate0,nullptr,0,nullptr)) abort();
+        }
+        if (chain && api->mix(hc,nullptr,xn,n,ys0,gate0,ff.shared,1,next)) abort();
+        if (q4_mlx_block(&block,n,ctx,streams,inject,a,ys)) abort();
+        for (int i=0;i<n*8192;i++) check(streams[i],ref[i],-4);
+        if (chain) {
+            for (int i=0;i<n*2048;i++) check(a[i],ys0[i],-5);
+            for (int i=0;i<n*4;i++) check(inject[i],gate0[i],-6);
+            for (int i=0;i<n*32;i++) check(projected[i],pred[i],-7);
+        }
+    }
+}
+
+// Alternate the two paths within a process to reduce the effect of
+// competing GPU work. Use Unsloth's recurrent layer projection sizes
+// and eight resident experts. This is a block benchmark, not token timing.
+static void benchmark(const Q4MLX *api) {
+    Q4Matrix hc[]={matrix(GG_Q8_0,260,8192,1),matrix(GG_Q8_0,8192,256,1)};
+    Q4FeedForward ff={
+        matrix(GG_F32,256,2048,1),matrix(GG_F32,1,2048,1),
+        {matrix(GG_Q8_0,512,2048,1),matrix(GG_Q8_0,512,2048,1),matrix(GG_Q8_0,2048,512,1)},
+        {matrix(GG_IQ4_XS,512,2048,8),matrix(GG_IQ4_XS,512,2048,8),matrix(GG_Q5_K,2048,512,8)}
+    };
+    unsigned short norm[8192]={};
+    Q4MLXBlock block={matrix(GG_Q8_0,2048,4096,1),{hc[0],hc[1]},{hc[0],hc[1]},
+        {matrix(GG_Q8_0,8192,2048,1),matrix(GG_Q8_0,4096,2048,1),
+         matrix(GG_Q8_0,32,2048,1),matrix(GG_Q8_0,32,2048,1)},&ff,norm,norm,4};
+    float ctx[4096],x[8192],xn[8192],y[2048],inject[4],p[12352];
+    float *out[]={y},*next[]={p,p+8192,p+12288,p+12320};
+    for (int i=0;i<4096;i++) ctx[i]=((i*71)%57-28)/57.f;
+    auto run=[&](bool chain) {
+        for (int i=0;i<8192;i++) x[i]=ctx[i%4096];
+        for (int i=0;i<4;i++) inject[i]=.25f*i;
+        if (chain) {
+            if (q4_mlx_block(&block,1,ctx,x,inject,y,next)) abort();
+            return;
+        }
+        if (api->project(&block.output,1,ctx,1,out)) abort();
+        for (int step=0;step<2;step++) {
+            for (int r=0;r<4;r++) {
+                float gain=2.f/(1+expf(-.25f*inject[r])),ss=0;
+                for (int j=0;j<2048;j++) {
+                    float v=x[r*2048+j]+=gain*y[j];
+                    ss+=v*v;
+                }
+                float scale=1/sqrtf(ss/2048+1e-6f);
+                for (int i=r*2048;i<(r+1)*2048;i++) xn[i]=x[i]*scale;
+            }
+            if (api->mix(hc,step ? nullptr : &ff,xn,1,y,inject,block.next,step ? 4 : 0,next)) abort();
+        }
+    };
+    using Clock=std::chrono::steady_clock;
+    double us[2][51];
+    for (int i=-3;i<51;i++) for (int j=0;j<2;j++) {
+        int chain=(i+j)&1;
+        auto start=Clock::now();
+        run(chain);
+        if (i>=0) us[chain][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+    }
+    for (auto& row:us) std::sort(row,row+51);
+    printf("MLX block median: separate %.1f us, chained %.1f us (%.2fx)\n",us[0][25],us[1][25],us[0][25]/us[1][25]);
 }
 
 int main() {
@@ -131,5 +251,6 @@ int main() {
         for (int r=0;r<512;r++) check(a[t*512+r],ref[r],-1);
     }
     mixer(api);
+    if (getenv("CFLLM_Q4_MLX_BENCH")) benchmark(api);
     puts("MLX GGUF projections, mixers and routed experts passed");
 }

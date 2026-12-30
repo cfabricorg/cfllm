@@ -2,6 +2,14 @@
 #define CFLLM_Q4GGUF_H
 #include "gguf.h"
 
+// An attention result awaiting its output projection. All pointers
+// belong to the current forward pass or the immutable weight mapping.
+typedef struct {
+    const void *projection,*down,*up,*norm,*next_norm;
+    float *context,*streams,*injection;
+    int layer;
+} Q4Pending;
+
 // Sparse weights stay in their original GGML encoding for the process lifetime.
 typedef struct {
     int moe_layers;
@@ -9,6 +17,8 @@ typedef struct {
     int (*project)(const void *matrix,const float *x,float *out,int n,int rows,const int *pages);
     int (*mix)(const void *down,const void *up,int ffn,const float *normalized,
                int n,float *out,float *injection,const void **next,int count,float **projected);
+    int (*finish)(Q4Pending *pending,int n,const void *down,const void *up,
+                  float *mixed,const void **next,int count,float **projected);
     int (*group)(const void **matrices,int count,const float *x,int n,float **out);
     int (*moe)(int layer,const float *x,int n,const int *ids,const int *widths,
                const float *weights,float *out);
