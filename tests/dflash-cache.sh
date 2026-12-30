@@ -19,8 +19,8 @@ for attempt in $(seq 1 600); do
     sleep 0.1
 done
 chat() {
-    jq -nc --arg fn "$1" --arg prompt "$2" '{
-        model:"qwen4",temperature:0,max_tokens:8,
+    jq -nc --arg fn "$1" --arg prompt "$2" --argjson limit "${3:-8}" '{
+        model:"qwen4",temperature:0,max_tokens:$limit,
         tools:[{type:"function","function":{name:$fn,description:("Example tool. " * 24),
           parameters:{type:"object",properties:{}}}}],
         messages:[{role:"user",content:$prompt}]}' |
@@ -47,6 +47,17 @@ if [ "$method" = DFlash2 ]; then
     # in one target pass for this eight-token reply.
     grep -q '^DFlash2 used 1 history blocks' "$dir/server.log"
     grep -q '^DFlash2 blocks=1 proposed=6 accepted=6 corrections=0 bonus=1 tiles=1 ' "$dir/server.log"
+    # Keep the whole greedy proposal across a topic switch and a
+    # shorter retry. The next 24 outputs still require three target passes.
+    list='List the integers from 1 to 50, separated by commas. No other words.'
+    chat lookup "$list" 25 >"$dir/list"
+    chat lookup 'Name an animal.' >/dev/null
+    chat lookup "$list" 8 >/dev/null
+    chat lookup "$list" 25 >"$dir/long"
+    jq -es '.[0].choices == .[1].choices and .[1].timings.prompt_n == 0 and
+            .[1].usage.completion_tokens == 25' "$dir/list" "$dir/long" >/dev/null
+    grep -q '^DFlash2 used 3 history blocks' "$dir/server.log"
+    grep -q '^DFlash2 blocks=3 proposed=21 accepted=21 corrections=0 bonus=3 tiles=3 ' "$dir/server.log"
 fi
 chat search 'Say hello.' >"$dir/changed"
 jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/changed" >/dev/null
@@ -83,6 +94,6 @@ jq -es --arg method "$method" '.[0].usage.prompt_tokens_details.cached_tokens ==
     .[3].usage.prompt_tokens_details.cached_tokens == 0 and
     .[1].choices == .[3].choices' "$dir/first" "$dir/extended" "$dir/edit" "$dir/fresh" >/dev/null
 expected=8
-if [ "$method" = DFlash2 ]; then expected=11; fi
+if [ "$method" = DFlash2 ]; then expected=15; fi
 test "$(grep -c "^$method blocks=" "$dir/server.log")" = "$expected"
 echo "$method prompt reuse, edits and tool changes passed"
