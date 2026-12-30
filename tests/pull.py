@@ -44,6 +44,8 @@ requests = []
 with tempfile.TemporaryDirectory() as tmp, mock(Download) as http:
     listing = cli("pull", "--list", offline=True)
     rows = {line.split()[0]: line.split()[1:] for line in listing.splitlines()[1:]}
+    for bundle, size in (("overtone", "0.36"), ("clover:35b", "69"), ("qwen3.5-base:0.8b", "1.76")):
+        assert rows[bundle][0].startswith(size) and "/resolve/" in rows[bundle][1]
     assert rows["gemma4:31b-assistant"][1].endswith("/model.safetensors")
     for kind in ("mdlm", "bd3lm"):
         assert rows[f"qwen3-{kind}:0.6b"][1].endswith("/model.safetensors")

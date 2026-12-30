@@ -235,6 +235,7 @@ static const Command commands[]={
         "  Add files or directories to search. Use pull --list for download URLs.",list_models},
     {"pull","Download a model or list shortcuts","pull --list\n"
         "  cfllm pull URL|SHORTCUT [--sha256 HEX]\n"
+        "  cfllm pull overtone|clover:35b|qwen3.5-base:0.8b\n"
         "  cfllm pull OWNER/REPO[@REV] FILE [--sha256 HEX]\n"
         "  cfllm pull inkling:sq15 [PACK] [--tokenizer] [--verify] [--draft] [--check]\n"
         "  SQ15 downloads the pack and tokenizer. Supply PACK to reuse a local file.\n"

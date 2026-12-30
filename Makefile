@@ -132,7 +132,7 @@ cfllm: src/cli.h src/output.h src/vocabulary.h src/experts.h src/expert_reports.
 SERVER += src/capabilities.c
 SERVER += src/cli.c src/output.c src/console.c src/special.c src/vocabulary.c src/experts.c src/expert_reports.c src/bench.c src/pull.c src/list.c $(CFPKG)/sha256.c
 cfllm $(BUILD)/gptoss.dylib $(BUILD)/gptoss-test: src/kernels/ggml.h
-cfllm: src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
+cfllm: src/diffusion-pins.h src/pull.h src/models/gguf.h $(CFPKG)/sha256.h
 OBJECTS := $(CUDA) $(DENSE) $(QWEN4) $(QWEN3_OPS) $(JSON) $(ROUTE) $(TOML) $(STORIES) $(VERIFY) $(SHORTLIST) $(EXUO) $(LORA) $(DIFF) $(GPT_DRAFT)
 
 # Use the host compiler for the x86 and Arm intrinsics. Preserve the
