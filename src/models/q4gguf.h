@@ -28,6 +28,9 @@ typedef struct {
     void *(*clone)(void *cache);
     void (*state)(void *cache,float *history,float *memory,int release);
     int (*group)(const void **matrices,int count,const float *x,int n,float **out);
+    // Mixed GGML/BF16 Tensor group for the HIP plugin. Negative declination
+    // lets the caller keep its per-tensor CPU fallback.
+    int (*project_tensors)(const void *const *tensors,int count,const float *x,int n,float **out);
     int (*moe)(int layer,const float *x,int n,const int *ids,const int *widths,
                const float *weights,float *out);
     int (*delta)(void *state,const void *filter,const float *packed,const float *gate,

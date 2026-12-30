@@ -1,5 +1,6 @@
 // Qwen4-35B-A3B GGUF adapter for the native text decoder.
 #include "q4gguf.h"
+#include "safetensors.h"
 #include "qwen4.h"
 #include "../vocab.h"
 #include "../kernels/ggml.h"
@@ -191,6 +192,20 @@ static int group(const void **matrices,int count,const float *x,int n,float **ou
     return 0;
 }
 
+static int group_tensors(const void *const *tensors,int count,const float *x,int n,float **out) {
+    Q4Matrix m[4];
+    if (count<1 || count>4 || n<1 || n>8) return -1;
+    for (int i=0;i<count;i++) {
+        const Tensor *t=tensors[i];
+        if (!strcmp(t->dtype,"GGML")) m[i]=matrix((const Weight *)t->data);
+        else if (!strcmp(t->dtype,"BF16"))
+            m[i]=(Q4Matrix){(const unsigned char *)t->data,GG_BF16,(int)t->shape[0],(int)t->shape[1],1};
+        else return -1;
+    }
+    int rc=backend->project(m,count,x,n,out);
+    return rc>=0 ? rc : -1;
+}
+
 static int routed(int layer,const float *x,int n,const int *ids,const int *widths,
                   const float *weights,float *out) {
     Q4Matrix m[3];
@@ -234,6 +249,7 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
         return 1;
     }
     source.group=group;
+    source.project_tensors=group_tensors;
     source.moe=routed;
     source.delta=backend->delta;
     source.delta_copy=backend->delta_copy;
