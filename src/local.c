@@ -681,15 +681,22 @@ void diff_reply(int client,Diffusion *d,char *body,int chat,char **answer) {
     int bad=diff_generate(d,opt,prefix,suffix,diff_emit,&response);
     d->client=-1;
     if (bad || flash_emit(o,"",response.tail,&response.pending,1)) {
+        if (d->history) d->history->valid=d->history->used;
         if (!o->stream) fail(client,500,"Diffusion inference failed");
         goto done;
+    }
+    int cached=0;
+    if (d->history) {
+        DiffHistory *h=d->history;
+        cached=h->used;
+        memcpy(h->ids+cached,d->ids+cached,(h->valid-cached)*sizeof(int));
     }
     if (answer) {
         if (putchar('\n')==EOF || fflush(stdout)) goto done;
     } else if (!o->stream && send_text(client,headers)) goto done;
     GenerationTiming timing;
-    generation_timing(&timing,prefix+suffix,0,d->generated,0,start,d->first ? d->first : seconds(),seconds());
-    if (answer) report_chat_rates("chat",&timing,0,start,d->generated);
+    generation_timing(&timing,prefix+suffix,cached,d->generated,0,start,d->first ? d->first : seconds(),seconds());
+    if (answer) report_chat_rates("chat",&timing,cached,start,d->generated);
     finish_reply(o,prefix+suffix,d->generated,0,d->generated==opt.length ? "\"length\"" : "\"stop\"",usage,&timing);
     goto done;
 invalid:

@@ -168,9 +168,17 @@ int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit em
     for (int i=prefix;i<end;i++) d->ids[i]=d->mask;
     // The prompt may end mid-block. Freeze that partial prefix during
     // sampling, then rebuild the boundary block when it becomes history.
-    if (d->blocked) for (int i=0;i<prefix;i+=block) {
+    DiffHistory *h=d->history;
+    if (h) {
+        int i=0;
+        while (i+block<=prefix && i+block<=h->valid &&
+               !memcmp(h->ids+i,d->ids+i,block*sizeof(int))) i+=block;
+        h->used=h->valid=i;
+    }
+    if (d->blocked) for (int i=h ? h->used : 0;i<prefix;i+=block) {
         int n=prefix-i<block ? prefix-i : block;
         if (diff_score(d,i,n,0,0,0)) return 1;
+        if (h && n==block) h->valid=i+n;
     }
     int blocks=(opt.length+block-1)/block;
     int rounds=(opt.steps+blocks-1)/blocks;
@@ -203,6 +211,7 @@ int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit em
         if (d->blocked && finish<end) {
             int base=start-start%block;
             if (diff_score(d,base,finish-base,0,0,0)) return 1;
+            if (h) h->valid=finish;
         }
         start=finish;
     }
@@ -377,9 +386,12 @@ int diffusion_command(int argc,char **argv) {
             d->options.block,d->device_bytes,1000*(seconds()-start));
         if (serve) bad=diff_listen(d,port);
         else if (chat) {
+            DiffHistory history={0};
+            if (d->blocked && !d->causal && !getenv("CFLLM_NO_DIFF_CACHE")) d->history=&history;
             Console session={.interactive=1,.model=LOCAL_DIFFUSION,.diffusion=d,
                 .initial=count==2 ? args[1] : NULL,.system=system,.limit=opt.length};
             bad=console_chat(&session);
+            d->history=NULL;
         } else if (tune || test) bad=diff_tune(d,args[1],tune ? args[2] : NULL,epochs);
         else bad=run(d,args[1],infill,repeat);
     }

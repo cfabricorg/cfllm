@@ -145,6 +145,7 @@ int console_chat(const Console *c) {
                     if (!system) { rc=1; break; }
                 }
                 clear(history,count);
+                if (c->diffusion && c->diffusion->history) c->diffusion->history->valid=0;
                 count=0;
                 if (tty) fputs("Started a new conversation.\n",stderr);
                 continue;

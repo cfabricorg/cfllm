@@ -24,6 +24,12 @@ prompt. Use `/clear` to reset history, `/system TEXT` to change the system
 prompt, or `/bye` to quit. For a local A2D snapshot use
 `./cfllm diffusion chat DIR --mode block` or `--mode mdlm`.
 
+Terminal BD3LM chat reuses complete blocks when their token IDs match
+the start of the next turn. It recomputes the partial block and reports
+new and cached prompt tokens separately. `/clear` and `/system` reset reuse.
+Set `CFLLM_NO_DIFF_CACHE=1` for a cold comparison. HTTP requests and
+`run --repeat` always evaluate the entire prompt.
+
 ## Model selection
 
 | Shortcut | Download | Attention | Prompt plus output limit |

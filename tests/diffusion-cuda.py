@@ -35,11 +35,25 @@ def check(model, chat):
 parser = argparse.ArgumentParser()
 parser.add_argument("--causal", help="optional unmodified Qwen3-0.6B directory")
 options = parser.parse_args()
-conversation = subprocess.run(["./cfllm", "chat", "qwen3-bd3lm:0.6b"],
-                              input="What is 2 + 2?\n/clear\nWhat is 2 + 2?\n/bye\n",
-                              capture_output=True, text=True, timeout=300, check=True)
-assert conversation.stderr.count("BD3LM ") == 1
-assert conversation.stdout.count("4") >= 2, conversation.stdout
+def converse(cold):
+    env = os.environ.copy()
+    env.pop("CFLLM_NO_DIFF_CACHE", None)
+    if cold:
+        env["CFLLM_NO_DIFF_CACHE"] = "1"
+    p = subprocess.run(["./cfllm", "chat", "qwen3-bd3lm:0.6b", "--block-size", "8", "-n", "16"],
+                       input="What is 2 + 2?\nRepeat that answer.\n/clear\nWhat is 2 + 2?\n/bye\n",
+                       capture_output=True, text=True, timeout=300, check=True, env=env)
+    assert p.stderr.count("BD3LM ") == 1 and p.stdout.count("4") >= 2, p
+    counts = re.findall(r"(\d+) new prompt tokens, (\d+) cached", p.stderr)
+    assert len(counts) == 3, p.stderr
+    return p.stdout, [(int(a), int(b)) for a, b in counts]
+
+
+answer, warm = converse(False)
+control, cold = converse(True)
+assert answer == control and [(a+b, 0) for a, b in warm] == cold
+assert warm[0] == warm[2] and warm[0][1] == 0
+assert warm[1][1] >= warm[0][0]//8*8 > 0 and warm[1][1] % 8 == 0
 if options.causal:
     answers = []
     for block in ("7", "32"):

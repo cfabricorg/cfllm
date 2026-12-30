@@ -15,12 +15,17 @@ typedef struct {
     int id,position;
     float confidence;
 } DiffChoice;
+// Token identity for complete KV blocks owned by one terminal conversation.
+typedef struct {
+    int ids[DIFF_CONTEXT],valid,used;
+} DiffHistory;
 typedef struct Diffusion {
     Flash model;
     FlashTokens *tokens;
     TensorFile file;
     TinyDenoiser *tiny;
     DiffCuda *gpu;
+    DiffHistory *history;
     FlashHead *adapter;
     DiffOptions options;
     int mask,vocab,dim,context,blocked,causal;
