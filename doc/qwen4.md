@@ -398,6 +398,9 @@ On ARM64 CUDA, the standard Exuo Tensor Core profile processes 16 to 96
 prompt tokens together in multiples of eight. It takes the largest block
 that fits before the next checkpoint or final prediction. For example,
 a 45-token prompt can run as one 40-row block and a five-row final tile.
+Follow-ups start a full block at the first new token, even when the
+previous answer ended partway through a tile. A 25-token suffix after
+89 cached tokens therefore takes a 24-row block and one final row.
 Verification, partial tiles and MTP keep the eight-row limit. Precision
 and expert selection stay as configured.
 

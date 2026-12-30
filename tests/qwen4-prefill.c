@@ -45,8 +45,14 @@ static int prompt(QState *s,const int *ids,int rows,float *a,float *b) {
     if (!ref || !expected || !got || !q_prompt_enabled(s)) return 1;
     int tokens[Q_PROMPT_MAX];
     for (int i=0;i<rows;i++) tokens[i]=ids[i%16];
-    for (int i=0;i<rows;i+=Q_TILE)
-        if (q_tile(ref,tokens+i,Q_TILE,0,NULL,expected+i*DFLASH_FEATURES)<0) return 1;
+    // A follow-up can start at any position. Compare with the old
+    // schedule that split at the next absolute eight-token boundary.
+    for (int i=0;i<rows;) {
+        int n=Q_TILE-q_position(ref)%Q_TILE;
+        if (n>rows-i) n=rows-i;
+        if (q_tile(ref,tokens+i,n,0,NULL,expected+i*DFLASH_FEATURES)<0) return 1;
+        i+=n;
+    }
     if (q_prompt_block(s,tokens,rows,got) || !q_same_state(ref,s) ||
         memcmp(expected,got,rows*DFLASH_FEATURES*sizeof(float)) ||
         q_tile(ref,ids,3,1,a,NULL)<0 || q_tile(s,ids,3,1,b,NULL)<0 ||
