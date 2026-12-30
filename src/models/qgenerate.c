@@ -61,6 +61,7 @@ typedef struct {
 } Prefix;
 static _Thread_local Prefix tools,conversation[PROMPTS],reply;
 static _Thread_local unsigned long sequence;
+static _Thread_local int reply_prompt;
 
 // Move a finished decoder into the next turn on this worker. Keep the
 // prompt checkpoint intact if the client edits or retokenizes the answer.
@@ -73,6 +74,7 @@ void q_retain_reply(QGeneration *g) {
     reply.state=g->state;
     reply.draft=g->draft;
     reply.count=n;
+    reply_prompt=g->prompt;
     memcpy(reply.ids,g->history,n*sizeof(int));
     g->state=NULL;
     g->draft=NULL;
@@ -183,6 +185,10 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     g->draft=NULL;
     g->cached=g->retain && draft==!!reply.draft && matches(g,&reply,ids,n,draft) ?
         restore(g,&reply,draft,n) : 0;
+    // A retry can use the previous turn's committed inputs as guesses.
+    // The IDs remain valid until this worker retains its next reply.
+    int retry=draft && g->retain && reply_prompt==n && reply.count>n &&
+        !memcmp(reply.ids,ids,n*sizeof(int)) ? reply.count-n : 0;
     if (reply.count) {
         q_free(reply.state);
         dflash_free(reply.draft);
@@ -202,6 +208,12 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     int lookup=limit>2 && q_context-n>=2 &&
                (speculate ? q_on_cuda() && !g->mtp : !lookup_disabled && (q_on_cuda() || mlx_lookup));
     cf_lookup_init_scored(&g->lookup,sampling,lookup ? Q_TILE : 0);
+    if (retry) {
+        CfCopyDraft *copy=&g->lookup.copy;
+        copy->start=n;
+        copy->count=retry<CF_COPY_TOKENS ? retry : CF_COPY_TOKENS;
+        memcpy(copy->ids,reply.ids+n,copy->count*sizeof(int));
+    }
     g->history=NULL;
     g->retain=g->retain && n<PREFIX_LIMIT;
     if (g->lookup.width || g->retain) {
@@ -273,8 +285,15 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
 // A failed copy costs a full verifier tile. For the cheap DFlash2
 // drafter only skip the network for continuations already seen verbatim.
 // OVERTONE also benefits from Chapel's extrapolation of regular sequences.
-static int copy_block(QGeneration *g) {
-    if (!g->history || cf_lookup_plan(&g->lookup,g->history,g->pos,Q_TILE,
+static int copy_block(QGeneration *g,int remaining) {
+    if (!g->history) return 0;
+    // An earlier answer is only useful as long as every emitted ID
+    // matches. Include the anchor in the comparison and reserve a bonus.
+    int need=remaining<Q_TILE ? remaining-1 : Q_TILE-1;
+    CfCopyDraft *copy=&g->lookup.copy;
+    if (g->draft && copy->count &&
+        cf_copy_extend(copy,g->history,g->pos,g->lookup.ids+1,need)==need) return 1;
+    if (cf_lookup_plan(&g->lookup,g->history,g->pos,Q_TILE,
                                       q_vocab(),q_eos(),q_eos()+2)!=Q_TILE) return 0;
     if (g->overtone) return 1;
     for (int i=g->pos-Q_TILE;i>=0 && i>=g->pos-4096;i--)
@@ -311,7 +330,7 @@ static int verify_next(QGeneration *g,int anchor) {
         // A full-width Chapel match comes from a long repeated suffix
         // or a regular sequence. Keep exactly the same verifier, including
         // DFlash feature taps, so a failed copy can resume neural drafting.
-        copy=copy_block(g);
+        copy=copy_block(g,remaining);
         if (copy) {
             count=remaining<Q_TILE ? remaining-1 : Q_TILE-1;
             memcpy(g->guesses,g->lookup.ids+1,count*sizeof(int));

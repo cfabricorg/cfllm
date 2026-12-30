@@ -503,8 +503,12 @@ are enabled. Set `CFLLM_NO_DRAFT=1` to disable all speculation for a
 target-only comparison.
 
 DFlash2 can skip its five-layer draft for a long repeated continuation
-already present in this request. The CUDA verifier still checks every
-token, and DFlash2 receives the committed target features for the next block.
+already present in this request. On an immediate retry of an identical
+chat prompt, it can also propose up to 1,024 committed IDs from the
+worker's last retained turn. Each block needs an exact match through
+the latest emitted token. The CUDA verifier still checks every token
+and samples the target with the new request's settings. After a
+mismatch, DFlash2 resumes with the committed target features.
 
 DFlash2 switches to target-only generation if a window of eight CUDA
 tiles commits at most 11 tokens. Both FP32 and packed inputs use this

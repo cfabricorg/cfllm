@@ -30,7 +30,8 @@ def run(disabled):
             cases = [(40, 6, prompt), (23, 19, prompt)]
             if args.dflash:
                 # Exercise a less predictable continuation and a short tail.
-                cases.extend([(53, 17, "Describe a rainy day in a new city."),
+                rainy = "Describe a rainy day in a new city."
+                cases.extend([(53, 17, rainy), (53, 17, rainy), (32, 23, rainy),
                               (6, 42, "Explain long division.")])
             for limit, seed, prompt in cases:
                 body = dict(model=model, messages=[dict(role="user", content=prompt)],
@@ -41,9 +42,12 @@ def run(disabled):
         log.seek(0)
         pattern = (rb"DFlash2 blocks=\d+ proposed=(\d+) accepted=(\d+)" if args.dflash
                    else rb"proposed=(\d+) matched=(\d+)")
-        trace = re.findall(pattern, log.read())
+        report = log.read()
+        trace = re.findall(pattern, report)
         if args.dflash and not disabled:
             assert len(trace) == len(cases) and any(int(m) for _, m in trace), trace
+            assert b"DFlash2 used " in report, report
+            assert answers[2] == answers[3] and answers[3][0] != answers[4][0]
         proposed = sum(int(p) for p, _ in trace)
         assert bool(proposed) != disabled, (disabled, trace)
         print(model, "disabled" if disabled else "automatic", "proposals", proposed,
