@@ -947,11 +947,21 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
     constexpr int span=32,heads=2;
     int parts=(longest+span-1)/span;
     array q(queries,{n,8192},mx::float32),indices(lists,{n,stride},mx::int32);
-    auto partial=split({q,kv->keys,kv->values,indices},{{n,16,parts,264}},{mx::float32},
-                       {512/heads,parts,n},{128,1,1},{{"HEADS",heads},{"SPAN",span},{"STRIDE",stride}},
-                       std::nullopt,false,mx::Device::gpu);
-    auto y=merge({q,partial[0],array({parts},mx::int32)},{{n,4096}},{mx::float32},
-                 {n*512,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
+    // Cache the dispatch graph across layers and requests. KV storage
+    // and causal lists must stay inputs, never captured prefix constants.
+    static std::map<std::tuple<int,int,int>,BlockFn> compiled;
+    auto& run=compiled[{n,parts,stride}];
+    if (!run) {
+        run=mx::compile(BlockFn([=](const std::vector<array>& args) {
+            auto partial=split(args,{{n,16,parts,264}},{mx::float32},
+                               {512/heads,parts,n},{128,1,1},
+                               {{"HEADS",heads},{"SPAN",span},{"STRIDE",stride}},
+                               std::nullopt,false,mx::Device::gpu);
+            return merge({args[0],partial[0],array({parts},mx::int32)},{{n,4096}},{mx::float32},
+                         {n*512,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
+        }));
+    }
+    auto y=run({q,kv->keys,kv->values,indices});
     if (!out) {
         // The next projection consumes the lazy array in the same eval.
         kv->pending=std::move(y[0]);

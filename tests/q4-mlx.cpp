@@ -534,6 +534,11 @@ static void attention() {
     run(2048,8,true);
     run(4095,1,true);
     run(4088,8,true);
+    // A cached graph must consume live KV and query inputs.
+    values[0]+=3;
+    q[0]+=2;
+    run(255,1,false);
+    run(4088,8,true);
     lists[0]=1;
     lists[1]=100;
     if (!api->run(cache,99,1,q.data(),lists.data(),out.data()) ||
