@@ -147,7 +147,7 @@ static int previous_call(Json *j,size_t call,QTokens *t) {
     return bad;
 }
 
-static int message(Json *j,size_t msg,QTokens *t,int *last,int *start,int *prefix) {
+static int message(Json *j,size_t msg,QTokens *t,int *last,int *start,QChat *leading) {
     size_t r=json_get(j,msg,"role"), c=json_get(j,msg,"content");
     size_t calls=json_get(j,msg,"tool_calls");
     int assistant=equal(j,r,"assistant"), tool=equal(j,r,"tool");
@@ -170,6 +170,7 @@ static int message(Json *j,size_t msg,QTokens *t,int *last,int *start,int *prefi
         if (q_special(t,Q_THINK_END)) return 1;
         if (start) *start=t->count;
     } else if (q_text(t,user ? "user\n" : tool ? "tool\n" : "system\n")) return 1;
+    if (leading && user) leading->user_start=t->count;
     if (!assistant || !json_first(j,calls) || (c && !json_is(j,c,'n'))) {
         char *s=content(j,c);
         int bad=!s || q_text(t,assistant ? trim(s) : s);
@@ -181,7 +182,7 @@ static int message(Json *j,size_t msg,QTokens *t,int *last,int *start,int *prefi
     if (start) return t->count<=*start;
     *last=user || tool;
     if ((tool && q_text(t,"\n")) || q_special(t,Q_END) || q_text(t,"\n")) return 1;
-    if (prefix && !user && !assistant && !tool) *prefix=t->count;
+    if (leading && !user && !assistant && !tool) leading->prefix=t->count;
     return 0;
 }
 
@@ -204,13 +205,14 @@ static const char *render(QChat *chat,QTokens *t,const char *body,int target,int
         (chat->tools && definitions(chat,t)) || q_special(t,Q_END) || q_text(t,"\n"))
         return "Invalid function definitions";
     chat->prefix=t->count;
+    chat->user_start=0;
     size_t messages=json_get(j,1,"messages");
     int last=0,turn=0;
     for (size_t i=json_first(j,messages); i; i=json_next(j,messages,i),turn++) {
         int label=turn==target;
-        // Without tools, share only the leading system and developer messages.
-        int *prefix=!chat->tools && t->count==chat->prefix ? &chat->prefix : NULL;
-        if (message(j,i,t,&last,label ? start : NULL,prefix)) return "Invalid text message";
+        // Never extend a shared header across a previous user turn.
+        QChat *leading=!chat->tools && t->count==chat->prefix ? chat : NULL;
+        if (message(j,i,t,&last,label ? start : NULL,leading)) return "Invalid text message";
         if (label) return chat->thinking ? "Expected a non-thinking example" : NULL;
     }
     if (start) return "Missing assistant example";

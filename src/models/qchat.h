@@ -7,6 +7,8 @@ typedef struct {
     Json json;
     size_t tools;
     int thinking, prefix, json_calls, serial;
+    // End of the optional first user role marker, before any user text.
+    int user_start;
 } QChat;
 
 // Borrows body through response generation. Release chat.json with json_free.

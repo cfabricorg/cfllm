@@ -406,6 +406,12 @@ static void generate(Output *o,Story *s,QGeneration *g,QChat *chat,G4Chat *gc,Re
     }
 }
 
+static int chat_prefix(const QChat *chat,int client) {
+    if (client>=0 && chat->user_start && q_on_cuda() && !q_mtp_enabled())
+        return chat->user_start;
+    return chat->prefix;
+}
+
 void local_reply(int client, Story *s, char *json, int chat, const Sampling *defaults,int model,char **answer) {
     Request req;
     req.model=model;
@@ -438,7 +444,7 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         if (q_tokens(&t,q_context)) error="Cannot allocate tokenizer";
         else if (chat) error=q_chat(&c,&t,req.prompt);
         else if (q_text(&t,req.prompt)) error="Invalid prompt or context exceeded";
-        prompt=error ? -1 : q_begin(&g,t.ids,t.count,c.prefix,req.limit,&req.sampling,client);
+        prompt=error ? -1 : q_begin(&g,t.ids,t.count,chat_prefix(&c,client),req.limit,&req.sampling,client);
         if (prompt>0 && worker_memory && g.lookup.width) {
             cf_lookup_begin(&g.lookup,worker_memory,t.ids,t.count);
             CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
@@ -537,7 +543,7 @@ static int decision_chat(LocalScorer *s,const char *body,const Sampling *samplin
         QGeneration g={0};
         if (q_tokens(&t,q_context)) return -2;
         if (!q_chat(&chat,&t,body)) {
-            n=q_begin(&g,t.ids,t.count,chat.prefix,1,sampling,s->client);
+            n=q_begin(&g,t.ids,t.count,chat_prefix(&chat,s->client),1,sampling,s->client);
             if (n>0) {
                 if (q_next(&g,&piece)<0) n=-2;
                 q_end(&g);

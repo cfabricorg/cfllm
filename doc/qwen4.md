@@ -327,7 +327,10 @@ Normal mode can send thousands of tokens of tool definitions and project
 instructions before the first question. The target worker caches one
 matching tool template of up to 8,192 tokens. Without tools, the same
 slot can cache the leading system and developer messages across different
-questions. This checkpoint starts at 128 tokens and excludes user messages.
+questions. This checkpoint normally starts at 128 tokens. CUDA HTTP chat
+can also use an idle slot for a header of at least 16 tokens, through the
+first user role marker. It excludes user text and keeps long instructions
+across unrelated short questions.
 DFlash2 reuses both models’ prefixes. MTP reuses its KV
 rows and recomputes its last tile using the new request’s first uncached ID.
 

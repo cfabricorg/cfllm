@@ -37,6 +37,11 @@ def check_prefixes(port):
         assert cached + reply["timings"]["prompt_n"] == usage["prompt_tokens"]
         return reply["choices"], cached, usage["prompt_tokens"]
 
+    # A new first question can reuse the template and user role marker,
+    # regardless of how its first few words tokenize.
+    assert ask("Define photosynthesis.")[1] == 16
+    assert ask("Who painted Guernica?")[1] == 16
+
     instructions = "Use this list of colors. " + "red green blue " * 56
     assert ask("Which color is first?", instructions)[1] == 0
     assert ask("How many distinct colors are there?", instructions)[1] >= 128

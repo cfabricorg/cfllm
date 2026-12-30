@@ -136,8 +136,12 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
     int edge=cache ? (n-1)/Q_TILE*Q_TILE : 0;
     if (edge>PREFIX_LIMIT) edge=PREFIX_LIMIT;
     prefix-=prefix%Q_TILE;
-    if (prefix<PREFIX_MIN || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
-    if (edge<prefix+2*Q_TILE) edge=0;
+    // The standard Exuo header fills two tiles. Let it occupy an idle
+    // template slot without evicting long instructions or tool definitions.
+    int small=client>=0 && g->retain && tools.count<PREFIX_MIN;
+    if (prefix<(small ? 2*Q_TILE : PREFIX_MIN) || prefix>PREFIX_LIMIT || prefix>=n) prefix=0;
+    if (g->retain && n<=PREFIX_LIMIT && prefix<PREFIX_MIN) edge=n;
+    else if (edge<prefix+2*Q_TILE) edge=0;
     else if (g->retain && n<=PREFIX_LIMIT) edge=n;
     g->state=NULL;
     g->draft=NULL;

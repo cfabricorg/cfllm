@@ -95,7 +95,8 @@ int main(int argc, char **argv) {
         142709,846,198,9348,11,1806,0,220,17,18,142710,198,142709,73219,198,142732,142733};
     QChat c={0};
     if (q_chat(&c,&t,"{\"messages\":[{\"role\":\"user\",\"content\":\"Hello, world! 23\"}]}") ||
-        t.count!=30 || memcmp(t.ids,expected,sizeof(expected))) return 1;
+        t.count!=30 || c.prefix!=13 || c.user_start!=16 ||
+        memcmp(t.ids,expected,sizeof(expected))) return 1;
     json_free(&c.json);
     t.count=0;
     const char *text="Kubernetes 1. ¡Hola! 👋";
