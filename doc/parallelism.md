@@ -531,6 +531,13 @@ order, so the pool runs only the row dispatch. Run `make build/ggemm-test`
 and `CF_GGEMM_BENCH=1 build/ggemm-test` to compare against per-row dots.
 Add `CF_GGEMM_FULL=1` for full projection heights on ARM64.
 
+For grouped Flash attention on ARM64, NEON expands one F16 key and
+value per KV group. Query heads share the expanded rows. Gemma's
+portable FP32 path accumulates a contiguous value row at a time and
+advances the ring offset once per token. Run `make build/ggattention-test`
+and `CF_ATTENTION_BENCH=1 build/ggattention-test` for timings and a
+comparison against double-precision softmax.
+
 Qwen3.5 CPU recurrence waits for convolution before dispatching independent
 heads. Each worker calls `cf_flash_delta` on a private 128 by 128 state
 slice. The Chapel row loop computes the prediction before overwriting

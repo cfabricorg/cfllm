@@ -54,6 +54,40 @@ static void attend_f32_scalar(const float *q,const float *keys,const float *valu
     for (int j=0;j<width;j++) y[j]/=mass;
 }
 
+static void attend_row_scalar(const float *qbase,int qstep,int g,int d,
+                              const unsigned short *key16,const unsigned short *val16,
+                              float scale,float *peak,float *mass,float *y,int ystride) {
+    float key[256],val[256];
+#ifdef __aarch64__
+    if (!gg_neon_expand((const unsigned char *)key16,key,d,0) ||
+        !gg_neon_expand((const unsigned char *)val16,val,d,0))
+#endif
+    {
+        for (int i=0;i<d;i++) {
+            key[i]=gg_half((const unsigned char *)(key16+i));
+            val[i]=gg_half((const unsigned char *)(val16+i));
+        }
+    }
+    for (int k=0;k<g;k++) {
+        const float *q=qbase+(long)k*qstep;
+        float *yk=y+(long)k*ystride;
+        float z=0;
+        for (int j=0;j<d;j++) z+=q[j]*key[j];
+        z*=scale;
+        float pk=peak[k];
+        if (z>pk) {
+            float old=expf(pk-z);
+            mass[k]=mass[k]*old+1.0f;
+            peak[k]=z;
+            for (int j=0;j<d;j++) yk[j]=yk[j]*old+val[j];
+        } else {
+            float w=expf(z-pk);
+            mass[k]+=w;
+            for (int j=0;j<d;j++) yk[j]+=w*val[j];
+        }
+    }
+}
+
 #if defined(__x86_64__) && !defined(__CFABRIC__) && (defined(__GNUC__) || defined(__clang__))
 
 #include <immintrin.h>
@@ -455,34 +489,6 @@ static void attend_row_f16(const float *qbase,int qstep,int g,int d,
             for (;t+8<=d;t+=8)
                 _mm256_storeu_ps(yk+t,_mm256_fmadd_ps(_mm256_loadu_ps(val+t),wv_,_mm256_loadu_ps(yk+t)));
             for (;t<d;t++) yk[t]+=wv[k]*val[t];
-        }
-    }
-}
-
-static void attend_row_scalar(const float *qbase,int qstep,int g,int d,
-                              const unsigned short *key16,const unsigned short *val16,
-                              float scale,float *peak,float *mass,float *y,int ystride) {
-    float key[256],val[256];
-    for (int i=0;i<d;i++) {
-        key[i]=half((const unsigned char *)(key16+i));
-        val[i]=half((const unsigned char *)(val16+i));
-    }
-    for (int k=0;k<g;k++) {
-        const float *q=qbase+(long)k*qstep;
-        float *yk=y+(long)k*ystride;
-        float z=0;
-        for (int j=0;j<d;j++) z+=q[j]*key[j];
-        z*=scale;
-        float pk=peak[k];
-        if (z>pk) {
-            float old=expf(pk-z);
-            mass[k]=mass[k]*old+1.0f;
-            peak[k]=z;
-            for (int j=0;j<d;j++) yk[j]=yk[j]*old+val[j];
-        } else {
-            float w=expf(z-pk);
-            mass[k]+=w;
-            for (int j=0;j<d;j++) yk[j]+=w*val[j];
         }
     }
 }
@@ -1436,36 +1442,7 @@ void gg_attend_f32(const float *q,const float *keys,const float *values,
 void gg_attend_row(const float *qbase,int qstep,int g,int d,
                    const unsigned short *key16,const unsigned short *val16,
                    float scale,float *peak,float *mass,float *y,int ystride) {
-    float key[256],val[256];
-    for (int i=0;i<d;i++) {
-        unsigned hk=key16[i],hv=val16[i];
-        union { unsigned u; float f; } uk,uv;
-        unsigned ek=(hk>>10)&31,mk=hk&1023;
-        unsigned ev=(hv>>10)&31,mv=hv&1023;
-        if (!ek) { uk.f=(hk&32768 ? -0x1p-24f : 0x1p-24f)*(float)mk; }
-        else { uk.u=((hk&32768)<<16)|((ek==31?255:ek+112)<<23)|(mk<<13); }
-        if (!ev) { uv.f=(hv&32768 ? -0x1p-24f : 0x1p-24f)*(float)mv; }
-        else { uv.u=((hv&32768)<<16)|((ev==31?255:ev+112)<<23)|(mv<<13); }
-        key[i]=uk.f; val[i]=uv.f;
-    }
-    for (int k=0;k<g;k++) {
-        const float *q=qbase+(long)k*qstep;
-        float *yk=y+(long)k*ystride;
-        float z=0;
-        for (int j=0;j<d;j++) z+=q[j]*key[j];
-        z*=scale;
-        float pk=peak[k];
-        if (z>pk) {
-            float old=expf(pk-z);
-            mass[k]=mass[k]*old+1.0f;
-            peak[k]=z;
-            for (int j=0;j<d;j++) yk[j]=yk[j]*old+val[j];
-        } else {
-            float w=expf(z-pk);
-            mass[k]+=w;
-            for (int j=0;j<d;j++) yk[j]+=w*val[j];
-        }
-    }
+    attend_row_scalar(qbase,qstep,g,d,key16,val16,scale,peak,mass,y,ystride);
 }
 int gg_f16_expand(const unsigned char *src, float *out, int width, int bf16) {
     return gg_neon_expand(src,out,width,bf16);
