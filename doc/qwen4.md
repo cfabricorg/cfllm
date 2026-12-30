@@ -77,7 +77,8 @@ in one graph. Consecutive DeltaNet layers keep their convolution history
 and recurrent matrices on the GPU. Prefix snapshots share these buffers
 until a request advances. The CPU handles sparse embedding lookups and short attention
 scans. MLX handles dense and indexed attention when the tile size times
-the prefix length including the tile reaches 512. The decoder writes
+the prefix length including the tile reaches 512. Chained single-token
+decode switches at 256 positions because it skips the readback. The decoder writes
 directly to the shared key and value buffers. When block chaining is
 enabled, the output projection consumes attention on the GPU without a
 host copy or intervening synchronization. The unrestricted vocabulary head runs with the last layer.

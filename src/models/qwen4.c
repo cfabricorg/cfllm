@@ -1827,8 +1827,11 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     }
     // A short prefix costs less on CPU than a synchronous Metal launch.
     // The host and GPU read the same storage on either side of the cutoff.
-    if (kv->mlx_cache && n*(pos+n)>=512) {
-        int defer=l->pending && gguf_source->chain_attention;
+    // A chained decode avoids the synchronous readback, so it pays
+    // to move attention to Metal earlier than a standalone evaluation.
+    int defer=kv->mlx_cache && l->pending && gguf_source->chain_attention;
+    int cutoff=defer && n==1 ? 256 : 512;
+    if (kv->mlx_cache && n*(pos+n)>=cutoff) {
         if (gguf_source->attention->run(kv->mlx_cache,pos,n,queries,search ? selected : NULL,
                                         defer ? NULL : y)) return 1;
         if (defer) {

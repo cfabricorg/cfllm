@@ -290,18 +290,20 @@ static void attention_chain(const Q4MLXBlock& block) {
     float q[8192],x[8192],ref[8192],ctx[4096],gate[4],mixed[2048],p[12352];
     float *next[]={p,p+8192,p+12288,p+12320};
     for (int j=0;j<8192;j++) q[j]=(j%29-14)*.0625f;
-    auto run=[&](int chain) {
+    auto run=[&](int chain,int length) {
         for (int i=0;i<8192;i++) x[i]=q[i];
         for (int i=0;i<4;i++) gate[i]=.25f*i;
-        if (api->run(cache,2047,1,q,nullptr,chain ? nullptr : ctx)) abort();
+        if (api->run(cache,length-1,1,q,nullptr,chain ? nullptr : ctx)) abort();
         if (chain) {
             if (q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
         } else if (q4_mlx_block(&block,1,ctx,x,gate,mixed,next)) abort();
     };
-    run(0);
-    std::copy(x,x+8192,ref);
-    run(1);
-    for (int j=0;j<8192;j++) check(x[j],ref[j],-14);
+    for (int length:{256,384,2048}) {
+        run(0,length);
+        std::copy(x,x+8192,ref);
+        run(1,length);
+        for (int j=0;j<8192;j++) check(x[j],ref[j],-14);
+    }
     if (!q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
     if (getenv("CFLLM_Q4_MLX_BENCH")) {
         using Clock=std::chrono::steady_clock;
@@ -309,7 +311,7 @@ static void attention_chain(const Q4MLXBlock& block) {
         for (int i=0;i<51;i++) for (int j=0;j<2;j++) {
             int chain=(i+j)%2;
             auto start=Clock::now();
-            run(chain);
+            run(chain,2048);
             us[chain][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
         }
         for (auto& row:us) std::sort(row,row+51);
@@ -472,6 +474,9 @@ static void attention() {
     run(0,1,false);
     run(30,4,false);
     run(127,1,false);
+    run(254,1,false);
+    run(255,1,false);
+    run(383,1,false);
     run(63,8,false);
     run(511,1,false);
     run(2047,1,false);
