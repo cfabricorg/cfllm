@@ -4,6 +4,7 @@
 #include "../kernels/fcuda.h"
 #include "qwen4.h"
 #include "../kernels/dense.h"
+#include "../kernels/qwen4.h"
 #include "../kernels/ggml.h"
 #include "../kernels/ggdot.h"
 #include <math.h>
@@ -1506,7 +1507,7 @@ static void moe_experts(void *arg,int lane,int lanes) {
         view.data=b->eu.data+(long)e*b->eu.rows*b->eu.stride;
         view.slices=1;
         project_serial(s,scratch,&view,x,up,m);
-        for (int i=0;i<m*width;i++) gate[i]=gate[i]/(1+expf(-gate[i]))*up[i];
+        cf_swiglu(gate,up,m*width);
         view=b->ed;
         view.data=b->ed.data+(long)e*b->ed.rows*b->ed.stride;
         view.slices=1;
