@@ -724,9 +724,9 @@ check-chapel-tune: $(CF) | $(BUILD)
 	sh tests/chapel-tune.sh $(CF) $(BUILD)
 
 check-chapel-reference: $(BUILD)/chpl/libreference.a
-	sed 's/gpt_draft/cf_draft/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
+	sed -e 's/gpt_draft/cf_draft/g' -e 's/draft_width/fabric_draft_width/g' -e 's/gpt_winner/fabric_winner/g' src/kernels/gpt_draft.chpl >$(BUILD)/chpl/draft.chpl
 	$(CF) -c $(BUILD)/chpl/draft.chpl -o $(BUILD)/chpl/draft.o
-	sed -e 's/cf_verified_rows/fabric_verified_rows/g' -e 's/cf_draft_delay/fabric_draft_delay/g' src/kernels/verify.chpl >$(BUILD)/chpl/verify.chpl
+	sed 's/cf_/fabric_/g' src/kernels/verify.chpl >$(BUILD)/chpl/verify.chpl
 	$(CF) -c $(BUILD)/chpl/verify.chpl -o $(BUILD)/chpl/verify.o
 	sed 's/cf_vocab_pages/fabric_vocab_pages/g' src/kernels/shortlist.chpl >$(BUILD)/chpl/shortlist.chpl
 	$(CF) -c $(BUILD)/chpl/shortlist.chpl -o $(BUILD)/chpl/shortlist.o
