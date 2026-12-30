@@ -23,6 +23,9 @@ typedef struct {
     // Copy a resident recurrent state; returns 1 copied, 0 no device state, <0 error.
     int (*delta_copy)(void *dst,const void *src);
     void (*delta_free)(void *state);
+    // Fused hyper-connection mixer: down+inject, SiLU, up and stream mix.
+    int (*hc_mix)(const Q4Matrix *hc,const float *normalized,int n,
+                  float *out,float *injection);
 } Q4Backend;
 
 // Reserve dense projections first, then whole expert layers in order.

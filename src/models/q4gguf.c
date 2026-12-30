@@ -192,6 +192,14 @@ static int group(const void **matrices,int count,const float *x,int n,float **ou
     return 0;
 }
 
+static int mix_hc(const void *down,const void *up,const float *normalized,
+                  int n,float *out,float *injection) {
+    if (!backend->hc_mix) return -1;
+    Q4Matrix hc[]={matrix((const Weight *)down),matrix((const Weight *)up)};
+    hc[0].rows+=4;
+    return backend->hc_mix(hc,normalized,n,out,injection);
+}
+
 static int group_tensors(const void *const *tensors,int count,const float *x,int n,float **out) {
     Q4Matrix m[4];
     if (count<1 || count>4 || n<1 || n>8) return -1;
@@ -254,6 +262,7 @@ int q4_enable_hip(void *lib,int workers,int quiet) {
     source.delta=backend->delta;
     source.delta_copy=backend->delta_copy;
     source.delta_free=backend->delta_free;
+    source.hc_mix=backend->hc_mix ? mix_hc : NULL;
     if (!quiet) fprintf(stderr,"Qwen4 GGUF: HIP projections and %d/40 Q3_K/IQ4_XS expert layers on device 0\n",
                         source.moe_layers);
     return 0;

@@ -38,6 +38,8 @@ typedef struct {
                  int heads_gguf);
     int (*delta_copy)(void *dst,const void *src);
     void (*delta_free)(void *state);
+    int (*hc_mix)(const void *down,const void *up,const float *normalized,
+                  int n,float *out,float *injection);
     int (*embedding)(const void *matrix,int token,float *out);
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);

@@ -561,6 +561,10 @@ static int mix_block(int n,Layer *f,const char *block,float *x,float *mix,float 
     }
     if (block && gguf_source && gguf_source->mix)
         return gguf_source->mix(w[1].data,w[2].data,ffn,xn,n,mix,injection,NULL,0,NULL);
+    if (block && gguf_source && gguf_source->hc_mix) {
+        int rc=gguf_source->hc_mix(w[1].data,w[2].data,xn,n,mix,injection);
+        if (rc>=0) return rc;
+    }
     // The target resolves the consumer weights before launching the mixer.
     // Diagnostic, final-head and prediction-layer calls remain standalone.
     if (block && f->mixer) {

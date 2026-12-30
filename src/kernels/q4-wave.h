@@ -173,4 +173,28 @@ __global__ void delta_gate(float *y,const float *z,const float *norm) {
     }
 }
 
+// Hyper-connection mixing: first prepare 256 activated rows and extract
+// the four injection scales, then mix the four residual streams.
+__global__ void hc_prepare(const float *low,float *activated,float *inject,int n) {
+    int id=__cf_tid();
+    if (id>=n*256) return;
+    int t=id/256,j=id%256;
+    float z=low[t*260+j]*0.25f;
+    activated[t*256+j]=z/(1.f+cf_cuda_exp2(-1.44269504f*z));
+    if (j<4) inject[t*4+j]=low[t*260+256+j];
+}
+
+__global__ void hc_apply(const float *x,const float *gates,float *out,int n) {
+    int id=__cf_tid();
+    if (id>=n*2048) return;
+    int t=id/2048,j=id%2048,base=t*8192+j;
+    float sum=0.f;
+    #pragma unroll
+    for (int h=0;h<4;h++) {
+        int k=base+h*2048;
+        sum+=x[k]/(1.f+cf_cuda_exp2(-1.44269504f*gates[k]));
+    }
+    out[t*2048+j]=sum*0.25f;
+}
+
 }
