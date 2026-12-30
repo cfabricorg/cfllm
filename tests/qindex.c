@@ -4,6 +4,36 @@
 #include <stdio.h>
 #include <math.h>
 
+static int ranked_groups(void) {
+    // Compare every selected row against a full sort, including ties
+    // across the cutoff, adjacent floats and the last partial group.
+    enum { N=4097 };
+    float scores[N];
+    Choice sorted[N];
+    int rows[Q_VISIBLE+1],sizes[]={512,513,701,1324,4095,4096,4097};
+    unsigned rng=123;
+    for (int mode=0;mode<5;mode++) {
+        for (int i=0;i<N;i++) {
+            rng=rng*1664525u+1013904223u;
+            scores[i]=mode==0 ? (i%2 ? -0.0f : 0.0f) :
+                      mode==1 ? rng%9 : mode==2 ? 1.0f+(rng%8192)*0x1p-23f :
+                      mode==3 ? (int)(rng%37)-18 : (rng>>8)*1e-5f;
+        }
+        for (int s=0;s<sizeof(sizes)/sizeof(sizes[0]);s++) {
+            int n=sizes[s],tail=s%Q_GROUP;
+            for (int i=0;i<n;i++) sorted[i]=(Choice){scores[i],i,0};
+            qsort(sorted,n,sizeof(Choice),descending);
+            rows[Q_BUDGET+tail]=-1;
+            if (q_select(n*Q_GROUP+tail,scores,rows)!=Q_BUDGET+tail ||
+                rows[Q_BUDGET+tail]!=-1) return 1;
+            for (int i=0;i<Q_BUDGET;i++)
+                if (rows[i]!=sorted[i/Q_GROUP].id*Q_GROUP+i%Q_GROUP) return 1;
+            for (int i=0;i<tail;i++) if (rows[Q_BUDGET+i]!=n*Q_GROUP+i) return 1;
+        }
+    }
+    return 0;
+}
+
 static int selection(int tokens) {
     int groups=tokens/Q_GROUP;
     float *keys=calloc(groups*128,sizeof(float)), *scores=malloc(groups*sizeof(float));
@@ -53,7 +83,7 @@ static int tile_selection(void) {
 }
 
 int main(void) {
-    if (tile_selection()) return 1;
+    if (ranked_groups() || tile_selection()) return 1;
     for (int i=0; i<4; i++)
         if (selection(2052+i) || selection(Q_CONTEXT-i) || selection(Q_MAX_CONTEXT-i)) return 1;
     int rows[]={3,0,2};

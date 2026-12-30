@@ -431,6 +431,8 @@ check-safe: cfllm $(BUILD)/safe-fixture
 	cmp build/reference.txt build/safe.txt
 
 $(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test: src/speculative.h src/vocab.h $(VERIFY) $(SHORTLIST)
+$(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test \
+$(BUILD)/qwen4-logits $(BUILD)/attention-test $(BUILD)/vocab-test: src/models/qindex.h src/models/qtopk.h
 
 $(BUILD)/vocab-test: tests/vocab.c src/models/qwen4.c src/models/qwen4.h src/vocab.h src/speculative.h src/kernels/cuda/projection.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4) $(SHORTLIST) $(VERIFY)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/qwen4.c,$^)

@@ -97,7 +97,8 @@ and selected positions exactly on binary fractions. General FP32 reduction
 trees can round differently near tied scores. The earlier CUDA path took
 over at 16,384 groups (65,536 positions). Current ARM64 builds also use
 CUDA for 513–16,383 groups with the same reduction tree as the ARM64
-Chapel scorer. The top-512 heap remains on the host. See the
+Chapel scorer. The host selects the best 512 groups by stable radix sort
+through 4,096 groups and uses a heap for longer histories. See the
 [causal tile measurements](thor-reuse.md#compressed-key-reuse).
 
 [Seven alternating trials](chapel-score-thor.csv) isolate the compiler
