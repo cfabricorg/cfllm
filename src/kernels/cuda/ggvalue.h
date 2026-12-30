@@ -13,6 +13,11 @@ float gg_value(const unsigned char *w,unsigned type,unsigned j) {
     if (type==GG_F32) return ((const float *)w)[j];
     if (type==GG_F16) return cf_cuda_from_f16(((const unsigned short *)w)[j]);
     if (type==GG_BF16) return cf_cuda_from_bf16(((const unsigned short *)w)[j]);
+    if (type==GG_Q3_K) {
+        const unsigned char *p=w+(j/256)*110;
+        float d=cf_cuda_from_f16(*(const unsigned short *)(p+108));
+        return d*gg_q3_scale(p,j%256/16)*gg_q3_value(p,j%256);
+    }
     if (type==GG_Q1_0) {
         const unsigned char *p=w+(j/128)*18;
         float scale=cf_cuda_from_f16(*(const unsigned short *)p);

@@ -1,9 +1,9 @@
 #ifndef CFLLM_GGML_H
 #define CFLLM_GGML_H
-enum { GG_F32=0, GG_F16=1, GG_Q4_0=2, GG_Q4_1=3, GG_Q5_0=6, GG_Q5_1=7, GG_Q8_0=8, GG_Q4_K=12, GG_Q5_K=13, GG_Q6_K=14, GG_IQ4_NL=20, GG_IQ4_XS=23, GG_BF16=30, GG_Q1_0=41 };
+enum { GG_F32=0, GG_F16=1, GG_Q4_0=2, GG_Q4_1=3, GG_Q5_0=6, GG_Q5_1=7, GG_Q8_0=8, GG_Q3_K=11, GG_Q4_K=12, GG_Q5_K=13, GG_Q6_K=14, GG_IQ4_NL=20, GG_IQ4_XS=23, GG_BF16=30, GG_Q1_0=41 };
 // Width in elements. K blocks hold 256 values, including the last block.
 #ifdef CFLLM_HIP_KERNELS
-static __device__ inline
+static __host__ __device__ inline
 #else
 static inline
 #endif
@@ -19,6 +19,7 @@ long gg_row_bytes(int type,int width) {
     }
     if (type==GG_F16 || type==GG_BF16) return width*2L;
     if (width%256) return 0;
+    if (type==GG_Q3_K) return width/256*110L;
     return (width/256)*(type==GG_Q4_K ? 144L : type==GG_Q5_K ? 176L : type==GG_Q6_K ? 210 : 0);
 }
 
@@ -34,6 +35,30 @@ float iq4_level(unsigned i) {
     if (i<8) return i==4 ? -49.f : i==5 ? -35.f : i==6 ? -22.f : -10.f;
     if (i<12) return i==8 ? 1.f : i==9 ? 13.f : i==10 ? 25.f : 38.f;
     return i==12 ? 53.f : i==13 ? 69.f : i==14 ? 89.f : 113.f;
+}
+
+// Q3_K stores 32 mask bytes, 64 packed low bytes, 16 six-bit
+// scales and an FP16 multiplier. Each scale covers 16 values.
+#ifdef CFLLM_HIP_KERNELS
+static __device__ inline
+#else
+static inline
+#endif
+int gg_q3_scale(const unsigned char *p,int g) {
+    int lo=(p[96+g%8]>>(4*(g/8)))&15;
+    int hi=(p[104+g%4]>>(2*(g/4)))&3;
+    return lo+16*hi-32;
+}
+
+#ifdef CFLLM_HIP_KERNELS
+static __device__ inline
+#else
+static inline
+#endif
+int gg_q3_value(const unsigned char *p,int j) {
+    int g=j/32;
+    int lo=(p[32+j/128*32+j%32]>>(2*(g%4)))&3;
+    return lo-((p[j%32]&(1<<g)) ? 0 : 4);
 }
 
 #ifndef CFLLM_HIP_KERNELS

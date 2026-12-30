@@ -19,7 +19,8 @@ static Q4Matrix matrix(int type,int rows,int cols,int banks) {
     for (long i=0;i<rows*banks*cols/block;i++) {
         unsigned char *a=data+i*bytes;
         for (int j=0;j<bytes;j++) a[j]=i*23+j*67+55;
-        if (type==GG_Q6_K) a[209]=0x04;
+        if (type==GG_Q3_K) a[109]=0x08;
+        else if (type==GG_Q6_K) a[209]=0x04;
         else a[1]=0x0c;
         if (type==GG_Q4_K || type==GG_Q5_K) a[3]=0x13;
         if (type==GG_BF16) for (int j=1;j<bytes;j+=2) a[j]=0x3c;
@@ -57,7 +58,7 @@ static void mixer(const Q4MLX *api) {
     Q4FeedForward ff={
         matrix(GG_F32,256,2048,1),matrix(GG_F32,1,2048,1),
         {matrix(GG_Q8_0,32,2048,1),matrix(GG_Q8_0,32,2048,1),matrix(GG_Q8_0,2048,32,1)},
-        {matrix(GG_Q4_K,32,2048,10),matrix(GG_Q5_K,32,2048,10),matrix(GG_Q8_0,2048,32,10)}
+        {matrix(GG_Q3_K,32,2048,10),matrix(GG_Q5_K,32,2048,10),matrix(GG_Q8_0,2048,32,10)}
     };
     float x[2*8192],a[4096],b[4096],inject[8];
     for (int i=0;i<16384;i++) x[i]=((i*71)%57-28)/57.f;
@@ -103,7 +104,7 @@ int main() {
     if (!api) return 1;
     float x[4096],a[2048],b[2048],*out[]={a,b};
     for (int i=0;i<4096;i++) x[i]=((i*71)%57-28)/57.f;
-    int types[]={GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_BF16};
+    int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_BF16};
     for (int type:types) {
         Q4Matrix m[]={matrix(type,512,512,1),matrix(GG_Q8_0,32,512,1)};
         for (int n=1;n<=4;n*=2) {

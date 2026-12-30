@@ -171,6 +171,18 @@ int gg_neon_q4_dot(const unsigned char *p,int type,const float *x,int cols,float
             dot16(s,vreinterpretq_s8_u8(vld1q_u8(p+2)),x+i,d,0);
             dot16(s,vreinterpretq_s8_u8(vld1q_u8(p+18)),x+i+16,d,0);
         }
+    } else if (type==GG_Q3_K && !(cols%256)) {
+        for (int i=0;i<cols;i+=256,p+=110) {
+            float d=gg_half(p+108);
+            for (int g=0;g<16;g++) {
+                int lane=16*(g%2);
+                uint8x16_t v=vld1q_u8(p+32+32*(g/8)+lane);
+                v=vandq_u8(vshlq_u8(v,vdupq_n_s8(-2*((g/2)%4))),vdupq_n_u8(3));
+                uint8x16_t h=vtstq_u8(vld1q_u8(p+lane),vdupq_n_u8(1u<<(g/2)));
+                v=vsubq_u8(v,vbicq_u8(vdupq_n_u8(4),h));
+                dot16(s,vreinterpretq_s8_u8(v),x+i+16*g,d*gg_q3_scale(p,g),0);
+            }
+        }
     } else if ((type==GG_Q4_K || type==GG_Q5_K) && !(cols%256)) {
         int high=type==GG_Q5_K;
         for (int i=0;i<cols;i+=256,p+=high ? 176 : 144) {

@@ -76,6 +76,13 @@ inline float q4_value(const device uchar *p, uint j, int fmt) {
     if (fmt==0) return as_type<float>(uint(p[4*j]) | (uint(p[4*j+1])<<8) |
                            (uint(p[4*j+2])<<16) | (uint(p[4*j+3])<<24));
     uint g=j/32, i=j%32;
+    if (fmt==11) {
+        uint s=j/16;
+        uint lo=(p[96+s%8]>>(4*(s/8)))&15;
+        uint hi=(p[104+s%4]>>(2*(s/4)))&3;
+        int q=int((p[32+32*(g/4)+i]>>(2*(g%4)))&3)-((p[i]&(1u<<g)) ? 0 : 4);
+        return q4_half(p+108)*float(int(lo+16*hi)-32)*float(q);
+    }
     if (fmt==14) {
         uint h=j/128, k=g%4;
         uint lo=p[h*64+(k%2)*32+i]>>((k/2)*4);
@@ -142,7 +149,7 @@ array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repe
                                              {"y"},body,helpers);
     int block=32;
     switch (m.type) {
-    case GG_Q4_K: case GG_Q5_K: case GG_Q6_K: case GG_IQ4_XS: block=256; break;
+    case GG_Q3_K: case GG_Q4_K: case GG_Q5_K: case GG_Q6_K: case GG_IQ4_XS: block=256; break;
     case GG_Q8_0: case GG_IQ4_NL: case GG_F16: case GG_BF16: case GG_F32: break;
     default: throw std::runtime_error("unsupported GGML type for MLX");
     }

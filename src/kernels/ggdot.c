@@ -121,13 +121,24 @@ static float dot_q4_q5(const unsigned char *p, const float *x, int cols, int typ
 
 int gg_dot_supported(int type, int cols) {
     if (cols<=0) return 0;
-    if (type==GG_Q4_K || type==GG_Q5_K || type==GG_Q6_K) return cols%256==0;
+    if (type==GG_Q3_K || type==GG_Q4_K || type==GG_Q5_K || type==GG_Q6_K) return cols%256==0;
     if (type==GG_Q8_0 || type==GG_Q4_0 || type==GG_Q4_1 ||
         type==GG_Q5_0 || type==GG_Q5_1) return cols%32==0;
     return 0;
 }
 
 float gg_dot(const unsigned char *src, int type, const float *x, int cols) {
+    if (type==GG_Q3_K) {
+        float sum=0;
+        for (int i=0;i<cols;i+=256,src+=110) {
+            float d=gg_half(src+108);
+            for (int g=0;g<16;g++) {
+                float scale=d*gg_q3_scale(src,g);
+                for (int j=16*g;j<16*g+16;j++) sum+=scale*gg_q3_value(src,j)*x[i+j];
+            }
+        }
+        return sum;
+    }
     if (gg_avx2_available()) {
         if (type==GG_Q4_K) return gg_avx2_dot_q4k(src,x,cols);
         if (type==GG_Q6_K) return gg_avx2_dot_q6k(src,x,cols);

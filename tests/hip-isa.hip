@@ -2,6 +2,7 @@
 // Supply only the HIP builtins used by this kernel. This approximates the
 // runtime's shuffle lowering and does not check the HIP host launch ABI.
 #define __global__ __attribute__((global))
+#define __host__ __attribute__((host))
 #define __device__ __attribute__((device))
 struct Dim { unsigned x; };
 #define threadIdx Dim{__builtin_amdgcn_workitem_id_x()}
