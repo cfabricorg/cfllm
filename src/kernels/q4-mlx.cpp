@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -45,7 +46,7 @@ void report() {
     show("mixer + shared and routed experts",ffn_stats);
     show("projections",dense_stats);
     show("routed experts",moe_stats);
-    show("output head",head_stats);
+    show("output head and attached layers",head_stats);
 }
 
 // Metal no-copy buffers require page-aligned addresses and lengths. Keep
@@ -185,7 +186,7 @@ array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repe
     // as inputs so all layers of one shape reuse the same compiled kernel.
     using Fn=std::function<std::vector<array>(const std::vector<array>&)>;
     static std::map<std::tuple<int,int,int,int>,Fn> compiled;
-    int tile=m.banks>1 ? 1 : n%4==0 ? 4 : n%2==0 ? 2 : 1;
+    int tile=m.banks>1 ? 1 : n==8 && m.type==GG_Q8_0 ? 8 : n%4==0 ? 4 : n%2==0 ? 2 : 1;
     auto& run=compiled[{m.type,m.rows,n,tile}];
     if (!run) {
         int type=m.type,rows=m.rows;
@@ -277,7 +278,7 @@ static array combine(const array& expert,const array& mass,const array& shared,c
 static std::pair<array,array> mixer(const Q4Matrix *hc,const Q4FeedForward *ffn,
                                     const array& xn,const array& routes,int n) {
     auto down=matvec(hc[0],xn,routes,n,1);
-    auto inject=mx::slice(down,{0,256},{n,260});
+    auto inject=hc[0].rows==260 ? mx::slice(down,{0,256},{n,260}) : down;
     auto low=mx::multiply(mx::slice(down,{0,0},{n,256}),array(0.25f));
     auto up=matvec(hc[1],mx::multiply(low,mx::sigmoid(low)),routes,n,1);
     auto y=stream_mix(xn,up,n);
@@ -353,21 +354,35 @@ static std::vector<array> residual(const array& x,const array& y,const array& in
 // Each GGUF layer has immutable packed weights. Trace once per layer
 // and tile size so that decode reuses the graph and its constant arguments.
 using BlockFn=std::function<std::vector<array>(const std::vector<array>&)>;
+// Only the vocabulary mixer has no four-row injection tail.
+static bool output_head(const Q4MLXBlock *b) {
+    return b->count==1 && b->attn[0].rows==256;
+}
+
 static std::vector<array> block_graph(const Q4MLXBlock *b,int n,const std::vector<array>& args) {
     const auto& x=args[0];
     const auto& input=args[1];
     const auto& inject=args[2];
     int zero[8]={};
     array routes(zero,{n},mx::int32);
+    auto project_inputs=[&](const array& streams,const array& normalized) {
+        auto [y,gates]=mixer(b->attn,nullptr,normalized,routes,n);
+        std::vector<array> outputs={streams,y,gates};
+        for (int i=0;i<b->count;i++) outputs.push_back(matvec(b->next[i],y,routes,n,1));
+        return outputs;
+    };
+    if (!b->output.data) return project_inputs(x,input);
     auto attention=matvec(b->output,input,routes,n,1);
     auto h=residual(x,attention,inject,b->ffn_norm,n);
     auto [ffn,scale]=mixer(b->ffn,b->feed,h[1],routes,n);
     if (b->attn_norm) {
         auto r=residual(h[0],ffn,scale,b->attn_norm,n);
-        auto [y,gates]=mixer(b->attn,nullptr,r[1],routes,n);
-        std::vector<array> outputs={r[0],y,gates};
-        for (int i=0;i<b->count;i++) outputs.push_back(matvec(b->next[i],y,routes,n,1));
-        return outputs;
+        if (output_head(b)) {
+            auto last=mx::slice(r[1],{n-1,0},{n,8192});
+            auto mixed=mixer(b->attn,nullptr,last,routes,1).first;
+            return {matvec(b->next[0],mixed,routes,1,1)};
+        }
+        return project_inputs(r[0],r[1]);
     } else {
         auto gain=mx::multiply(mx::sigmoid(mx::multiply(scale,array(.25f))),array(2.f));
         auto delta=mx::multiply(mx::reshape(gain,{n,4,1}),mx::reshape(ffn,{n,1,2048}));
@@ -376,23 +391,167 @@ static std::vector<array> block_graph(const Q4MLXBlock *b,int n,const std::vecto
     }
 }
 
-// The CPU supplies attention values. Submit everything up to the next
-// recurrent update or KV lookup together, including both residuals.
-extern "C" int q4_mlx_block(const Q4MLXBlock *b,int n,const float *context,float *streams,
-                            float *injection,float *mixed,float **projected) try {
-    std::lock_guard lock(queue_lock);
-    auto start=profile ? Clock::now() : Clock::time_point{};
-    static std::map<std::tuple<const void *,const void *,int,int>,BlockFn> compiled;
-    auto& run=compiled[{b->feed,b->output.data,n,b->count}];
+static std::vector<array> run_block(const Q4MLXBlock *b,int n,const array& x,
+                                    const array& input,const array& inject) {
+    static std::map<std::tuple<const void *,const void *,int,int,bool>,BlockFn> compiled;
+    auto& run=compiled[{b->feed,b->output.data,n,b->count,output_head(b)}];
     if (!run) {
         run=mx::compile(BlockFn([block=*b,n](const std::vector<array>& args) {
             return block_graph(&block,n,args);
         }));
     }
-    array x(streams,{n,8192},mx::float32),input(context,{n,4096},mx::float32);
-    array inject(injection,{n,4},mx::float32);
-    auto outputs=run({x,input,inject});
+    return run({x,input,inject});
+}
+
+// Inputs are the 4 attention projections, followed by convolution history
+// and recurrent matrices. Keep the token loop causal within each tile.
+static std::vector<array> delta_graph(const Q4MLXDelta& d,int n,const std::vector<array>& args) {
+    static auto conv=mx::fast::metal_kernel("cf_q4_conv",{"qkv","filter","history"},
+        {"packed","next_history"},R"MSL(
+        uint j=thread_position_in_grid.x;
+        float3 h=float3(history[3*j],history[3*j+1],history[3*j+2]);
+        float4 w=as_type<float4>(uint4(*reinterpret_cast<const device ushort4 *>(filter+4*j))<<16);
+        for (uint t=0;t<N;t++) {
+            float u=qkv[8192*t+j];
+            float a=dot(float4(h,u),w);
+            packed[8192*t+j]=a/(1.f+exp(-a));
+            h=float3(h.yz,u);
+        }
+        next_history[3*j]=h.x;
+        next_history[3*j+1]=h.y;
+        next_history[3*j+2]=h.z;
+    )MSL");
+    // Normalize Q and K once per head. The GGUF groups value heads as
+    // two consecutive copies of the 16 query/key heads.
+    static auto prepare=mx::fast::metal_kernel("cf_q4_prepare",{"packed","alpha","beta","dt","slope"},
+        {"qk","factors"},R"MSL(
+        uint i=thread_position_in_grid.x,h=i/32,t=h/32,j=h%32;
+        float4 v=*reinterpret_cast<const device float4 *>(packed+8192*t+j*128+(i%32)*4);
+        float ss=simd_sum(dot(v,v))+1e-6f;
+        float scale=rsqrt(j<16 ? ss*128.f : ss);
+        *reinterpret_cast<device float4 *>(qk+4*i)=v*scale;
+        if (i%32==0) {
+            float u=alpha[h]+dt[j];
+            float step=max(u,0.f)+log1p(exp(-abs(u)));
+            factors[2*h]=exp(slope[j]*step);
+            factors[2*h+1]=1.f/(1.f+exp(-beta[h]));
+        }
+    )MSL");
+    // One SIMD group per 128-wide state row. Four FP32 values per
+    // lane stay live across all prompt tokens, with one final store.
+    static auto update=mx::fast::metal_kernel("cf_q4_update",{"packed","qk","factors","memory"},
+        {"raw","next_memory"},R"MSL(
+        uint i=thread_position_in_grid.x,row=i/32,h=row/128;
+        float4 state=*reinterpret_cast<const device float4 *>(memory+4*i);
+        for (uint t=0;t<N;t++) {
+            uint at=t*4096+(h%16)*128+(i%32)*4;
+            float4 q=*reinterpret_cast<const device float4 *>(qk+at);
+            float4 k=*reinterpret_cast<const device float4 *>(qk+at+2048);
+            float2 f=*reinterpret_cast<const device float2 *>(factors+2*(t*32+h));
+            float pred=simd_sum(dot(state,k));
+            float delta=(packed[t*8192+4096+row]-f.x*pred)*f.y;
+            state=fma(state,float4(f.x),k*delta);
+            float value=simd_sum(dot(state,q));
+            if (i%32==0) raw[t*4096+row]=value;
+        }
+        *reinterpret_cast<device float4 *>(next_memory+4*i)=state;
+    )MSL");
+    static auto gate=mx::fast::metal_kernel("cf_q4_delta_gate",{"raw","z","norm"},{"context"},R"MSL(
+        uint i=thread_position_in_grid.x;
+        float4 v=*reinterpret_cast<const device float4 *>(raw+4*i);
+        float4 g=*reinterpret_cast<const device float4 *>(z+4*i);
+        float4 w=*reinterpret_cast<const device float4 *>(norm+4*(i%32));
+        float scale=rsqrt(simd_sum(dot(v,v))/128.f+1e-6f);
+        *reinterpret_cast<device float4 *>(context+4*i)=v*scale*w/(1.f+exp(-g));
+    )MSL");
+    array filter(d.filter,{32768},mx::uint16),dt(d.dt,{32},mx::float32);
+    array norm(d.norm,{128},mx::float32),slope(d.slope,{32},mx::float32);
+    auto packed=conv({args[0],filter,args[4]},{{n,8192},{24576}},{mx::float32,mx::float32},
+                     {8192,1,1},{128,1,1},{{"N",n}},std::nullopt,false,mx::Device::gpu);
+    auto keys=prepare({packed[0],args[2],args[3],dt,slope},{{n,4096},{n,64}},{mx::float32,mx::float32},
+                      {n*1024,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
+    auto state=update({packed[0],keys[0],keys[1],args[5]},{{n,4096},{524288}},{mx::float32,mx::float32},
+                      {4096*32,1,1},{128,1,1},{{"N",n}},std::nullopt,false,mx::Device::gpu);
+    auto y=gate({state[0],args[1],norm},{{n,4096}},{mx::float32},
+                {n*1024,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
+    return {y[0],packed[1],state[1]};
+}
+
+struct DeltaCache {
+    array history,memory;
+};
+
+// Array handles share evaluated buffers. A later update replaces only
+// the active request's handles, preserving the cached prefix.
+extern "C" void *q4_mlx_clone(void *cache) {
+    std::lock_guard lock(queue_lock);
+    return new(std::nothrow) DeltaCache(*static_cast<DeltaCache *>(cache));
+}
+
+extern "C" void q4_mlx_state(void *cache,float *history,float *memory,int release) {
+    std::lock_guard lock(queue_lock);
+    auto *s=static_cast<DeltaCache *>(cache);
+    if (history) memcpy(history,s->history.data<float>(),24576*sizeof(float));
+    if (memory) memcpy(memory,s->memory.data<float>(),524288*sizeof(float));
+    if (release) delete s;
+}
+
+// The last block projects the next full-attention inputs or returns
+// streams to the CPU for the layer-one embedding or vocabulary head.
+extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
+                            const float *context,float *streams,float *injection,
+                            float *mixed,float **projected) try {
+    std::lock_guard lock(queue_lock);
+    if (depth<0 || depth>3 || n<1 || n>8) return 1;
+    auto start=profile ? Clock::now() : Clock::time_point{};
+    bool first=!blocks->output.data;
+    if (first && !depth) return 1;
+    array x(streams,{n,8192},mx::float32),input(context,{n,first ? 8192 : 4096},mx::float32);
+    float zero[32]={};
+    array inject(first ? zero : injection,{n,4},mx::float32);
+    std::vector<array> states;
+    for (int j=0;j<depth;j++) {
+        const auto& d=delta[j];
+        const auto& block=blocks[j];
+        if (!d.cache || block.count!=4 || !block.attn_norm ||
+            block.next[0].rows!=8192 || block.next[1].rows!=4096 ||
+            block.next[2].rows!=32 || block.next[3].rows!=32) return 1;
+        auto y=run_block(&block,n,x,input,inject);
+        auto *cache=static_cast<DeltaCache *>(*d.cache);
+        if (!cache) {
+            cache=new DeltaCache{array(d.history,{24576},mx::float32),
+                                 array(d.memory,{524288},mx::float32)};
+            *d.cache=cache;
+        }
+        static std::map<std::pair<const void *,int>,BlockFn> compiled;
+        auto& run=compiled[{d.filter,n}];
+        if (!run) {
+            Q4MLXDelta weights={d.filter,d.norm,d.dt,d.slope};
+            run=mx::compile(BlockFn([weights,n](const std::vector<array>& args) {
+                return delta_graph(weights,n,args);
+            }));
+        }
+        auto result=run({y[3],y[4],y[5],y[6],cache->history,cache->memory});
+        x=y[0];
+        inject=y[2];
+        input=result[0];
+        states.push_back(result[1]);
+        states.push_back(result[2]);
+    }
+    const Q4MLXBlock *b=blocks+depth;
+    auto outputs=run_block(b,n,x,input,inject);
+    outputs.insert(outputs.end(),states.begin(),states.end());
     mx::eval(outputs);
+    for (int j=0;j<depth;j++) {
+        auto *cache=static_cast<DeltaCache *>(*delta[j].cache);
+        cache->history=states[2*j];
+        cache->memory=states[2*j+1];
+    }
+    if (output_head(b)) {
+        memcpy(projected[0],outputs[0].data<float>(),b->next[0].rows*sizeof(float));
+        head_stats.add(start,1);
+        return 0;
+    }
     if (b->attn_norm) {
         const auto& y=outputs[1];
         const auto& gates=outputs[2];
@@ -407,6 +566,11 @@ extern "C" int q4_mlx_block(const Q4MLXBlock *b,int n,const float *context,float
 } catch (const std::exception& e) {
     fprintf(stderr,"MLX Qwen4 block: %s\n",e.what());
     return 1;
+}
+
+extern "C" int q4_mlx_block(const Q4MLXBlock *b,int n,const float *context,float *streams,
+                            float *injection,float *mixed,float **projected) {
+    return q4_mlx_chain(b,nullptr,0,n,context,streams,injection,mixed,projected);
 }
 
 int moe(const Q4Matrix *m,const float *x,int n,const int *ids,const int *widths,

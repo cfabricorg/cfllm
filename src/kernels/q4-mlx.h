@@ -19,4 +19,25 @@ extern "C"
 #endif
 int q4_mlx_block(const Q4MLXBlock *block,int n,const float *context,float *streams,
                  float *injection,float *mixed,float **projected);
+
+// Each recurrent layer consumes QKV, Z, alpha and beta in that order.
+// The host state is imported on first use and on prefix restoration.
+typedef struct {
+    const unsigned short *filter;
+    const float *norm,*dt;
+    const double *slope;
+    const float *history,*memory;
+    void **cache;
+} Q4MLXDelta;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
+                 const float *context,float *streams,float *injection,float *mixed,float **projected);
+void *q4_mlx_clone(void *cache);
+void q4_mlx_state(void *cache,float *history,float *memory,int release);
+#ifdef __cplusplus
+}
+#endif
 #endif

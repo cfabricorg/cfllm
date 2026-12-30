@@ -4,6 +4,7 @@ extern "C" {
 }
 #include <algorithm>
 #include <chrono>
+#include <vector>
 #include <cmath>
 #include <initializer_list>
 #include <cstdio>
@@ -159,6 +160,14 @@ static void mixer(const Q4MLX *api) {
             if (!step && api->mix(hc,&ff,xn,n,ys0,gate0,nullptr,0,nullptr)) abort();
         }
         if (chain && api->mix(hc,nullptr,xn,n,ys0,gate0,ff.shared,1,next)) abort();
+        if (chain) {
+            // The vocabulary mixer omits injection rows and projects
+            // only the final token of the prompt tile.
+            Q4MLXBlock head=block;
+            head.attn[0].rows=256;
+            if (q4_mlx_block(&head,n,ctx,streams,inject,nullptr,ys)) abort();
+            for (int i=0;i<32;i++) check(projected[i],pred[(n-1)*32+i],-12);
+        }
         if (q4_mlx_block(&block,n,ctx,streams,inject,a,ys)) abort();
         for (int i=0;i<n*8192;i++) check(streams[i],ref[i],-4);
         if (chain) {
@@ -166,6 +175,85 @@ static void mixer(const Q4MLX *api) {
             for (int i=0;i<n*4;i++) check(inject[i],gate0[i],-6);
             for (int i=0;i<n*32;i++) check(projected[i],pred[i],-7);
         }
+    }
+}
+
+// Reference the recurrent math independently, including GGUF head order.
+// Compare continuation both with a resident cache and after a prefix copy.
+static void recurrent(const Q4MLX *api,const Q4MLXBlock& block) {
+    Q4MLXBlock blocks[]={block,block};
+    blocks[1].attn_norm=nullptr;
+    blocks[1].count=0;
+    unsigned short filter[32768];
+    float norm[128],dt[32];
+    double slope[32];
+    for (int i=0;i<32768;i++) filter[i]=0x3d80+(i%4)*128;
+    for (int i=0;i<128;i++) norm[i]=.6f+i*.001f;
+    for (int i=0;i<32;i++) { dt[i]=i*.01f; slope[i]=-.1-i*.02; }
+    std::vector<float> memory(524288),history(24576);
+    for (int i=0;i<524288;i++) memory[i]=(i%73-36)*.001f;
+    for (int i=0;i<24576;i++) history[i]=(i%41-20)*.012f;
+    auto mem=memory,hist=history;
+    void *cache=nullptr,*prefix=nullptr;
+    Q4MLXDelta d={filter,norm,dt,slope,hist.data(),mem.data(),&cache};
+    float ctx[16384],x[16384],ref[16384],gate[8],inj[8],y[4096],p[24704];
+    for (int n:{2,1,1}) {
+        // The first recurrent layer starts with normalized streams.
+        // Subsequent layers start with a projected attention result.
+        blocks[0].output.data=n==2 ? nullptr : block.output.data;
+        for (int i=0;i<n*8192;i++) ctx[i]=(i%41-20)*.02f;
+        for (int i=0;i<n*8192;i++) x[i]=ref[i]=(i%91-45)*.01f;
+        for (int i=0;i<n*4;i++) gate[i]=inj[i]=.2f*i;
+        float *next[]={p,p+n*8192,p+n*12288,p+n*12320};
+        if (q4_mlx_chain(blocks,&d,1,n,ctx,x,gate,nullptr,nullptr)) abort();
+        if (n==2) {
+            if (api->mix(block.attn,nullptr,ctx,n,y,inj,block.next,4,next)) abort();
+        } else if (q4_mlx_block(blocks,n,ctx,ref,inj,y,next)) abort();
+        for (int t=0;t<n;t++) {
+            float *row=p+t*8192;
+            for (int i=0;i<8192;i++) {
+                float *h=history.data()+i*3;
+                float z=h[0]*.0625f+h[1]*.125f+h[2]*.25f+row[i]*.5f;
+                h[0]=h[1]; h[1]=h[2]; h[2]=row[i];
+                row[i]=z/(1+expf(-z));
+            }
+            for (int h=0;h<32;h++) {
+                float *q=row+h%16*128,*k=q+2048,*v=row+4096+h*128;
+                float *out=ctx+t*4096+h*128,*z=next[1]+t*4096+h*128;
+                double decay=exp(slope[h]*log1p(exp(next[2][32*t+h]+dt[h])));
+                double beta=1/(1+exp(-next[3][32*t+h]));
+                double qq=1e-6,kk=1e-6,ss=0;
+                for (int i=0;i<128;i++) { qq+=q[i]*q[i]; kk+=k[i]*k[i]; }
+                for (int j=0;j<128;j++) {
+                    float *w=memory.data()+h*16384+j*128;
+                    double pred=0,value=0;
+                    for (int i=0;i<128;i++) pred+=w[i]*k[i];
+                    double delta=(v[j]-decay*pred/sqrt(kk))*beta/sqrt(kk);
+                    for (int i=0;i<128;i++) {
+                        w[i]=decay*w[i]+delta*k[i];
+                        value+=q[i]*w[i];
+                    }
+                    out[j]=value/sqrt(qq*128);
+                    ss+=out[j]*out[j];
+                }
+                for (int i=0;i<128;i++)
+                    out[i]=out[i]*norm[i]/sqrt(ss/128+1e-6)/(1+exp(-z[i]));
+            }
+        }
+        if (q4_mlx_block(blocks+1,n,ctx,ref,inj,nullptr,nullptr)) abort();
+        for (int i=0;i<n*8192;i++) check(x[i],ref[i],-9);
+        if (prefix) {
+            // The snapshot must still contain the prior tile's state.
+            std::vector<float> prior(524288),prev(24576);
+            q4_mlx_state(prefix,prev.data(),prior.data(),1);
+            if (prev!=hist || prior!=mem) abort();
+            prefix=nullptr;
+        }
+        if (n==2 && !(prefix=q4_mlx_clone(cache))) abort();
+        q4_mlx_state(cache,hist.data(),mem.data(),n==1);
+        if (n==1) cache=nullptr;
+        for (int i=0;i<24576;i++) check(hist[i],history[i],-10);
+        for (int i=0;i<524288;i++) check(mem[i],memory[i],-11);
     }
 }
 
@@ -183,6 +271,8 @@ static void benchmark(const Q4MLX *api) {
     Q4MLXBlock block={matrix(GG_Q8_0,2048,4096,1),{hc[0],hc[1]},{hc[0],hc[1]},
         {matrix(GG_Q8_0,8192,2048,1),matrix(GG_Q8_0,4096,2048,1),
          matrix(GG_Q8_0,32,2048,1),matrix(GG_Q8_0,32,2048,1)},&ff,norm,norm,4};
+    recurrent(api,block);
+    if (!getenv("CFLLM_Q4_MLX_BENCH")) return;
     float ctx[4096],x[8192],xn[8192],y[2048],inject[4],p[12352];
     float *out[]={y},*next[]={p,p+8192,p+12288,p+12320};
     for (int i=0;i<4096;i++) ctx[i]=((i*71)%57-28)/57.f;
@@ -222,12 +312,12 @@ static void benchmark(const Q4MLX *api) {
 int main() {
     auto api=q4_mlx_init();
     if (!api) return 1;
-    float x[4096],a[2048],b[2048],*out[]={a,b};
+    float x[4096],a[4096],b[4096],*out[]={a,b};
     for (int i=0;i<4096;i++) x[i]=((i*71)%57-28)/57.f;
     int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_BF16};
     for (int type:types) {
         Q4Matrix m[]={matrix(type,512,512,1),matrix(GG_Q8_0,32,512,1)};
-        for (int n=1;n<=4;n*=2) {
+        for (int n=1;n<=8;n*=2) {
             if (api->project(m,2,x,n,out)) return 1;
             for (int j=0;j<2;j++) for (int i=0;i<n*m[j].rows;i++)
                 check(out[j][i],dot(m[j],i%m[j].rows,x+(i/m[j].rows)*512),m[j].type);
@@ -251,6 +341,6 @@ int main() {
         for (int r=0;r<512;r++) check(a[t*512+r],ref[r],-1);
     }
     mixer(api);
-    if (getenv("CFLLM_Q4_MLX_BENCH")) benchmark(api);
-    puts("MLX GGUF projections, mixers and routed experts passed");
+    benchmark(api);
+    puts("MLX GGUF projections, mixers, routed experts and recurrent state passed");
 }
