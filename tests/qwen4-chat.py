@@ -52,19 +52,20 @@ def check_prefixes(port):
     document = instructions + "Which color is last?"
     cold, cached, size = ask(document)
     assert cached == 0
-    tides, _, tide_size = ask("Explain tides.", temperature=0)
+    weather = "Describe a rainy day in a new city."
+    greedy, _, weather_size = ask(weather, temperature=0)
     italy, _, italy_size = ask("What is the capital of Italy?")
     warm, cached, _ = ask(document)
     assert cached == size and warm == cold, (cached, size, cold, warm)
-    assert ask("Explain tides.", temperature=0) == (tides, tide_size, tide_size)
+    assert ask(weather, temperature=0) == (greedy, weather_size, weather_size)
     assert ask("What is the capital of Italy?") == (italy, italy_size, italy_size)
     # A sampled retry can reject the greedy draft. Compare with the
     # same seed after both short slots have been evicted.
-    sampled, cached, _ = ask("Explain tides.", seed=7)
-    assert cached == tide_size
+    sampled, cached, _ = ask(weather, seed=7, temperature=1.5)
+    assert cached == weather_size and sampled != greedy
     ask("Give an example of a metal.")
     ask("Name a mammal.")
-    fresh, cached, _ = ask("Explain tides.", seed=7)
+    fresh, cached, _ = ask(weather, seed=7, temperature=1.5)
     assert cached == 0 and sampled == fresh
     assert ask("Edited. " + document)[1] == 0
 
