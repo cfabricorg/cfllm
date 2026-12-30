@@ -8,6 +8,7 @@
 typedef struct {
     const void *projection,*down,*up,*norm,*next_norm;
     float *context,*streams,*injection,*logits;
+    int *best;
     int layer,depth,defer;
     void **states;
     void *attention_cache;
@@ -33,6 +34,7 @@ typedef struct {
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);
     const Q4MLXAttention *attention;
+    Q4MLXGreedy greedy;
     int chain_cutoff; // Single-token prefix length, zero without chaining.
 } Q4Source;
 

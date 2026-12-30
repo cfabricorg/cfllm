@@ -576,11 +576,39 @@ struct AttentionCache {
         values(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32) {}
 };
 
+// A SIMD group reduces a contiguous chunk of the vocabulary. Pass only
+// the chunk winners to the host, propagating invalid logits even on a loss.
+static std::vector<array> winners(const array& scores,int rows,int width) {
+    static auto kernel=mx::fast::metal_kernel("cf_q4_winners",{"scores"},{"ids","highs"},R"MSL(
+        uint lane=thread_position_in_grid.x%32, chunk=thread_position_in_grid.x/32;
+        uint row=thread_position_in_grid.y;
+        float high=-INFINITY;
+        uint best=WIDTH;
+        bool bad=false;
+        for (uint j=chunk*512+lane;j<min(uint(WIDTH),chunk*512+512);j+=32) {
+            float v=scores[row*WIDTH+j];
+            bad|=!(v>-1.e20f && v<1.e20f);
+            if (v>high) { high=v; best=j; }
+        }
+        float peak=simd_max(high);
+        uint id=simd_min(high==peak ? best : uint(WIDTH));
+        bool invalid=simd_any(bad);
+        if (!lane) {
+            uint i=row*((WIDTH+511)/512)+chunk;
+            ids[i]=invalid ? -1 : int(id);
+            highs[i]=peak;
+        }
+    )MSL");
+    int chunks=(width+511)/512;
+    return kernel({scores},{{rows,chunks},{rows,chunks}},{mx::int32,mx::float32},
+                  {chunks*32,rows,1},{128,1,1},{{"WIDTH",width}},std::nullopt,false,mx::Device::gpu);
+}
+
 // The last block projects the next full-attention inputs or returns
 // streams to the CPU for the layer-one embedding or vocabulary head.
 int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
                             const float *context,float *streams,float *injection,
-                            float *mixed,float **projected) try {
+                            float *mixed,float **projected,int *best=nullptr) try {
     std::lock_guard lock(queue_lock);
     if (depth<0 || depth>3 || n<1 || n>8) return 1;
     auto start=profile ? Clock::now() : Clock::time_point{};
@@ -623,6 +651,10 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
     }
     const Q4MLXBlock *b=blocks+depth;
     auto outputs=run_block(b,n,x,input,inject);
+    if (best) {
+        if (!output_head(b)) return 1;
+        outputs=winners(outputs[0],1,b->next[0].rows);
+    }
     outputs.insert(outputs.end(),states.begin(),states.end());
     mx::eval(outputs);
     for (int j=0;j<depth;j++) {
@@ -631,7 +663,16 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
         cache->memory=states[2*j+1];
     }
     if (output_head(b)) {
-        memcpy(projected[0],outputs[0].data<float>(),b->next[0].rows*sizeof(float));
+        if (best) {
+            auto ids=outputs[0].data<int>();
+            auto highs=outputs[1].data<float>();
+            int winner=0;
+            for (int i=0;i<outputs[0].shape(1);i++) {
+                if (ids[i]<0) return 1;
+                if (highs[i]>highs[winner]) winner=i;
+            }
+            *best=ids[winner];
+        } else memcpy(projected[0],outputs[0].data<float>(),b->next[0].rows*sizeof(float));
         head_stats.add(start,1);
         return 0;
     }
@@ -651,6 +692,13 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
     return 1;
 }
 
+}
+
+extern "C" int q4_mlx_greedy(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,
+                             int n,const float *context,float *streams,float *injection,int *best) {
+    if (!best) return 1;
+    return run_chain(static_cast<AttentionCache *>(cache),blocks,delta,depth,n,context,
+                     streams,injection,nullptr,nullptr,best);
 }
 
 extern "C" int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,

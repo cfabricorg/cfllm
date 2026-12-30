@@ -131,6 +131,8 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         q_end(g);
         return -2;
     }
+    if (!sampling->guide && (!sampling->temperature || sampling->top_k==1))
+        q_greedy_only(g->state);
     g->sampling=*sampling;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);

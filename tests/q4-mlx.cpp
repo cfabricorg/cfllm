@@ -171,6 +171,9 @@ static void mixer(const Q4MLX *api) {
             head.attn[0].rows=256;
             if (q4_mlx_block(&head,n,ctx,streams,inject,nullptr,ys)) abort();
             for (int i=0;i<32;i++) check(projected[i],pred[(n-1)*32+i],-12);
+            int best=-1;
+            if (q4_mlx_greedy(nullptr,&head,nullptr,0,n,ctx,streams,inject,&best) ||
+                best!=std::max_element(projected,projected+32)-projected) abort();
         }
         if (q4_mlx_block(&block,n,ctx,streams,inject,a,ys)) abort();
         for (int i=0;i<n*8192;i++) check(streams[i],ref[i],-4);
@@ -416,6 +419,32 @@ static void benchmark(const Q4MLX *api) {
     }
     for (auto& row:us) std::sort(row,row+51);
     printf("MLX block median: separate %.1f us, chained %.1f us (%.2fx)\n",us[0][25],us[1][25],us[0][25]/us[1][25]);
+    // Include the CPU validation and stable argmax in the readback path.
+    Q4MLXBlock head=block;
+    head.count=1;
+    head.attn[0].rows=256;
+    head.next[0]=matrix(GG_Q4_K,248320,2048,1);
+    std::vector<float> logits(head.next[0].rows);
+    float *scores[]={logits.data()};
+    int ids[2]={};
+    for (int i=-4;i<31;i++) for (int j=0;j<2;j++) {
+        int device=(i+j+4)%2;
+        auto start=Clock::now();
+        if (device) {
+            if (q4_mlx_greedy(nullptr,&head,nullptr,0,1,ctx,x,inject,ids+1)) abort();
+        } else {
+            if (q4_mlx_block(&head,1,ctx,x,inject,nullptr,scores)) abort();
+            ids[0]=0;
+            for (int k=0;k<head.next[0].rows;k++) {
+                if (!(logits[k]>-1e20f && logits[k]<1e20f)) abort();
+                if (logits[k]>logits[ids[0]]) ids[0]=k;
+            }
+        }
+        if (i>=0) us[device][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+        if (j && ids[0]!=ids[1]) abort();
+    }
+    for (auto& row:us) std::sort(row,row+31);
+    printf("MLX block + greedy head CPU %.1f GPU %.1f us %.2fx\n",us[0][15],us[1][15],us[0][15]/us[1][15]);
 }
 
 static void routed(const Q4MLX *api,int type,const float *x,float *a) {

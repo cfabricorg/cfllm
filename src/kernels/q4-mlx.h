@@ -51,6 +51,11 @@ int q4_mlx_chain(const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int 
 int q4_mlx_attention_chain(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,
                            int depth,int n,float *streams,float *injection,
                            float *mixed,float **projected);
+// Reduce the unrestricted output head before synchronizing with the CPU.
+typedef int (*Q4MLXGreedy)(void *,const Q4MLXBlock *,const Q4MLXDelta *,int,int,
+                           const float *,float *,float *,int *);
+int q4_mlx_greedy(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,
+                  int n,const float *context,float *streams,float *injection,int *best);
 void *q4_mlx_clone(void *cache);
 void q4_mlx_state(void *cache,float *history,float *memory,int release);
 #ifdef __cplusplus

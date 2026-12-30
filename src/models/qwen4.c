@@ -1358,11 +1358,13 @@ struct QState {
     void *mlx_delta[DELTA_LAYERS];
     KV kv[10];
     float ple[9][8192];
-    int pos, previous[2];
+    int pos, previous[2],greedy_only;
     // Prompt hits and recent target predictions belong to this request.
     QVocab output, draft;
     int prompt_hits[MAX_PAGES], recent[MAX_PAGES];
 };
+
+void q_greedy_only(QState *s) { s->greedy_only=1; }
 
 int q_vocab(void) { return vocab_size; }
 int q_eos(void) { return eos_id; }
@@ -2205,6 +2207,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     float x[Q_TILE*8192], mix[Q_TILE*2048], injection[Q_TILE*4], out[Q_TILE*2048];
     for (int r=0; r<n; r++)
         if (embedding(&layer,vocab_size,ids[r],x+r*8192)) return -1;
+    int winner=-1;
     Q4Pending pending={0};
     if (gguf_source && gguf_source->finish && !expert_probe && !expert_policy.active &&
         !q_expert_mass && !taps && !trial) {
@@ -2255,6 +2258,8 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
                     bf16(&layer,"lm_head.weight",&output,vocab_size,2048)) goto fail;
                 pending.next_norm=last->w[0].data;
                 pending.logits=logits;
+                if (s->greedy_only && gguf_source->greedy && !q_output_allowed)
+                    pending.best=&winner;
                 const void *next_head[]={output.data};
                 if (gguf_source->finish(&pending,n,last->w[1].data,last->w[2].data,
                                         NULL,next_head,1,&pending.logits)) goto fail;
@@ -2284,6 +2289,7 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
     Tensor head;
     int rows=trial ? n : 1;
     int single, *best=predictions ? predictions : &single;
+    if (pending.best) return winner;
     if (pending.logits)
         return select_head(NULL,1,logits,best) ? -1 : best[0];
     if (mix_streams(rows,&layer,NULL,x+(n-rows)*8192,mix,NULL) ||
