@@ -750,6 +750,12 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
         pending->projection=p->proj.data;
         return bad;
     }
+    if (gguf_source && gguf_source->linear_attn && !record && !(pending && pending->states)) {
+        const void *weights[5]={&p->qkv,&p->z,&p->a,&p->b,&p->proj};
+        int rc=gguf_source->linear_attn(state,p->conv.data,p->norm,p->slope,p->dt,
+                                        weights,x,n,out);
+        if (rc>=0) return rc;
+    }
     if (attention_inputs(f,n,x,ops,4)) return 1;
     delta_rates(p,alphas,betas,n);
     if (gguf_source && gguf_source->delta && !record) {
@@ -1086,8 +1092,12 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
             for (int k=0; k<keep; k++) if (experts.bad[k]) return 1;
         }
     }
-    if (device_moe)
+    if (device_moe) {
+        if (gguf_source->moe_shared && shared && hidden && gate)
+            return gguf_source->moe_shared(f->number,x,n,ids,widths,weights,
+                                           shared,hidden,gate,out);
         return gguf_source->moe(f->number,x,n,ids,widths,weights,out);
+    }
     if (gpu) return gpu_routed(n,f,x,out,shared,ids,widths,weights,hidden,up,gate);
     if (offload && packed_groups(f,n,count,widths,ids,x,output,&first,&down)) return 1;
     memset(out,0,n*2048*sizeof(float));
@@ -1232,8 +1242,10 @@ static int moe(int n, Layer *f, float *x, float *out) {
     if (f->number==MTP_LAYER) {
         if (n!=1 || router.shape[0]!=256 || mtp_routed(scores,x,out)) return 1;
     } else {
+        int fused_shared=gguf_source && gguf_source->moe_shared &&
+            f->number<gguf_source->moe_layers;
         if (routed(n,f,router.shape[0],scores,x,out,down.data,a,b,logit)) return 1;
-        if (gpu) return 0;
+        if (gpu || fused_shared) return 0;
     }
     float y[Q_TILE*2048];
     if (project_tile(n,a,&down,y)) return 1;

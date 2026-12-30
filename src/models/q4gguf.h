@@ -40,6 +40,12 @@ typedef struct {
     void (*delta_free)(void *state);
     int (*hc_mix)(const void *down,const void *up,const float *normalized,
                   int n,float *out,float *injection);
+    int (*linear_attn)(void *state,const void *filter,const float *norm,
+                       const double *slope,const float *dt,
+                       const void *const *weights,const float *x,int n,float *out);
+    int (*moe_shared)(int layer,const float *x,int n,const int *ids,const int *widths,
+                      const float *weights,const void *shared_down,
+                      const float *shared_input,const float *shared_logit,float *out);
     int (*embedding)(const void *matrix,int token,float *out);
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);

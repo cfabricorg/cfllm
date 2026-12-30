@@ -162,6 +162,55 @@ static int hc_mix(const Q4Matrix *hc,const float *normalized,int n,
     return 0;
 }
 
+struct CopyTask { void *dst; const void *src; size_t bytes; };
+static pthread_mutex_t copy_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t copy_ready=PTHREAD_COND_INITIALIZER;
+static pthread_cond_t copy_done=PTHREAD_COND_INITIALIZER;
+static CopyTask copy_tasks[8];
+static int copy_count,copy_next,copy_remaining,copy_threads;
+static pthread_once_t copy_once=PTHREAD_ONCE_INIT;
+
+static void *copy_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&copy_lock);
+        while (copy_next==copy_count) pthread_cond_wait(&copy_ready,&copy_lock);
+        int i=copy_next++;
+        CopyTask t=copy_tasks[i];
+        pthread_mutex_unlock(&copy_lock);
+        memcpy(t.dst,t.src,t.bytes);
+        pthread_mutex_lock(&copy_lock);
+        if (--copy_remaining==0) pthread_cond_signal(&copy_done);
+        pthread_mutex_unlock(&copy_lock);
+    }
+    return nullptr;
+}
+
+static void copy_start(void) {
+    for (int i=0;i<4;i++) {
+        pthread_t id;
+        if (pthread_create(&id,nullptr,copy_worker,nullptr)==0) {
+            pthread_detach(id);
+            copy_threads++;
+        }
+    }
+}
+
+static void parallel_copy(CopyTask *tasks,int n) {
+    if (n<=0) return;
+    pthread_once(&copy_once,copy_start);
+    if (copy_threads<=0) {
+        for (int i=0;i<n;i++) memcpy(tasks[i].dst,tasks[i].src,tasks[i].bytes);
+        return;
+    }
+    pthread_mutex_lock(&copy_lock);
+    for (int i=0;i<n;i++) copy_tasks[i]=tasks[i];
+    copy_count=n; copy_next=0; copy_remaining=n;
+    pthread_cond_broadcast(&copy_ready);
+    while (copy_remaining>0) pthread_cond_wait(&copy_done,&copy_lock);
+    pthread_mutex_unlock(&copy_lock);
+}
+
 static pthread_mutex_t cache_lock=PTHREAD_MUTEX_INITIALIZER;
 struct CacheEntry { int layer,id; uint64_t stamp; };
 static int cache_enabled,cache_whole_layers,cache_capacity;
@@ -207,9 +256,16 @@ static int cache_upload(int slot,int id,const Q4Matrix *banks) {
         cache_stage_used=0;
     }
     unsigned char *stage=cache_stage+cache_stage_used;
-    memcpy(stage,banks[0].data+(long)id*512*hg,cache_component);
-    memcpy(stage+cache_component,banks[1].data+(long)id*512*hu,cache_component);
-    memcpy(stage+2*cache_component,banks[2].data+(long)id*2048*hd,cache_component);
+    size_t half=cache_component/2;
+    CopyTask jobs[6]={
+        {stage,banks[0].data+(long)id*512*hg,half},
+        {stage+half,banks[0].data+(long)id*512*hg+half,cache_component-half},
+        {stage+cache_component,banks[1].data+(long)id*512*hu,half},
+        {stage+cache_component+half,banks[1].data+(long)id*512*hu+half,cache_component-half},
+        {stage+2*cache_component,banks[2].data+(long)id*2048*hd,half},
+        {stage+2*cache_component+half,banks[2].data+(long)id*2048*hd+half,cache_component-half}
+    };
+    parallel_copy(jobs,6);
     auto stream=worker.stream;
     size_t off=(size_t)slot*cache_component;
     if (failed(hipMemcpyAsync(cache_gate+off,stage,cache_component,hipMemcpyHostToDevice,stream)) ||
@@ -239,13 +295,34 @@ static int projections(const Q4Matrix *matrices,int count,const float *x,int n,f
     }
     if (begin(x,n*cols)) return 1;
     int offset=0;
-    for (int i=0;i<count;i++) {
-        float *y=worker.device+Worker::inputs+offset;
-        if (dense_launch(m[i],worker.device,y,n)) {
-            failed(hipStreamSynchronize(worker.stream));
+    auto stream=worker.stream;
+    if (count>1) {
+        DenseBatch b{};
+        b.count=count; b.n=n; b.x=worker.device;
+        int waves=0;
+        for (int i=0;i<count;i++) {
+            b.m[i]=m[i];
+            b.stride[i]=gg_row_bytes(m[i].type,cols);
+            b.out[i]=worker.device+Worker::inputs+offset;
+            b.wave_off[i]=waves;
+            waves+=m[i].rows*((n+3)/4);
+            offset+=m[i].rows*n;
+        }
+        b.total_waves=waves;
+        dense_batch<<<(waves+3)/4,128,0,stream>>>(b);
+        if (failed(hipGetLastError())) {
+            failed(hipStreamSynchronize(stream));
             return 1;
         }
-        offset+=m[i].rows*n;
+    } else {
+        for (int i=0;i<count;i++) {
+            float *y=worker.device+Worker::inputs+offset;
+            if (dense_launch(m[i],worker.device,y,n)) {
+                failed(hipStreamSynchronize(worker.stream));
+                return 1;
+            }
+            offset+=m[i].rows*n;
+        }
     }
     if (finish(total)) return 1;
     offset=0;
@@ -328,6 +405,170 @@ static int cache_experts(int layer,const Q4Matrix *banks,const float *x,int n,
     return 0;
 }
 
+static int linear_attn(void *state,const Q4Matrix *m,const void *filter,
+                       const float *norm,const double *slope,const float *dt,
+                       const float *x,int n,float *out) {
+    if (n<1 || n>8) return 1;
+    static const int rows[5]={8192,4096,32,32,2048};
+    static const int cols[5]={2048,2048,2048,2048,4096};
+    for (int i=0;i<5;i++)
+        if (m[i].rows!=rows[i] || m[i].cols!=cols[i] || m[i].banks!=1) return -1;
+    for (int i=0;i<6;i++) {
+        int t=i==0 ? m[0].type : i==1 ? m[1].type : i==2 ? m[2].type :
+              i==3 ? m[3].type : i==4 ? m[4].type : GG_Q3_K;
+        if (t!=GG_Q3_K && t!=GG_Q8_0 && t!=GG_BF16) return -1;
+    }
+    if (!worker.ready()) return 1;
+    float *dev_state;
+    pthread_mutex_lock(&delta_lock);
+    int bad=delta_ensure_locked(state,&dev_state);
+    pthread_mutex_unlock(&delta_lock);
+    if (bad) return bad;
+    Q4Matrix mm[5];
+    for (int i=0;i<5;i++) {
+        mm[i]=m[i];
+        if (resident(mm[i])) return 1;
+    }
+    void *dev_filter;
+    if (hip_resident(filter,8192L*4*2,budget,&dev_filter,upload)) return 1;
+    size_t xf=(size_t)n*2048,qkvf=(size_t)n*8192,zf=(size_t)n*4096;
+    size_t abf=(size_t)n*32,ctxf=(size_t)n*4096,finalf=(size_t)n*2048;
+    float *d_x=worker.device;
+    float *d_qkv=d_x+xf;
+    float *d_z=d_qkv+qkvf;
+    float *d_a=d_z+zf;
+    float *d_b=d_a+abf;
+    float *d_alpha=d_b+abf;
+    float *d_beta=d_alpha+abf;
+    float *d_norm=d_beta+abf;
+    float *d_dt=d_norm+128;
+    double *d_slope=(double *)(d_dt+32);
+    float *d_ctx=(float *)(d_slope+32);
+    float *d_final=d_ctx+ctxf;
+    float *h=worker.host;
+    memcpy(h,x,xf*sizeof(float));
+    memcpy(h+xf,norm,128*sizeof(float));
+    memcpy(h+xf+128,dt,32*sizeof(float));
+    memcpy(h+xf+160,slope,32*sizeof(double));
+    hipStream_t stream=worker.stream;
+    if (failed(hipMemcpyAsync(d_x,h,xf*sizeof(float),hipMemcpyHostToDevice,stream)) ||
+        failed(hipMemcpyAsync(d_norm,h+xf,(128+32+64)*sizeof(float),hipMemcpyHostToDevice,stream)))
+        return 1;
+    DenseBatch b{};
+    b.count=4; b.n=n; b.x=d_x;
+    float *outs[4]={d_qkv,d_z,d_a,d_b};
+    int waves=0;
+    for (int i=0;i<4;i++) {
+        b.m[i]=mm[i];
+        b.stride[i]=gg_row_bytes(mm[i].type,cols[i]);
+        b.out[i]=outs[i];
+        b.wave_off[i]=waves;
+        waves+=mm[i].rows*((n+3)/4);
+    }
+    b.total_waves=waves;
+    dense_batch<<<(waves+3)/4,128,0,stream>>>(b);
+    delta_rates<<<(n*32+255)/256,256,0,stream>>>(d_a,d_b,d_dt,d_slope,d_alpha,d_beta,n);
+    for (int t=0;t<n;t++) {
+        float *qkv=d_qkv+(size_t)t*8192,*z=d_z+(size_t)t*4096,*ctx=d_ctx+(size_t)t*4096;
+        delta_conv<<<32,256,0,stream>>>(qkv,(const unsigned short *)dev_filter,dev_state,qkv);
+        delta_mem<<<256,128,0,stream>>>(qkv,dev_state+DELTA_HISTORY_FLOATS,
+                                        d_alpha+(size_t)t*32,d_beta+(size_t)t*32,ctx,1);
+        delta_gate<<<32,32,0,stream>>>(ctx,z,d_norm);
+    }
+    if (dense_launch(mm[4],d_ctx,d_final,n)) return 1;
+    if (failed(hipGetLastError()) ||
+        failed(hipMemcpyAsync(worker.host,d_final,finalf*sizeof(float),
+                              hipMemcpyDeviceToHost,stream)) ||
+        failed(hipStreamSynchronize(stream))) return 1;
+    memcpy(out,worker.host,finalf*sizeof(float));
+    return 0;
+}
+
+static int moe_shared(int layer,const Q4Matrix *banks,const Q4Matrix *shared,
+                      const float *x,int n,const int *ids,const int *widths,
+                      const float *weights,const float *shared_input,
+                      const float *shared_logit,float *out) {
+    if (n<1 || n>8) return 1;
+    if (shared->rows!=2048 || shared->cols!=512 || shared->banks!=1) return -1;
+    if (shared->type!=GG_Q3_K && shared->type!=GG_Q8_0 && shared->type!=GG_BF16) return -1;
+    if (!worker.ready()) return 1;
+    Routes routes{};
+    Q4Matrix m[3];
+    int use_cache=cache_enabled && layer>=cache_whole_layers;
+    if (use_cache) {
+        if (cache_capacity<64) return 1;
+        cache_stage_used=0;
+        for (int t=0;t<n;t++) {
+            if (widths[t]<1 || widths[t]>8) return 1;
+            routes.widths[t]=widths[t];
+            for (int j=0;j<widths[t];j++) {
+                size_t idx=(size_t)t*8+j;
+                int id=ids[idx];
+                if (id<0 || id>=banks[0].banks) return 1;
+                int slot,miss;
+                if (cache_slot_for(layer,id,&slot,&miss)) return 1;
+                if (miss && cache_upload(slot,id,banks)) return 1;
+                routes.ids[idx]=slot;
+                routes.weights[idx]=weights[idx];
+            }
+        }
+    } else {
+        for (int t=0;t<n;t++) {
+            if (widths[t]<1 || widths[t]>8) return 1;
+            routes.widths[t]=widths[t];
+            for (int j=0;j<widths[t];j++) {
+                size_t idx=(size_t)t*8+j;
+                if (ids[idx]<0 || ids[idx]>=banks[0].banks) return 1;
+                routes.ids[idx]=ids[idx];
+                routes.weights[idx]=weights[idx];
+            }
+        }
+        for (int i=0;i<3;i++) {
+            m[i]=banks[i];
+            if (m[i].type!=banks[0].type ||
+                (m[i].type!=GG_Q3_K && m[i].type!=GG_IQ4_XS) ||
+                m[i].banks!=m[0].banks ||
+                m[i].cols!=(i==2 ? 512 : 2048) || m[i].rows!=(i==2 ? 2048 : 512) ||
+                resident(m[i])) return 1;
+        }
+    }
+    Q4Matrix sm=*shared;
+    if (resident(sm)) return 1;
+    if (begin(x,n*2048)) return 1;
+    float *result=worker.device+Worker::inputs;
+    float *hidden=result+(size_t)n*2048;
+    float *d_gate=result-64;
+    float *d_a=d_gate-(size_t)n*512;
+    float *d_y=hidden+(size_t)n*4096;
+    float *h=worker.host+Worker::inputs;
+    memcpy(h,shared_input,(size_t)n*512*sizeof(float));
+    memcpy(h+(size_t)n*512,shared_logit,(size_t)n*sizeof(float));
+    auto stream=worker.stream;
+    if (failed(hipMemcpyAsync(d_a,h,(size_t)n*512*sizeof(float),hipMemcpyHostToDevice,stream)) ||
+        failed(hipMemcpyAsync(d_gate,h+(size_t)n*512,(size_t)n*sizeof(float),
+                              hipMemcpyHostToDevice,stream))) return 1;
+    if (use_cache) {
+        if (banks[0].type==GG_IQ4_XS) {
+            gate_up<GG_IQ4_XS><<<n*8*512/4,128,0,stream>>>(cache_gate,cache_up,worker.device,hidden,routes);
+            down<GG_IQ4_XS><<<n*2048/4,128,0,stream>>>(cache_down,hidden,result,routes);
+        } else if (banks[0].type==GG_Q3_K) {
+            gate_up<GG_Q3_K><<<n*8*512/4,128,0,stream>>>(cache_gate,cache_up,worker.device,hidden,routes);
+            down<GG_Q3_K><<<n*2048/4,128,0,stream>>>(cache_down,hidden,result,routes);
+        } else return 1;
+    } else if (m[0].type==GG_IQ4_XS) {
+        gate_up<GG_IQ4_XS><<<n*8*512/4,128,0,stream>>>(m[0].data,m[1].data,worker.device,hidden,routes);
+        down<GG_IQ4_XS><<<n*2048/4,128,0,stream>>>(m[2].data,hidden,result,routes);
+    } else {
+        gate_up<GG_Q3_K><<<n*8*512/4,128,0,stream>>>(m[0].data,m[1].data,worker.device,hidden,routes);
+        down<GG_Q3_K><<<n*2048/4,128,0,stream>>>(m[2].data,hidden,result,routes);
+    }
+    if (dense_launch(sm,d_a,d_y,n)) return 1;
+    moe_combine<<<(n*2048+255)/256,256,0,stream>>>(result,d_y,d_gate,n);
+    if (finish(n*2048)) return 1;
+    memcpy(out,worker.host,(size_t)n*2048*sizeof(float));
+    return 0;
+}
+
 static int moe_layer(int layer,const Q4Matrix *banks,const float *x,int n,
                      const int *ids,const int *widths,const float *weights,float *out) {
     if (!cache_enabled || layer<cache_whole_layers)
@@ -345,10 +586,11 @@ static int moe_layer(int layer,const Q4Matrix *banks,const float *x,int n,
 }
 }
 
-extern "C" const Q4Backend *cfllm_q4_hip_v2(long dense_bytes,const long *bytes,int workers,int *layers) {
+extern "C" const Q4Backend *cfllm_q4_hip_v3(long dense_bytes,const long *bytes,int workers,int *layers) {
     static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts,
                                 q4hip::delta_layer,q4hip::delta_copy,q4hip::delta_free,
-                                q4hip::hc_mix,q4hip::moe_layer};
+                                q4hip::hc_mix,q4hip::moe_layer,q4hip::linear_attn,
+                                q4hip::moe_shared};
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return nullptr;
     // Leave space for every worker, ROCm runtime allocations and

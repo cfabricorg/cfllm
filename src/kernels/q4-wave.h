@@ -23,6 +23,11 @@ static __device__ inline void q3_lane(const unsigned char *p,const float *x,
     }
 }
 
+static __device__ const float iq4_levels[16]={
+    -127.f,-104.f,-83.f,-65.f,-49.f,-35.f,-22.f,-10.f,
+    1.f,13.f,25.f,38.f,53.f,69.f,89.f,113.f
+};
+
 template<int tile>
 static __device__ inline void xs_lane(const unsigned char *p,const float *x,
                                      int cols,int lane,float *sum) {
@@ -34,7 +39,7 @@ static __device__ inline void xs_lane(const unsigned char *p,const float *x,
             unsigned hi=(p[2+g/4]>>(2*(g%4)))&3;
             float scale=d*(int)(lo+16*hi-32);
             unsigned pair=p[8+16*g+lane%16];
-            float w=scale*iq4_level((pair>>(lane/16*4))&15);
+            float w=scale*iq4_levels[(pair>>(lane/16*4))&15];
             int j0=32*g+lane;
             #pragma unroll
             for (int t=0;t<tile;t++) sum[t]+=w*x[t*cols+j+j0];
@@ -131,6 +136,37 @@ __global__ void dense(Q4Matrix m,int stride,const float *x,float *out,int n) {
     out+=t*m.rows;
     if (n-t>=4) dense_row<type,4>(m,stride,row,x,out);
     else for (;t<n;t++,x+=m.cols,out+=m.rows) dense_row<type,1>(m,stride,row,x,out);
+}
+
+struct DenseBatch {
+    int count,n,total_waves,wave_off[4],stride[4];
+    const float *x;
+    float *out[4];
+    Q4Matrix m[4];
+};
+
+template<int type>
+static __device__ inline void dense_batch_row(const DenseBatch &b,int i,int row,int n,
+                                              const float *x,float *out,int t) {
+    if (n-t>=4) dense_row<type,4>(b.m[i],b.stride[i],row,x,out);
+    else for (;t<n;t++,x+=b.m[i].cols,out+=b.m[i].rows)
+        dense_row<type,1>(b.m[i],b.stride[i],row,x,out);
+}
+
+__global__ void dense_batch(DenseBatch b) {
+    int wave=__cf_tid()/32;
+    if (wave>=b.total_waves) return;
+    int i=0;
+    while (i+1<b.count && wave>=b.wave_off[i+1]) i++;
+    int local=wave-b.wave_off[i];
+    int n=b.n,t=n>4 ? (local%2)*4 : 0;
+    int row=n>4 ? local/2 : local;
+    if (row>=b.m[i].rows) return;
+    const float *x=b.x+t*b.m[i].cols;
+    float *out=b.out[i]+t*b.m[i].rows;
+    if (b.m[i].type==GG_Q3_K) dense_batch_row<GG_Q3_K>(b,i,row,n,x,out,t);
+    else if (b.m[i].type==GG_Q8_0) dense_batch_row<GG_Q8_0>(b,i,row,n,x,out,t);
+    else if (b.m[i].type==GG_BF16) dense_batch_row<GG_BF16>(b,i,row,n,x,out,t);
 }
 
 // Keep the selected expert intermediates on device. The host supplies
@@ -251,6 +287,23 @@ __global__ void hc_apply(const float *x,const float *gates,float *out,int n) {
         sum+=x[k]/(1.f+cf_cuda_exp2(-1.44269504f*gates[k]));
     }
     out[t*2048+j]=sum*0.25f;
+}
+
+__global__ void delta_rates(const float *a,const float *b,const float *dt,
+                            const double *slope,float *alpha,float *beta,int n) {
+    int i=__cf_tid();
+    if (i>=n*32) return;
+    int h=i%32;
+    double u=(double)a[i]+(double)dt[h];
+    double step=u>20.0 ? u : log1p(exp(u));
+    alpha[i]=(float)exp(slope[h]*step);
+    beta[i]=(float)(1.0/(1.0+exp(-(double)b[i])));
+}
+
+__global__ void moe_combine(float *out,const float *y,const float *gate,int n) {
+    int id=__cf_tid();
+    if (id>=n*2048) return;
+    out[id]+=gate[id/2048]*y[id];
 }
 
 }
