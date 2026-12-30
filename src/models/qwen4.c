@@ -1782,6 +1782,11 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     Projection ops[]={{x,&q,queries},{x,&k,tile_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     // MTP prefill only needs the keys and values used by future proposals.
     int first=out ? 0 : 1;
+    int defer=kv->mlx_cache && l->pending && gguf_source->chain_cutoff;
+    int cutoff=defer && n==1 ? gguf_source->chain_cutoff : 512;
+    int on_metal=kv->mlx_cache && n*(pos+n)>=cutoff;
+    if (out && on_metal && defer && gguf_source->bridge && l->pending->projection && l->mix_down)
+        l->pending->next_cache=kv->mlx_cache;
     if (attention_inputs(l,n,x,ops+first,(kv->index ? 4 : 3)-first)) return 1;
     // Overlap normalization with the independent host index update.
     if (device_rope) {
@@ -1840,9 +1845,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     // The host and GPU read the same storage on either side of the cutoff.
     // A chained decode avoids the synchronous readback, so it pays
     // to move attention to Metal earlier than a standalone evaluation.
-    int defer=kv->mlx_cache && l->pending && gguf_source->chain_cutoff;
-    int cutoff=defer && n==1 ? gguf_source->chain_cutoff : 512;
-    if (kv->mlx_cache && n*(pos+n)>=cutoff) {
+    if (on_metal) {
         if (gguf_source->attention->run(kv->mlx_cache,pos,n,queries,search ? selected : NULL,
                                         defer ? NULL : y)) return 1;
         if (defer) {

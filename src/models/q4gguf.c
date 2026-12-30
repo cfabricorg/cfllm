@@ -268,6 +268,15 @@ static int finish(Q4Pending *p,int n,const void *down,const void *up,
         p->blocks[p->depth++]=b;
         return 0;
     }
+    if (p->next_cache) {
+        int depth=p->depth;
+        void *src=p->attention_cache,*dst=p->next_cache;
+        p->attention_cache=p->next_cache=NULL;
+        p->depth=0;
+        p->blocks[depth]=b;
+        return source.bridge(src,dst,p->blocks,p->delta,depth,n,p->context,
+                             p->streams,p->injection,mixed,projected);
+    }
     if (p->best) {
         p->blocks[p->depth]=b;
         Q4MLXGreedy head=p->verify ? source.verify : source.greedy;
@@ -314,6 +323,7 @@ int q4_enable_mlx(void) {
     if (!getenv("CFLLM_Q4_MLX_CPU_HEAD")) source.greedy=dlsym(lib,"q4_mlx_greedy");
     const char *lookup=getenv("CFLLM_Q4_MLX_LOOKUP");
     if (source.greedy && lookup && !strcmp(lookup,"1")) source.verify=dlsym(lib,"q4_mlx_verify");
+    source.bridge=dlsym(lib,"q4_mlx_bridge");
     source.chain_cutoff=mlx_attention_chain ? 256 : 0;
     const char *cutoff=getenv("CFLLM_Q4_MLX_CHAIN_AT");
     if (mlx_attention_chain && cutoff) {

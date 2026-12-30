@@ -635,6 +635,7 @@ namespace {
 struct AttentionCache {
     array keys,values;
     std::optional<array> pending;
+    std::optional<std::pair<array,array>> residuals;
     explicit AttentionCache(int rows):
         keys(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32),
         values(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32) {}
@@ -672,18 +673,23 @@ static std::vector<array> winners(const array& scores,int rows,int width) {
 // streams to the CPU for the layer-one embedding or vocabulary head.
 int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,int n,
                             const float *context,float *streams,float *injection,
-                            float *mixed,float **projected,int *best=nullptr,bool verify=false) try {
+                            float *mixed,float **projected,int *best=nullptr,bool verify=false,
+                            AttentionCache *next=nullptr) try {
     std::lock_guard lock(queue_lock);
     if (depth<0 || depth>3 || n<1 || n>8) return 1;
     auto start=profile ? Clock::now() : Clock::time_point{};
     bool first=!blocks->output.data;
     if (first && !depth) return 1;
     if (kv && (first || !kv->pending || kv->pending->shape(0)!=n)) return 1;
-    array x(streams,{n,8192},mx::float32);
+    bool reuse=kv && kv->residuals.has_value();
+    if (reuse && kv->residuals->first.shape(0)!=n) return 1;
+    array x=reuse ? std::move(kv->residuals->first) : array(streams,{n,8192},mx::float32);
     array input=kv ? std::move(*kv->pending) : array(context,{n,first ? 8192 : 4096},mx::float32);
     if (kv) kv->pending.reset();
     float zero[32]={};
-    array inject(first ? zero : injection,{n,4},mx::float32);
+    array inject=reuse ? std::move(kv->residuals->second) :
+                         array(first ? zero : injection,{n,4},mx::float32);
+    if (reuse) kv->residuals.reset();
     std::vector<array> states;
     for (int j=0;j<depth;j++) {
         const auto& d=delta[j];
@@ -748,10 +754,12 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
         const auto& gates=outputs[2];
         for (int i=0;i<b->count;i++)
             memcpy(projected[i],outputs[i+3].data<float>(),n*b->next[i].rows*sizeof(float));
-        memcpy(mixed,y.data<float>(),n*2048*sizeof(float));
-        for (int i=0;i<n;i++) memcpy(injection+4*i,gates.data<float>()+i*gates.strides()[0],4*sizeof(float));
+        if (mixed) memcpy(mixed,y.data<float>(),n*2048*sizeof(float));
+        if (next) next->residuals.emplace(outputs[0],gates);
+        else for (int i=0;i<n;i++)
+            memcpy(injection+4*i,gates.data<float>()+i*gates.strides()[0],4*sizeof(float));
     }
-    memcpy(streams,outputs[0].data<float>(),n*8192*sizeof(float));
+    if (!next) memcpy(streams,outputs[0].data<float>(),n*8192*sizeof(float));
     block_stats.add(start,n);
     return 0;
 } catch (const std::exception& e) {
@@ -759,6 +767,14 @@ int run_chain(AttentionCache *kv,const Q4MLXBlock *blocks,const Q4MLXDelta *delt
     return 1;
 }
 
+}
+
+extern "C" int q4_mlx_bridge(void *src,void *dst,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,
+                             int depth,int n,const float *context,float *streams,float *injection,
+                             float *mixed,float **projected) {
+    if (!dst || depth<0 || depth>3 || !blocks[depth].attn_norm || output_head(blocks+depth)) return 1;
+    return run_chain(static_cast<AttentionCache *>(src),blocks,delta,depth,n,context,streams,
+                     injection,mixed,projected,nullptr,false,static_cast<AttentionCache *>(dst));
 }
 
 extern "C" int q4_mlx_greedy(void *cache,const Q4MLXBlock *blocks,const Q4MLXDelta *delta,int depth,

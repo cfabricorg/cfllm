@@ -11,7 +11,7 @@ typedef struct {
     int *best,verify;
     int layer,depth,defer;
     void **states;
-    void *attention_cache;
+    void *attention_cache,*next_cache;
     Q4MLXBlock blocks[4];
     Q4MLXDelta delta[3];
 } Q4Pending;
@@ -35,6 +35,7 @@ typedef struct {
     int (*expert)(int layer,int id,int part,const float *x,float *out);
     const Q4MLXAttention *attention;
     Q4MLXGreedy greedy,verify;
+    Q4MLXBridge bridge;
     int chain_cutoff; // Single-token prefix length, zero without chaining.
 } Q4Source;
 

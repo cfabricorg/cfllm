@@ -336,6 +336,31 @@ static void attention_chain(const Q4MLXBlock& block) {
         for (int j=0;j<8192;j++) check(x[j],ref[j],-14);
     }
     if (!q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
+    // Compare two consecutive blocks with and without a residual round trip.
+    for (int rows:{1,8}) {
+        std::vector<float> query(rows*8192),streams(query.size()),context(rows*4096);
+        std::vector<float> gates(rows*4),mix(rows*2048),projections(rows*12352);
+        float *dst[]={projections.data(),projections.data()+8192*rows,
+                      projections.data()+12288*rows,projections.data()+12320*rows};
+        for (int i=0;i<rows*8192;i++) query[i]=(i%29-14)*.0625f;
+        auto pair=[&](bool bridge) {
+            streams=query;
+            for (int i=0;i<rows*4;i++) gates[i]=.25f*i;
+            if (bridge) {
+                if (q4_mlx_bridge(nullptr,cache,&block,nullptr,0,rows,context.data(),streams.data(),
+                                  gates.data(),mix.data(),dst)) abort();
+                std::fill(streams.begin(),streams.end(),19.f);
+                std::fill(gates.begin(),gates.end(),19.f);
+            } else if (q4_mlx_block(&block,rows,context.data(),streams.data(),gates.data(),mix.data(),dst)) abort();
+            if (api->run(cache,512-rows,rows,query.data(),nullptr,nullptr) ||
+                q4_mlx_attention_chain(cache,&block,nullptr,0,rows,streams.data(),gates.data(),mix.data(),dst)) abort();
+        };
+        if (api->run(cache,512-rows,rows,query.data(),nullptr,context.data())) abort();
+        pair(false);
+        auto reference=streams;
+        pair(true);
+        for (int j=0;j<rows*8192;j++) check(streams[j],reference[j],-17);
+    }
     if (getenv("CFLLM_Q4_MLX_BENCH")) {
         using Clock=std::chrono::steady_clock;
         for (int length:{32,64,128,256,384,512,2048}) {
