@@ -515,6 +515,16 @@ an exclusive FP32 scores row per lane and four query heads per KV head.
 Only the prefix through that query's position is visible. Publish the
 extended KV length once all 36 blocks and the final norm succeed.
 
+## Qwen4 MLX attention
+
+The decoder writes keys and values directly into per-layer MLX storage.
+A Metal SIMD group processes 32 visible positions for one query head,
+keeping eight values per lane. The merge rescales each partial to the
+joint peak before adding its mass and values. CFabric compiles the
+Chapel `mlx_gate` loop into an inline Metal helper for the final division
+and sigmoid. Each lane supplies its own eight channels. A tile that
+crosses the sparse threshold uses each query's own causal list.
+
 ## Dense CPU rows
 
 [Packed GGML rows](../src/kernels/ggml.c) expand one whole number of

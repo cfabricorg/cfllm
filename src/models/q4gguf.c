@@ -293,6 +293,8 @@ int q4_enable_mlx(void) {
         f->shared[2]=matrix(weight(l,"ffn_down_shexp.weight",512,2048,0));
         for (int i=0;i<3;i++) f->experts[i]=matrix(banks[l][i]);
     }
+    const Q4MLXAttention *(*attention)(void)=dlsym(lib,"q4_mlx_attention");
+    if (attention) source.attention=attention();
     mlx_block=dlsym(lib,"q4_mlx_block");
     if (mlx_block && !getenv("CFLLM_Q4_MLX_SPLIT")) source.finish=finish;
     mlx_chain=dlsym(lib,"q4_mlx_chain");

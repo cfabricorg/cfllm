@@ -7,6 +7,17 @@ extern "C"
 #endif
 const Q4MLX *q4_mlx_init(void);
 
+// Shared host and MLX storage for the two 256-wide KV heads.
+// A zero capacity releases storage. Selected lists use ATTENTION_STRIDE.
+typedef struct {
+    int (*resize)(void **cache,int capacity,float **keys,float **values);
+    int (*run)(void *cache,int pos,int n,const float *queries,const int *selected,float *out);
+} Q4MLXAttention;
+#ifdef __cplusplus
+extern "C"
+#endif
+const Q4MLXAttention *q4_mlx_attention(void);
+
 // Optional entry point. Older plugins can still run the separate stages.
 typedef struct {
     Q4Matrix output,ffn[2],attn[2],next[4];

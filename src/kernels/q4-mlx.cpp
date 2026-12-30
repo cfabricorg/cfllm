@@ -1,6 +1,8 @@
 // MLX Metal projections over read-only GGUF mappings. No model conversion.
 #include "q4-mlx.h"
 #include "ggml.h"
+#include "cuda/attention.h"
+#include <memory>
 #include <mlx/fast.h>
 #include <mlx/compile.h>
 #include <algorithm>
@@ -656,4 +658,148 @@ extern "C" const Q4MLX *q4_mlx_init(void) try {
 } catch (const std::exception& e) {
     fprintf(stderr,"MLX initialization: %s\n",e.what());
     return nullptr;
+}
+
+namespace {
+// The decoder appends normalized keys and projected values directly to
+// shared MLX buffers. Preserve committed rows across capacity changes.
+struct AttentionCache {
+    array keys,values;
+    explicit AttentionCache(int rows):
+        keys(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32),
+        values(mx::allocator::malloc(size_t(rows)*512*sizeof(float)),{rows,512},mx::float32) {}
+};
+
+int resize_attention(void **cache,int capacity,float **keys,float **values) try {
+    std::lock_guard lock(queue_lock);
+    auto *old=static_cast<AttentionCache *>(*cache);
+    if (!capacity) {
+        delete old;
+        *cache=nullptr;
+        return 0;
+    }
+    if (capacity<0 || capacity>INT32_MAX/512) return 1;
+    auto next=std::make_unique<AttentionCache>(capacity);
+    float *k=next->keys.data<float>(),*v=next->values.data<float>();
+    if (old) {
+        size_t bytes=size_t(std::min(capacity,old->keys.shape(0)))*512*sizeof(float);
+        memcpy(k,old->keys.data<float>(),bytes);
+        memcpy(v,old->values.data<float>(),bytes);
+    }
+    *keys=k;
+    *values=v;
+    *cache=next.release();
+    delete old;
+    return 0;
+} catch (const std::exception& e) {
+    fprintf(stderr,"MLX KV storage: %s\n",e.what());
+    return 1;
+}
+
+const char *attention_gate=R"MSL(
+#define CFABRIC_MLX
+#define CFABRIC_MLX_THREAD_ARGS
+)MSL"
+#include "mlx-gate.inc"
+;
+
+int run_attention(void *cache,int pos,int n,const float *queries,const int *selected,float *out) try {
+    std::lock_guard lock(queue_lock);
+    auto *kv=static_cast<AttentionCache *>(cache);
+    if (!kv || n<1 || n>8 || pos<0 || pos>kv->keys.shape(0)-n) return 1;
+    // Dense rows within a tile crossing the search boundary have only
+    // a count. Avoid reading their uninitialized index slots.
+    int lists[8*ATTENTION_STRIDE]={};
+    int longest=0;
+    for (int t=0;t<n;t++) {
+        int end=pos+t+1;
+        int count=selected ? selected[t*ATTENTION_STRIDE] : end;
+        if (count<=0 || count>=ATTENTION_STRIDE || count>end) return 1;
+        int *list=lists+t*ATTENTION_STRIDE;
+        list[0]=count;
+        if (count==end) {
+            for (int i=0;i<count;i++) list[i+1]=i;
+        } else {
+            for (int i=1;i<=count;i++) {
+                int row=selected[t*ATTENTION_STRIDE+i];
+                if (row<0 || row>=end) return 1;
+                list[i]=row;
+            }
+        }
+        longest=std::max(longest,count);
+    }
+    // A SIMD group keeps eight channels per lane live across a span
+    // of keys. Neighboring groups share a KV head in the cache.
+    static auto split=mx::fast::metal_kernel("cf_q4_attend",{"query","keys","values","lists"},
+        {"partial"},R"MSL(
+        uint i=thread_position_in_grid.x, lane=i%32, head=(i/32)%16;
+        uint part=thread_position_in_grid.y, t=thread_position_in_grid.z;
+        const device int *list=lists+t*STRIDE;
+        uint lo=part*SPAN,hi=min(lo+uint(SPAN),uint(list[0]));
+        uint col=lane*4, base=(t*16+head)*512+col;
+        float4 qa=*reinterpret_cast<const device float4 *>(query+base);
+        float4 qb=*reinterpret_cast<const device float4 *>(query+base+128);
+        float4 a=0,b=0;
+        float peak=-INFINITY,mass=0;
+        for (uint j=lo;j<hi;j++) {
+            uint at=uint(list[1+j])*512+(head/8)*256+col;
+            float4 ka=*reinterpret_cast<const device float4 *>(keys+at);
+            float4 kb=*reinterpret_cast<const device float4 *>(keys+at+128);
+            float score=simd_sum(dot(qa,ka)+dot(qb,kb))*.0625f;
+            float4 va=*reinterpret_cast<const device float4 *>(values+at);
+            float4 vb=*reinterpret_cast<const device float4 *>(values+at+128);
+            float next=max(peak,score);
+            float old=exp(peak-next),w=exp(score-next);
+            a=fma(a,float4(old),w*va);
+            b=fma(b,float4(old),w*vb);
+            mass=mass*old+w;
+            peak=next;
+        }
+        uint dst=((t*16+head)*threads_per_grid.y+part)*264;
+        *reinterpret_cast<device float4 *>(partial+dst+col)=a;
+        *reinterpret_cast<device float4 *>(partial+dst+128+col)=b;
+        if (!lane) { partial[dst+256]=peak; partial[dst+257]=mass; }
+    )MSL");
+    static auto merge=mx::fast::metal_kernel("cf_q4_merge",{"query","partial","parts"},
+        {"result"},R"MSL(
+        uint i=thread_position_in_grid.x, h=i/32, col=(i%32)*4;
+        const device float *p=partial+h*parts[0]*264;
+        float peak=-INFINITY,mass=0;
+        float4 a=0,b=0;
+        for (int j=0;j<parts[0];j++,p+=264) {
+            float next=max(peak,p[256]);
+            float old=exp(peak-next),w=exp(p[256]-next);
+            a=fma(a,float4(old),w*(*reinterpret_cast<const device float4 *>(p+col)));
+            b=fma(b,float4(old),w*(*reinterpret_cast<const device float4 *>(p+128+col)));
+            mass=mass*old+w*p[257];
+            peak=next;
+        }
+        float4 sums[2]={a,b},gate[2],y[2];
+        for (uint j=0;j<2;j++)
+            gate[j]=*reinterpret_cast<const device float4 *>(query+h*512+256+col+128*j);
+        uint64_t args[]={uint64_t(sums),uint64_t(gate),uint64_t(&mass),uint64_t(y),8};
+        cf_mlx_0(args,0,1);
+        for (uint j=0;j<2;j++)
+            *reinterpret_cast<device float4 *>(result+h*256+col+128*j)=y[j];
+    )MSL",attention_gate);
+    constexpr int span=32;
+    int parts=(longest+span-1)/span;
+    array q(queries,{n,8192},mx::float32),indices(lists,{n,ATTENTION_STRIDE},mx::int32);
+    auto partial=split({q,kv->keys,kv->values,indices},{{n,16,parts,264}},{mx::float32},
+                       {512,parts,n},{128,1,1},{{"SPAN",span},{"STRIDE",ATTENTION_STRIDE}},
+                       std::nullopt,false,mx::Device::gpu);
+    auto y=merge({q,partial[0],array({parts},mx::int32)},{{n,4096}},{mx::float32},
+                 {n*512,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
+    mx::eval(y);
+    memcpy(out,y[0].data<float>(),n*4096*sizeof(float));
+    return 0;
+} catch (const std::exception& e) {
+    fprintf(stderr,"MLX attention: %s\n",e.what());
+    return 1;
+}
+}
+
+extern "C" const Q4MLXAttention *q4_mlx_attention(void) {
+    static const Q4MLXAttention api={resize_attention,run_attention};
+    return &api;
 }

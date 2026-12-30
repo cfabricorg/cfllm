@@ -75,8 +75,10 @@ tile size on first use, then runs the attention output projection, both
 residual updates, shared and routed experts and the next attention inputs
 in one graph. Consecutive DeltaNet layers keep their convolution history
 and recurrent matrices on the GPU. Prefix snapshots share these buffers
-until a request advances. The CPU handles sparse embedding lookups and
-full attention. The unrestricted vocabulary head runs with the last layer.
+until a request advances. The CPU handles sparse embedding lookups and short attention
+scans. MLX handles dense and indexed attention when the tile size times
+the prefix length including the tile reaches 512. The decoder writes
+directly to the shared key and value buffers. The unrestricted vocabulary head runs with the last layer.
 Explicit vocabulary pages use the CPU head. Expert policies that require
 host routing keep the recurrent updates on the CPU.
 
@@ -88,7 +90,10 @@ reference run. Floating point reduction order can change close rankings.
 Set `CFLLM_Q4_MLX_CPU_DELTA=1` to compare CPU recurrent updates with the
 same checkpoint. Use `CFLLM_Q4_MLX_SPLIT=1` to separate MLX evaluations
 at projection boundaries. For a smaller test, run `CFLLM_Q4_MLX_BENCH=1 make check-q4-mlx`.
-It alternates the two paths with synthetic weights and reports median
+It compares MLX attention against the CPU implementation on matching
+queries and caches, including the dense-to-sparse boundary. The timing
+includes the MLX dispatch and result copy, with keys and values resident.
+It alternates the two block paths with synthetic weights and reports median
 microseconds per block over 51 trials. This excludes the CPU attention
 step and vocabulary projection. The same test times 4096 by 4096 Q3_K,
 Q6_K, IQ4_XS and Q8_0 projections at one, four and eight tokens after

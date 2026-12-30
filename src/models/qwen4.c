@@ -1305,7 +1305,7 @@ int q_context=Q_CONTEXT;
 
 typedef struct {
     float *keys, *values, *index;
-    void *metal_index;
+    void *metal_index,*mlx_cache;
     unsigned long mirror;
     // Keep the last incomplete group intact even during a speculative tile.
     float raw[Q_GROUP+Q_TILE][128];
@@ -1324,7 +1324,9 @@ static int reserve(KV *kv,int count) {
     int cap=512;
     while (cap<count) cap*=2;
     if (cap>q_context) cap=q_context;
-    if (grow(&kv->keys,cap*512) || grow(&kv->values,cap*512)) return 1;
+    if (gguf_source && gguf_source->attention) {
+        if (gguf_source->attention->resize(&kv->mlx_cache,cap,&kv->keys,&kv->values)) return 1;
+    } else if (grow(&kv->keys,cap*512) || grow(&kv->values,cap*512)) return 1;
     if (q_context>Q_VISIBLE) {
         int groups=cap/Q_GROUP;
         if (metal) {
@@ -1473,8 +1475,11 @@ QState *q_new(void) {
 }
 
 static void free_kv(KV *kv) {
-    free(kv->keys);
-    free(kv->values);
+    if (kv->mlx_cache) gguf_source->attention->resize(&kv->mlx_cache,0,NULL,NULL);
+    else {
+        free(kv->keys);
+        free(kv->values);
+    }
     if (kv->metal_index) metal->resize(&kv->metal_index,0);
     else free(kv->index);
 }
@@ -1805,6 +1810,12 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
         if (l->bd) return cuda_bd_attention(n,queries,kv->keys,kv->values,pos+n,selected,&projection);
         return cuda_attention(n,queries,kv->keys,kv->values,pos+n,search ? selected : NULL,
                               NULL,&projection,l->attention ? &work->launch : NULL);
+    }
+    // A short prefix costs less on CPU than a synchronous Metal launch.
+    // The host and GPU read the same storage on either side of the cutoff.
+    if (kv->mlx_cache && n*(pos+n)>=512) {
+        if (gguf_source->attention->run(kv->mlx_cache,pos,n,queries,search ? selected : NULL,y)) return 1;
+        return attention_output(l,n,y,&o,out);
     }
     int handled=wide_attention ? wide_attention(&kv->mirror,l->number/4,q_context,512,
                     pos,n,queries,kv->keys,kv->values,search ? selected : NULL,y) : 0;

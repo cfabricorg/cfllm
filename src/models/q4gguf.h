@@ -31,6 +31,7 @@ typedef struct {
     int (*embedding)(const void *matrix,int token,float *out);
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);
+    const Q4MLXAttention *attention;
 } Q4Source;
 
 int q4_bind(const Q4Source *source);

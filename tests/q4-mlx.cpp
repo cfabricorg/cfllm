@@ -1,6 +1,9 @@
 #include "../src/kernels/q4-mlx.h"
 extern "C" {
 #include "../src/kernels/ggml.h"
+#include "../src/kernels/qwen4.h"
+#include "../src/kernels/cuda/attention.h"
+float cf_dot(const float *,const float *,int);
 }
 #include <algorithm>
 #include <chrono>
@@ -348,9 +351,85 @@ static void routed(const Q4MLX *api,int type,const float *x,float *a) {
     }
 }
 
+// Use the same CFabric CPU kernels as the host decoder, including its
+// per-query sparse list and the second 256 channels of each query as gate.
+static void attention() {
+    const auto *api=q4_mlx_attention();
+    void *cache=nullptr;
+    float *keys,*values;
+    if (api->resize(&cache,512,&keys,&values)) abort();
+    keys[73]=.625f;
+    values[84]=-.375f;
+    if (api->resize(&cache,4096,&keys,&values) || keys[73]!=.625f || values[84]!=-.375f) abort();
+    std::vector<float> q(8*8192),out(8*4096),ref(out.size());
+    std::vector<int> lists(8*ATTENTION_STRIDE,-1);
+    unsigned seed=39;
+    auto random=[&](){ seed=seed*1664525u+1013904223u; return (int(seed>>16)-32768)/32768.f; };
+    for (auto& f:q) f=random()*2;
+    for (int i=0;i<4096*512;i++) { keys[i]=random()*2; values[i]=random(); }
+    auto run=[&](int pos,int n,bool sparse) {
+        for (int t=0;t<n;t++) {
+            int *list=lists.data()+t*ATTENTION_STRIDE;
+            int end=pos+t+1;
+            list[0]=end<ATTENTION_STRIDE ? end : 2048+end%4;
+            if (list[0]<end) for (int j=0;j<list[0];j++) list[j+1]=end-1-(j*37)%2051;
+        }
+        auto cpu=[&]() {
+            for (int t=0;t<n;t++) for (int h=0;h<16;h++) {
+                const int *list=lists.data()+t*ATTENTION_STRIDE;
+                int count=list[0],base=h/8*256;
+                bool indexed=count<pos+t+1;
+                float scores[ATTENTION_STRIDE],peak=-1e30f;
+                const float *query=q.data()+(t*16+h)*512;
+                float *dst=ref.data()+(t*16+h)*256;
+                for (int j=0;j<count;j++) {
+                    int row=indexed ? list[j+1] : j;
+                    scores[j]=cf_dot(query,keys+row*512+base,256)/16;
+                    peak=std::max(peak,scores[j]);
+                }
+                if (indexed) cf_sparse_values(scores,values+base,query+256,dst,list+1,count,peak);
+                else cf_attention_values(scores,values+base,query+256,dst,count,peak);
+            }
+        };
+        auto gpu=[&]() {
+            if (api->run(cache,pos,n,q.data(),sparse ? lists.data() : nullptr,out.data())) abort();
+        };
+        cpu();
+        gpu();
+        for (int i=0;i<n*4096;i++) check(out[i],ref[i],-13);
+        if (!getenv("CFLLM_Q4_MLX_BENCH") || pos<100) return;
+        using Clock=std::chrono::steady_clock;
+        double us[2][11];
+        for (int i=0;i<11;i++) for (int j=0;j<2;j++) {
+            int device=(i+j)%2;
+            auto start=Clock::now();
+            if (device) gpu(); else cpu();
+            us[device][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+        }
+        for (auto& row:us) std::sort(row,row+11);
+        printf("attention pos=%d n=%d CPU %.1f MLX %.1f us %.2fx\n",pos,n,us[0][5],us[1][5],us[0][5]/us[1][5]);
+    };
+    run(0,1,false);
+    run(30,4,false);
+    run(127,1,false);
+    run(63,8,false);
+    run(511,1,false);
+    run(2047,1,false);
+    run(2040,8,false);
+    run(2048,8,true);
+    run(4095,1,true);
+    run(4088,8,true);
+    lists[0]=1;
+    lists[1]=100;
+    if (!api->run(cache,99,1,q.data(),lists.data(),out.data()) ||
+        !api->run(cache,4096,1,q.data(),nullptr,out.data())) abort();
+    if (api->resize(&cache,0,nullptr,nullptr) || cache) abort();
+}
+
 int main() {
     auto api=q4_mlx_init();
     if (!api) return 1;
+    attention();
     float x[4096],a[4096],b[4096],*out[]={a,b};
     for (int i=0;i<4096;i++) x[i]=((i*71)%57-28)/57.f;
     int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_IQ4_NL,GG_BF16};
@@ -384,5 +463,5 @@ int main() {
     }
     mixer(api);
     benchmark(api);
-    puts("MLX GGUF projections, mixers, routed experts and recurrent state passed");
+    puts("MLX GGUF projections, attention, mixers, routed experts and recurrent state passed");
 }
