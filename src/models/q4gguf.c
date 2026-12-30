@@ -4,6 +4,8 @@
 #include "../vocab.h"
 #include "../kernels/ggml.h"
 #include "../kernels/ggdot.h"
+#include "../kernels/q4-mlx.h"
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -171,7 +173,66 @@ static void project_rows(void *arg,int lane,int lanes) {
     }
 }
 
+static const Q4MLX *mlx;
+
+static Q4Matrix matrix(const Weight *w) {
+    return (Q4Matrix){w->data,w->t.type,w->t.dim[1],w->t.dim[0],w->t.rank==3 ? w->t.dim[2] : 1};
+}
+
+static int group(const void **matrices,int count,const float *x,int n,float **out) {
+    Q4Matrix m[4];
+    if (count>4 || n>Q_TILE) return 1;
+    for (int i=0;i<count;i++) m[i]=matrix(matrices[i]);
+    return mlx->project(m,count,x,n,out);
+}
+
+static int routed(int layer,const float *x,int n,const int *ids,const int *widths,
+                  const float *weights,float *out) {
+    Q4Matrix m[3];
+    for (int i=0;i<3;i++) m[i]=matrix(banks[layer][i]);
+    return mlx->moe(m,x,n,ids,widths,weights,out);
+}
+
+static Q4FeedForward feed_forward[40];
+
+static int mix(const void *down,const void *up,int ffn,const float *normalized,
+               int n,float *out,float *injection,const void **next,int count,float **projected) {
+    Q4Matrix hc[]={matrix(down),matrix(up)};
+    // The four injection rows immediately follow the down projection.
+    hc[0].rows+=4;
+    Q4Matrix m[4];
+    if (count>4 || n>Q_TILE) return 1;
+    for (int i=0;i<count;i++) m[i]=matrix(next[i]);
+    return mlx->mix(hc,ffn<0 ? NULL : feed_forward+ffn,normalized,n,out,injection,m,count,projected);
+}
+
+int q4_enable_mlx(void) {
+    void *lib=dlopen("build/q4-mlx.dylib",RTLD_NOW|RTLD_LOCAL);
+    if (!lib) { fprintf(stderr,"Cannot load Qwen4 MLX (make mlx): %s\n",dlerror()); return 1; }
+    const Q4MLX *(*init)(void)=dlsym(lib,"q4_mlx_init");
+    if (!init || !(mlx=init())) {
+        fprintf(stderr,"Cannot initialize MLX Metal for Qwen4 GGUF\n");
+        return 1;
+    }
+    for (int l=0;l<40;l++) {
+        Q4FeedForward *f=feed_forward+l;
+        // Already checked by layout(). Keep the original F32 gates for MLX.
+        f->router=matrix(weight(l,"ffn_gate_inp.weight",2048,256,0));
+        f->shared_gate=matrix(weight(l,"ffn_gate_inp_shexp.weight",2048,0,0));
+        f->shared_gate.rows=1;
+        f->shared[0]=matrix(weight(l,"ffn_gate_shexp.weight",2048,512,0));
+        f->shared[1]=matrix(weight(l,"ffn_up_shexp.weight",2048,512,0));
+        f->shared[2]=matrix(weight(l,"ffn_down_shexp.weight",512,2048,0));
+        for (int i=0;i<3;i++) f->experts[i]=matrix(banks[l][i]);
+    }
+    source.mix=mix;
+    source.group=group;
+    source.moe=routed;
+    return 0;
+}
+
 static int project(const void *matrix,const float *x,float *out,int n,int rows,const int *pages) {
+    if (mlx && !pages) return group(&matrix,1,x,n,&out);
     Tile tile={matrix,x,out,n,rows,pages};
     if (rows<128) project_rows(&tile,0,1);
     else q_parallel(project_rows,&tile);
@@ -214,12 +275,15 @@ static int dense(int l,const char *src,const char *dst,int rows,int cols,int nor
 static int split(int l,const char *src,const char *a,const char *b,int n,int m,int cols) {
     Weight *w=weight(l,src,cols,n+m,0);
     if (!w || checking) return !w;
-    Weight *tail=malloc(sizeof(Weight));
-    if (!tail) return 1;
+    Weight *head=malloc(2*sizeof(Weight));
+    if (!head) return 1;
+    Weight *tail=head+1;
+    *head=*w;
     *tail=*w;
     tail->data+=n*gg_row_bytes(w->t.type,cols);
     tail->t.dim[1]=m;
-    return q4_tensor(l,a,w,n,cols,1) || q4_tensor(l,b,tail,m,cols,1);
+    head->t.dim[1]=n;
+    return q4_tensor(l,a,head,n,cols,1) || q4_tensor(l,b,tail,m,cols,1);
 }
 
 static int attention(int l) {

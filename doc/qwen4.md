@@ -1,4 +1,4 @@
-# Qwen4 on CPU and NVIDIA Jetson AGX Thor
+# Qwen4 on CPU, Apple silicon and NVIDIA Jetson AGX Thor
 
 ## Run a local Qwen4 GGUF
 
@@ -18,9 +18,39 @@ The `qwen4exp` text loader checks both tensor directories and reads the
 embedded BPE vocabulary and merges. It requires the PCRE2 8-bit runtime.
 The CPU decoder maps the packed projections, routed experts and n-gram
 table read-only. No conversion or duplicate checkpoint is needed. Apple
-silicon uses NEON for Q4_K, Q5_K and Q8_0 decode. The optional `--metal`
-flag only accelerates long-context index scoring. GGUF generation does
-not use CUDA, HIP, MTP or DFlash2.
+silicon uses NEON for Q4_K, Q5_K and Q8_0 CPU decode. GGUF generation
+does not use CUDA, HIP, MTP or DFlash2.
+
+### MLX Metal on Apple silicon
+
+Install the MLX headers, library and Metal kernels from the repository
+root. Python is only needed for installation.
+
+```sh
+python3.12 -m pip install --only-binary=:all: --target build/mlx mlx==0.33.0
+make -j4 mlx
+make check-q4-mlx
+./cfllm --mlx -c 4096 -n 64 chat "$model" 'What is the capital of France?'
+CFLLM_Q4_MLX_PROFILE=1 ./cfllm --mlx -c 4096 -n 128 run "$model" 'Write a Python function that merges two sorted lists.'
+```
+
+For an offline Mac, copy the matching `build/mlx/mlx` directory including
+`lib/mlx.metallib` before building. With an existing installation use
+`make mlx MLX_ROOT=/path/to/mlx` pointing to the directory containing
+`include/mlx` and `lib/libmlx.dylib`.
+
+`--mlx` requires the plugin. For Qwen4 GGUF, `--metal` uses that plugin
+when built and otherwise accelerates long-context index scoring only.
+MLX reads packed weights from the mappings, groups attention projections
+with their stream mixer and evaluates shared and routed experts together.
+The CPU updates DeltaNet state and evaluates attention. Expert policies
+that require host routing use a separate batched expert pass. Selected
+vocabulary pages use the CPU output head.
+
+Compare decode separately from prefill. The optional profile counts
+synchronous MLX evaluations, input rows and elapsed time by stage,
+including first-use compilation and page faults. Use `--cpu` for a
+reference run. Floating point reduction order can change close rankings.
 
 ## SafeTensors profiles
 

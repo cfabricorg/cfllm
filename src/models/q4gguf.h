@@ -6,6 +6,11 @@
 typedef struct {
     long mult[3], offsets[16], sizes[16];
     int (*project)(const void *matrix,const float *x,float *out,int n,int rows,const int *pages);
+    int (*mix)(const void *down,const void *up,int ffn,const float *normalized,
+               int n,float *out,float *injection,const void **next,int count,float **projected);
+    int (*group)(const void **matrices,int count,const float *x,int n,float **out);
+    int (*moe)(int layer,const float *x,int n,const int *ids,const int *widths,
+               const float *weights,float *out);
     int (*embedding)(const void *matrix,int token,float *out);
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);
@@ -14,5 +19,6 @@ typedef struct {
 int q4_bind(const Q4Source *source);
 int q4_tensor(int layer,const char *name,const void *data,int rows,int cols,int packed);
 int q4_tokenizer(FILE *f,const GgufInfo *info);
+int q4_enable_mlx(void);
 int q4_gguf(const char *path,int inspect);
 #endif

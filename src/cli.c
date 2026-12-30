@@ -314,6 +314,7 @@ static void options(void) {
          "  --auto                          Pick a local device and tune inference for it\n"
          "                                  Explicit generation flags take precedence\n"
          "  --cpu  --cuda  --hip  --metal   Select a local device\n"
+         "  --mlx                           Qwen4 GGUF on MLX Metal (make mlx)\n"
          "  --hybrid                        Serve Stories on CPU and CUDA with 2+ workers\n"
          "  -j  --json                      JSON output (use -j N for workers or clients)\n"
          "  -p PORT  -j WORKERS             Server port and workers (1 to 64, default 4)\n"

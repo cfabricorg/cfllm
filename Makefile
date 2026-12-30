@@ -92,7 +92,7 @@ $(BUILD)/route.o: src/route.c $(CF) | $(BUILD)
 
 FORMATS := src/models/safetensors.c src/models/formats.c src/models/gguf.c
 HIP_HEADERS := src/kernels/hip.h src/kernels/hip-abi.h src/kernels/hip-cache.h $(BUILD)/gfx1030.h
-cfllm: src/models/q4gguf.h
+cfllm: src/models/q4gguf.h src/kernels/q4-mlx.h
 SERVER := src/models/q4gguf.c src/models/inkling.c src/models/ink-pack.c src/kernels/hip.c src/guide.c src/models/dflash.c src/models/qgenerate.c src/models/qtoken.c src/models/qchat.c src/kernels/qwen4.c src/models/qwen4.c $(FORMATS) src/timing.c src/gateway.c src/config.c src/effort.c src/local.c src/models/stories.c
 SERVER += src/models/qwen3.c src/models/q3run.c src/models/q3decode.c src/train/q3tune.c src/train/head.c src/train/tune.c src/train/qwen3.c src/train/chat.c
 SERVER += src/train/q3lora.c
@@ -381,6 +381,7 @@ clean:
 	rm -f $(BUILD)/vocab-test $(BUILD)/guide-test $(BUILD)/flash-token-test $(BUILD)/flash-parity-test $(BUILD)/flashcuda-test
 	rm -f $(BUILD)/diffusion.o $(BUILD)/shortlist.o $(BUILD)/profile-experts $(BUILD)/profile-decode $(BUILD)/profile-waits $(BUILD)/profile-tiles
 	rm -f $(BUILD)/flash-metal.dylib $(FLASH_METAL_SHADERS)
+	rm -f $(BUILD)/q4-mlx.dylib $(BUILD)/q4-mlx-test $(BUILD)/q4-mlx-ggml.o
 	rm -f $(BUILD)/gptoss.dylib $(GPT_METAL) $(BUILD)/gptoss-verify $(BUILD)/gpt-draft.o $(BUILD)/qscore.metal $(BUILD)/qscore.dylib $(BUILD)/qscore-metal-test
 	rm -f $(BUILD)/chapel-c $(BUILD)/*.chpl.c cfllm cfllm.new $(BUILD)/bench-pages $(BUILD)/bench-hc-down $(BUILD)/bench-qgpu $(BUILD)/device.h $(BUILD)/embed-ptx $(BUILD)/cuda.o $(PTX) $(BUILD)/attention-test $(BUILD)/qindex-test $(BUILD)/qtopk-test $(BUILD)/qtoken-test $(BUILD)/qwen4-test $(BUILD)/qwen4-cuda-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test $(BUILD)/safe-fixture $(BUILD)/json.o $(BUILD)/exuo.o $(BUILD)/exuo-test $(BUILD)/qwen4.o $(BUILD)/qwen4-scalar.o $(BUILD)/kernel-test \
 		$(BUILD)/route.o $(BUILD)/toml.o $(BUILD)/bench-chapel $(BUILD)/stories.o $(BUILD)/story-test $(BUILD)/bench-stories \
@@ -1035,3 +1036,21 @@ check-q4gguf: $(BUILD)/q4gguf-test
 
 $(BUILD)/q4gguf-test: tests/q4gguf.c src/kernels/ggml.c src/kernels/ggdot.c src/kernels/ggml.h src/kernels/ggdot.h $(GGAVX) $(GGARM) | $(BUILD)
 	$(CF) $(LINK_FLAGS) $(MIXED_LINK) -o $@ $(filter-out %.h,$^)
+
+# Optional MLX C++ backend. A local wheel installation needs no Python at runtime.
+MLX_ROOT ?= $(abspath $(BUILD)/mlx/mlx)
+MLX_FLAGS = -std=c++20 -O3 -DNDEBUG -I$(MLX_ROOT)/include -L$(MLX_ROOT)/lib -Wl,-rpath,@loader_path/mlx/mlx/lib -Wl,-rpath,$(MLX_ROOT)/lib -lmlx
+.PHONY: mlx
+mlx: cfllm $(BUILD)/q4-mlx.dylib $(BUILD)/qscore.dylib $(BUILD)/qscore.metal
+
+$(BUILD)/q4-mlx.dylib: src/kernels/q4-mlx.cpp src/kernels/q4-mlx.h src/kernels/ggml.h | $(BUILD)
+	@test -f "$(MLX_ROOT)/include/mlx/fast.h" || { echo 'Install MLX under build/mlx or set MLX_ROOT (see doc/qwen4.md)'; exit 1; }
+	$(CXX) $(MLX_FLAGS) -dynamiclib -o $@ $<
+
+.PHONY: check-q4-mlx
+check-q4-mlx: $(BUILD)/q4-mlx-test
+	./$(BUILD)/q4-mlx-test
+
+$(BUILD)/q4-mlx-test: tests/q4-mlx.cpp $(BUILD)/q4-mlx.dylib src/kernels/ggml.c
+	$(HOSTCC) -O2 -c src/kernels/ggml.c -o $(BUILD)/q4-mlx-ggml.o
+	$(CXX) -O2 -std=c++20 $< $(BUILD)/q4-mlx-ggml.o $(BUILD)/q4-mlx.dylib -o $@

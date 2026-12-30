@@ -159,7 +159,10 @@ int q_metal(const QMetal *api) {
     return 0;
 }
 int q_on_cuda(void) { return gpu; }
-const char *q_backend(void) { return gpu ? "CUDA" : hip ? "CPU+HIP" : offload ? "CPU+CUDA" : metal ? "CPU+Metal" : "CPU"; }
+const char *q_backend(void) {
+    if (gguf_source && gguf_source->group) return "MLX+CPU";
+    return gpu ? "CUDA" : hip ? "CPU+HIP" : offload ? "CPU+CUDA" : metal ? "CPU+Metal" : "CPU";
+}
 int q_cuda(void) {
     if (hip || offload || metal) return 1;
     int status=cuda_start();
@@ -204,6 +207,20 @@ static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
     CudaOutput targets[CUDA_PROJECTIONS];
     if (n<1 || n>DFLASH_STEPS+1 || count<1 || count>CUDA_PROJECTIONS) return 1;
     const float *x=ops[0].x;
+    if (gguf_source && gguf_source->group && count<=4) {
+        const void *matrices[4];
+        float *out[4];
+        int packed=0;
+        for (int i=0;i<count;i++) {
+            if (ops[i].x!=x) return 1;
+            Tensor *w=ops[i].w;
+            if (!strcmp(w->dtype,"GGML")) {
+                matrices[packed]=w->data;
+                out[packed++]=ops[i].out;
+            } else if (project_tile(n,x,w,ops[i].out)) return 1;
+        }
+        return packed && gguf_source->group(matrices,packed,x,n,out);
+    }
     for (int i=0; i<count; i++) {
         if (ops[i].x!=x) return 1;
         Tensor *w=ops[i].w;
@@ -319,6 +336,8 @@ typedef struct {
     AttentionWork *attention;
     const int *tokens;
     int position;
+    const void *mix_down,*mix_up;
+    float *mix_injection;
 } Layer;
 
 static Index model;
@@ -437,14 +456,15 @@ static int prepare_mixer(Layer *f,const char *block,MixerWeights *m) {
     return 0;
 }
 
-static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix, float *injection) {
+static int mix_block(int n,Layer *f,const char *block,float *x,float *mix,float *injection,int ffn) {
     int slot=!block ? 2 : !strcmp(block,"mlp");
     MixerWeights temp;
     MixerWeights *m=f->file ? &temp : &mixers[f->number+1][slot];
     if ((f->file || !m->ready) && prepare_mixer(f,block,m)) return 1;
     Tensor *w=m->w;
     float local[Q_TILE*8192], gates[Q_TILE*8192];
-    float *xn=block && f->mixer ? f->normalized : local;
+    int chain=gguf_source && gguf_source->mix && block && !slot && f->normalized;
+    float *xn=block && (f->mixer || chain) ? f->normalized : local;
     float low[Q_TILE*256], activated[Q_TILE*256];
     const unsigned short *row=(const unsigned short *)w[0].data;
     if (block && f->mixer && f->mixer->block) {
@@ -454,6 +474,14 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
         for (int i=0; i<n*8192; i+=2048)
             cf_gemma_bf16(x+i,row+i%8192,xn+i,2048,0.000001f);
     }
+    if (chain) {
+        f->mix_down=w[1].data;
+        f->mix_up=w[2].data;
+        f->mix_injection=injection;
+        return 0;
+    }
+    if (block && gguf_source && gguf_source->mix)
+        return gguf_source->mix(w[1].data,w[2].data,ffn,xn,n,mix,injection,NULL,0,NULL);
     // The target resolves the consumer weights before launching the mixer.
     // Diagnostic, final-head and prediction-layer calls remain standalone.
     if (block && f->mixer) {
@@ -479,6 +507,10 @@ static int mix_streams(int n, Layer *f, const char *block, float *x, float *mix,
     for (int t=0; t<n; t++)
         cf_hc_gate_mix(xn+t*8192,gates+t*8192,mix+t*2048,2048);
     return 0;
+}
+
+static int mix_streams(int n,Layer *f,const char *block,float *x,float *mix,float *injection) {
+    return mix_block(n,f,block,x,mix,injection,-1);
 }
 
 int qwen4_first_mix(TensorFile *file, long vocab, long token, float *mix, float *injection) {
@@ -550,6 +582,27 @@ int q_prepare_tiles(void) {
     return cuda_pack(ops,count,&tile_storage);
 }
 
+// Only the indexer still consumes the mixed input on the host. Queue all
+// packed consumers with the mixer so the GPU can reuse the same activation.
+static int attention_inputs(Layer *l,int n,float *x,Projection *ops,int count) {
+    if (!l->mix_down) return projections(n,ops,count,l->mixer);
+    if (count<1 || count>4) return 1;
+    const void *matrices[4];
+    float *out[4];
+    int packed=0;
+    for (int i=0;i<count;i++) if (!strcmp(ops[i].w->dtype,"GGML")) {
+        matrices[packed]=ops[i].w->data;
+        out[packed++]=ops[i].out;
+    }
+    int bad=gguf_source->mix(l->mix_down,l->mix_up,-1,l->normalized,n,x,
+                             l->mix_injection,matrices,packed,out);
+    l->mix_down=NULL;
+    if (bad) return 1;
+    for (int i=0;i<count;i++) if (strcmp(ops[i].w->dtype,"GGML") &&
+        project_tile(n,x,ops[i].w,ops[i].out)) return 1;
+    return 0;
+}
+
 static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
                             const DeltaRecord *record) {
     DeltaWeights temp;
@@ -571,7 +624,7 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
         f->mixer->join_qkvz=joined;
         f->mixer->async_qkv=p->packed_qkv && f->attention;
     }
-    if (projections(n,ops,4,f->mixer)) return 1;
+    if (attention_inputs(f,n,x,ops,4)) return 1;
     if (!gpu) widen(filter,p->conv.data,32768);
     for (int t=0; t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
@@ -868,7 +921,7 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
         if (expert_probe && f->tokens)
             expert_probe(f->position+t,f->number,f->tokens[t],top,weights+t*8,keep);
         if (f->file) printf("router=%d top_expert=%d ",count,top[0]);
-        if (!gpu && !offload) {
+        if (!gpu && !offload && !(gguf_source && gguf_source->moe)) {
             Experts experts;
             experts.count=keep;
             experts.layer=f;
@@ -879,6 +932,8 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
             for (int k=0; k<keep; k++) if (experts.bad[k]) return 1;
         }
     }
+    if (gguf_source && gguf_source->moe)
+        return gguf_source->moe(f->number,x,n,ids,widths,weights,out);
     if (gpu) return gpu_routed(n,f,x,out,shared,ids,widths,weights,hidden,up,gate);
     if (offload && packed_groups(f,n,count,widths,ids,x,output,&first,&down)) return 1;
     memset(out,0,n*2048*sizeof(float));
@@ -1573,7 +1628,7 @@ static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     Projection ops[]={{x,&q,queries},{x,&k,tile_keys},{x,&v,kv->values+pos*512},{x,&proj,index}};
     // MTP prefill only needs the keys and values used by future proposals.
     int first=out ? 0 : 1;
-    if (projections(n,ops+first,(kv->index ? 4 : 3)-first,l->mixer)) return 1;
+    if (attention_inputs(l,n,x,ops+first,(kv->index ? 4 : 3)-first)) return 1;
     // Overlap normalization with the independent host index update.
     if (device_rope) {
         for (int r=0; r<n; r++) rotary_slot(pos+r);
@@ -1994,7 +2049,10 @@ static int forward(QState *s,const int *ids,int n,int sample,float *logits,float
         int reuse=start>0 && (i%4!=2 || s->kv[(i+1)/4].capacity>=start+n);
         layer.queued=gpu && reuse && i>0 && i<39 ? &next : NULL;
 #endif
-        if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) goto fail;
+        // Keep routing on the GPU unless a policy or probe needs host scores.
+        if (gguf_source && gguf_source->mix && !expert_probe && !expert_policy.active && !q_expert_mass) {
+            if (mix_block(n,&layer,"mlp",x,out,injection,i)) goto fail;
+        } else if (mix_streams(n,&layer,"mlp",x,input,injection) || moe(n,&layer,input,out)) goto fail;
         mixer.block=NULL;
         residual(n,i==0 || i==39 ? NULL : layer.mixer,x,out,injection);
     }

@@ -763,6 +763,7 @@ int inference(int argc,char **argv) {
     const char *caps=NULL;
     cfg.sampling.top_p=1;
     cfg.sampling.seed=-1;
+    int mlx=0;
     int port=0, workers=0, limit=0, device=-1, context=0, vocab=0, draft_vocab=0;
     const char *effort=NULL;
     int reasoning_cap=-1;
@@ -885,6 +886,10 @@ int inference(int argc,char **argv) {
                 fprintf(stderr,"Specify --expert-mass with a percentage from 50 to 99\n");
                 return 1;
             }
+        } else if (!strcmp(argv[i],"--mlx")) {
+            if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
+            device=DEVICE_METAL;
+            mlx=1;
         } else if (!strcmp(argv[i],"--cpu") || !strcmp(argv[i],"--cuda") || !strcmp(argv[i],"--hip") || !strcmp(argv[i],"--metal") || !strcmp(argv[i],"--hybrid")) {
             if (device>=0) { fprintf(stderr,"Specify one device option\n"); return 1; }
             device=!strcmp(argv[i],"--cpu") ? DEVICE_CPU :
@@ -979,6 +984,13 @@ int inference(int argc,char **argv) {
     int inkling=packaged || (ext && !strcmp(ext,".strata"));
     int q4gguf=0;
     int gguf=(ext && !strcmp(ext,".gguf")) || gguf_magic(path);
+    if (mlx) {
+        GgufInfo probe;
+        if (!gguf || gguf_probe(path,&probe,0) || strcmp(probe.arch,"qwen4exp")) {
+            fprintf(stderr,"--mlx requires a Qwen4 GGUF checkpoint\n");
+            return 1;
+        }
+    }
     int story_file=ext && (!strcmp(ext,".safetensors") || (run && !strcmp(ext,".bin")));
     int profile=!inkling && !gguf && !story_file;
     if (profile && read_config(path,&cfg)) return 1;
@@ -1249,7 +1261,7 @@ int inference(int argc,char **argv) {
         }
         if (q4gguf) {
             if ((device>=0 && device!=DEVICE_CPU && device!=DEVICE_METAL) || mtp==1 || dflash==1) {
-                fprintf(stderr,"Qwen4 GGUF supports CPU or Metal index scoring without speculative models\n");
+                fprintf(stderr,"Qwen4 GGUF supports --cpu, --metal or --mlx without MTP or DFlash2\n");
                 return 1;
             }
             if (device<0) device=DEVICE_CPU;
@@ -1472,6 +1484,10 @@ int inference(int argc,char **argv) {
                 if (!quiet) fprintf(stderr,"Qwen4 CPU with HIP BF16%s projections on device 0\n",packed ? " and NVFP4" : "");
             }
             if (cfg.device==DEVICE_METAL) {
+                if (q4gguf && (mlx || !access("build/q4-mlx.dylib",R_OK))) {
+                    if (q4_enable_mlx()) return 1;
+                    if (!quiet) fprintf(stderr,"Qwen4 GGUF: MLX Metal projections and routed experts\n");
+                }
                 void *lib=dlopen("build/qscore.dylib",RTLD_NOW);
                 if (!lib) { fprintf(stderr,"Cannot load Qwen4 Metal backend (make metal): %s\n",dlerror()); return 1; }
                 const QMetal *(*init)(void)=dlsym(lib,"qscore_metal_init");
@@ -1479,7 +1495,7 @@ int inference(int argc,char **argv) {
                     fprintf(stderr,"Cannot initialize Qwen4 Metal scoring\n");
                     return 1;
                 }
-                if (!quiet) fprintf(stderr,"Qwen4 CPU with Metal index scoring from 65536 tokens\n");
+                if (!quiet) fprintf(stderr,"Qwen4 Metal index scoring from 65536 tokens\n");
             }
         }
         if (automatic) cfg.threads=cli_auto_threads(cfg.threads,run || q_on_cuda() ? 1 : cfg.workers);
