@@ -31,6 +31,9 @@ typedef struct {
     // prompt. The boundary step writes directly to the chosen buffer.
     float *history_state,*prompt_state,*system_state,*save;
     int history_pos,prompt_pos,system_pos;
+    // Optional Metal checkpoint inside a shared user or raw prompt.
+    float *prefix_state;
+    int prefix_pos,prefix_row;
     float *tile_ws;
     long tile_ws_floats;
     int parts;

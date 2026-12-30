@@ -116,6 +116,15 @@ The checkpoint stops before the user's message content.
 It is included in the memory estimate and skipped when the budget is tight.
 Only matching token prefixes can use the checkpoint. A changed question
 can reuse the instructions while an exact repeat can reuse the full prompt.
+
+When the budget permits, each Metal worker reserves another 50.25 MiB
+for a shared prefix inside user text or a raw prompt. With at least 48
+tokens after the system prefix, the first pass saves a checkpoint 24
+tokens before the end. When requests diverge after at least eight shared
+tokens beyond the system prefix, the worker can move this checkpoint
+to the observed boundary. Reuse requires matching every preceding token.
+Run `python3 tests/flash-prefix.py etc/tev1.toml` to check reuse and resets.
+
 After a greedy text reply reaches a model stop token, the same Metal worker
 can stream the recorded token IDs for an identical prompt with zero GPU
 submissions. It keeps the live state at the end of the reply and applies

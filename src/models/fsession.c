@@ -292,6 +292,11 @@ int fs_load(FlashEngine *e,const char *path,int cap,int device,long budget,int w
             e->score_bytes=scores;
             e->estimate+=workers*scores;
         }
+        if (e->metal && e->cap>=2*FLASH_METAL_ROWS && e->checkpoint==3*bytes &&
+            budget-e->estimate>=workers*bytes) {
+            e->checkpoint+=bytes;
+            e->estimate+=workers*bytes;
+        }
     }
     if (workers>1 && e->linear && budget-e->estimate>=(long)sizeof(FlashBatch)) {
         FlashBatch *b=calloc(1,sizeof(*b));
@@ -355,6 +360,7 @@ static void checkpoints(FlashState *s,long offset,long bytes) {
     s->history_state=(float *)((char *)s->w+offset);
     if (bytes>bank) s->prompt_state=(float *)((char *)s->w+offset+bank);
     if (bytes>2*bank) s->system_state=(float *)((char *)s->w+offset+2*bank);
+    if (bytes>3*bank) s->prefix_state=(float *)((char *)s->w+offset+3*bank);
 }
 
 int fs_allocate(FlashSession *q,FlashEngine *e,int cap,FlashSession *peer) {
@@ -532,16 +538,29 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
     q->replay=0;
     int i=0;
     while (i<n-1 && i<s->pos && q->history[i]==q->prompt[i]) i++;
+    int matched=i;
     // A KV-only rewind is invalid for a recurrent model. Either continue
     // at its live position, restore the exact prompt boundary or restart.
     if (hybrid && i<s->pos) {
         if (s->prompt_pos && s->prompt_pos<=i) i=s->prompt_pos;
         else if (s->history_pos && s->history_pos<=i) i=s->history_pos;
         else i=s->system_pos<=i ? s->system_pos : 0;
+        if (s->prefix_pos>i && s->prefix_pos<=matched) i=s->prefix_pos;
     }
     if (i<s->prompt_pos) s->prompt_pos=0;
     if (i<s->history_pos) s->history_pos=0;
     if (i<s->system_pos) s->system_pos=0;
+    if (i<s->prefix_pos) s->prefix_pos=0;
+    // Keep one tile before the end of long prompts on the first pass.
+    // Once two requests diverge, refine the checkpoint to their actual
+    // shared tokens. Never replace the chat history or system boundary.
+    int prefix=0;
+    if (s->prefix_state && !capture && !s->image) {
+        int end=history ? history : n;
+        if (matched>i && matched>=system+8 && matched<end) prefix=matched;
+        else if (!s->prefix_pos && n-system>=2*FLASH_METAL_ROWS && n-FLASH_METAL_ROWS<end)
+            prefix=n-FLASH_METAL_ROWS;
+    }
     i=prefix_restore(q,i,n-1);
     if (i<0) { s->pos=0; return 1; }
     s->pos=q->cached=i;
@@ -580,10 +599,13 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
             if (i+count==history) s->save=s->history_state;
             else if (i+count==n) s->save=s->prompt_state;
             int last=i+count==n;
+            s->prefix_row=i<prefix && prefix<=i+count ? prefix-i : 0;
             int bad=flash_metal_prefill(s,q->prompt+i,count,last ? &q->token : NULL,history_row);
+            if (s->prefix_row) s->prefix_pos=prefix;
+            s->prefix_row=0;
             s->save=NULL;
             if (bad || (last && s->sampling && sample_prompt(q))) {
-                s->pos=s->prompt_pos=s->history_pos=s->system_pos=0;
+                s->pos=s->prompt_pos=s->history_pos=s->system_pos=s->prefix_pos=0;
                 return 1;
             }
             i+=count;
@@ -609,7 +631,7 @@ static int prefill(FlashSession *q,int n,const Sampling *sampling,int client,int
             else if (i+1==n && !s->image) s->save=s->prompt_state;
             int failed=advance(q,q->prompt[i],i==n-1);
             s->save=NULL;
-            if (failed) { fg_drain(s); s->pos=s->prompt_pos=s->history_pos=s->system_pos=0; return 1; }
+            if (failed) { fg_drain(s); s->pos=s->prompt_pos=s->history_pos=s->system_pos=s->prefix_pos=0; return 1; }
             i++;
             if (i==history) s->history_pos=i;
             if (i==n && s->prompt_state && !s->image) s->prompt_pos=i;

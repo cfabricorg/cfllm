@@ -992,6 +992,7 @@ static float *recurrent_input(FlashState *s,int l,unsigned short *cache) {
     if (s->pos && s->pos==s->prompt_pos) return saved_layer(b,l,s->prompt_state);
     if (s->pos && s->pos==s->history_pos) return saved_layer(b,l,s->history_state);
     if (s->pos && s->pos==s->system_pos) return saved_layer(b,l,s->system_state);
+    if (s->pos && s->pos==s->prefix_pos) return saved_layer(b,l,s->prefix_state);
     return recurrent_bank(s,l,cache,s->bank);
 }
 
@@ -1006,6 +1007,7 @@ static void metal_state(FlashState *s,int l,unsigned short *cache,int verify,int
     // directly from this bank, just as it does from the history bank.
     int row=s->system_pos-s->pos;
     if (!verify && row>0 && row<=count) state->next[row-1]=saved_layer(b,l,s->system_state);
+    if (!verify && s->prefix_row) state->next[s->prefix_row-1]=saved_layer(b,l,s->prefix_state);
 }
 
 static void dense_recurrent(FlashState *s,DenseTile *w,int l,unsigned short *cache,int verify,int count,int history_row) {
