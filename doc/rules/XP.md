@@ -7,7 +7,7 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 
 | Topic | Selected experiments |
 |---|---|
-| Text diffusion | [Group projections and fuse Chapel CUDA reductions](#group-projections-and-fuse-chapel-cuda-reductions) |
+| Text diffusion | [CUDA Graphs and compressed Q4](#replay-diffusion-layers-and-keep-q4-weights-compressed) · [Group projections and fuse Chapel CUDA reductions](#group-projections-and-fuse-chapel-cuda-reductions) |
 | Verification timing | [Count target heads and include optional replay](#count-full-vocabulary-heads-when-replay-is-optional) |
 | Sharing loads across tokens | [Scratch addresses](#verify-shared-addresses-in-the-assembled-kernel) · [Eight-row mixer and expert factors](#share-the-mixer-weights-only-on-full-eight-row-tiles) |
 | CUDA launch and register costs | [FP32 loads](#share-fp32-loads-at-four-tokens-and-measure-each-launch-shape) · [Shared memory](#time-the-full-projection-before-trading-registers-for-shared-memory) · [Launch arguments](#choose-cuda-launch-arguments-per-kernel) · [Registers](#check-register-use-after-removing-memory-reads) |
@@ -21,6 +21,65 @@ Use the [measurement checklist](MUST.md#verify-and-commit) for new runs.
 | Prompt reuse | [New connections](#measure-cache-hits-across-new-connections) · [Cache limit](#follow-a-direct-conversation-across-the-small-cache-limit) · [Late edits](#reuse-a-long-prefix-after-changing-the-question) · [Resumed chat](#measure-resumed-chat-in-the-client) · [Effort reuse](#reuse-effort-across-resumed-chats) |
 | Apple GPU | [M1 Max](#gpt-oss-20b-on-apple-m1-max) · [Bindings](#prepare-fixed-metal-bindings-once) · [MXFP4](#share-four-rows-in-the-mxfp4-expert-projection) · [Idle waits](#separate-metal-waits-from-gpu-execution-after-idle-time) · [Scheduling](#separate-metal-scheduling-stalls-from-prompt-work) |
 | Conversation quality | [Checked answers](#compare-the-same-checked-answers-over-http) · [Coding turns](#time-a-twelve-turn-coding-conversation) · [Chat format](#match-gpt-oss-chat-formatting-before-comparing-reasoning) · [Automatic effort](#keep-automatic-effort-decisions-out-of-the-conversation-cache) |
+
+## Replay diffusion layers and keep Q4 weights compressed
+
+On Jetson AGX Thor, compare CFLLM `2c0684f` with `d0b15e8`. The latter
+used CFabric `61fdaacf1` before the compiler changes were rebased.
+Use CFabric `85146a163` for packed FP16 pairs and `57a7a2d84` for
+multidimensional grids on the current branch.
+Use each model's default block size and keep greedy decoding unchanged.
+
+```sh
+./cfllm run qwen3-diffusion:0.6b --cuda --steps 16 -n 64 --repeat 8 \
+  'Write a C function that returns the larger of two integers. Code only.'
+```
+
+The [raw samples](../thor-diffusion-graphs.csv) include four fresh
+processes per model, in baseline, candidate, candidate, baseline order.
+The medians exclude model loading and request one in each process.
+All 14 warm requests per build include prefill. The printed answers
+matched byte for byte between builds. Q4 still emitted invalid C.
+
+| Model | Block | Tokens / passes | First token (ms) | Request (ms) | Tokens/s | New tokens/s range |
+|---|---:|---:|---:|---:|---:|---:|
+| `qwen3-diffusion:0.6b` Q4_0 | 32 | 64 / 21 | 16.68 → 7.14 | 252.86 → 120.05 | 253.1 → 533.1 | 485–549 |
+| `qwen3-bd3lm:0.6b` BF16 | 32 | 64 / 21 | 16.86 → 12.65 | 247.17 → 196.67 | 258.9 → 325.5 | 278–353 |
+| `qwen3-mdlm:0.6b` BF16 | 64 | 38 / 16 | 20.98 → 17.72 | 323.97 → 266.21 | 117.3 → 142.7 | 137–147 |
+
+At 500 tokens/s the 64-token budget is 128 ms. Q4 met it in 13 of
+14 warm requests, averaging 528.1 tokens/s over their total elapsed
+time. The first Q4 requests ran at 474 and 478 tokens/s after loading.
+The CSV reports load time separately.
+The [fixed block size comparison](../diffusion.md#measure-speed-and-quality)
+also measures the causal model and samples board power.
+
+Nsight Systems traced 167.2 ms inside 21 synchronous result reads on
+the baseline BF16 request. Only 3.0 ms came after the last selection
+kernel of each pass, summed across all passes. Device copies in both
+directions took 0.056 ms. The queue held median 2.83 ms of work when
+kernels were submitted. Spinning on the host would leave most of this
+time unchanged. The gaps between grids totaled 32.9 ms.
+
+Replay the 28 layers as one graph per pass. With
+`nsys profile --trace=cuda --cuda-graph-trace=node`, the median gap
+between successive kernels dropped from 2.46 to 0.032 microseconds on
+the third BF16 request. Graph tracing itself adds host launch overhead.
+Use unprofiled wall times for the table. The vocabulary scan fell from
+9.86 to 1.70 ms and activation packing from 11.21 to 4.86 ms.
+Use `CFLLM_NO_DIFF_GRAPH=1` to check direct launches.
+
+The 21 predictions and three prefix passes read 27.67 GB of BF16
+projection operands at the logical matrix sizes, including 21 vocabulary
+heads. The projection kernels alone took 176 ms in that trace. For Q4,
+decoding 16 nibbles per lane with one FP16 scale shrank the resident
+device buffers from 1.771 to 0.952 GB. Sharing activations across 32
+output channels and using two warps per split-K block helped narrow
+projections. Keep four warps for the much wider vocabulary matrix.
+The 16-token specialization used 62 registers per thread versus 84 for
+the general Q4 grid on SM 110a. Neither spilled. Verify tile boundaries,
+softmax order, masked vocabulary ties and guard values with
+`make check-diffusion-kernels`.
 
 ## Group projections and fuse Chapel CUDA reductions
 

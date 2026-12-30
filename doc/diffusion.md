@@ -5,9 +5,9 @@ a CPU demonstration. Build with `make -j5 cfllm` from the repository root.
 The native paths use the existing CFabric build, CPU pool and CUDA driver.
 The CUDA driver JIT compiles the embedded PTX.
 The packed Q/K/V reduction uses multiple outputs from one Chapel `forall`
-loop, introduced in CFabric `cf920eeff`. CFabric `01573b697` adds packed
+loop, introduced in CFabric `cf920eeff`. CFabric `85146a163` adds packed
 half arithmetic for Q4_0 weights. Older builds expand these weights to
-FP16 at load time. CFabric `61fdaacf1` also supports multidimensional
+FP16 at load time. CFabric `57a7a2d84` also supports multidimensional
 projection grids, avoiding integer division in the CUDA kernels.
 
 ```sh
@@ -83,6 +83,9 @@ when that prefix reaches it.
   device. `--cuda-compact` reads weights directly to save Q4 memory.
   Both CUDA paths use FP32 accumulators with split high and residual
   activation fragments. Explicit device selection wins over `--auto`.
+  Packed diffusion replays repeated layer launches with CUDA Graphs
+  when the driver supports them. Set `CFLLM_NO_DIFF_GRAPH=1` to compare
+  with direct launches.
 
 ## Infilling
 
@@ -198,7 +201,8 @@ with the first answer and timed samples after one warmup. Add
 `--power /path/to/power1_input` to sample a hardware monitor in microwatts.
 Power estimates include all activity on that rail and have no idle subtraction.
 
-Jetson AGX Thor, CFLLM `d3c9707`, packed CUDA, batch one, prompt of 27 tokens, limit of 64,
+Jetson AGX Thor, CFLLM `d0b15e8`, CFabric `61fdaacf1`, packed CUDA,
+batch one, prompt of 27 tokens, limit of 64,
 block size 32, greedy, 16 requested steps. The prompt was “Write a C
 function that returns the larger of two integers. Code only.” Times are
 medians of four warm requests, including prefill and excluding model load.
@@ -207,19 +211,19 @@ is an estimate from the board VIN sensor at 20 ms intervals.
 
 | Model | Generated | Passes | First token | Elapsed | Tokens/s | J/token | Device buffers |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Causal BF16 | 58 | 59 | 9.9 ms | 561 ms | 100.6 | 0.53 | 1.995 GB |
-| MDLM BF16 | 53 | 16 | 19.2 ms | 308 ms | 170.2 | 0.46 | 1.729 GB |
-| BD3LM BF16 | 64 | 21 | 17.0 ms | 245 ms | 257.6 | 0.25 | 1.995 GB |
-| BD3LM Q4_0 | 64 | 21 | 16.6 ms | 239 ms | 268.6 | 0.24 | 1.771 GB |
+| Causal BF16 | 58 | 59 | 8.2 ms | 488 ms | 118.9 | 0.46 | 1.995 GB |
+| MDLM BF16 | 53 | 16 | 16.9 ms | 258 ms | 203.6 | 0.42 | 1.729 GB |
+| BD3LM BF16 | 64 | 21 | 14.1 ms | 192 ms | 318.7 | 0.22 | 1.995 GB |
+| BD3LM Q4_0 | 64 | 21 | 8.5 ms | 122 ms | 519.1 | 0.13 | 0.952 GB |
 
 Device buffers count the model, tiles, KV cache and working arrays,
 excluding CUDA runtime overhead. A separate Q4 compact run used 0.83 GB
-and took 520 ms. The BF16 block answer contained a valid function followed
+and took 521 ms. The BF16 block answer contained a valid function followed
 by an unfinished example. MDLM and Q4 emitted invalid C. At 32 requested
 steps the BF16 block model returned a complete 37-token function in about
-268 ms, passing `cc -std=c11 -Wall -Werror -fsyntax-only`. These numbers
-cover one prompt. See the [paired CUDA runs](rules/XP.md#group-projections-and-fuse-chapel-cuda-reductions)
-for comparison with the previous kernels at each model's default block size.
+216 ms, passing `cc -std=c11 -Wall -Werror -fsyntax-only`. These numbers
+cover one prompt. The [paired CUDA runs](rules/XP.md#replay-diffusion-layers-and-keep-q4-weights-compressed)
+compare 14 warm requests per build at each model's default block size.
 Inspect the answers and test several budgets on your data.
 
 ## Experimental local engines
