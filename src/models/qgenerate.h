@@ -5,6 +5,9 @@
 #include "qwen4.h"
 #include "dflash.h"
 
+// Limit the gap between streamed chunks on a long verified continuation.
+enum { Q_HISTORY_ROWS=4*Q_TILE };
+
 typedef struct {
     QState *state;
     DFlash *draft;
@@ -12,7 +15,7 @@ typedef struct {
     int *history;
     int guesses[DFLASH_STEPS], width, cursor, limit;
     int proposals, hits, corrections, bonuses, blocks;
-    int mtp, overtone, batch, ready[Q_TILE], queued, delivered, tiles;
+    int mtp, overtone, batch, ready[Q_HISTORY_ROWS], queued, delivered, tiles;
     int tile_tokens, fallback, serial, copies;
     double draft_time, verify_time, serial_time;
     float *scores;

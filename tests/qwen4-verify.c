@@ -76,6 +76,31 @@ static int select_test(void *ctx,int best,const float *scores) {
     return id==q_eos() || id==q_eos()+2 ? 42 : id;
 }
 
+// Reject after the first head tile. Neither a rejected suffix nor the
+// wrapped convolution and index rings may affect the next attempt.
+static int history_case(QState *batch,QState *serial,float *scores,float *block) {
+    enum { ROWS=2*Q_TILE+1 };
+    int ids[ROWS]={791}, result[ROWS], expected[ROWS];
+    float taps[ROWS*DFLASH_FEATURES], ref[ROWS*DFLASH_FEATURES];
+    QState *prefix=q_clone_prefix(batch,0);
+    if (!prefix) return 1;
+    for (int r=0;r<ROWS;r++) {
+        int id=q_step_tapped(serial,ids[r],1,scores,ref+r*DFLASH_FEATURES);
+        if (id<0 || id==q_eos() || id==q_eos()+2) return 1;
+        expected[r]=id;
+        if (r+1<ROWS) ids[r+1]=id;
+    }
+    ids[ROWS-1]=(ids[ROWS-1]+1)%q_vocab();
+    if (q_verify_history(batch,ids,ROWS,block,taps,result)!=0 || !q_same_state(batch,prefix)) return 1;
+    q_free(prefix);
+    ids[ROWS-1]=expected[ROWS-2];
+    if (q_verify_history(batch,ids,ROWS,block,taps,result)!=ROWS ||
+        memcmp(result,expected,sizeof(result)) || memcmp(ref,taps,sizeof(ref)) ||
+        memcmp(block,scores,q_vocab()*sizeof(float)) || !q_same_state(serial,batch)) return 1;
+    puts("Long history rejection and full commit match serial state, predictions and taps");
+    return 0;
+}
+
 static int verify(void);
 
 static void *verify_worker(void *warm) {
@@ -159,6 +184,7 @@ static int verify(void) {
             batch=copy;
         }
     }
+    if (q_prompt_enabled(batch) && history_case(batch,serial,scores,block)) return 1;
     puts("Verified all commit lengths for 2..8 rows, recurrent and convolution state, live KV, PLE, logits and taps");
     q_free(serial);
     q_free(batch);

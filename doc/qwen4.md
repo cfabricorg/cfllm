@@ -523,6 +523,13 @@ through the latest emitted token. The CUDA verifier still checks every token
 and samples the target with the new request's settings. After a
 mismatch, DFlash2 resumes with the committed target features.
 
+With packed CUDA projections, greedy retries can verify 16 to 32 rows
+together. The target runs the same causal layers as a prompt block,
+then scores up to eight rows at a time. Each trial writes new KV rows
+after the committed prefix and keeps separate recurrent state. A
+mismatch discards the entire trial and resumes normal decoding at
+the original anchor. The 32-row limit bounds the work between chunks.
+
 DFlash2 switches to target-only generation if a window of eight CUDA
 tiles commits at most 11 tokens. Both FP32 and packed inputs use this
 window. MTP checks every four tiles and stops at five or fewer. These

@@ -325,6 +325,36 @@ static int copy_block(QGeneration *g,int remaining) {
     return 0;
 }
 
+// Save a trip through the layers only when at least two tiles agree
+// with an earlier reply so far. Recheck every ID before publishing any.
+static int history_block(QGeneration *g,int anchor,int remaining) {
+    CfCopyDraft *copy=&g->lookup.copy;
+    if (!g->draft || !g->history || !copy->count || remaining<2*Q_TILE ||
+        (g->sampling.temperature && g->sampling.top_k!=1) || !q_prompt_enabled(g->state)) return 0;
+    int ids[Q_HISTORY_ROWS]={anchor};
+    int room=remaining<Q_HISTORY_ROWS ? remaining : Q_HISTORY_ROWS;
+    int rows=1+cf_copy_extend(copy,g->history,g->pos,ids+1,room-1);
+    if (rows<2*Q_TILE) return 0;
+    double start=seconds();
+    int n=q_verify_history(g->state,ids,rows,g->scores,dflash_taps(g->draft),g->ready);
+    g->verify_time+=seconds()-start;
+    if (n<=0) {
+        copy->count=0;
+        return n;
+    }
+    start=seconds();
+    if (dflash_append(g->draft,n)) return -1;
+    g->draft_time+=seconds()-start;
+    g->blocks++;
+    g->copies++;
+    g->hits+=n-1;
+    g->proposals+=n-1;
+    if (g->ready[n-1]!=q_eos() && g->ready[n-1]!=q_eos()+2) g->bonuses++;
+    g->tiles++;
+    q_verify_fallback(0,g->tiles,n,&g->tile_tokens);
+    return n;
+}
+
 // A fresh, confident draft can use up to eight rows.
 // Otherwise verify up to four at a time and skip the tail on rejection.
 // Drain only target-selected IDs and never stage beyond the request budget.
@@ -345,6 +375,13 @@ static int verify_next(QGeneration *g,int anchor) {
         g->serial_time+=seconds()-start;
         g->serial++;
         return choose(g,id,g->scores);
+    }
+    int verified=history_block(g,anchor,remaining);
+    if (verified<0) return -1;
+    if (verified) {
+        g->queued=verified;
+        g->delivered=1;
+        return g->ready[0];
     }
     int wide=0,copy=0;
     if (!g->width) {

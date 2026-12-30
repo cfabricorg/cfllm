@@ -2361,7 +2361,7 @@ static int prompt_experts(Layer *l,PromptWork *w,int rows) {
 
 // Interior blocks need only the last layer's keys and values. The last
 // block also computes a prediction without a separate trip through all layers.
-int q_prompt_block(QState *s,const int *ids,int rows,float *taps,float *logits) {
+static int prompt_forward(QState *s,const int *ids,int rows,float *taps,int score) {
     if (!q_prompt_enabled(s) || !ids || rows<Q_PROMPT_MIN || rows>Q_PROMPT_MAX || s->pos>q_context-rows) return -1;
     if (!decoder->prompt) decoder->prompt=malloc(sizeof(PromptWork));
     PromptWork *w=decoder->prompt;
@@ -2391,28 +2391,33 @@ int q_prompt_block(QState *s,const int *ids,int rows,float *taps,float *logits) 
         if (i%4==3) {
             mixer.block=w->out;
             if (mix_streams(rows,&l,"attn",w->x,w->mix,w->inject) ||
-                attention(rows,&l,s->kv+i/4,start,w->mix,i==39 && !logits ? NULL : w->out)) goto fail;
-            if (i==39 && !logits) return 0;
+                attention(rows,&l,s->kv+i/4,start,w->mix,i==39 && !score ? NULL : w->out)) goto fail;
+            if (i==39 && !score) return 0;
         } else if (prompt_delta(&l,w,s->delta+(i-i/4),rows)) goto fail;
         if (taps && i>=20 && i<=36 && i%4==0)
             for (int r=0;r<rows;r++)
                 memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,w->mix+r*2048,2048*sizeof(float));
         residual(rows,&mixer,w->x,w->out,w->inject);
         if (prompt_experts(&l,w,rows)) goto fail;
-        if (i==39) {
-            if (cuda_worker_wait()) return -1;
-            int last=rows-1;
-            float *x=w->x+last*8192;
-            residual(1,NULL,x,w->out+last*2048,w->inject+last*4);
-            if (mix_streams(1,&l,NULL,x,s->final,NULL)) return -1;
-            s->scored=s->pos;
-            return q_rescore(s,logits,taps || overtone.width);
-        }
+        if (i==39) return cuda_worker_wait() ? -1 : 0;
         if (i) residual(rows,&mixer,w->x,w->out,w->inject);
     }
 fail:
     cuda_worker_wait();
     return -1;
+}
+
+int q_prompt_block(QState *s,const int *ids,int rows,float *taps,float *logits) {
+    if (prompt_forward(s,ids,rows,taps,logits!=NULL)<0) return -1;
+    if (!logits) return 0;
+    PromptWork *w=decoder->prompt;
+    Layer l={NULL,39};
+    int last=rows-1;
+    float *x=w->x+last*8192;
+    residual(1,NULL,x,w->out+last*2048,w->inject+last*4);
+    if (mix_streams(1,&l,NULL,x,s->final,NULL)) return -1;
+    s->scored=s->pos;
+    return q_rescore(s,logits,taps || overtone.width);
 }
 
 static int target_head(QState *s,int rows,Tensor *head,float *mix,float *logits,int *best,int draft) {
@@ -2422,6 +2427,49 @@ static int target_head(QState *s,int rows,Tensor *head,float *mix,float *logits,
             refresh_draft(s,rows,hints)) return -1;
     } else if (q_project_head(q_target_vocab(s),rows,head,mix,logits,best,NULL)) return -1;
     return best[rows-1];
+}
+
+// A long continuation from this prompt can share the prompt projections.
+// Run in a private state until every input agrees with the live target.
+// The head still consumes at most Q_TILE rows of logits at a time.
+int q_verify_history(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
+    if (!ids || !logits || !taps || !result || !q_prompt_enabled(s) ||
+        rows<Q_PROMPT_MIN || rows>Q_PROMPT_MAX || s->pos>q_context-rows) return -1;
+    for (int i=0;i<rows;i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
+    // Reserve before borrowing the live KV allocations. The trial only
+    // appends past pos. PLE and the partial index rings live inside QState.
+    for (int i=0;i<10;i++) if (reserve(s->kv+i,s->pos+rows)) return -1;
+    if (!decoder->candidate) decoder->candidate=new_delta();
+    if (!decoder->candidate) return 0;
+    QState *trial=malloc(sizeof(*trial));
+    if (!trial) return 0;
+    if (cuda_copy_delta(decoder->candidate,s->delta,DELTA_LAYERS)) goto fail;
+    memcpy(trial,s,sizeof(*trial));
+    trial->delta=decoder->candidate;
+    if (cuda_worker_wait()) goto fail;
+    Layer l={NULL,39};
+    Tensor head;
+    if (bf16(&l,"lm_head.weight",&head,vocab_size,2048) ||
+        prompt_forward(trial,ids,rows,taps,1)<0) goto fail;
+    PromptWork *w=decoder->prompt;
+    residual(rows,NULL,w->x,w->out,w->inject);
+    for (int r=0;r<rows;r+=Q_TILE) {
+        int n=rows-r<Q_TILE ? rows-r : Q_TILE;
+        if (mix_streams(n,&l,NULL,w->x+r*8192,w->mix,NULL) ||
+            target_head(trial,n,&head,w->mix,logits,result+r,1)<0) goto fail;
+        for (int i=r;i<r+n && i+1<rows;i++)
+            if (result[i]==eos_id || result[i]==eos_id+2 || result[i]!=ids[i+1]) {
+                free(trial);
+                return 0;
+            }
+    }
+    decoder->candidate=s->delta;
+    memcpy(s,trial,sizeof(*s));
+    free(trial);
+    return rows;
+fail:
+    free(trial);
+    return -1;
 }
 
 int q_has_prediction(const QState *s) {

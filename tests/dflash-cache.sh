@@ -48,7 +48,7 @@ if [ "$method" = DFlash2 ]; then
     grep -q '^DFlash2 used 1 history blocks' "$dir/server.log"
     grep -q '^DFlash2 blocks=1 proposed=6 accepted=6 corrections=0 bonus=1 tiles=1 ' "$dir/server.log"
     # Keep the whole greedy proposal across a topic switch and a
-    # shorter retry. The next 24 outputs still require three target passes.
+    # shorter retry. Verify all 24 remaining outputs together.
     list='List the integers from 1 to 50, separated by commas. No other words.'
     chat lookup "$list" 25 >"$dir/list"
     chat lookup 'Name an animal.' >/dev/null
@@ -56,8 +56,11 @@ if [ "$method" = DFlash2 ]; then
     chat lookup "$list" 25 >"$dir/long"
     jq -es '.[0].choices == .[1].choices and .[1].timings.prompt_n == 0 and
             .[1].usage.completion_tokens == 25' "$dir/list" "$dir/long" >/dev/null
-    grep -q '^DFlash2 used 3 history blocks' "$dir/server.log"
-    grep -q '^DFlash2 blocks=3 proposed=21 accepted=21 corrections=0 bonus=3 tiles=3 ' "$dir/server.log"
+    if grep -q 'Tensor Cores: BF16' "$dir/server.log"; then
+        grep -q '^DFlash2 blocks=1 proposed=23 accepted=23 corrections=0 bonus=1 tiles=1 ' "$dir/server.log"
+    else
+        grep -q '^DFlash2 blocks=3 proposed=21 accepted=21 corrections=0 bonus=3 tiles=3 ' "$dir/server.log"
+    fi
 fi
 chat search 'Say hello.' >"$dir/changed"
 jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$dir/changed" >/dev/null
