@@ -148,6 +148,7 @@ make check-qwen4-verify  # forced rejections, with the Exuo snapshot on Thor
 make check-qwen4-tiles  # packed Tensor Core projections, prefill and forced rejections
 python3 tests/qwen4-chat.py  # Exuo chat reuse with and without DFlash2
 ./tests/dflash.sh --cuda  # greedy text parity
+python3 tests/sample-draft.py --dflash etc/qwen4-exuo.toml  # seeded CUDA parity
 make check-qwen4-mtp  # full snapshot, draft logits, greedy text and rejections on Thor
 ```
 

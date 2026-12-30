@@ -2514,8 +2514,8 @@ done:
 
 // The first input is an already emitted anchor. Every verification
 // commits at least this row, even on a first-token rejection.
-static int verify_target(QState *s,const int *ids,int rows,float *logits,float *taps,
-                         int *result,QSelect select_row,void *ctx) {
+int q_verify_scored(QState *s,const int *ids,int rows,float *logits,float *taps,
+                    int *result,QSelect select_row,void *ctx) {
     if (rows<2 || rows>Q_TILE) return -1;
     // Prompt lookup needs verification without a DFlash feature buffer.
     if (!s || !ids || !logits || !result || s->pos>q_context-rows) return -1;
@@ -2567,11 +2567,7 @@ static int verify_target(QState *s,const int *ids,int rows,float *logits,float *
 }
 
 int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
-    return verify_target(s,ids,rows,logits,taps,result,NULL,NULL);
-}
-
-int q_verify_scored(QState *s,const int *ids,int rows,float *logits,int *result,QSelect select_row,void *ctx) {
-    return verify_target(s,ids,rows,logits,NULL,result,select_row,ctx);
+    return q_verify_scored(s,ids,rows,logits,taps,result,NULL,NULL);
 }
 
 int q_step(QState *s,int token,int sample,float *logits) {

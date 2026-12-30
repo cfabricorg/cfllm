@@ -136,14 +136,15 @@ static int verify(void) {
             ids[rows]=-1;
             block[rows*vocab]=taps[rows*DFLASH_FEATURES]=123;
         }
-        // Lookup uses the same rollback machinery without DFlash features.
-        // Keep the tap comparison for every width and alternate on misses.
-        int got=scored ? q_verify_scored(batch,ids,rows,block,result,select_test,&batch_picks)
+        // Sampled DFlash needs the committed features even on a correction.
+        // Prompt lookup uses the same selector without a feature buffer.
+        int features=!scored || used>1 || rows==2;
+        int got=scored ? q_verify_scored(batch,ids,rows,block,features ? taps : NULL,result,select_test,&batch_picks)
                        : q_verify_tile(batch,ids,rows,block,taps,result);
         if (scored && batch_picks.calls!=used) return 1;
         if (rows<Q_TILE && (block[rows*vocab]!=123 || taps[rows*DFLASH_FEATURES]!=123)) return 1;
         if (got!=used || memcmp(result,expected,used*sizeof(int)) ||
-            (!scored && memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float))) ||
+            (features && memcmp(taps,ref,used*DFLASH_FEATURES*sizeof(float))) ||
             memcmp(scores,block,used*vocab*sizeof(float)) ||
             !q_same_state(serial,batch)) {
             fprintf(stderr,"State or prediction mismatch after %d rows (got %d)\n",used,got);

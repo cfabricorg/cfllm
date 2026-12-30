@@ -441,7 +441,7 @@ use separate launches, which gave higher
 [four-client throughput on Thor](rules/XP.md#measure-packed-projections-at-serving-concurrency).
 Both layouts use the same arithmetic and weight allocation.
 
-## Greedy speculative decoding
+## Speculative decoding
 
 The four-worker profiles set `dflash = true` under `[snapshot]`. Pass
 `--no-dflash` to disable the draft model. The full checkpoint also has
@@ -463,11 +463,15 @@ wider pass when estimated survival through four predictions reaches
 the draft cache is live, two or three remaining tokens can share one
 verification pass. MTP uses two rows. CPU verification is serial.
 
-The target decides every token. Sampled requests with multiple candidates
-skip DFlash2 and MTP. CUDA can still [verify prompt matches](gpu.md#automatic-speculative-decoding)
-when at least two more positions fit. The verifier applies the target
-sampler to each live row and restores the cache and recurrent state at
-the first miss. Explicit `--no-dflash` or `--no-mtp` suppresses lookup
+CUDA DFlash2 also accelerates ordinary sampling with a nonzero temperature.
+The draft proposes greedy tokens. Only the target draws random numbers,
+one per live row, stopping at the first mismatch or end token. It commits
+the matching prefix and the correction or bonus, including the draft
+features needed for the next block. This preserves seeded target sampling.
+
+Guided requests skip DFlash2. CPU DFlash2 and MTP require greedy decoding.
+Without an active draft, CUDA can [verify prompt matches](gpu.md#automatic-speculative-decoding)
+when at least two more positions fit. Explicit `--no-dflash` or `--no-mtp` suppresses lookup
 unless [learning or seed examples](tune.md#learn-from-completed-server-replies)
 are enabled. Set `CFLLM_NO_DRAFT=1` to disable all speculation for a
 target-only comparison.

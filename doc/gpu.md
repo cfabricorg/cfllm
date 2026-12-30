@@ -130,7 +130,7 @@ compare outputs with your own weights and seed.
 | [Flash GGUF](flash.md#implementation-and-coverage) | Four positions on CUDA, CPU and staged GPU, including GLM, Llama, dense and MoE Qwen, Qwen3.5 hybrids with spare memory and staged Gemma 3 |
 | Gemma 4 31B | CPU, Metal, staged GPU and full CUDA. Metal and compatible CUDA profiles can also use the Gemma assistant |
 | Qwen3 8B NVFP4 | Up to eight prompt lookup positions on CPU or GPU, including the configured adapter when scoring. Optional learned continuations can use wider batches |
-| Qwen4 | DFlash2 or MTP takes priority for greedy requests. CUDA can use up to eight lookup positions without an assistant or when sampling. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback unless learning or seed examples are enabled |
+| Qwen4 | CUDA DFlash2 supports greedy and sampled requests. MTP requires greedy decoding. CUDA can use up to eight lookup positions without an active assistant. Explicit `--no-dflash` or `--no-mtp` suppresses the lookup fallback unless learning or seed examples are enabled |
 | GPT-OSS 20B | Up to four prompt lookup positions or 32 learned positions on CUDA or HIP using grouped experts. Metal retains its own verifier |
 | Native Inkling SQ15 | Two positions on CUDA for greedy decoding. Each position has its own convolution history and the local attention window stays at 1,024 tokens |
 | TinyStories 260K | Two positions on CUDA for strong matches. Ordinary greedy chunks still overlap host output |

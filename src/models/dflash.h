@@ -43,7 +43,7 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
 // Select from the target logits before committing recurrent state. Stop
 // invoking the selector at the first mismatch, including its correction.
 typedef int (*QSelect)(void *ctx,int best,const float *scores);
-int q_verify_scored(QState *s,const int *ids,int rows,float *logits,int *result,QSelect select_row,void *ctx);
+int q_verify_scored(QState *s,const int *ids,int rows,float *logits,float *taps,int *result,QSelect select_row,void *ctx);
 // CUDA prompt interiors only. A block never supplies logits or crosses
 // a checkpoint. Optional taps have rows consecutive FP32 feature rows.
 int q_prompt_enabled(const QState *s);

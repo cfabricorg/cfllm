@@ -17,8 +17,11 @@
 // including the possible target bonus before paying for the draft.
 int q_can_speculate(const Sampling *sampling,int limit,int room) {
     int minimum=q_mtp_enabled() ? 2 : (q_on_cuda() ? VERIFY_ROWS : 1);
+    // CUDA can sample the target rows in order and stop at the first
+    // mismatch. The drafter never consumes the request's random stream.
+    int sampled_dflash=q_on_cuda() && !q_mtp_enabled() && !q_overtone_width();
     return cf_draft_enabled() && !sampling->guide && limit>minimum && room>=minimum &&
-           (!sampling->temperature || sampling->top_k==1);
+           (sampled_dflash || !sampling->temperature || sampling->top_k==1);
 }
 
 static const char *guided_piece(void *state,int row,size_t *len) {
@@ -261,7 +264,7 @@ static int verify_next(QGeneration *g,int anchor) {
         if (id>=0 && taps && dflash_append(g->draft,1)) g->retain=0;
         g->serial_time+=seconds()-start;
         g->serial++;
-        return id;
+        return choose(g,id,g->scores);
     }
     int wide=0,copy=0;
     if (!g->width) {
@@ -304,14 +307,16 @@ static int verify_next(QGeneration *g,int anchor) {
         int ids[Q_TILE];
         ids[0]=anchor;
         for (int i=1; i<rows; i++) ids[i]=g->guesses[g->cursor+i-1];
-        n=q_verify_tile(g->state,ids,rows,g->scores,taps,g->ready);
+        QSelect select_row=g->sampling.temperature && g->sampling.top_k!=1 ? choose : NULL;
+        n=q_verify_scored(g->state,ids,rows,g->scores,taps,g->ready,select_row,g);
         if (n<1) return -1;
         g->tiles++;
         if (copy && 2*n<=rows) g->lookup.delay=8;
         // Drain all committed IDs before switching to the same target state.
         g->fallback=!g->overtone && q_verify_fallback(g->mtp,g->tiles,n,&g->tile_tokens);
     } else {
-        g->ready[0]=q_step_tapped(g->state,anchor,1,g->scores,taps);
+        int best=q_step_tapped(g->state,anchor,1,g->scores,taps);
+        g->ready[0]=choose(g,best,g->scores);
         if (g->ready[0]<0) return -1;
     }
     g->verify_time+=seconds()-start;
@@ -359,7 +364,7 @@ static int lookup_next(QGeneration *g,int anchor) {
         return choose(g,best,g->scores);
     }
     // The target handles rollback of recurrent state as well as KV.
-    int used=q_verify_scored(g->state,d->ids,rows,g->scores,d->ready,choose,g);
+    int used=q_verify_scored(g->state,d->ids,rows,g->scores,NULL,d->ready,choose,g);
     if (used<1) return -1;
     if (cf_lookup_commit(d,rows,q_eos(),q_eos()+2)!=used) return -1;
     if (d->trace) fprintf(stderr,"Qwen4 lookup position=%d proposed=%d matched=%d source=%s\n",
@@ -370,15 +375,14 @@ static int lookup_next(QGeneration *g,int anchor) {
 int q_next(QGeneration *g,const char **piece) {
     if (g->pos>q_context || g->generated>=g->limit) return 0;
     int best=g->next,id;
+    // Both verifiers already selected each queued ID, including any
+    // correction or bonus. Only prefill and direct steps need a draw here.
     if (best<0 && g->lookup.width && !g->batch) {
-        // The entire ready prefix already passed through the sampler.
         id=lookup_next(g,-best-1);
+    } else if (best<0 && (g->draft || g->mtp || g->overtone)) {
+        id=verify_next(g,-best-1);
     } else {
-        if (best<0) {
-            int anchor=-best-1;
-            if (g->draft || g->mtp || g->overtone) best=verify_next(g,anchor);
-            else best=q_step(g->state,anchor,1,g->scores);
-        }
+        if (best<0) best=q_step(g->state,-best-1,1,g->scores);
         id=choose(g,best,g->scores);
     }
     if (id<0) return -1;
