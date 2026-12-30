@@ -12,6 +12,7 @@ int dflash_enabled(void);
 DFlash *dflash_new(void);
 DFlash *dflash_clone_prefix(const DFlash *src);
 void dflash_free(DFlash *d);
+// Storage for Q_PROMPT feature rows. The verifier still uses Q_TILE.
 float *dflash_taps(DFlash *d);
 // For each prefill tile, append only if the returned tap buffer is non-null.
 // end is the next cache snapshot boundary or the full prompt length.
@@ -43,6 +44,10 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
 // invoking the selector at the first mismatch, including its correction.
 typedef int (*QSelect)(void *ctx,int best,const float *scores);
 int q_verify_scored(QState *s,const int *ids,int rows,float *logits,int *result,QSelect select_row,void *ctx);
+// CUDA prompt interiors only. A block never supplies logits or crosses
+// a checkpoint. Optional taps have Q_PROMPT consecutive FP32 feature rows.
+int q_prompt_enabled(const QState *s);
+int q_prompt_block(QState *s,const int *ids,float *taps);
 // Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);
 int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps);

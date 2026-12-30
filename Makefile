@@ -432,7 +432,7 @@ check-safe: cfllm $(BUILD)/safe-fixture
 
 $(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test: src/speculative.h src/vocab.h $(VERIFY) $(SHORTLIST)
 $(BUILD)/qwen4-test $(BUILD)/qwen4-prefill-test $(BUILD)/qwen4-verify-test $(BUILD)/dflash-window-test \
-$(BUILD)/qwen4-logits $(BUILD)/attention-test $(BUILD)/vocab-test: src/models/qindex.h src/models/qtopk.h
+$(BUILD)/qwen4-logits $(BUILD)/attention-test $(BUILD)/vocab-test: src/models/qindex.h src/models/qtopk.h src/models/qwen4.h src/models/dflash.h
 
 $(BUILD)/vocab-test: tests/vocab.c src/models/qwen4.c src/models/qwen4.h src/vocab.h src/speculative.h src/kernels/cuda/projection.h src/kernels/qwen4.c src/models/safetensors.c src/models/formats.c $(CUDA) $(JSON) $(QWEN4) $(SHORTLIST) $(VERIFY)
 	$(CF) -I$(LSP) $(LINK_FLAGS) --link -o $@ $(filter-out %.h src/models/qwen4.c,$^)
@@ -456,6 +456,8 @@ check-qwen4-inference: cfllm
 
 $(BUILD)/split4.ptx: src/kernels/cuda/split8.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DSPLIT_FOUR $(CUDA_ARGS) --gpu=cuda --gpu-kernel=split8 $< -o $@
+$(BUILD)/split24.ptx: src/kernels/cuda/split8.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
+	$(CF) -I$(dir $(CF))include -DSPLIT_PROMPT $(CUDA_ARGS) --gpu=cuda --gpu-kernel=split8 $< -o $@
 $(BUILD)/bf16.ptx $(BUILD)/prefill.ptx $(BUILD)/split8.ptx: src/kernels/cuda/projection.h
 $(BUILD)/prefill2.ptx $(BUILD)/prefill3.ptx $(BUILD)/prefill5.ptx $(BUILD)/prefill6.ptx $(BUILD)/prefill7.ptx $(BUILD)/prefill8.ptx: $(BUILD)/prefill%.ptx: src/kernels/cuda/prefill.c src/kernels/cuda/projection.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include -DPREFILL_ROWS=$* --gpu=cuda --gpu-kernel=prefill $< -o $@
@@ -475,12 +477,15 @@ $(BUILD)/kvpart.ptx: src/kernels/cuda/kvattend.c $(dir $(CF))include/cf_cuda.h $
 $(BUILD)/wideattend.ptx $(BUILD)/attention.ptx $(BUILD)/attnmerge.ptx: src/kernels/cuda/attention.h
 # Older CFabric checkouts can still build the portable expert kernels.
 SM110 := $(shell grep -q cf_cuda_from_e4m3 $(dir $(CF))include/cf_cuda.h && echo yes)
-PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx pack.ptx hctiled.ptx tiled.ptx qcopy.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split4.ptx split8.ptx ple.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx bdconv.ptx bdlocal.ptx bdmemory.ptx bdmerge.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx storypair.ptx \
+PTX := $(addprefix $(BUILD)/,inkproj.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx pack.ptx hctiled.ptx tiled.ptx qcopy.ptx qscore.ptx qscore16.ptx qscoretile.ptx swiglu.ptx peaks.ptx mtpbank.ptx draft.ptx draftconv.ptx draftnorm.ptx draftrope.ptx qrope.ptx attention.ptx attnmerge.ptx bf16.ptx prefill.ptx prefill2.ptx prefill3.ptx prefill5.ptx prefill6.ptx prefill7.ptx prefill8.ptx split4.ptx split8.ptx split24.ptx ple.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx experts.ptx expertdown.ptx expertgroup.ptx groupdown.ptx $(if $(SM110),expertgroup110.ptx groupdown110.ptx) expertmix.ptx bdconv.ptx bdlocal.ptx bdmemory.ptx bdmerge.ptx deltaconv.ptx delta.ptx replay.ptx gate.ptx hcmix.ptx stories.ptx storypair.ptx \
        fsq4.ptx fsq5.ptx fsq6.ptx fq8.ptx fdual.ptx fglu.ptx fbq8.ptx fq4x4.ptx fq5x4.ptx fq6x4.ptx fconv.ptx fdelta.ptx fproject.ptx fbinary.ptx fquant.ptx fternary.ptx fnorm.ptx fvec.ptx froute.ptx frope.ptx fstore.ptx fattend.ptx fmla.ptx fmlapair.ptx fmerge.ptx \
        vlinear.ptx vpatch.ptx vattend.ptx vgrid.ptx vpost.ptx \
        ggq4.ptx ggq5.ptx ggq6.ptx g4mv4.ptx g4mv6.ptx g4energy.ptx g4draft.ptx g4pack.ptx g4mma4.ptx g4mma6.ptx g4long4.ptx g4long6.ptx g4call4.ptx g4call6.ptx g4norm.ptx g4rope.ptx g4attend.ptx geglu.ptx)
 NV_PTX := $(addprefix $(BUILD)/,nvone.ptx nvrows.ptx $(if $(SM110),nvone110.ptx nvrows110.ptx))
 NV_MMA_PTX := $(addprefix $(BUILD)/,nvmma.ptx nvpack.ptx bfmma.ptx $(if $(SM110),nvmma110.ptx))
+ifneq ($(shell grep -E 'CF_CUDA_MMA_SLOTS ([3-9]|[1-9][0-9]+)$$' $(dir $(CF))include/cf_cuda.h),)
+PTX += $(BUILD)/promptqkv.ptx
+endif
 PTX += $(NV_PTX) $(NV_MMA_PTX) $(BUILD)/rowgrad.ptx
 $(BUILD)/rowgrad.ptx: src/kernels/cuda/rowgrad.c src/kernels/cuda/nvfp4.h $(dir $(CF))include/cf_cuda.h $(CF) | $(BUILD)
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=rowgrad $< -o $@
@@ -560,7 +565,7 @@ $(BUILD)/%.ptx: src/kernels/cuda/%.c $(dir $(CF))include/cf_cuda.h $(CF) | $(BUI
 	$(CF) -I$(dir $(CF))include $(CUDA_ARGS) --gpu=cuda --gpu-kernel=$* $< -o $@
 
 # These grids use enqueue_values in cuda.c. Rebuild their PTX on ABI changes.
-VALUE_PTX := $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx qcopy.ptx split4.ptx split8.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
+VALUE_PTX := $(BUILD)/promptqkv.ptx $(DIFF_PTX) $(BUILD)/rowgrad.ptx $(NV_PTX) $(NV_MMA_PTX) $(addprefix $(BUILD)/,qroute.ptx linear.ptx linearpeaks.ptx ffstage.ptx kvattend.ptx kvpart.ptx wideattend.ptx hctiled.ptx tiled.ptx qcopy.ptx split4.ptx split8.ptx split24.ptx hcres.ptx hcdown.ptx hcdown8.ptx hcfull.ptx hcmix.ptx deltaconv.ptx expertgroup.ptx expertgroup110.ptx)
 CUDA_ARGS = $(if $(filter $@,$(VALUE_PTX)),--gpu-inline-args)
 $(VALUE_PTX): Makefile
 

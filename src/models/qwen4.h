@@ -6,6 +6,7 @@
 extern int q_context;
 extern int q_expert_mass; // 0 selects all eight, otherwise 50..99 percent.
 #define Q_TILE 8
+#define Q_PROMPT (3*Q_TILE)
 typedef struct QState QState;
 int q_metal(const QMetal *api,QMetalTile tile);
 int q_cuda(void);

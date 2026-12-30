@@ -385,7 +385,7 @@ typedef struct {
 typedef struct {
     ExpertLaunch launch;
     PackedBatch first, down;
-    float weights[Q_TILE*8], hidden[Q_TILE*512], gate[Q_TILE];
+    float weights[EXPERT_BATCH*8], hidden[Q_TILE*512], gate[Q_TILE];
 } ExpertWork;
 
 typedef struct {
@@ -679,6 +679,15 @@ static int attention_output(Layer *l,int n,float *context,Tensor *w,float *out) 
     return 0;
 }
 
+static void delta_rates(DeltaWeights *p,float *alpha,float *beta,int rows) {
+    for (int i=0; i<rows*32; i++) {
+        double u=alpha[i]+p->dt[i%32];
+        double step=u>20 ? u : log1p(exp(u));
+        alpha[i]=exp(p->slope[i%32]*step);
+        beta[i]=1.0/(1.0+exp(-beta[i]));
+    }
+}
+
 static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, float *out,
                             const DeltaRecord *record) {
     DeltaWeights temp;
@@ -724,22 +733,17 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
         return bad;
     }
     if (attention_inputs(f,n,x,ops,4)) return 1;
+    delta_rates(p,alphas,betas,n);
     if (!gpu) widen(filter,p->conv.data,32768);
-    for (int t=0; t<n; t++) {
+    for (int t=0; !gpu && t<n; t++) {
         float *packed=qkv_rows+t*8192, *gate=gates+t*4096, *y=outputs+t*4096;
         float *alpha=alphas+t*32, *beta=betas+t*32;
-        if (!gpu) cf_delta_conv(packed,filter,state->history);
+        cf_delta_conv(packed,filter,state->history);
         for (int h=0; h<32; h++) {
             // GGUF stores the two groups of 16 value heads consecutively.
             float *q=packed+(gguf_source ? h%16 : h/2)*128;
-            double u=alpha[h]+p->dt[h];
-            double step=u>20 ? u : log1p(exp(u));
-            float decay=exp(p->slope[h]*step);
-            float rate=1.0/(1.0+exp(-beta[h]));
-            alpha[h]=decay;
-            beta[h]=rate;
-            if (!gpu) cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,p->norm,
-                          state->memory+h*16384,y+h*128,decay,rate);
+            cf_delta_head(q,q+2048,packed+4096+h*128,gate+h*128,p->norm,
+                          state->memory+h*16384,y+h*128,alpha[h],beta[h]);
         }
     }
     if (gpu) {
@@ -753,7 +757,7 @@ static int qwen_linear_attention(int n, Layer *f, DeltaState *state, float *x, f
 
 // One tile selects up to eight experts per row. Each expert contributes
 // three packed matrices and three scale arrays. Borrow views until launch.
-enum { EXPERT_VIEWS=Q_TILE*8*6 };
+enum { EXPERT_VIEWS=EXPERT_BATCH*8*6 };
 typedef struct {
     int count;
     Tensor views[EXPERT_VIEWS];
@@ -849,9 +853,27 @@ typedef struct {
 } PleWeights;
 static PleWeights ple_weights;
 
+// The worker borrows one block at a time. Mixer projections write the
+// union on the same stream as the previous reader. They finish before
+// the host uses the scores or rebinds any launch slots.
+typedef struct {
+    float x[Q_PROMPT*8192], mix[Q_PROMPT*2048], out[Q_PROMPT*2048];
+    float inject[Q_PROMPT*4], normalized[Q_TILE*8192];
+    union {
+        struct {
+            float qkvz[Q_PROMPT*12288], decay[Q_PROMPT*32], rate[Q_PROMPT*32];
+            AttentionLaunch launch;
+        } delta;
+        struct {
+            float scores[Q_PROMPT*256], hidden[Q_PROMPT*512], up[Q_PROMPT*512], gate[Q_PROMPT];
+        } mlp;
+    } work;
+} PromptWork;
+
 // Only decoder threads need this storage. Keep it out of the TLS block
 // allocated for every CPU helper and every driver thread.
 struct QWorker {
+    PromptWork *prompt;
     AttentionWork attention;
     float saved[Q_TILE-1][8192];
     QState *spare;
@@ -1000,10 +1022,10 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
                   const void *shared,float *hidden,const float *up,const float *gate) {
     PackedBatch first,down;
     int device_moe=gguf_source && gguf_source->moe && f->number<gguf_source->moe_layers;
-    int widths[Q_TILE], ids[Q_TILE*8];
+    int widths[EXPERT_BATCH], ids[EXPERT_BATCH*8];
     float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
     float *weights=f->queued ? f->queued->weights : local_weights;
-    if (n>EXPERT_ROWS || n>Q_TILE) return 1;
+    if (n>Q_TILE && (!gpu || !f->queued || n!=EXPERT_BATCH)) return 1;
     for (int t=0; t<n; t++) {
         int *top=ids+t*8;
         float *row=scores+t*count;
@@ -1143,17 +1165,18 @@ int q_warm_experts(void) {
     return even || odd;
 }
 
+static int expert_weights(Layer *f,Tensor *w) {
+    return expert_router(f,w) ||
+        bf16(f,MLP "shared_expert.gate_proj.weight",w+1,512,2048) ||
+        bf16(f,MLP "shared_expert.up_proj.weight",w+2,512,2048) ||
+        bf16(f,MLP "shared_expert.down_proj.weight",w+3,2048,512) ||
+        bf16(f,MLP "shared_expert_gate.weight",w+4,1,2048);
+}
+
 static int moe(int n, Layer *f, float *x, float *out) {
-    Tensor router,gate,up,down,shared;
-    if (expert_router(f,&router) ||
-        bf16(f,MLP "shared_expert.gate_proj.weight",&gate,512,2048) ||
-        bf16(f,MLP "shared_expert.up_proj.weight",&up,512,2048) ||
-        bf16(f,MLP "shared_expert.down_proj.weight",&down,2048,512) ||
-        bf16(f,MLP "shared_expert_gate.weight",&shared,1,2048)) return 1;
-    if (f->bd) {
-        Tensor *m=f->bd->mlp;
-        router=m[0]; gate=m[1]; up=m[2]; down=m[3]; shared=m[4];
-    }
+    Tensor local_weights[5], *w=f->bd ? f->bd->mlp : local_weights;
+    if (expert_weights(f,local_weights)) return 1;
+    Tensor router=w[0], gate=w[1], up=w[2], down=w[3], shared=w[4];
     if (gpu && f->mixer && f->number!=MTP_LAYER && !expert_policy.masked[f->number] && cuda_routing()) {
         CudaRoutes r;
         if (cuda_route_project(n,f->mixer,x,router.data,router.shape[0],shared.data,
@@ -2213,6 +2236,104 @@ static void residual(int n,CudaMixer *next,float *x,float *out,float *injection)
 
 #include "overtone.inc"
 
+#if Q_PROMPT != EXPERT_BATCH || Q_PROMPT != 24
+#error "CUDA prompt and routed expert capacities must agree"
+#endif
+
+int q_prompt_enabled(const QState *s) {
+#ifdef __aarch64__
+    return s && gpu && decoder && tile_storage && !s->mtp && !gguf_source && !expert_probe &&
+           !expert_policy.active && !cuda_routing() && !cuda_tile_profile();
+#else
+    return 0;
+#endif
+}
+
+static int prompt_delta(Layer *l,PromptWork *w,DeltaState *state) {
+    DeltaWeights *p=recurrent+l->number;
+    float *alpha=w->work.delta.decay, *beta=w->work.delta.rate;
+    float *qkvz=w->work.delta.qkvz;
+    for (int r=0; r<Q_PROMPT; r+=Q_TILE) {
+        float *input=w->mix+r*2048;
+        l->mixer->block=l->number>1 ? w->out+r*2048 : NULL;
+        Projection ops[]={{input,&p->a,alpha+r*32},{input,&p->b,beta+r*32}};
+        if (mix_streams(Q_TILE,l,"attn",w->x+r*8192,input,w->inject+r*4) ||
+            projections(Q_TILE,ops,2,l->mixer)) return 1;
+    }
+    // QKV and Z are adjacent in the packed allocation. Each [12288]
+    // row feeds the causal convolution and gate in increasing time order.
+    if (cuda_prompt_qkvz(w->mix,p->packed_qkv,p->packed_z,qkvz)) return 1;
+    delta_rates(p,alpha,beta,Q_PROMPT);
+    CudaOutput projection={p->proj.data,w->out,2048,4096};
+    return cuda_delta(Q_PROMPT,qkvz,p->conv.data,state->history,state->memory,
+                      alpha,beta,NULL,p->norm,NULL,NULL,&projection,&w->work.delta.launch);
+}
+
+static int prompt_experts(Layer *l,PromptWork *w) {
+    Tensor weights[5];
+    if (expert_weights(l,weights)) return 1;
+    int count=weights[0].shape[0];
+    float *scores=w->work.mlp.scores, *gate=w->work.mlp.gate;
+    float *hidden=w->work.mlp.hidden, *up=w->work.mlp.up;
+    for (int r=0; r<Q_PROMPT; r+=Q_TILE) {
+        float *input=w->mix+r*2048;
+        l->mixer->block=w->out+r*2048;
+        Projection ops[]={{input,weights,scores+r*count},{input,weights+4,gate+r},
+                          {input,weights+1,hidden+r*512},{input,weights+2,up+r*512}};
+        if (mix_streams(Q_TILE,l,"mlp",w->x+r*8192,input,w->inject+r*4) ||
+            projections(Q_TILE,ops,4,l->mixer)) return 1;
+    }
+    for (int t=0;t<Q_PROMPT;t++) gate[t]=1.0/(1.0+exp(-gate[t]));
+    return routed(Q_PROMPT,l,count,scores,w->mix,w->out,weights[3].data,hidden,up,gate);
+}
+
+// The last layer contributes only keys, values and pooled index keys
+// for future tokens. Its queries and feed-forward result have no reader.
+// Keep the original tile path for logits, MTP, probes and draft verification.
+int q_prompt_block(QState *s,const int *ids,float *taps) {
+    if (!q_prompt_enabled(s) || !ids || s->pos>q_context-Q_PROMPT) return -1;
+    if (!decoder->prompt) decoder->prompt=malloc(sizeof(PromptWork));
+    PromptWork *w=decoder->prompt;
+    if (!w) return -1;
+    CudaMixer mixer={NULL,NULL,NULL,w->normalized};
+    ExpertWork next;
+    Layer l={NULL,0,&mixer,w->normalized,&next,&decoder->attention};
+    int start=s->pos;
+    for (int r=0; r<Q_PROMPT; r++)
+        if (embedding(&l,vocab_size,ids[r],w->x+r*8192)) return -1;
+    // A later tile in this block must never grow KV under queued readers.
+    for (int i=0; i<10; i++) if (reserve(s->kv+i,start+Q_PROMPT)) return -1;
+    for (int i=0; i<40; i++) {
+        l.number=i;
+        if (i==1) {
+            // The first expert layer feeds PLE on the host. PLE advances
+            // s->pos once per row. All attention layers use start directly.
+            if (cuda_worker_wait()) return -1;
+            residual(Q_PROMPT,NULL,w->x,w->out,w->inject);
+            for (int r=0;r<Q_PROMPT;r+=Q_TILE)
+                if (ple(&l,s,ids+r,Q_TILE,w->x+r*8192)) return -1;
+        }
+        if (i%4==3) {
+            for (int r=0; r<Q_PROMPT; r+=Q_TILE) {
+                float *input=w->mix+r*2048, *out=w->out+r*2048;
+                mixer.block=out;
+                if (mix_streams(Q_TILE,&l,"attn",w->x+r*8192,input,w->inject+r*4) ||
+                    attention(Q_TILE,&l,s->kv+i/4,start+r,input,i==39 ? NULL : out)) goto fail;
+            }
+            if (i==39) return 0;
+        } else if (prompt_delta(&l,w,s->delta+(i-i/4))) goto fail;
+        if (taps && i>=20 && i<=36 && i%4==0)
+            for (int r=0;r<Q_PROMPT;r++)
+                memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,w->mix+r*2048,2048*sizeof(float));
+        residual(Q_PROMPT,&mixer,w->x,w->out,w->inject);
+        if (prompt_experts(&l,w)) goto fail;
+        if (i) residual(Q_PROMPT,&mixer,w->x,w->out,w->inject);
+    }
+fail:
+    cuda_worker_wait();
+    return -1;
+}
+
 static int forward(QState *s,const int *ids,int n,int sample,float *logits,float *taps,
                    int *predictions,const DeltaRecord *trial) {
     if (!s || !ids || n<1 || n>Q_TILE || s->pos>q_context-n || (sample && !logits)) return -1;
@@ -2437,9 +2558,10 @@ int q_prefill(QState *s,const int *ids,int n,float *logits) {
     if (!s || !ids || n<1 || n>q_context-s->pos || !logits) return -1;
     for (int i=0; i<n; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     while (n>Q_TILE) {
-        if (q_tile(s,ids,Q_TILE,0,NULL,NULL)<0) return -1;
-        ids+=Q_TILE;
-        n-=Q_TILE;
+        int rows=n>Q_PROMPT && q_prompt_enabled(s) ? Q_PROMPT : Q_TILE;
+        if ((rows==Q_PROMPT ? q_prompt_block(s,ids,NULL) : q_tile(s,ids,rows,0,NULL,NULL))<0) return -1;
+        ids+=rows;
+        n-=rows;
     }
     return q_tile(s,ids,n,1,logits,NULL);
 }

@@ -185,17 +185,25 @@ int cuda_hc_block(int n,const void *down,const void *inject,const void *up,
 int cuda_hc_mix(int n,const void *w,const float *low,const float *x,float *out);
 int cuda_bf16(const void *w, const float *x, float *y, int rows, int cols);
 
+// Grouped prefill uses three tiles. The last slot plus one must fit
+// in a byte. Widths and final mixtures stay in independent 8-row tiles.
 #define EXPERT_ROWS 8
+#define EXPERT_TILES 3
+#define EXPERT_BATCH (EXPERT_ROWS*EXPERT_TILES)
+// Enqueue the packed [8192,2048] and adjacent [4096,2048] matrices
+// on 24 pair-aligned input rows. The caller owns x and the disjoint
+// FP32 [24,12288] output until the next synchronous CUDA call.
+int cuda_prompt_qkvz(const float *x,const void *packed,const void *z,float *qkvz);
 typedef struct {
-    const unsigned char *weights[EXPERT_ROWS*16], *scales[EXPERT_ROWS*16];
-    float factors[EXPERT_ROWS*16];
+    const unsigned char *weights[EXPERT_BATCH*16], *scales[EXPERT_BATCH*16];
+    float factors[EXPERT_BATCH*16];
 } PackedBatch;
 
 int cuda_experts(int rows, PackedBatch *first, PackedBatch *down, const float *x, float *out);
-// Host slots read by the four grids of an in-flight expert layer.
+// Host slots read by all grids of an in-flight expert layer.
 typedef struct {
-    unsigned long first[7], down[7], shared[5], mix[5];
-    unsigned routes[EXPERT_ROWS*8], widths;
+    unsigned long first[7], down[7], shared[EXPERT_TILES][5], mix[EXPERT_TILES][5];
+    unsigned routes[EXPERT_BATCH*8], widths[EXPERT_TILES];
     int groups;
 } ExpertLaunch;
 // The shared branch maps [rows,512] to [rows,2048] with BF16 weights.
@@ -235,7 +243,8 @@ int cuda_route_project(int n,const CudaMixer *mix,const float *x,const void *rou
 // With a mix, NULL scratch keeps the routed outputs on device.
 // Build the same route list for binding and launching. For a grouped
 // launch only the low byte of each route needs a packed weight view.
-// Zero groups selects the ordinary per-slot path. Keep the inputs fixed
+// The 24-row prompt path requires grouped routes and aligned inputs.
+// Zero groups selects the ordinary 1..8 row path. Keep the inputs fixed
 // between planning and launch. The synchronous wrapper does both.
 int cuda_expert_plan(int rows,const float *x,const ExpertMix *mix,ExpertLaunch *plan);
 int cuda_expert_launch(int rows,PackedBatch *first,PackedBatch *down,const float *x,
@@ -271,7 +280,9 @@ typedef struct {
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
 // With z==NULL, packed holds [n,12288] joint QKV and Z rows. Otherwise
 // packed and z are separate [n,8192] and [n,4096] matrices.
-// Without a record, commit all 1..8 consecutive rows in place.
+// Without a record, commit all 1..8 consecutive rows in place. A full
+// 24-row prompt also supports joined input and a 2048-channel projection
+// with device scratch (out==NULL).
 // Optionally project the gated rows before the worker stream waits.
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,

@@ -375,6 +375,14 @@ for parallel projections and expert evaluation. With CUDA,
 experts. Each decoder starts its CPU helpers on first parallel work.
 Warm routes skip the CPU pool. Set `threads = 1` for one reader.
 
+On ARM64 CUDA, the standard Exuo Tensor Core profile processes 24
+prompt tokens together when they fit before the next checkpoint or
+final prediction. Verification, partial tiles and MTP keep the original
+eight-row limit. The wider schedule uses about 2.5 MiB of host workspace
+per participating worker. CUDA scratch grows by 256 KiB per worker and
+the feature buffer by 640 KiB per DFlash2 state. The precision and expert
+policy stay as configured. See the [Thor replay](qwen4-thor.md#processing-24-prompt-tokens-together).
+
 The four-worker profiles enable [warmup](serving.md#warm-up-a-local-server).
 On CUDA, the calling thread reads the target's routed experts with one temporary
 helper when `threads` exceeds one. The helper exits before the server

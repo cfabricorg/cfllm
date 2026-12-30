@@ -77,6 +77,87 @@ alternating synthetic pairs. Keeping the sort in a separate stack frame
 avoided spills in the ARM64 scatter loop. The index projection, score
 reduction and attention arithmetic are unchanged.
 
+### Processing 24 prompt tokens together
+
+On ARM64 CUDA the standard Exuo profile groups three full tiles before
+the next cache boundary. Each layer sees 24 positions before the next
+layer starts. Routing still mixes experts in rank order, with up to four
+positions sharing each expert weight load. The last layer only appends
+KV and pooled keys. Later positions never consume that layer's outputs
+for earlier tokens. DFlash2 still gets all five feature rows per token.
+The final prediction and verification keep the eight-row schedule.
+
+On Thor, capture the three streaming requests from pmai 1.17.17 with
+`--tool-agent - --effort high`, the main agent, file reading and the
+same 10.8 kB README. This run used a longer system prompt than the first
+experiment above. Replay identical request bodies over fresh loopback
+connections to each server. Use `./cfllm -j 4 -p PORT etc/qwen4-exuo.toml`
+and CFabric `5655b109c`. Start a new server for each session with expert
+warmup enabled. Compare `d9b38d7` with the wider schedule in both orders.
+The system controlled GPU clocks.
+
+| Seconds, in run order | Baseline | 24 rows | 24 rows | Baseline |
+|---|---:|---:|---:|---:|
+| Startup through listening | 2.110 | 1.958 | 2.080 | 2.227 |
+| Greeting, 1,380 input tokens | 9.101 | 7.246 | 6.886 | 8.764 |
+| File call, 19 fresh tokens | 1.647 | 1.649 | 1.575 | 1.571 |
+| Answer, 3,564 fresh tokens | 24.353 | 18.246 | 17.742 | 22.901 |
+| Of which, answer prefill | 23.313 | 17.282 | 16.772 | 21.924 |
+| Of which, subsequent decode | 1.038 | 0.963 | 0.970 | 0.976 |
+| Both turns excluding startup | 35.102 | 27.141 | 26.203 | 33.235 |
+
+Across two samples per build, the median for the pair fell from 34.17
+to 26.67 s. The summary alone took 25.24 and 19.61 s including the tool
+call. These times include HTTP through the final event and exclude pmai
+startup and file I/O. Both builds reused 1,432 of 4,996 tokens on the
+last request. All streamed choices matched after removing tool call IDs.
+The three calls generated 35, 70 and 60 tokens respectively.
+A final run through pmai itself took 6.93 s for `hi` and 19.47 s for
+`sumarize the readme in one sentence`, including 16.83 s processing
+the last prompt. The project contained only the README.
+
+For four simultaneous clients use 840-character excerpts at offsets
+0, 100, 200 and 300 in the README. Send raw completions capped at
+eight tokens each. The four requests processed 1,041 input tokens
+and returned the same 32 tokens across builds. In the same server
+order as above, the slowest client in each first round took 5.67, 4.75,
+5.00 and 5.47 s. Repeating the round gave 5.34, 4.57, 4.55 and 5.32 s.
+Peak process RSS ranged from 21.55 to 21.61 GiB including mapped files.
+
+The packed QKV and Z projection reads 48 MiB of weights per layer for
+24 tokens, down from three passes over the same matrix. Each warp has
+three independent BF16 products with FP32 accumulators. The recurrent
+kernel keeps state across all 24 positions. Its output projection
+interleaves six four-token windows per 128 channels. These are logical
+reads. The driver JITs CFabric PTX. Offline `ptxas -arch=sm_110 -v` used
+40 registers for `promptqkv` and 128 for `split24`, with no spills.
+An older CFabric without three accumulator slots uses `tiled` for QKV
+and Z.
+
+In separate one-worker Nsight Systems traces, send the first 1,050
+and 2,070 characters of the README as raw prompts with one output
+token. Measure complete intervals between consecutive `cf_ple` launches
+within a request and discard the first. Normalize the baseline's
+eight-row medians to 24 rows by multiplying by three. The traces covered
+different parts of the prompts. Use these samples to locate costs and
+the unprofiled replays above for wall time.
+
+| Median per 24 tokens | Baseline, 56 intervals | Updated, 23 intervals |
+|---|---:|---:|
+| Routed expert groups | 3,543 | 2,746 |
+| Packed QKV and Z | 19.23 ms | 7.45 ms |
+| Recurrent output projection | 10.14 ms | 7.70 ms |
+| All kernels | 121.65 ms | 87.40 ms |
+| Gaps between kernels | 8.59 ms | 6.86 ms |
+
+Run `make check-qwen4-cuda check-qwen4-tiles check-dflash-window` for
+the projection, routing, state, logits and draft comparisons. To check a
+block crossing the dense-to-sparse boundary, run the following command.
+
+```sh
+./build/qwen4-prefill-test "$HOME/.cache/vllmqwen/qwen4-exuo/target" --cuda --tensor-cores --boundary
+```
+
 ## Exuo follow-up latency and partial tiles
 
 On Thor with CFabric `5655b109c`, compare `c5d69f0` and `c3e2c99` in

@@ -27,25 +27,55 @@ static int compare(QState *serial,QState *batch,const int *ids,int n,float *a,fl
     return 0;
 }
 
+// Compare the wide schedule against ordinary eight-row calls including
+// every draft feature. Then check every logit after a partial tile.
+static int prompt(QState *s,const int *ids,float *a,float *b) {
+    QState *ref=q_clone_prefix(s,0);
+    float *expected=malloc(Q_PROMPT*DFLASH_FEATURES*sizeof(float));
+    float *got=malloc(Q_PROMPT*DFLASH_FEATURES*sizeof(float));
+    if (!ref || !expected || !got || !q_prompt_enabled(s)) return 1;
+    int tokens[Q_PROMPT];
+    for (int i=0;i<Q_PROMPT;i++) tokens[i]=ids[i%16];
+    for (int i=0;i<Q_PROMPT;i+=Q_TILE)
+        if (q_tile(ref,tokens+i,Q_TILE,0,NULL,expected+i*DFLASH_FEATURES)<0) return 1;
+    if (q_prompt_block(s,tokens,got) || !q_same_state(ref,s) ||
+        memcmp(expected,got,Q_PROMPT*DFLASH_FEATURES*sizeof(float)) ||
+        q_tile(ref,ids,3,1,a,NULL)<0 || q_tile(s,ids,3,1,b,NULL)<0 ||
+        memcmp(a,b,q_vocab()*sizeof(float)) || !q_same_state(ref,s)) {
+        fprintf(stderr,"wide prompt mismatch at %d tokens\n",q_position(s));
+        return 1;
+    }
+    printf("%d prompt rows, identical state, draft features and continuation logits\n",Q_PROMPT);
+    q_free(ref);
+    free(expected);
+    free(got);
+    return 0;
+}
+
 int main(int argc,char **argv) {
     if (argc<2 || q_load(argv[1])) return 1;
     if (argc>2) {
         if (strcmp(argv[2],"--cuda") || q_cuda()) return 1;
-        if (argc==4 && !strcmp(argv[3],"--tensor-cores") && q_prepare_tiles()) return 1;
+        if (argc>=4 && !strcmp(argv[3],"--tensor-cores") && q_prepare_tiles()) return 1;
         q_threads(4);
     } else q_threads(8);
     QState *serial=q_new(), *batch=q_new();
     float *a=malloc(q_vocab()*sizeof(float)), *b=malloc(q_vocab()*sizeof(float));
     if (!serial || !batch || !a || !b) return 1;
     int ids[]={791,6864,315,9822,374,12395,13,198,785,220,17,10,17,28,19,13};
-    if (argc==4 && !strcmp(argv[3],"--boundary")) {
+    if (argc>=4 && !strcmp(argv[argc-1],"--boundary")) {
         // A complete dense prefix, then three dense queries followed by
         // five sparse queries. The serial path changes layout mid-tile.
         for (int i=0; i<2048; i+=Q_TILE)
             if (q_tile(serial,ids+(i/8%2)*8,Q_TILE,0,NULL,NULL)<0) return 1;
         q_free(batch);
         batch=q_clone_prefix(serial,0);
-        if (!batch || compare(serial,batch,ids,8,a,b) ||
+        if (batch && q_prompt_enabled(serial)) {
+            if (prompt(serial,ids,a,b)) return 1;
+            q_free(serial);
+            serial=q_clone_prefix(batch,0);
+        }
+        if (!serial || !batch || compare(serial,batch,ids,8,a,b) ||
             compare(serial,batch,ids+8,8,a,b)) return 1;
         puts("Dense to sparse transition and following tile agree with serial");
         free(a);
@@ -63,6 +93,14 @@ int main(int argc,char **argv) {
     int sizes[]={4,5,2,3,1,8,7,16,16,16};
     for (int i=0; i<(argc>2 ? 10 : 5); i++)
         if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
+    if (q_prompt_enabled(batch)) {
+        int longer[Q_PROMPT+1];
+        for (int i=0;i<=Q_PROMPT;i++) longer[i]=ids[i%16];
+        if (compare(serial,batch,longer,Q_PROMPT+1,a,b)) return 1;
+        if (prompt(batch,ids,a,b)) return 1;
+        q_expert_mass=82;
+        if (prompt(batch,ids,a,b)) return 1;
+    }
     // Both a fresh clone and one reusing a dirty CUDA decoder must be
     // complete on return. Advance just the first copy before recycling it.
     QState *copy=q_clone_prefix(serial,0);

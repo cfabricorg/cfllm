@@ -56,19 +56,24 @@ int main(int argc,char **argv) {
     if (!a || !b || !x || !y) return 1;
     if (compare(a,b,x,y)) return 1;
     int prefix=DRAFT_WINDOW+64, end=prefix+DRAFT_WINDOW+23, skipped=0;
-    for (int i=0; i<end; i+=Q_TILE) {
+    for (int i=0; i<end;) {
+        // Keep the original eight-row steps at skip and clone boundaries.
+        // Compare wide appends spanning ring wrap to independent tiles.
+        int until=i<128 ? 128 : i<DRAFT_WINDOW ? DRAFT_WINDOW : i<prefix ? prefix : end;
         int rows=end-i<Q_TILE ? end-i : Q_TILE;
+        if (i>=128 && until-i>=Q_PROMPT && (i<prefix || i>=prefix+16)) rows=Q_PROMPT;
         float *all=dflash_taps(a);
         float *live=dflash_prompt_taps(b,rows,i<prefix ? prefix : end);
-        for (int j=0; j<rows*DFLASH_FEATURES; j++) all[j]=((j+i)%113-56)*0.03125f;
         dflash_host_filters=1;
-        if (dflash_append(a,rows)) return 1;
+        for (int r=0;r<rows;r+=Q_TILE) {
+            int count=rows-r<Q_TILE ? rows-r : Q_TILE;
+            for (int j=0;j<count*DFLASH_FEATURES;j++) all[j]=((j+i+r)%113-56)*0.03125f;
+            if (live) memcpy(live+r*DFLASH_FEATURES,all,count*DFLASH_FEATURES*sizeof(float));
+            if (dflash_append(a,count)) return 1;
+        }
         dflash_host_filters=0;
         if (!live) skipped+=rows;
-        else {
-            memcpy(live,all,rows*DFLASH_FEATURES*sizeof(float));
-            if (dflash_append(b,rows)) return 1;
-        }
+        else if (dflash_append(b,rows)) return 1;
         if (i+rows==128 || i+rows==DRAFT_WINDOW) {
             DFlash *shorter=dflash_clone_prefix(a);
             if (!shorter || compare(a,shorter,x,y)) return 1;
@@ -92,6 +97,7 @@ int main(int argc,char **argv) {
             dflash_free(b);
             b=copy;
         }
+        i+=rows;
     }
     if (skipped!=80 || compare(a,b,x,y)) return 1;
     dflash_free(a);

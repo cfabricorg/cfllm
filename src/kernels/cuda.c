@@ -43,7 +43,7 @@ void cuda_set_blocking(int enabled) { blocking_wait=enabled; }
 static int (*error_name)(int,const char **);
 static void *qroute;
 static void *bdconv,*bdlocal,*bdmemory,*bdmerge;
-static void *packer, *tiled, *hctiled, *split4, *split8, *qrope, *qcopy;
+static void *packer, *tiled, *promptqkv, *hctiled, *split4, *split8, *split24, *qrope, *qcopy;
 static void *ple, *tiles[9], *hcres, *hcdown, *hcdown8, *hcfull, *hcmix;
 static void *experts, *expertdown, *expertgroup, *groupdown, *expertmix, *deltaconv, *delta, *replay, *gate, *story, *story_pair;
 
@@ -57,11 +57,11 @@ struct CudaScratch {
         float partial[8*16*MAX_SPLITS*ATTENTION_PARTIAL];
         // Selection and the shared activation finish before the expert grid.
         struct { float scores[8*256], up[8*512]; } router;
-        float routed[EXPERT_ROWS*8*2048];
+        float routed[EXPERT_BATCH*8*2048];
         struct { float gates[8*8192], normalized[8*8192]; } hc;
         float draft[2][8*6144];
     } work;
-    float hidden[8*4096];
+    float hidden[EXPERT_BATCH*4096];
     float mixed[8*2048];
     float shared_hidden[8*512], shared_gate[8], route_weights[8*8];
 };
@@ -303,6 +303,7 @@ int cuda_start(void) {
            LOAD_KERNEL(tiles[8],prefill8) ||
            LOAD_KERNEL(split4,split4) ||
            LOAD_KERNEL(split8,split8) ||
+           LOAD_KERNEL(split24,split24) ||
            LOAD_KERNEL(ple,ple) ||
            LOAD_KERNEL(hcres,hcres) ||
            LOAD_KERNEL(hcdown,hcdown) ||
@@ -448,6 +449,9 @@ int cuda_pack(const CudaPack *ops,int count,void **allocation) {
         size+=words*2;
     }
     if (!packer) {
+#ifdef CFLLM_PTX_promptqkv
+        if (LOAD_KERNEL(promptqkv,promptqkv)) return 1;
+#endif
         if (LOAD_KERNEL(tiled,tiled) || LOAD_KERNEL(hctiled,hctiled) || LOAD_KERNEL(packer,pack)) return 1;
 #if defined(CFLLM_TUNED) && defined(CFLLM_PTX_tiled_scalar)
         if (use_tile_profile && LOAD_KERNEL(scalar_tile,tiled_scalar)) use_tile_profile=0;
@@ -488,6 +492,17 @@ static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int ro
     }
 #endif
     return enqueue_values(tiled,args,rows/64,128,WORKER_STREAM);
+}
+
+int cuda_prompt_qkvz(const float *x,const void *packed,const void *z,float *qkvz) {
+    if (!tiled || !x || !packed || !z || !qkvz || ((unsigned long)x&7) ||
+        (((unsigned long)packed|(unsigned long)qkvz)&3) ||
+        (unsigned long)z-(unsigned long)packed!=8192UL*2048*2) return 1;
+    if (promptqkv) {
+        unsigned long args[]={(unsigned long)x,(unsigned long)packed,(unsigned long)qkvz};
+        return enqueue_values(promptqkv,args,12288/64,128,WORKER_STREAM);
+    }
+    return enqueue_tiled(24,x,packed,qkvz,12288,2048);
 }
 
 int cuda_mtp_bank(const void *weights,const float *x,float *out,const int *top,int down) {
@@ -1039,11 +1054,11 @@ int cuda_copy_delta(DeltaState *dst,const DeltaState *src,int layers) {
 // Pack up to four slots per expert. The first is zero-based, subsequent
 // bytes use slot+1 so zero marks the end. Keep the original output slots
 // and router reduction order even when a group spans several tokens.
-static int group_experts(int rows,unsigned widths,const int *ids,unsigned *routes) {
+static int group_experts(int rows,const unsigned *widths,const int *ids,unsigned *routes) {
     unsigned char pending[256]={0};
     int count=0;
     for (int i=0; i<rows; i++) {
-        int keep=(widths>>(i*4))&15;
+        int keep=(widths[i/8]>>((i%8)*4))&15;
         for (int k=0; k<keep; k++) {
             int slot=i*8+k, id=ids[slot];
             if (id<0 || id>=256) return 0;
@@ -1071,21 +1086,25 @@ int cuda_expert_mix(int rows,PackedBatch *first,PackedBatch *down,const float *x
 }
 
 int cuda_expert_plan(int rows,const float *x,const ExpertMix *mix,ExpertLaunch *plan) {
-    if (rows<1 || rows>EXPERT_ROWS || !x || !plan) return 1;
+    if (rows<1 || rows>EXPERT_BATCH || !x || !plan) return 1;
+    int grouped=rows>1 && mix && mix->ids && !((unsigned long)x&7);
+    if (rows>EXPERT_ROWS && (!grouped || rows!=EXPERT_BATCH)) return 1;
     // Four bits per row. Inactive warps must not touch unbound pointers.
-    unsigned widths=0x88888888u;
-    if (mix && mix->widths) {
-        widths=0;
-        for (int i=0; i<rows; i++) {
-            int k=mix->widths[i];
-            if (k!=4 && k!=6 && k!=8) return 1;
-            widths|=(unsigned)k<<(i*4);
+    for (int i=0; i<rows; i+=8) {
+        unsigned widths=0x88888888u;
+        if (mix && mix->widths) {
+            widths=0;
+            for (int j=0; j<8 && i+j<rows; j++) {
+                int k=mix->widths[i+j];
+                if (k!=4 && k!=6 && k!=8) return 1;
+                widths|=(unsigned)k<<(j*4);
+            }
         }
+        plan->widths[i/8]=widths;
     }
-    plan->widths=widths;
     plan->groups=0;
-    if (rows>1 && mix && mix->ids && !((unsigned long)x&7)) {
-        plan->groups=group_experts(rows,widths,mix->ids,plan->routes);
+    if (grouped) {
+        plan->groups=group_experts(rows,plan->widths,mix->ids,plan->routes);
         if (!plan->groups) return 1;
     }
     return 0;
@@ -1093,9 +1112,10 @@ int cuda_expert_plan(int rows,const float *x,const ExpertMix *mix,ExpertLaunch *
 
 int cuda_expert_launch(int rows,PackedBatch *first,PackedBatch *down,const float *x,
                        float *out,const ExpertMix *mix,ExpertLaunch *slots) {
-    if ((!out && !mix) || (mix && mix->launch && mix->launch!=slots)) return 1;
+    if (!slots || rows<1 || (rows>8 && (rows!=EXPERT_BATCH || !slots->groups || !mix)) ||
+        (!out && !mix) || (mix && mix->launch && mix->launch!=slots)) return 1;
     if (!out) out=scratch->work.routed;
-    unsigned widths=slots->widths;
+    unsigned widths=slots->widths[0];
     float *intermediate=scratch->hidden;
     unsigned long a[]={(unsigned long)first->weights,(unsigned long)first->scales,
         (unsigned long)first->factors,(unsigned long)fp8,
@@ -1108,13 +1128,7 @@ int cuda_expert_launch(int rows,PackedBatch *first,PackedBatch *down,const float
     if (!mix) return pair(experts,a,rows*1024,expertdown,b,rows*2048);
     if ((mix->activate && !mix->up) || !mix->hidden || !mix->weights || !mix->gate || !mix->out ||
         !valid_dense(mix->shared_weights,2048,512)) return 1;
-    CudaOutput projection={mix->shared_weights,mix->out,2048,512};
     memcpy(slots->down,b,sizeof(b));
-    slots->mix[0]=(unsigned long)out;
-    slots->mix[1]=(unsigned long)mix->weights;
-    slots->mix[2]=(unsigned long)mix->gate;
-    slots->mix[3]=(unsigned long)mix->out;
-    slots->mix[4]=widths;
     int groups=rows*8;
     int failed;
     void *down_fn=expertdown;
@@ -1130,8 +1144,18 @@ int cuda_expert_launch(int rows,PackedBatch *first,PackedBatch *down,const float
     unsigned down_blocks=down_fn==groupdown ? 128 : 256;
     if (failed || enqueue(down_fn,slots->down,groups*down_blocks,128,WORKER_STREAM)) return finish(1);
     if (mix->activate) mix->activate(mix->hidden,mix->up,rows*512);
-    if (enqueue_projection(rows,mix->hidden,&projection,slots->shared) ||
-        enqueue(expertmix,slots->mix,rows*16,128,WORKER_STREAM)) return finish(1);
+    for (int i=0; i<rows; i+=8) {
+        int n=rows-i>8 ? 8 : rows-i;
+        CudaOutput projection={mix->shared_weights,mix->out+i*2048,2048,512};
+        unsigned long *args=slots->mix[i/8];
+        args[0]=(unsigned long)(out+i*8*2048);
+        args[1]=(unsigned long)(mix->weights+i*8);
+        args[2]=(unsigned long)(mix->gate+i);
+        args[3]=(unsigned long)projection.out;
+        args[4]=slots->widths[i/8];
+        if (enqueue_projection(n,mix->hidden+i*512,&projection,slots->shared[i/8]) ||
+            enqueue(expertmix,args,n*16,128,WORKER_STREAM)) return finish(1);
+    }
     return mix->launch ? 0 : finish(0);
 }
 
@@ -1197,7 +1221,8 @@ int cuda_bd_delta(int n,const float *raw,const float *z,const DeltaState *state,
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,
                const float *rate, const float *z, const float *norm, float *out,
                const DeltaRecord *record,const CudaOutput *projection,AttentionLaunch *launch) {
-    if (n<1 || n>8 || !packed || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
+    if (n<1 || !packed || (!filter)!=(!history) || ((unsigned long)filter&1)) return 1;
+    if (n>8 && (n!=24 || record || z || out || !projection || projection->rows!=2048)) return 1;
     if (projection && !valid_projection(projection)) return 1;
     if (!out && !projection) return 1;
     if (!out) out=scratch->hidden;
@@ -1220,8 +1245,13 @@ int cuda_delta(int n,float *packed,const void *filter,float *history,float *stat
     memcpy(slots->second,b,sizeof(b));
     if ((filter && enqueue_values(deltaconv,conv,64,128,WORKER_STREAM)) ||
         enqueue(delta,slots->first,256,128,WORKER_STREAM) ||
-        enqueue(gate,slots->second,8*n,128,WORKER_STREAM) ||
-        (projection && enqueue_projection(n,out,projection,slots->projection))) return finish(1);
+        enqueue(gate,slots->second,8*n,128,WORKER_STREAM)) return finish(1);
+    if (n==24) {
+        unsigned long args[]={(unsigned long)projection->weights,(unsigned long)out,
+                              (unsigned long)projection->out,2048,4096};
+        // Each two-warp block writes four channels for four tokens.
+        if (enqueue_values(split24,args,2048/4*6,64,WORKER_STREAM)) return finish(1);
+    } else if (projection && enqueue_projection(n,out,projection,slots->projection)) return finish(1);
     return launch ? 0 : finish(0);
 }
 
