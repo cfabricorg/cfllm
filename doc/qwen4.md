@@ -90,6 +90,20 @@ synchronous MLX evaluations, input rows and elapsed time by stage,
 including first-use compilation and page faults. Use `--cpu` for a
 reference run. Floating point reduction order can change close rankings.
 
+To tune single-token decode on a different Mac, run
+`CFLLM_Q4_MLX_BENCH=1 make check-q4-mlx`. The `attention + MLX block`
+rows compare CPU attention followed by an MLX block with chained Metal
+attention at lengths 32 through 512. The 2048 row compares two Metal paths.
+Use the first length where chaining consistently wins across runs as a
+candidate for `CFLLM_Q4_MLX_CHAIN_AT` (default 256). Confirm with a real
+checkpoint on that Mac. For example, compare the default with an earlier
+switch using the same prompt and context.
+
+```sh
+./cfllm bench --mlx -c 4096 -n 256 --repeat 3 "$model" 'Write a sorting tutorial.'
+CFLLM_Q4_MLX_CHAIN_AT=128 ./cfllm bench --mlx -c 4096 -n 256 --repeat 3 "$model" 'Write a sorting tutorial.'
+```
+
 Set `CFLLM_Q4_MLX_CPU_DELTA=1` to compare CPU recurrent updates with the
 same checkpoint. Use `CFLLM_Q4_MLX_SPLIT=1` to separate MLX evaluations
 at projection boundaries. For a smaller test, run `CFLLM_Q4_MLX_BENCH=1 make check-q4-mlx`.

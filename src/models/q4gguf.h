@@ -33,7 +33,7 @@ typedef struct {
     int (*row)(long id,float *out);
     int (*expert)(int layer,int id,int part,const float *x,float *out);
     const Q4MLXAttention *attention;
-    int chain_attention;
+    int chain_cutoff; // Single-token prefix length, zero without chaining.
 } Q4Source;
 
 int q4_bind(const Q4Source *source);

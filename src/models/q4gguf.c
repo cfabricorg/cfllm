@@ -305,7 +305,17 @@ int q4_enable_mlx(void) {
     const Q4MLXAttention *(*attention)(void)=dlsym(lib,"q4_mlx_attention");
     if (attention) source.attention=attention();
     mlx_attention_chain=dlsym(lib,"q4_mlx_attention_chain");
-    source.chain_attention=mlx_attention_chain!=NULL;
+    source.chain_cutoff=mlx_attention_chain ? 256 : 0;
+    const char *cutoff=getenv("CFLLM_Q4_MLX_CHAIN_AT");
+    if (mlx_attention_chain && cutoff) {
+        char *end;
+        long value=strtol(cutoff,&end,10);
+        if (*end || value<1 || value>Q_MAX_CONTEXT) {
+            fprintf(stderr,"CFLLM_Q4_MLX_CHAIN_AT expects 1..%d positions\n",Q_MAX_CONTEXT);
+            return 1;
+        }
+        source.chain_cutoff=value;
+    }
     mlx_block=dlsym(lib,"q4_mlx_block");
     if (mlx_block && !getenv("CFLLM_Q4_MLX_SPLIT")) source.finish=finish;
     mlx_chain=dlsym(lib,"q4_mlx_chain");

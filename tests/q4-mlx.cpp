@@ -276,6 +276,25 @@ static void recurrent(const Q4MLX *api,const Q4MLXBlock& block) {
     if (attn->resize(&kv,0,nullptr,nullptr)) abort();
 }
 
+static void cpu_attention(int pos,int n,const float *q,const float *keys,const float *values,
+                          const int *lists,float *ref) {
+    for (int t=0;t<n;t++) for (int h=0;h<16;h++) {
+        const int *list=lists ? lists+t*ATTENTION_STRIDE : nullptr;
+        int count=list ? list[0] : pos+t+1,base=h/8*256;
+        bool indexed=count<pos+t+1;
+        float scores[ATTENTION_STRIDE],peak=-1e30f;
+        const float *query=q+(t*16+h)*512;
+        float *dst=ref+(t*16+h)*256;
+        for (int j=0;j<count;j++) {
+            int row=indexed ? list[j+1] : j;
+            scores[j]=cf_dot(query,keys+row*512+base,256)/16;
+            peak=std::max(peak,scores[j]);
+        }
+        if (indexed) cf_sparse_values(scores,values+base,query+256,dst,list+1,count,peak);
+        else cf_attention_values(scores,values+base,query+256,dst,count,peak);
+    }
+}
+
 // A pending context belongs to a single layer cache. Evaluate the same
 // projection with an intervening CPU copy and as part of the lazy graph.
 static void attention_chain(const Q4MLXBlock& block) {
@@ -290,10 +309,11 @@ static void attention_chain(const Q4MLXBlock& block) {
     float q[8192],x[8192],ref[8192],ctx[4096],gate[4],mixed[2048],p[12352];
     float *next[]={p,p+8192,p+12288,p+12320};
     for (int j=0;j<8192;j++) q[j]=(j%29-14)*.0625f;
-    auto run=[&](int chain,int length) {
+    auto run=[&](int chain,int length,bool cpu=false) {
         for (int i=0;i<8192;i++) x[i]=q[i];
         for (int i=0;i<4;i++) gate[i]=.25f*i;
-        if (api->run(cache,length-1,1,q,nullptr,chain ? nullptr : ctx)) abort();
+        if (cpu) cpu_attention(length-1,1,q,keys,values,nullptr,ctx);
+        else if (api->run(cache,length-1,1,q,nullptr,chain ? nullptr : ctx)) abort();
         if (chain) {
             if (q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
         } else if (q4_mlx_block(&block,1,ctx,x,gate,mixed,next)) abort();
@@ -301,22 +321,27 @@ static void attention_chain(const Q4MLXBlock& block) {
     for (int length:{256,384,2048}) {
         run(0,length);
         std::copy(x,x+8192,ref);
+        run(0,length,true);
+        for (int j=0;j<8192;j++) check(x[j],ref[j],-15);
         run(1,length);
         for (int j=0;j<8192;j++) check(x[j],ref[j],-14);
     }
     if (!q4_mlx_attention_chain(cache,&block,nullptr,0,1,x,gate,mixed,next)) abort();
     if (getenv("CFLLM_Q4_MLX_BENCH")) {
         using Clock=std::chrono::steady_clock;
-        double us[2][51];
-        for (int i=0;i<51;i++) for (int j=0;j<2;j++) {
-            int chain=(i+j)%2;
-            auto start=Clock::now();
-            run(chain,2048);
-            us[chain][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+        for (int length:{32,64,128,256,384,512,2048}) {
+            bool cpu=length!=2048;
+            double us[2][51];
+            for (int i=-4;i<51;i++) for (int j=0;j<2;j++) {
+                int chain=(i+j+4)%2;
+                auto start=Clock::now();
+                run(chain,length,cpu && !chain);
+                if (i>=0) us[chain][i]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+            }
+            for (auto& row:us) std::sort(row,row+51);
+            printf("attention + MLX block length=%d %s %.1f chained %.1f us %.2fx\n",
+                   length,cpu ? "CPU" : "separate MLX",us[0][25],us[1][25],us[0][25]/us[1][25]);
         }
-        for (auto& row:us) std::sort(row,row+51);
-        printf("MLX attention + block separate %.1f chained %.1f us %.2fx\n",
-               us[0][25],us[1][25],us[0][25]/us[1][25]);
     }
     if (api->resize(&cache,0,nullptr,nullptr)) abort();
 }
@@ -437,21 +462,7 @@ static void attention() {
             if (list[0]<end) for (int j=0;j<list[0];j++) list[j+1]=end-1-(j*37)%2051;
         }
         auto cpu=[&]() {
-            for (int t=0;t<n;t++) for (int h=0;h<16;h++) {
-                const int *list=lists.data()+t*ATTENTION_STRIDE;
-                int count=list[0],base=h/8*256;
-                bool indexed=count<pos+t+1;
-                float scores[ATTENTION_STRIDE],peak=-1e30f;
-                const float *query=q.data()+(t*16+h)*512;
-                float *dst=ref.data()+(t*16+h)*256;
-                for (int j=0;j<count;j++) {
-                    int row=indexed ? list[j+1] : j;
-                    scores[j]=cf_dot(query,keys+row*512+base,256)/16;
-                    peak=std::max(peak,scores[j]);
-                }
-                if (indexed) cf_sparse_values(scores,values+base,query+256,dst,list+1,count,peak);
-                else cf_attention_values(scores,values+base,query+256,dst,count,peak);
-            }
+            cpu_attention(pos,n,q.data(),keys,values,lists.data(),ref.data());
         };
         auto gpu=[&]() {
             if (api->run(cache,pos,n,q.data(),sparse ? lists.data() : nullptr,out.data())) abort();
