@@ -961,6 +961,12 @@ static int block_delta(void) {
     b[1]=0xbf80;
     if (cuda_bd_start() || cuda_bd_merge(base,a,b,merged,2,128,1)) return 1;
     for (int i=0;i<256;i++) if (merged[i]!=b[i/128]) return 1;
+    static unsigned short low[128*256],high[32*128],zero[32*256],product[32*256];
+    for (int i=0;i<128*256;i++) low[i]=0x3f00+(i%249);
+    for (int i=0;i<32;i++) high[i*128+((31-i)*7)%128]=0x3f80;
+    if (cuda_bd_merge(zero,low,high,product,32,256,128)) return 1;
+    for (int i=0;i<32;i++)
+        if (memcmp(product+i*256,low+((31-i)*7)%128*256,512)) return 1;
     for (int i=0;i<8*W;i++) x[i]=(i%41-20)*.03f;
     for (int i=0;i<7*W;i++) filter[i]=(i%17-8)*.04f;
     for (int i=0;i<8*4096;i++) z[i]=(i%23-11)*.03f;

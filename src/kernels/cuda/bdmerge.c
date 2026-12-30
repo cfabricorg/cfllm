@@ -1,11 +1,35 @@
 #include "cf_cuda.h"
 
-// Merge only the low-rank projection shadow. The target stays immutable.
+// One warp computes a 16 x 8 shadow tile. A is stored [rank, in],
+// B is [out, rank]. Gather the transposed A fragment in registers.
+// The rank-one shared gate has just one output row.
 void bdmerge(const unsigned short *base,const unsigned short *a,const unsigned short *b,
              unsigned short *out,unsigned cols,unsigned rank) {
-    unsigned i=__cf_tid(), row=i/cols, col=i%cols;
-    float acc=0;
-    for (unsigned j=0;j<rank;j++)
-        acc+=cf_cuda_from_bf16(b[row*rank+j])*cf_cuda_from_bf16(a[j*cols+col]);
-    out[i]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[i])+acc);
+    unsigned lane=cf_cuda_lane(), tile=__cf_tid()/32;
+    if (rank==1) {
+        unsigned i=__cf_tid();
+        out[i]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[i])+
+            cf_cuda_from_bf16(a[i%cols])*cf_cuda_from_bf16(b[i/cols]));
+        return;
+    }
+    unsigned g=lane/4, pair=lane%4;
+    unsigned row=(tile/(cols/8))*16+g, col=tile%(cols/8)*8;
+    const unsigned *u=(const unsigned *)(b+row*128)+pair;
+    const unsigned short *v=a+2*pair*cols+col+g;
+    cf_cuda_mma_zero();
+    for (unsigned j=0;j<8;j++) {
+        unsigned long x=u[0]|((unsigned long)u[512]<<32);
+        unsigned long y=u[4]|((unsigned long)u[516]<<32);
+        unsigned long z=v[0]|((unsigned long)v[cols]<<16)|
+                        ((unsigned long)v[8*cols]<<32)|((unsigned long)v[9*cols]<<48);
+        cf_cuda_mma_accum_bf16(x,y,z);
+        u+=8;
+        v+=16*cols;
+    }
+    unsigned pos=row*cols+col+2*pair;
+    out[pos]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos])+cf_cuda_mma_read(0));
+    out[pos+1]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos+1])+cf_cuda_mma_read(1));
+    pos+=8*cols;
+    out[pos]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos])+cf_cuda_mma_read(2));
+    out[pos+1]=cf_cuda_to_bf16(cf_cuda_from_bf16(base[pos+1])+cf_cuda_mma_read(3));
 }

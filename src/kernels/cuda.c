@@ -1113,10 +1113,10 @@ int cuda_bd_start(void) {
 
 int cuda_bd_merge(const void *base,const void *a,const void *b,void *out,int rows,int cols,int rank) {
     if (!bdmerge || !base || !a || !b || !out || rows<1 || rows>8192 ||
-        cols<128 || cols>4096 || cols%128 || rank<1 || rank>128) return 1;
+        cols<128 || cols>4096 || cols%128 || (rank!=1 && (rank!=128 || rows%16))) return 1;
     unsigned long args[]={(unsigned long)base,(unsigned long)a,(unsigned long)b,
                           (unsigned long)out,cols,rank};
-    return run(bdmerge,args,rows*(cols/128),128);
+    return run(bdmerge,args,rows*(cols/128)/(rank==1 ? 1 : 4),128);
 }
 
 // The normalized memory read uses the target's gate and output projection.
