@@ -75,11 +75,13 @@ static int attention(LinearDriver *d,Address arena) {
         v[i]=(i*5%17-8)/8.f;
     }
     if (d->put(dq,q,sizeof(q)) || d->put(dk,k,sizeof(k)) || d->put(dv,v,sizeof(v))) return 1;
-    for (int end=N;end<=TOKENS;end+=TOKENS-N) for (int causal=0;causal<=N;causal+=N) {
-        Address args[]={dq,dk,dv,out,end,causal,N};
+    for (int end=N;end<=TOKENS;end+=TOKENS-N) for (int mode=0;mode<5;mode++) {
+        int causal=mode==1 ? N : 0;
+        int frozen=mode==2 ? 1 : mode==3 ? 9 : mode==4 ? N-1 : 0;
+        Address args[]={dq,dk,dv,out,end,causal,N,frozen};
         if (cuda_diff_grid(DIFF_ATTEND,args,N*16*32) || d->get(y,out,sizeof(q))) return 1;
         for (int h=0;h<N*16;h++) {
-            int visible=causal ? end-N+h/16+1 : end;
+            int visible=causal ? end-N+h/16+1 : h/16<frozen ? end-N+frozen : end;
             int kv=h%16/2*128;
             double mass=0,weights[TOKENS];
             for (int t=0;t<visible;t++) {

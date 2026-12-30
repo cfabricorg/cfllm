@@ -52,10 +52,10 @@ int tiny_train(const char *text,const char *output,int width,int layers,int leng
                int steps,int batch,unsigned seed,float lr,const char *eval);
 void diff_project(const FlashMatrix *w,const float *x,float *y,int n);
 int diff_qwen_open(Diffusion *d,const char *path,int cuda);
-int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy);
+int diff_qwen_forward(Diffusion *d,int pos,int n,int count);
 int diff_cuda_open(Diffusion *d,int cuda);
 void diff_cuda_close(DiffCuda *g);
-int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy);
+int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy,int frozen);
 int diff_ascii(int byte);
 int diff_encode(Diffusion *d,const char *text,int *ids,int cap);
 int diff_turn(Diffusion *d,const char *role,const char *body,int n);

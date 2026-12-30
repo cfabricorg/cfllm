@@ -179,8 +179,7 @@ static void context(void *arg,int lane,int lanes) {
     }
 }
 
-int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy) {
-    if (d->gpu) return diff_cuda_forward(d,pos,n,count,greedy);
+int diff_qwen_forward(Diffusion *d,int pos,int n,int count) {
     Flash *m=&d->model;
     float *x=d->work+128*d->context,*a=x+1024*n,*q=a+1024*n,*mix=q+2048*n;
     float *gate=q,*up=q+3072*n;
@@ -374,7 +373,7 @@ static int swiglu(Diffusion *d,int l,int n) {
         reduce_planes(DIFF_GLU,g->logits,g->q,n*3072);
 }
 
-static int layers(Diffusion *d,int pos,int n,int count) {
+static int layers(Diffusion *d,int pos,int n,int count,int frozen) {
     DiffCuda *g=d->gpu;
     Flash *m=&d->model;
     int type=m->embed.type,bf=type==GG_BF16;
@@ -384,7 +383,7 @@ static int layers(Diffusion *d,int pos,int n,int count) {
         Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
         Address k=keys+4096L*pos;
         Address rope[]={q,k,g->layer[l].qn,g->layer[l].kn,angle,n,bf};
-        Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0,n};
+        Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0,n,frozen};
         if (cuda_diff_norm(x,g->layer[l].norm,a,n,bf) ||
             qkv(d,l,k,values+4096L*pos,n) ||
             cuda_diff_grid(DIFF_ROPE,rope,n*24*32)) return 1;
@@ -400,11 +399,13 @@ static int layers(Diffusion *d,int pos,int n,int count) {
 
 // A denoising pass changes the tokens and the list of holes. All 28
 // layers between embedding and the vocabulary head keep the same device
-// pointers, rotary offset and visible prefix for a given (pos,n).
-static int denoise(Diffusion *d,int pos,int n,int count) {
+// pointers, rotary offset and visible prefix for a given (pos,n,frozen).
+static int denoise(Diffusion *d,int pos,int n,int count,int frozen) {
     DiffCuda *g=d->gpu;
-    if (g->no_graphs) return layers(d,pos,n,count);
-    int key=pos*(DIFF_TILE+1)+n; // Positive and unique for 1 <= n <= DIFF_TILE.
+    if (g->no_graphs) return layers(d,pos,n,count,frozen);
+    // A boundary pass and the later refresh can have identical offsets
+    // and lengths but different attention masks.
+    int key=(pos*(DIFF_TILE+1)+n)*(DIFF_TILE+1)+frozen;
     for (int i=0;i<DIFF_GRAPHS;i++) {
         DiffGraph *slot=&g->graph[i];
         if (slot->exec && slot->key==key)
@@ -412,18 +413,18 @@ static int denoise(Diffusion *d,int pos,int n,int count) {
     }
     // A one-off prefix or single prediction does not repay capture.
     // Promote a shape on reuse, e.g. a full prefix block in later turns.
-    if (count<=1) {
+    if (count<=1 || frozen) {
         int found=0;
         for (int i=0;i<DIFF_GRAPHS;i++) if (g->seen[i]==key) found=1;
         if (!found) {
             g->seen[g->next_seen]=key;
             g->next_seen=(g->next_seen+1)%DIFF_GRAPHS;
-            return layers(d,pos,n,count);
+            return layers(d,pos,n,count,frozen);
         }
     }
     if (cuda_diff_capture()) {
         // A later denoising pass may also need the last layer output.
-        void *exec=cuda_diff_finish(layers(d,pos,n,1));
+        void *exec=cuda_diff_finish(layers(d,pos,n,1,frozen));
         if (exec) {
             DiffGraph *slot=&g->graph[g->next];
             g->next=(g->next+1)%DIFF_GRAPHS;
@@ -434,10 +435,10 @@ static int denoise(Diffusion *d,int pos,int n,int count) {
     }
     // A failed capture never ran. Retry normally and avoid further setup.
     g->no_graphs=1;
-    return layers(d,pos,n,count);
+    return layers(d,pos,n,count,frozen);
 }
 
-int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
+int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy,int frozen) {
     DiffCuda *g=d->gpu;
     LinearDriver *r=&g->driver;
     Flash *m=&d->model;
@@ -448,7 +449,7 @@ int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
     memcpy(indices+n,d->positions,4*count);
     if (r->put(g->ids,indices,4*(n+count)) ||
         point(x,g->embed,g->ids,type,0,n*1024)) return 1;
-    if (denoise(d,pos,n,count)) return 1;
+    if (denoise(d,pos,n,count,frozen)) return 1;
     if (!count) return 0;
     if (point(a,x,g->ids+4*n,0,2,count*1024) ||
         cuda_diff_norm(a,g->final,q,count,bf) ||

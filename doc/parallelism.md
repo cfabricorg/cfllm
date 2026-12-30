@@ -740,8 +740,13 @@ bidirectional softmax. `vpost` normalizes one merged patch per warp.
 ## Text diffusion
 
 Each worker owns one canvas. A block reads a frozen prefix and all live
-positions in that block. Only finalized blocks enter the prefix. Full
-attention recomputes every position on each pass. The CPU pool splits
+positions in that block. Only finalized blocks enter the prefix. For
+block diffusion on CUDA, a prompt ending mid-block shares its last
+projection tile with the first noisy rows. Prompt queries stop at the
+prompt boundary. Noisy queries see the full tile. Later steps only
+recompute the noisy region. The final refresh still rebuilds the entire
+block before the next block reads it. Full-context attention recomputes
+every position on each pass. The CPU pool splits
 FP32 output rows in `cf_diff_project`, using 4 by 4 NEON tiles on Arm.
 Chapel SIMD reductions handle portable projections and tails. `cf_diff_norm` normalizes independent rows.
 `cf_diff_grad` assigns disjoint rows of both gradient matrices
@@ -789,8 +794,10 @@ lowest ID on ties. Greedy generation returns just an ID and confidence
 per hole. Sampling and head adapters retrieve full scores.
 
 Packed denoising replays the 28 layers in a CUDA Graph on the session's
-default stream. Six entries retain the exact prefix offset and tile
-length, which determine the KV addresses, visible keys and rotary angles.
+default stream. Six entries retain the exact prefix offset, tile
+length and frozen row count, which determine the KV addresses, visible
+keys and rotary angles. A refresh has zero frozen rows even if its
+offset and length match the first denoising pass.
 Embedding and selection run outside the graph because IDs, hole counts
 and output positions change on each pass. The session drains its stream
 before freeing graphs or buffers. Prefix refreshes can replay a matching

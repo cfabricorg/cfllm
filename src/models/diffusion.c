@@ -70,7 +70,7 @@ int diff_turn(Diffusion *d,const char *role,const char *body,int n) {
 
 // Positions are relative to the current tile. Prefill (count=0) skips
 // the entire vocabulary head. Training and sampling request full scores.
-int diff_score(Diffusion *d,int pos,int n,int count,float time,int greedy) {
+static int score(Diffusion *d,int pos,int n,int count,float time,int greedy,int frozen) {
     if (d->client>=0) {
         struct pollfd ready={d->client,0,0};
         if (poll(&ready,1,0)>0 && (ready.revents&(POLLERR|POLLHUP))) return 1;
@@ -83,10 +83,16 @@ int diff_score(Diffusion *d,int pos,int n,int count,float time,int greedy) {
         for (int i=0;i<count;i++)
             memcpy(d->hidden+i*d->dim,d->work+d->positions[i]*d->dim,d->dim*sizeof(float));
         diff_project(&d->model.out,d->hidden,d->logits,count);
-    } else if (diff_qwen_forward(d,pos,n,count,greedy)) return 1;
+    } else if (d->gpu) {
+        if (diff_cuda_forward(d,pos,n,count,greedy,frozen)) return 1;
+    } else if (diff_qwen_forward(d,pos,n,count)) return 1;
     if (d->adapter) for (int i=0;i<count;i++)
         fhead_add(d->adapter,d->hidden+i*d->dim,d->logits+i*d->vocab);
     return 0;
+}
+
+int diff_score(Diffusion *d,int pos,int n,int count,float time,int greedy) {
+    return score(d,pos,n,count,time,greedy,0);
 }
 
 static int choose(Diffusion *d,int row,float temp,int stop,unsigned *rng) {
@@ -175,7 +181,10 @@ int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit em
                !memcmp(h->ids+i,d->ids+i,block*sizeof(int))) i+=block;
         h->used=h->valid=i;
     }
-    if (d->blocked) for (int i=h ? h->used : 0;i<prefix;i+=block) {
+    // On CUDA the partial prompt and first masked rows fit one tile.
+    // Prompt queries must still stop at the old end of the prefix.
+    int partial=d->blocked && d->gpu ? prefix%block : 0;
+    if (d->blocked) for (int i=h ? h->used : 0;i<prefix-partial;i+=block) {
         int n=prefix-i<block ? prefix-i : block;
         if (diff_score(d,i,n,0,0,0)) return 1;
         if (h && n==block) h->valid=i+n;
@@ -185,15 +194,16 @@ int diff_generate(Diffusion *d,DiffOptions opt,int prefix,int suffix,DiffEmit em
     for (int start=prefix;start<end;) {
         int finish=start+block-(d->blocked ? start%block : 0);
         if (finish>end) finish=end;
-        int pos=d->blocked ? start : 0;
-        int n=d->blocked ? finish-start : end+suffix;
         int steps=rounds<finish-start ? rounds : finish-start;
         for (int step=0;step<steps;step++) {
+            int frozen=start==prefix && !step ? partial : 0;
+            int pos=d->blocked ? start-frozen : 0;
+            int n=d->blocked ? finish-pos : end+suffix;
             int left=0;
             for (int i=start;i<finish;i++) if (d->ids[i]==d->mask) d->positions[left++]=i-pos;
             if (!left) break;
             int greedy=d->gpu && !opt.temperature && !d->adapter ? (suffix ? 2 : 1) : 0;
-            if (diff_score(d,pos,n,left,1.f-(float)step/steps,greedy)) return 1;
+            if (score(d,pos,n,left,1.f-(float)step/steps,greedy,frozen)) return 1;
             d->passes++;
             if (!greedy) for (int i=0;i<left;i++)
                 if (choose(d,i,opt.temperature,!suffix,&rng)) return 1;
