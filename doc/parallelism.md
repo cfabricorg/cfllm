@@ -518,8 +518,9 @@ extended KV length once all 36 blocks and the final norm succeed.
 ## Qwen4 MLX attention
 
 The decoder writes keys and values directly into per-layer MLX storage.
-A Metal SIMD group processes 32 visible positions for one query head,
-keeping eight values per lane. The merge rescales each partial to the
+A Metal SIMD group processes 32 visible positions for two adjacent query
+heads, sharing key and value loads while keeping eight channels per head
+in each lane. The merge rescales each partial to the
 joint peak before adding its mass and values. CFabric compiles the
 Chapel `mlx_gate` loop into an inline Metal helper for the final division
 and sigmoid. Each lane supplies its own eight channels. A tile that

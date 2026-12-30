@@ -750,37 +750,44 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
         }
         longest=std::max(longest,count);
     }
-    // A SIMD group keeps eight channels per lane live across a span
-    // of keys. Neighboring groups share a KV head in the cache.
+    // Each SIMD group owns two adjacent query heads in the same KV
+    // group. Share both float4 loads while keeping separate softmax sums.
     static auto split=mx::fast::metal_kernel("cf_q4_attend",{"query","keys","values","lists"},
         {"partial"},R"MSL(
-        uint i=thread_position_in_grid.x, lane=i%32, head=(i/32)%16;
+        uint i=thread_position_in_grid.x, lane=i%32, head=(i/32)*HEADS;
         uint part=thread_position_in_grid.y, t=thread_position_in_grid.z;
         const device int *list=lists+t*STRIDE;
         uint lo=part*SPAN,hi=min(lo+uint(SPAN),uint(list[0]));
         uint col=lane*4, base=(t*16+head)*512+col;
-        float4 qa=*reinterpret_cast<const device float4 *>(query+base);
-        float4 qb=*reinterpret_cast<const device float4 *>(query+base+128);
-        float4 a=0,b=0;
-        float peak=-INFINITY,mass=0;
+        float4 qa[HEADS],qb[HEADS],a[HEADS]={},b[HEADS]={};
+        float peak[HEADS],mass[HEADS]={};
+        for (uint h=0;h<HEADS;h++) {
+            qa[h]=*reinterpret_cast<const device float4 *>(query+base+h*512);
+            qb[h]=*reinterpret_cast<const device float4 *>(query+base+h*512+128);
+            peak[h]=-INFINITY;
+        }
         for (uint j=lo;j<hi;j++) {
             uint at=uint(list[1+j])*512+(head/8)*256+col;
             float4 ka=*reinterpret_cast<const device float4 *>(keys+at);
             float4 kb=*reinterpret_cast<const device float4 *>(keys+at+128);
-            float score=simd_sum(dot(qa,ka)+dot(qb,kb))*.0625f;
             float4 va=*reinterpret_cast<const device float4 *>(values+at);
             float4 vb=*reinterpret_cast<const device float4 *>(values+at+128);
-            float next=max(peak,score);
-            float old=exp(peak-next),w=exp(score-next);
-            a=fma(a,float4(old),w*va);
-            b=fma(b,float4(old),w*vb);
-            mass=mass*old+w;
-            peak=next;
+            for (uint h=0;h<HEADS;h++) {
+                float score=simd_sum(dot(qa[h],ka)+dot(qb[h],kb))*.0625f;
+                float next=max(peak[h],score);
+                float old=exp(peak[h]-next),w=exp(score-next);
+                a[h]=fma(a[h],float4(old),w*va);
+                b[h]=fma(b[h],float4(old),w*vb);
+                mass[h]=mass[h]*old+w;
+                peak[h]=next;
+            }
         }
-        uint dst=((t*16+head)*threads_per_grid.y+part)*264;
-        *reinterpret_cast<device float4 *>(partial+dst+col)=a;
-        *reinterpret_cast<device float4 *>(partial+dst+128+col)=b;
-        if (!lane) { partial[dst+256]=peak; partial[dst+257]=mass; }
+        for (uint h=0;h<HEADS;h++) {
+            uint dst=((t*16+head+h)*threads_per_grid.y+part)*264;
+            *reinterpret_cast<device float4 *>(partial+dst+col)=a[h];
+            *reinterpret_cast<device float4 *>(partial+dst+128+col)=b[h];
+            if (!lane) { partial[dst+256]=peak[h]; partial[dst+257]=mass[h]; }
+        }
     )MSL");
     static auto merge=mx::fast::metal_kernel("cf_q4_merge",{"query","partial","parts"},
         {"result"},R"MSL(
@@ -804,11 +811,11 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
         for (uint j=0;j<2;j++)
             *reinterpret_cast<device float4 *>(result+h*256+col+128*j)=y[j];
     )MSL",attention_gate);
-    constexpr int span=32;
+    constexpr int span=32,heads=2;
     int parts=(longest+span-1)/span;
     array q(queries,{n,8192},mx::float32),indices(lists,{n,ATTENTION_STRIDE},mx::int32);
     auto partial=split({q,kv->keys,kv->values,indices},{{n,16,parts,264}},{mx::float32},
-                       {512,parts,n},{128,1,1},{{"SPAN",span},{"STRIDE",ATTENTION_STRIDE}},
+                       {512/heads,parts,n},{128,1,1},{{"HEADS",heads},{"SPAN",span},{"STRIDE",ATTENTION_STRIDE}},
                        std::nullopt,false,mx::Device::gpu);
     auto y=merge({q,partial[0],array({parts},mx::int32)},{{n,4096}},{mx::float32},
                  {n*512,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);
