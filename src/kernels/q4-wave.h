@@ -42,6 +42,60 @@ static __device__ inline void xs_lane(const unsigned char *p,const float *x,
     }
 }
 
+template<int tile>
+static __device__ inline void q8_lane(const unsigned char *p,const float *x,
+                                     int cols,int lane,float *sum) {
+    int b=0;
+    for (;b+128<=cols;b+=128,p+=136) {
+        float d0=cf_cuda_from_f16(*(const unsigned short *)(p));
+        float d1=cf_cuda_from_f16(*(const unsigned short *)(p+34));
+        float d2=cf_cuda_from_f16(*(const unsigned short *)(p+68));
+        float d3=cf_cuda_from_f16(*(const unsigned short *)(p+102));
+        float w0=d0*(float)((const signed char *)(p+2))[lane];
+        float w1=d1*(float)((const signed char *)(p+36))[lane];
+        float w2=d2*(float)((const signed char *)(p+70))[lane];
+        float w3=d3*(float)((const signed char *)(p+104))[lane];
+        #pragma unroll
+        for (int t=0;t<tile;t++) {
+            const float *xt=x+t*cols+b+lane;
+            sum[t]+=w0*xt[0];
+            sum[t]+=w1*xt[32];
+            sum[t]+=w2*xt[64];
+            sum[t]+=w3*xt[96];
+        }
+    }
+    for (;b<cols;b+=32,p+=34) {
+        float d=cf_cuda_from_f16(*(const unsigned short *)p);
+        float w=d*(float)((const signed char *)(p+2))[lane];
+        #pragma unroll
+        for (int t=0;t<tile;t++) sum[t]+=w*x[t*cols+b+lane];
+    }
+}
+
+template<int tile>
+static __device__ inline void bf16_lane(const unsigned char *p,const float *x,
+                                        int cols,int lane,float *sum) {
+    const unsigned short *src=(const unsigned short *)p;
+    int j=lane;
+    for (;j+96<cols;j+=128) {
+        float w0=cf_cuda_from_bf16(src[j]),w1=cf_cuda_from_bf16(src[j+32]);
+        float w2=cf_cuda_from_bf16(src[j+64]),w3=cf_cuda_from_bf16(src[j+96]);
+        #pragma unroll
+        for (int t=0;t<tile;t++) {
+            const float *xt=x+t*cols+j;
+            sum[t]+=w0*xt[0];
+            sum[t]+=w1*xt[32];
+            sum[t]+=w2*xt[64];
+            sum[t]+=w3*xt[96];
+        }
+    }
+    for (;j<cols;j+=32) {
+        float v=cf_cuda_from_bf16(src[j]);
+        #pragma unroll
+        for (int t=0;t<tile;t++) sum[t]+=v*x[t*cols+j];
+    }
+}
+
 template<int type,int tile>
 static __device__ inline void bank_lane(const unsigned char *p,const float *x,
                                         int cols,int lane,float *sum) {
@@ -55,6 +109,8 @@ static __device__ inline void dense_row(Q4Matrix m,int stride,int row,const floa
     const unsigned char *p=m.data+row*stride;
     float sum[tile]={};
     if (type==GG_Q3_K) q3_lane<tile>(p,x,m.cols,lane,sum);
+    else if (type==GG_Q8_0) q8_lane<tile>(p,x,m.cols,lane,sum);
+    else if (type==GG_BF16) bf16_lane<tile>(p,x,m.cols,lane,sum);
     else for (int j=lane;j<m.cols;j+=32) {
         float w=gg_value(p,type,j);
         #pragma unroll
