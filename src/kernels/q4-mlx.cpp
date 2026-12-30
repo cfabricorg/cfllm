@@ -236,7 +236,15 @@ array matvec(const Q4Matrix& m,const array& x,const array& routes,int n,int repe
     // as inputs so all layers of one shape reuse the same compiled kernel.
     using Fn=std::function<std::vector<array>(const std::vector<array>&)>;
     static std::map<std::tuple<int,int,int,int>,Fn> compiled;
-    int tile=m.banks>1 ? 1 : n==8 && m.type==GG_Q8_0 ? 8 : n%4==0 ? 4 : n%2==0 ? 2 : 1;
+    // Reuse each decoded weight across partial dense batches. Q8 has
+    // cheaper unpacking and benefits from more independent SIMD groups.
+    int tile=1;
+    if (m.banks==1 && repeat==1) {
+        if (n==8) tile=m.type==GG_Q8_0 ? 8 : 4;
+        else if (m.type==GG_Q8_0) tile=n==4 ? 4 : n%2==0 ? 2 : 1;
+        else if (n==6 && (m.type==GG_Q3_K || m.type==GG_Q6_K)) tile=2;
+        else tile=n;
+    }
     auto& run=compiled[{m.type,m.rows,n,tile}];
     if (!run) {
         int type=m.type,rows=m.rows;

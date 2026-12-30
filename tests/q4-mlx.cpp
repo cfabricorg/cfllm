@@ -494,7 +494,7 @@ int main() {
     int types[]={GG_Q3_K,GG_Q4_K,GG_Q5_K,GG_Q6_K,GG_Q8_0,GG_IQ4_XS,GG_IQ4_NL,GG_BF16};
     for (int type:types) {
         Q4Matrix m[]={matrix(type,512,512,1),matrix(GG_Q8_0,32,512,1)};
-        for (int n=1;n<=8;n*=2) {
+        for (int n=1;n<=8;n++) {
             if (api->project(m,2,x,n,out)) return 1;
             for (int j=0;j<2;j++) for (int i=0;i<n*m[j].rows;i++)
                 check(out[j][i],dot(m[j],i%m[j].rows,x+(i/m[j].rows)*512),m[j].type);
@@ -506,7 +506,7 @@ int main() {
         std::vector<float> input(8*4096),output(8*4096);
         for (int i=0;i<8*4096;i++) input[i]=x[i%4096];
         float *dst[]={output.data()};
-        for (int n:{1,4,8}) {
+        for (int n:{1,3,4,5,6,7,8}) {
             double us[51];
             for (int i=-5;i<51;i++) {
                 auto start=std::chrono::steady_clock::now();
