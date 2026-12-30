@@ -271,14 +271,13 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         }
         // Start full tiles at the first new token, even if the previous
         // answer ended mid-tile. Stop at each checkpoint to preserve
-        // its complete draft window and leave the prediction to q_tile.
+        // its complete draft window.
         int end=i<prefix ? prefix : i<edge ? edge : n;
         int rows=end-i<Q_TILE ? end-i : Q_TILE;
-        int available=(end<n ? end : n-1)-i;
-        if (available>=Q_PROMPT_MIN && q_prompt_enabled(g->state))
-            rows=q_prompt_rows(available);
+        if (end-i>=Q_PROMPT_MIN && q_prompt_enabled(g->state))
+            rows=q_prompt_rows(end-i);
         float *taps=dflash_prompt_taps(g->draft,rows,end);
-        g->next=rows>Q_TILE ? q_prompt_block(g->state,ids+i,rows,taps) :
+        g->next=rows>Q_TILE ? q_prompt_block(g->state,ids+i,rows,taps,i+rows==n ? g->scores : NULL) :
             q_tile(g->state,ids+i,rows,i+rows==n,g->scores,taps);
         if (g->next<0 || (taps && dflash_append(g->draft,rows))) {
             q_end(g);

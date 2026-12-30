@@ -28,8 +28,6 @@
 
 #if defined(SPLIT_FOUR)
 #define TAIL_ARG
-#elif defined(SPLIT_PROMPT)
-#define TAIL_ARG ,unsigned windows
 #else
 #define TAIL_ARG ,unsigned n
 #define SPLIT_TAIL
@@ -43,8 +41,12 @@ void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned col
 #elif defined(SPLIT_PROMPT)
     // Visit every four-token window while a 128-channel strip of the
     // weight matrix is hot. Each window has its own output rows.
+    unsigned windows=(n+3)/4;
     unsigned strip=warp/64/windows;
     unsigned token=(warp/64-strip*windows)*4;
+    // Slide the last window back to the last four live inputs. The
+    // preceding window stops its stores where this one begins.
+    if (token+4>n) token=n-4;
     unsigned row=strip*128+warp%64*2;
 #else
     // Cover the first and last four inputs. For five to seven tokens
@@ -72,15 +74,15 @@ void split8(const unsigned *w,const float *x,float *y,unsigned rows,unsigned col
     if (!lane) {
         y[row]=a; y[row+1]=b;
 #ifdef SPLIT_TAIL
-        if (!token && n==5) return;
+        if (n==token+5) return;
 #endif
         y[row+rows]=c; y[row+rows+1]=d;
 #ifdef SPLIT_TAIL
-        if (!token && n==6) return;
+        if (n==token+6) return;
 #endif
         y[row+2*rows]=e; y[row+2*rows+1]=f;
 #ifdef SPLIT_TAIL
-        if (!token && n==7) return;
+        if (n==token+7) return;
 #endif
         y[row+3*rows]=g; y[row+3*rows+1]=h;
     }

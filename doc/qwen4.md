@@ -394,15 +394,18 @@ for parallel projections and expert evaluation. With CUDA,
 experts. Each decoder starts its CPU helpers on first parallel work.
 Warm routes skip the CPU pool. Set `threads = 1` for one reader.
 
-On ARM64 CUDA, the standard Exuo Tensor Core profile processes 16 to 96
-prompt tokens together in multiples of eight. It takes the largest block
-that fits before the next checkpoint or final prediction. For example,
-a 45-token prompt can run as one 40-row block and a five-row final tile.
-Follow-ups start a full block at the first new token, even when the
-previous answer ended partway through a tile. A 25-token suffix after
-89 cached tokens therefore takes a 24-row block and one final row.
-Verification, partial tiles and MTP keep the eight-row limit. Precision
-and expert selection stay as configured.
+On ARM64 CUDA, the standard Exuo Tensor Core profile processes 9 to 96
+prompt tokens together. Each block ends at a checkpoint, the prompt
+end or the 96-token limit. The final block also predicts the first
+output token. A 45-token prompt with no intermediate checkpoint takes
+one pass through the layers. A 25-token suffix after 89 cached tokens
+also takes one pass. Shorter suffixes of up to eight tokens use the
+ordinary tile path. Verification and MTP keep the eight-row limit.
+Precision and expert selection stay as configured.
+
+Only the packed QKV and Z projection pads its input to a multiple of
+eight. The convolution, recurrent update, attention, expert routing
+and draft cache see only live rows.
 
 The residual mixers, attention projections and shared expert process
 the whole block. Each attention warp reuses a key and value across

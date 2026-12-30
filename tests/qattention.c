@@ -117,7 +117,9 @@ static int prompt_attention(void) {
     AttentionLaunch launch[EXPERT_TILES];
     CudaOutput projection={w,got,2048,4096};
     fill(q,EXPERT_BATCH*8192);
-    for (int n=24; n<=EXPERT_BATCH; n+=24) {
+    int sizes[]={9,10,11,12,13,14,15,16,24,48,72,95,96};
+    for (int k=0; k<13; k++) {
+        int n=sizes[k];
         for (int sparse=0; sparse<=1; sparse++) {
             int length=sparse ? LEN : 129+n;
             for (int r=0; sparse && r<n; r++) {
@@ -128,7 +130,8 @@ static int prompt_attention(void) {
             for (int i=0; i<n; i+=8) {
                 CudaOutput part={w,expected+i*2048,2048,4096};
                 int *ids=sparse ? lists+i*ATTENTION_STRIDE : NULL;
-                if (cuda_attention(8,q+i*8192,keys,values,length-n+i+8,ids,NULL,&part,NULL)) return 1;
+                int rows=n-i<8 ? n-i : 8;
+                if (cuda_attention(rows,q+i*8192,keys,values,length-n+i+rows,ids,NULL,&part,NULL)) return 1;
             }
             memset(got,0xff,sizeof(got));
             got[n*2048]=17;

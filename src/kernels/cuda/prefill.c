@@ -75,7 +75,7 @@
     }
 
 #ifdef PROMPT_PROJ
-#define TILE_ARG ,unsigned tiles
+#define TILE_ARG ,unsigned n
 #else
 #define TILE_ARG
 #endif
@@ -86,9 +86,16 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
 #ifdef PROMPT_PROJ
     // Interleave eight-row tiles of a strip, including the scalar gate
     // between the router and the two shared expert projections.
+    unsigned tiles=(n+7)/8;
     unsigned strip=row/128/tiles;
     unsigned first=(row/128-strip*tiles)*8;
     row=strip*128+row%128;
+    // Slide a partial final tile over the preceding one for reads.
+    // Only its new rows have a single writer in this tile.
+    unsigned skip=first+8>n ? first+8-n : 0;
+    first-=skip;
+#else
+    unsigned skip=0;
 #endif
     if (row>=rows) return;
     SELECT_PROJECTION();
@@ -146,22 +153,22 @@ void prefill(const unsigned *w, const float *x, float *y, unsigned rows, unsigne
     float r7=REDUCE(a7,b7,c7,d7,e7,f7,g7,h7);
 #endif
     if (!lane) {
-        y[row]=r0;
-        y[row+rows]=r1;
+        if (skip<=0) y[row]=r0;
+        if (skip<=1) y[row+rows]=r1;
 #if PREFILL_ROWS >= 3
-        y[row+rows*2]=r2;
+        if (skip<=2) y[row+rows*2]=r2;
 #endif
 #if PREFILL_ROWS >= 4
-        y[row+rows*3]=r3;
+        if (skip<=3) y[row+rows*3]=r3;
 #endif
 #if PREFILL_ROWS >= 5
-        y[row+rows*4]=r4;
+        if (skip<=4) y[row+rows*4]=r4;
 #endif
 #if PREFILL_ROWS >= 6
-        y[row+rows*5]=r5;
+        if (skip<=5) y[row+rows*5]=r5;
 #endif
 #if PREFILL_ROWS >= 7
-        y[row+rows*6]=r6;
+        if (skip<=6) y[row+rows*6]=r6;
 #endif
 #if PREFILL_ROWS >= 8
         y[row+rows*7]=r7;

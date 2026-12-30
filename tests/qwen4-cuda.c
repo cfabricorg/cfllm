@@ -295,9 +295,9 @@ static int target_rope(void) {
     }
     AttentionLaunch launch;
     if (!cuda_qrope(24,q,k,qn,kn,co,si,0,23,&launch) ||
-        !cuda_qrope(23,q,k,qn,kn,co,si,0,SLOTS,&launch)) return 1;
-    int lengths[]={1,2,3,4,5,6,7,8,24,48,72,96};
-    for (int l=0; l<12; l++) {
+        !cuda_qrope(EXPERT_BATCH+1,q,k,qn,kn,co,si,0,SLOTS,&launch)) return 1;
+    int lengths[]={1,2,3,4,5,6,7,8,9,15,23,24,48,72,95,96};
+    for (int l=0; l<16; l++) {
         int n=lengths[l], slots=n<=8 ? 12 : SLOTS;
         for (int i=0; i<n*8192; i++) q[i]=(i%239-119)*0.013f;
         for (int i=0; i<n*512; i++) k[i]=(i%181-90)*0.021f;
@@ -621,8 +621,9 @@ static int experts(void) {
             }
         }
         if (!cuda_expert_plan(EXPERT_BATCH,all+1,&wide,&plan) ||
-            !cuda_expert_plan(23,all,&wide,&plan) ||
-            !cuda_expert_plan(EXPERT_BATCH-1,all,&wide,&plan) ||
+            cuda_expert_plan(23,all,&wide,&plan) || plan.groups!=23*8 ||
+            cuda_expert_plan(EXPERT_BATCH-1,all,&wide,&plan) ||
+            (plan.widths[EXPERT_TILES-1]>>28) ||
             !cuda_expert_plan(EXPERT_BATCH+1,all,&wide,&plan) ||
             cuda_expert_plan(EXPERT_BATCH,all,&wide,&plan) || plan.groups!=256+64) return 1;
         for (int i=0;i<plan.groups;i++) {

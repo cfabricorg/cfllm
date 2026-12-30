@@ -44,11 +44,11 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
 // invoking the selector at the first mismatch, including its correction.
 typedef int (*QSelect)(void *ctx,int best,const float *scores);
 int q_verify_scored(QState *s,const int *ids,int rows,float *logits,float *taps,int *result,QSelect select_row,void *ctx);
-// CUDA prompt interiors only. A block never supplies logits or crosses
-// a checkpoint. Optional taps have rows consecutive FP32 feature rows.
+// CUDA prompt blocks stop at checkpoints. Non-null logits request the
+// last row's prediction. Optional taps hold rows FP32 feature vectors.
 int q_prompt_enabled(const QState *s);
 int q_prompt_rows(int available);
-int q_prompt_block(QState *s,const int *ids,int rows,float *taps);
+int q_prompt_block(QState *s,const int *ids,int rows,float *taps,float *logits);
 // Up to Q_TILE consecutive positions. Optional taps hold n rows of DFLASH_FEATURES.
 int q_tile(QState *s,const int *ids,int n,int sample,float *logits,float *taps);
 int q_step_tapped(QState *s, int token, int sample, float *logits, float *taps);

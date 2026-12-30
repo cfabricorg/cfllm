@@ -47,13 +47,16 @@ static int prompt(QState *s,const int *ids,int rows,float *a,float *b) {
     for (int i=0;i<rows;i++) tokens[i]=ids[i%16];
     // A follow-up can start at any position. Compare with the old
     // schedule that split at the next absolute eight-token boundary.
+    int best=-1;
     for (int i=0;i<rows;) {
         int n=Q_TILE-q_position(ref)%Q_TILE;
         if (n>rows-i) n=rows-i;
-        if (q_tile(ref,tokens+i,n,0,NULL,expected+i*DFLASH_FEATURES)<0) return 1;
+        best=q_tile(ref,tokens+i,n,i+n==rows,a,expected+i*DFLASH_FEATURES);
+        if (best<0) return 1;
         i+=n;
     }
-    if (q_prompt_block(s,tokens,rows,got) || !q_same_state(ref,s) ||
+    if (q_prompt_block(s,tokens,rows,got,b)!=best || !q_same_state(ref,s) ||
+        memcmp(a,b,q_vocab()*sizeof(float)) || !q_has_prediction(s) ||
         memcmp(expected,got,rows*DFLASH_FEATURES*sizeof(float)) ||
         q_tile(ref,ids,3,1,a,NULL)<0 || q_tile(s,ids,3,1,b,NULL)<0 ||
         memcmp(a,b,q_vocab()*sizeof(float)) || !q_same_state(ref,s)) {
@@ -118,17 +121,26 @@ int main(int argc,char **argv) {
         if (compare(serial,batch,ids,sizes[i],a,b)) return 1;
     if (q_prompt_enabled(batch)) {
         if (q_prompt_rows(Q_PROMPT_MIN-1) || q_prompt_rows(Q_PROMPT_MAX+Q_TILE)!=Q_PROMPT_MAX ||
-            q_prompt_block(batch,ids,Q_PROMPT_MIN-1,NULL)>=0 ||
-            q_prompt_block(batch,ids,Q_PROMPT_MAX+Q_TILE,NULL)>=0 ||
+            q_prompt_block(batch,ids,Q_PROMPT_MIN-1,NULL,NULL)>=0 ||
+            q_prompt_block(batch,ids,Q_PROMPT_MAX+Q_TILE,NULL,NULL)>=0 ||
             !q_same_state(serial,batch)) return 1;
         int longer[Q_PROMPT_MIN+1];
         for (int i=0;i<=Q_PROMPT_MIN;i++) longer[i]=ids[i%16];
         if (compare(serial,batch,longer,Q_PROMPT_MIN+1,a,b)) return 1;
-        for (int n=Q_PROMPT_MIN; n<=Q_PROMPT_MAX; n+=Q_TILE)
-            if (q_prompt_rows(n)!=n || q_prompt_rows(n+Q_TILE-1)!=n ||
-                prompt(batch,ids,n,a,b)) return 1;
+        for (int n=Q_PROMPT_MIN; n<=Q_PROMPT_MAX; n+=n<2*Q_TILE ? 1 : Q_TILE)
+            if (q_prompt_rows(n)!=n || prompt(batch,ids,n,a,b)) return 1;
         q_expert_mass=82;
-        if (prompt(batch,ids,Q_PROMPT_MAX,a,b)) return 1;
+        if (prompt(batch,ids,Q_PROMPT_MAX-1,a,b) || prompt(batch,ids,Q_PROMPT_MAX,a,b)) return 1;
+        int long_ids[Q_PROMPT_MAX+11];
+        for (int i=0;i<Q_PROMPT_MAX+11;i++) long_ids[i]=ids[i%16];
+        QState *ref=q_clone_prefix(batch,0);
+        if (!ref) return 1;
+        for (int i=0;i<Q_PROMPT_MAX;i+=Q_TILE)
+            if (q_tile(ref,long_ids+i,Q_TILE,0,NULL,NULL)<0) return 1;
+        if (q_prefill(ref,long_ids+Q_PROMPT_MAX,11,a)<0 ||
+            q_prefill(batch,long_ids,Q_PROMPT_MAX+11,b)<0 ||
+            memcmp(a,b,q_vocab()*sizeof(float)) || !q_same_state(ref,batch)) return 1;
+        q_free(ref);
     }
     // Both a fresh clone and one reusing a dirty CUDA decoder must be
     // complete on return. Advance just the first copy before recycling it.

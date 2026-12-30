@@ -538,11 +538,11 @@ static int enqueue_tiled(int n,const float *x,const void *packed,float *y,int ro
 }
 
 static int prompt_rows(int n) {
-    return n>EXPERT_ROWS && n<=EXPERT_BATCH && !(n%EXPERT_ROWS);
+    return n>EXPERT_ROWS && n<=EXPERT_BATCH;
 }
 
 int cuda_prompt_qkvz(int n,const float *x,const void *packed,const void *z,float *qkvz) {
-    if (!prompt_rows(n) || !tiled || !x || !packed || !z || !qkvz || ((unsigned long)x&7) ||
+    if (!prompt_rows(n) || n%EXPERT_ROWS || !tiled || !x || !packed || !z || !qkvz || ((unsigned long)x&7) ||
         (((unsigned long)packed|(unsigned long)qkvz)&3) ||
         (unsigned long)z-(unsigned long)packed!=8192UL*2048*2) return 1;
     if (!promptqkv[2]) return enqueue_tiled(n,x,packed,qkvz,12288,2048);
@@ -622,8 +622,8 @@ static int enqueue_dense(int n,unsigned long *args,unsigned long boundaries) {
     if (n>8) {
         if (!prompt_rows(n) || rows>12288) return 1;
         int split=!(boundaries&1) && !(args[1]&7);
-        unsigned windows=n/(split ? 4 : 8);
-        unsigned long tile[]={args[0],args[1],args[2],rows,args[4],windows};
+        unsigned windows=split ? (n+3)/4 : (n+7)/8;
+        unsigned long tile[]={args[0],args[1],args[2],rows,args[4],n};
         unsigned blocks=((rows+127)/128)*(split ? 64 : 32)*windows;
         return enqueue_values(split ? split24 : promptproj,tile,blocks,split ? 64 : 128,WORKER_STREAM);
     }
@@ -896,8 +896,22 @@ int cuda_draft_layers(int n,int pos,const CudaDraftLayer *layers,
 }
 
 static int enqueue_hcdown(int n,unsigned long *args) {
+    // The full grid owns whole tiles. Pass independent by-value
+    // pointers to the short grid for the remaining rows.
+    unsigned long tail[7];
+    if (n>=8 && !(args[2]&7)) {
+        if (enqueue_values(hcfull,args,130*(n/8),128,WORKER_STREAM)) return 1;
+        int full=n-n%8;
+        n-=full;
+        if (!n) return 0;
+        memcpy(tail,args,sizeof(tail));
+        tail[2]+=full*8192*sizeof(float);
+        tail[3]+=full*256*sizeof(float);
+        tail[4]+=full*4*sizeof(float);
+        tail[5]=n;
+        args=tail;
+    }
     if (n>4 && !(args[2]&7)) {
-        if (n>=8) return enqueue_values(hcfull,args,130*(n/8),128,WORKER_STREAM);
         return enqueue_values(hcdown8,args,260,128,WORKER_STREAM);
     }
     return enqueue_values(hcdown,args,n>4 ? 520 : 260,128,WORKER_STREAM);

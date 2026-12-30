@@ -268,7 +268,7 @@ static int project_tile(int n,const float *x,Tensor *w,float *y) {
 static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
     CudaOutput targets[CUDA_PROJECTIONS];
     if (n<1 || count<1 || count>CUDA_PROJECTIONS) return 1;
-    if (n>DFLASH_STEPS+1 && (!gpu || !mixer || !mixer->block || n>Q_PROMPT_MAX || n%Q_TILE)) return 1;
+    if (n>DFLASH_STEPS+1 && (!gpu || !mixer || !mixer->block || n>Q_PROMPT_MAX)) return 1;
     const float *x=ops[0].x;
     if (gguf_source && gguf_source->group && count<=4) {
         const void *matrices[4];
@@ -1039,7 +1039,7 @@ static int routed(int n,Layer *f,int count,float *scores,float *x,float *out,
     int widths[EXPERT_BATCH], ids[EXPERT_BATCH*8];
     float local_weights[Q_TILE*8], output[Q_TILE*8*2048];
     float *weights=f->queued ? f->queued->weights : local_weights;
-    if (n>Q_TILE && (!gpu || !f->queued || n>EXPERT_BATCH || n%Q_TILE)) return 1;
+    if (n>Q_TILE && (!gpu || !f->queued || n>EXPERT_BATCH)) return 1;
     for (int t=0; t<n; t++) {
         int *top=ids+t*8;
         float *row=scores+t*count;
@@ -1811,7 +1811,7 @@ static int select_rows(KV *kv,float *index,float *norm,int pos,int n,int *select
 
 static int attention(int n, Layer *l, KV *kv, int pos, float *x, float *out) {
     if (n>Q_TILE && (!gpu || !l->attention || l->bd || !decoder || !decoder->prompt ||
-                     n>Q_PROMPT_MAX || n%Q_TILE)) return 1;
+                     n>Q_PROMPT_MAX)) return 1;
     if (reserve(kv,pos+n)) return 1;
     PromptAttention *prompt=n>Q_TILE ? &decoder->prompt->work.attention : NULL;
     float local_index[Q_TILE*640], ik[128], iq[128];
@@ -2317,7 +2317,7 @@ int q_prompt_enabled(const QState *s) {
 int q_prompt_rows(int available) {
     if (available<Q_PROMPT_MIN) return 0;
     if (available>Q_PROMPT_MAX) available=Q_PROMPT_MAX;
-    return available-available%Q_TILE;
+    return available;
 }
 
 static int prompt_delta(Layer *l,PromptWork *w,DeltaState *state,int rows) {
@@ -2330,12 +2330,14 @@ static int prompt_delta(Layer *l,PromptWork *w,DeltaState *state,int rows) {
         float *input=w->mix+r*2048;
         l->mixer->block=l->number>1 ? w->out : NULL;
         Projection ops[]={{input,&p->a,alpha+r*32},{input,&p->b,beta+r*32}};
-        if (mix_streams(step,l,"attn",w->x+r*8192,input,w->inject+r*4) ||
-            projections(step,ops,2,l->mixer)) return 1;
+        int n=rows-r<step ? rows-r : step;
+        if (mix_streams(n,l,"attn",w->x+r*8192,input,w->inject+r*4) ||
+            projections(n,ops,2,l->mixer)) return 1;
     }
     // QKV and Z are adjacent in the packed allocation. Each [12288]
     // row feeds the causal convolution and gate in increasing time order.
-    if (cuda_prompt_qkvz(rows,w->mix,p->packed_qkv,p->packed_z,qkvz)) return 1;
+    int padded=(rows+Q_TILE-1)/Q_TILE*Q_TILE;
+    if (cuda_prompt_qkvz(padded,w->mix,p->packed_qkv,p->packed_z,qkvz)) return 1;
     delta_rates(p,alpha,beta,rows);
     CudaOutput projection={p->proj.data,w->out,2048,4096};
     return cuda_delta(rows,qkvz,p->conv.data,state->history,state->memory,
@@ -2357,11 +2359,10 @@ static int prompt_experts(Layer *l,PromptWork *w,int rows) {
     return routed(rows,l,count,scores,w->mix,w->out,weights[3].data,hidden,up,gate);
 }
 
-// The last layer contributes only keys, values and pooled index keys
-// for future tokens. Its queries and feed-forward result have no reader.
-// Keep the original tile path for logits, MTP, probes and draft verification.
-int q_prompt_block(QState *s,const int *ids,int rows,float *taps) {
-    if (!q_prompt_enabled(s) || !ids || rows<Q_PROMPT_MIN || rows>Q_PROMPT_MAX || rows%Q_TILE || s->pos>q_context-rows) return -1;
+// Interior blocks need only the last layer's keys and values. The last
+// block also computes a prediction without a separate trip through all layers.
+int q_prompt_block(QState *s,const int *ids,int rows,float *taps,float *logits) {
+    if (!q_prompt_enabled(s) || !ids || rows<Q_PROMPT_MIN || rows>Q_PROMPT_MAX || s->pos>q_context-rows) return -1;
     if (!decoder->prompt) decoder->prompt=malloc(sizeof(PromptWork));
     PromptWork *w=decoder->prompt;
     if (!w) return -1;
@@ -2369,6 +2370,9 @@ int q_prompt_block(QState *s,const int *ids,int rows,float *taps) {
     ExpertWork next;
     Layer l={NULL,0,&mixer,w->normalized,&next,&decoder->attention};
     int start=s->pos;
+    // Only the packed QKVZ projection reads a complete last tile. Its
+    // private padding stays zero. All stateful work uses the live count.
+    if (rows%Q_TILE) memset(w->mix+rows*2048,0,(Q_TILE-rows%Q_TILE)*2048*sizeof(float));
     for (int r=0; r<rows; r++)
         if (embedding(&l,vocab_size,ids[r],w->x+r*8192)) return -1;
     prefetch_ple(s,ids,rows);
@@ -2382,19 +2386,28 @@ int q_prompt_block(QState *s,const int *ids,int rows,float *taps) {
             if (cuda_worker_wait()) return -1;
             residual(rows,NULL,w->x,w->out,w->inject);
             for (int r=0;r<rows;r+=Q_TILE)
-                if (ple(&l,s,ids+r,Q_TILE,w->x+r*8192)) return -1;
+                if (ple(&l,s,ids+r,rows-r<Q_TILE ? rows-r : Q_TILE,w->x+r*8192)) return -1;
         }
         if (i%4==3) {
             mixer.block=w->out;
             if (mix_streams(rows,&l,"attn",w->x,w->mix,w->inject) ||
-                attention(rows,&l,s->kv+i/4,start,w->mix,i==39 ? NULL : w->out)) goto fail;
-            if (i==39) return 0;
+                attention(rows,&l,s->kv+i/4,start,w->mix,i==39 && !logits ? NULL : w->out)) goto fail;
+            if (i==39 && !logits) return 0;
         } else if (prompt_delta(&l,w,s->delta+(i-i/4),rows)) goto fail;
         if (taps && i>=20 && i<=36 && i%4==0)
             for (int r=0;r<rows;r++)
                 memcpy(taps+r*DFLASH_FEATURES+(i-20)/4*2048,w->mix+r*2048,2048*sizeof(float));
         residual(rows,&mixer,w->x,w->out,w->inject);
         if (prompt_experts(&l,w,rows)) goto fail;
+        if (i==39) {
+            if (cuda_worker_wait()) return -1;
+            int last=rows-1;
+            float *x=w->x+last*8192;
+            residual(1,NULL,x,w->out+last*2048,w->inject+last*4);
+            if (mix_streams(1,&l,NULL,x,s->final,NULL)) return -1;
+            s->scored=s->pos;
+            return q_rescore(s,logits,taps || overtone.width);
+        }
         if (i) residual(rows,&mixer,w->x,w->out,w->inject);
     }
 fail:
@@ -2644,8 +2657,9 @@ int q_prefill(QState *s,const int *ids,int n,float *logits) {
     if (!s || !ids || n<1 || n>q_context-s->pos || !logits) return -1;
     for (int i=0; i<n; i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
     while (n>Q_TILE) {
-        int rows=n>Q_PROMPT_MIN && q_prompt_enabled(s) ? q_prompt_rows(n-1) : Q_TILE;
-        if ((rows>Q_TILE ? q_prompt_block(s,ids,rows,NULL) : q_tile(s,ids,rows,0,NULL,NULL))<0) return -1;
+        int rows=q_prompt_enabled(s) ? q_prompt_rows(n) : Q_TILE;
+        if (rows==n) return q_prompt_block(s,ids,rows,NULL,logits);
+        if ((rows>Q_TILE ? q_prompt_block(s,ids,rows,NULL,NULL) : q_tile(s,ids,rows,0,NULL,NULL))<0) return -1;
         ids+=rows;
         n-=rows;
     }

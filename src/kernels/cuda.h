@@ -106,7 +106,7 @@ typedef struct {
     float *keys, *values;
 } CudaDraftLayer;
 // All five layers share the context projection of target features.
-// Accepts 1..8 rows or 16..96 contiguous prompt rows in multiples of eight.
+// Accepts 1..96 contiguous rows.
 int cuda_draft_context(int n,const float *taps,const void *fc,const float *context,
                        const CudaOutput *kv,const float **norm,const float *cosine,const float *sine);
 // Layer outputs, selector projection, and paged vocabulary scoring
@@ -159,7 +159,7 @@ float *cuda_mixed_rows(void);
 // current as scratch and update streams and the nine history rows in place.
 int cuda_ple(int n,int start,float *streams,const float *input,float *current,
              float *history,const float *filter);
-// Also accepts 16..96 prompt rows in multiples of eight with a packed
+// Also accepts 9..96 prompt rows with a packed
 // residual mixer and up to four projections. Wait once for all tiles.
 int cuda_hc_project(int n,const CudaMixer *mix,const CudaOutput *ops,int count);
 // A non-null launch queues attention or DeltaNet through projection.
@@ -178,7 +178,7 @@ int cuda_qrope(int n,float *queries,float *keys,const void *qn,const void *kn,
 // indices holds a count and up to 2051 absolute positions per row.
 // NULL selects the dense causal prefix ending at length-n+row (inclusive).
 // Optionally project the gated [n,4096] rows before the worker stream waits.
-// For blocks of 16..96 prompt rows supply one launch per eight rows,
+// For 9..96 prompt rows supply ceil(n/8) launch slots,
 // a 2048-channel projection and NULL out to keep merged rows on device.
 int cuda_attention(int n,const float *queries,const float *keys,const float *values,
                    int length,const int *indices,float *out,const CudaOutput *projection,
@@ -287,8 +287,8 @@ typedef struct {
 // [8192,3] FP32 history. Both pointers must be null for prefiltered input.
 // With z==NULL, packed holds [n,12288] joint QKV and Z rows. Otherwise
 // packed and z are separate [n,8192] and [n,4096] matrices.
-// Without a record, commit all 1..8 consecutive rows in place. A full
-// prompt in multiples of 24 also supports joined input and a 2048-channel projection
+// Without a record, commit all 1..8 consecutive rows in place. For
+// 9..96 prompt rows use joined input and a 2048-channel projection
 // with device scratch (out==NULL).
 // Optionally project the gated rows before the worker stream waits.
 int cuda_delta(int n,float *packed,const void *filter,float *history,float *state,const float *decay,

@@ -20,6 +20,7 @@ void hctiled(const float *low,const unsigned *packed,const float *x,float *out,u
     unsigned lane=cf_cuda_lane(), thread=cf_cuda_thread();
     unsigned head=thread/32, tile=cf_cuda_block()%128;
     unsigned first=cf_cuda_block()/128*8;
+    n-=first;
     low+=first*256;
     x+=first*8192;
     out+=first*2048;
