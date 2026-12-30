@@ -10,6 +10,35 @@ enum { TOKENS=33, PITCH=48, ROWS=6144, COLS=1024 };
 static unsigned short w[ROWS*COLS];
 static float x[TOKENS*COLS],y[TOKENS*ROWS+2];
 
+// Different affine weights and angles catch a misplaced Q/K boundary or
+// a missing reset of the position index when the K heads begin.
+static int rotary(LinearDriver *d,Address arena) {
+    enum { N=5, Q=N*2048, K=N*1024 };
+    float data[Q+K],weights[256],angles[N*128];
+    Address w=arena+sizeof(data),a=w+sizeof(weights);
+    for (int i=0;i<Q+K;i++) data[i]=(i%17-8)*.125f;
+    for (int i=0;i<256;i++) weights[i]=(i+1)/256.f;
+    for (int i=0;i<N*128;i++) angles[i]=sinf(i*.03125f);
+    Address args[]={arena,arena+4*Q,w,w+512,a,N,0};
+    if (d->put(arena,data,sizeof(data)) || d->put(w,weights,sizeof(weights)) ||
+        d->put(a,angles,sizeof(angles)) || cuda_diff_grid(DIFF_ROPE,args,N*24*32) ||
+        d->get(y,arena,sizeof(data))) return 1;
+    for (int base=0;base<Q+K;base+=128) {
+        int row=base<Q ? base/2048 : (base-Q)/1024;
+        float *weight=weights+(base<Q ? 0 : 128);
+        float sum=0;
+        for (int i=0;i<128;i++) sum+=data[base+i]*data[base+i];
+        float f=1/sqrtf(sum/128+1e-6f);
+        for (int i=0;i<64;i++) {
+            float lo=data[base+i]*f*weight[i],hi=data[base+i+64]*f*weight[i+64];
+            float c=angles[row*128+i],s=angles[row*128+i+64];
+            if (!(fabsf(y[base+i]-(lo*c-hi*s))<2e-6f &&
+                  fabsf(y[base+i+64]-(hi*c+lo*s))<2e-6f)) return 1;
+        }
+    }
+    return 0;
+}
+
 // Equal peaks across full stripes and their tail must favor the lower
 // token. Neither control IDs nor padding can poison an otherwise valid row.
 static int selection(LinearDriver *d,Address arena) {
@@ -169,7 +198,8 @@ static int exercise(LinearDriver *d,Address arena) {
             d->get(y,out,4L*n*ROWS)) return 1;
         for (int j=0;j<n*ROWS;j++) if (y[j]!=dot(j/ROWS,j%ROWS)) return 1;
     }
-    return q4(d,input,partial,packed,out) || attention(d,arena) || selection(d,arena);
+    return q4(d,input,partial,packed,out) || rotary(d,arena) ||
+        attention(d,arena) || selection(d,arena);
 }
 
 int main(void) {

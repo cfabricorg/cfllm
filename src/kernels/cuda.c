@@ -1390,7 +1390,7 @@ int cuda_diff_start(LinearDriver *driver,Address scratch) {
         LOAD_KERNEL(diff_grid[DIFF_GLU],diffglu) || LOAD_KERNEL(diff_norm,diffnorm) ||
         LOAD_KERNEL(diff_pack,diffpack) || LOAD_KERNEL(diff_project,diffproject) ||
         LOAD_KERNEL(diff_grid[DIFF_POINT],diffpoint) || LOAD_KERNEL(diff_grid[DIFF_ATTEND],diffattend) ||
-        LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
+        LOAD_KERNEL(diff_grid[DIFF_ROPE],diffrope) || LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
 }
 
 int cuda_diff_capture(void) {

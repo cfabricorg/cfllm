@@ -341,8 +341,8 @@ static int reduce_planes(int op,Address p,Address y,int size) {
     return cuda_diff_grid(op,args,size);
 }
 
-static int point(Address dst,Address src,Address ids,int type,int op,Address angles,int heads,int threads) {
-    Address args[]={dst,src,ids,type,op,angles,heads};
+static int point(Address dst,Address src,Address ids,int type,int op,int threads) {
+    Address args[]={dst,src,ids,type,op};
     return cuda_diff_grid(DIFF_POINT,args,threads);
 }
 
@@ -358,7 +358,7 @@ static int qkv(Diffusion *d,int l,Address k,Address v,int n) {
 
 static int residual(Diffusion *d,FlashMatrix *w,int index,Address x,int n) {
     DiffCuda *g=d->gpu;
-    if (!g->packed) return compact(d,w,x,g->a,n) || point(g->x,g->a,0,0,1,0,0,n*1024);
+    if (!g->packed) return compact(d,w,x,g->a,n) || point(g->x,g->a,0,0,1,n*1024);
     return cuda_diff_project(g->tiles[index],x,g->logits,1024,w->cols,n,w->type==GG_BF16,8) ||
         reduce_planes(DIFF_ADD,g->logits,g->x,n*1024);
 }
@@ -373,7 +373,7 @@ static int swiglu(Diffusion *d,int l,int n) {
         reduce_planes(DIFF_GLU,g->logits,g->q,n*3072);
 }
 
-static int layers(Diffusion *d,int pos,int n) {
+static int layers(Diffusion *d,int pos,int n,int count) {
     DiffCuda *g=d->gpu;
     Flash *m=&d->model;
     int type=m->embed.type,bf=type==GG_BF16;
@@ -382,12 +382,14 @@ static int layers(Diffusion *d,int pos,int n) {
         FlashLayer *w=m->layer+l;
         Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
         Address k=keys+4096L*pos;
+        Address rope[]={q,k,g->layer[l].qn,g->layer[l].kn,angle,n,bf};
         Address attention[]={q,keys,values,g->mix,pos+n,d->causal ? n : 0};
         if (cuda_diff_norm(x,g->layer[l].norm,a,n,bf) ||
             qkv(d,l,k,values+4096L*pos,n) ||
-            point(q,g->layer[l].qn,0,type,3,angle,16,n*16*32) ||
-            point(k,g->layer[l].kn,0,type,3,angle,8,n*8*32) ||
-            cuda_diff_grid(DIFF_ATTEND,attention,n*16*32) ||
+            cuda_diff_grid(DIFF_ROPE,rope,n*24*32)) return 1;
+        // A prefix refresh only needs the final layer's keys and values.
+        if (!count && l==27) return 0;
+        if (cuda_diff_grid(DIFF_ATTEND,attention,n*16*32) ||
             residual(d,&w->o,l*7+3,g->mix,n) ||
             cuda_diff_norm(x,g->layer[l].ffn,a,n,bf) ||
             swiglu(d,l,n) || residual(d,&w->down,l*7+6,q,n)) return 1;
@@ -400,15 +402,15 @@ static int layers(Diffusion *d,int pos,int n) {
 // pointers, rotary offset and visible prefix for a given (pos,n).
 static int denoise(Diffusion *d,int pos,int n,int count) {
     DiffCuda *g=d->gpu;
-    if (g->no_graphs || !count) return layers(d,pos,n);
+    if (g->no_graphs) return layers(d,pos,n,count);
     for (int i=0;i<DIFF_GRAPHS;i++) {
         DiffGraph *slot=&g->graph[i];
         if (slot->exec && slot->pos==pos && slot->n==n)
             return cuda_diff_replay(slot->exec);
     }
-    if (count==1) return layers(d,pos,n);
+    if (count<=1) return layers(d,pos,n,count);
     if (cuda_diff_capture()) {
-        void *exec=cuda_diff_finish(layers(d,pos,n));
+        void *exec=cuda_diff_finish(layers(d,pos,n,count));
         if (exec) {
             DiffGraph *slot=&g->graph[g->next];
             g->next=(g->next+1)%DIFF_GRAPHS;
@@ -419,7 +421,7 @@ static int denoise(Diffusion *d,int pos,int n,int count) {
     }
     // A failed capture never ran. Retry normally and avoid further setup.
     g->no_graphs=1;
-    return layers(d,pos,n);
+    return layers(d,pos,n,count);
 }
 
 int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
@@ -432,10 +434,10 @@ int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
     memcpy(indices,d->ids+pos,4*n);
     memcpy(indices+n,d->positions,4*count);
     if (r->put(g->ids,indices,4*(n+count)) ||
-        point(x,g->embed,g->ids,type,0,0,0,n*1024)) return 1;
+        point(x,g->embed,g->ids,type,0,n*1024)) return 1;
     if (denoise(d,pos,n,count)) return 1;
     if (!count) return 0;
-    if (point(a,x,g->ids+4*n,0,2,0,0,count*1024) ||
+    if (point(a,x,g->ids+4*n,0,2,count*1024) ||
         cuda_diff_norm(a,g->final,q,count,bf) ||
         (g->packed ? cuda_diff_project(g->tiles[196],q,g->logits,DIFF_QVOCAB,1024,count,bf,1)
                    : compact(d,&m->out,q,g->logits,count))) return 1;

@@ -741,8 +741,9 @@ Chapel SIMD reductions handle portable projections and tails. `cf_diff_norm` nor
 `cf_diff_grad` assigns disjoint rows of both gradient matrices
 to lanes. Each lane accumulates examples in order.
 
-Qwen3 CUDA uses `diffpoint` for lookups, gathers, residuals and per-head
-normalization with rotary embeddings. `diffnorm` reduces one 1024-wide
+Qwen3 CUDA uses `diffpoint` for lookups, gathers and compact residuals.
+`diffrope` normalizes and rotates one head per warp in a shared Q/K
+launch. `diffnorm` reduces one 1024-wide
 row per block. `diffattend` assigns a query head to a warp. It computes
 four independent scores together and applies online softmax in position
 order over the prefix and current block. `diffmma` unpacks Q4_0 weights
@@ -779,5 +780,7 @@ default stream. Four entries retain the exact prefix offset and tile
 length, which determine the KV addresses, visible keys and rotary angles.
 Embedding and selection run outside the graph because IDs, hole counts
 and output positions change on each pass. The session drains its stream
-before freeing graphs or buffers. Prefill, causal and compact models use
-direct launches. Set `CFLLM_NO_DIFF_GRAPH=1` for a direct comparison.
+before freeing graphs or buffers. Prefix refreshes can replay a matching
+graph. Otherwise they stop once the last layer has written K and V.
+Causal and compact models use direct launches. Set `CFLLM_NO_DIFF_GRAPH=1`
+for a direct comparison.

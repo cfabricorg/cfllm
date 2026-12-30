@@ -19,14 +19,20 @@ void nvpack(const float *x,unsigned *out,unsigned cols,unsigned n,unsigned bf16)
     unsigned lo=id+((n+15)/16)*8*cols;
     if (row<n) {
         x+=row*cols+col;
+#ifdef DIFF_INPUT
+        unsigned long pair=cf_cuda_load_f32x2(x);
+        float a=cf_cuda_uint_as_float(pair),b=cf_cuda_uint_as_float(pair>>32);
+#else
+        float a=x[0],b=x[1];
+#endif
         if (bf16) {
-            unsigned high=cf_cuda_pack_bf16(x[0],x[1]);
+            unsigned high=cf_cuda_pack_bf16(a,b);
             out[id]=high;
-            out[lo]=cf_cuda_pack_bf16(x[0]-cf_cuda_from_bf16(high),x[1]-cf_cuda_from_bf16(high>>16));
+            out[lo]=cf_cuda_pack_bf16(a-cf_cuda_from_bf16(high),b-cf_cuda_from_bf16(high>>16));
         } else {
-            unsigned high=cf_cuda_pack_f16(x[0],x[1]);
+            unsigned high=cf_cuda_pack_f16(a,b);
             out[id]=high;
-            out[lo]=cf_cuda_pack_f16(x[0]-cf_cuda_from_f16(high),x[1]-cf_cuda_from_f16(high>>16));
+            out[lo]=cf_cuda_pack_f16(a-cf_cuda_from_f16(high),b-cf_cuda_from_f16(high>>16));
         }
     } else {
         out[id]=0;
