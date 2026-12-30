@@ -1455,15 +1455,22 @@ int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n
     blocks=rows/64;
 #endif
     void *fn=diff_project;
+    int width=128;
 #ifdef CFLLM_PTX_diffq4
-    if (!bf16) { fn=diff_q4; blocks/=2; }
+    if (!bf16) {
+        fn=diff_q4;
+        // Two warps per CTA spread the narrow split-K grids over more SMs.
+        // Keep four warps for the much wider vocabulary matrix.
+        if (parts>1) width=64;
+        else blocks/=2;
+    }
 #endif
 #ifdef CFLLM_PTX_diffinput
     return enqueue_grid(diff_input,pack,cols/16,tiles,1,128,diff_stream) ||
-        enqueue_grid(fn,args,blocks,parts,groups,128,diff_stream);
+        enqueue_grid(fn,args,blocks,parts,groups,width,diff_stream);
 #else
     return enqueue_values(nv_pack,pack,tiles*(cols/16),128,diff_stream) ||
-        enqueue_values(fn,args,parts*groups*blocks,128,diff_stream);
+        enqueue_values(fn,args,parts*groups*blocks,width,diff_stream);
 #endif
 }
 
