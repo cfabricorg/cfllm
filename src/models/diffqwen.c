@@ -218,8 +218,13 @@ int diff_qwen_forward(Diffusion *d,int pos,int n,int count,int greedy) {
 }
 
 
+enum { DIFF_GRAPHS=4 };
+typedef struct { int pos,n; void *exec; } DiffGraph;
+
 struct DiffCuda {
     LinearDriver driver;
+    DiffGraph graph[DIFF_GRAPHS];
+    int next,no_graphs;
     Address weights,arena,angles,ids,kv,x,a,q,mix,logits,selected;
     Address packed,tiles[28*7+1],embed,final;
     struct { Address norm,qn,kn,ffn; } layer[28];
@@ -228,6 +233,7 @@ struct DiffCuda {
 void diff_cuda_close(DiffCuda *g) {
     if (!g) return;
     if (g->arena || g->weights) cuda_diff_wait();
+    for (int i=0;i<DIFF_GRAPHS;i++) cuda_diff_release(g->graph[i].exec);
     if (g->arena) g->driver.release(g->arena);
     if (g->packed) g->driver.release(g->packed);
     if (g->weights) g->driver.release(g->weights);
@@ -238,6 +244,7 @@ int diff_cuda_open(Diffusion *d,int cuda) {
     DiffCuda *g=d->gpu=calloc(1,sizeof(*g));
     Flash *m=&d->model;
     if (!g || cuda_linear_driver(&g->driver)) return 1;
+    g->no_graphs=cuda!=2 || d->causal || getenv("CFLLM_NO_DIFF_GRAPH")!=NULL;
     LinearDriver *drv=&g->driver;
     int cap=d->context;
     int tile=d->blocked ? d->options.block : cap;
@@ -365,17 +372,11 @@ static int swiglu(Diffusion *d,int l,int n) {
         reduce_planes(DIFF_GLU,g->logits,g->q,n*3072);
 }
 
-int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
+static int layers(Diffusion *d,int pos,int n) {
     DiffCuda *g=d->gpu;
-    LinearDriver *r=&g->driver;
     Flash *m=&d->model;
     int type=m->embed.type,bf=type==GG_BF16;
     Address x=g->x,a=g->a,q=g->q,angle=g->angles+4L*128*pos;
-    int indices[DIFF_TILE*2];
-    memcpy(indices,d->ids+pos,4*n);
-    memcpy(indices+n,d->positions,4*count);
-    if (r->put(g->ids,indices,4*(n+count)) ||
-        point(x,g->embed,g->ids,type,0,0,0,n*1024)) return 1;
     for (int l=0;l<28;l++) {
         FlashLayer *w=m->layer+l;
         Address keys=g->kv+4L*l*2*d->context*1024,values=keys+4L*d->context*1024;
@@ -390,6 +391,48 @@ int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
             cuda_diff_norm(x,g->layer[l].ffn,a,n,bf) ||
             swiglu(d,l,n) || residual(d,&w->down,l*7+6,q,n)) return 1;
     }
+    return 0;
+}
+
+// A denoising pass changes the tokens and the list of holes. All 28
+// layers between embedding and the vocabulary head keep the same device
+// pointers, rotary offset and visible prefix for a given (pos,n).
+static int denoise(Diffusion *d,int pos,int n,int count) {
+    DiffCuda *g=d->gpu;
+    if (g->no_graphs || !count) return layers(d,pos,n);
+    for (int i=0;i<DIFF_GRAPHS;i++) {
+        DiffGraph *slot=&g->graph[i];
+        if (slot->exec && slot->pos==pos && slot->n==n)
+            return cuda_diff_replay(slot->exec);
+    }
+    if (count==1) return layers(d,pos,n);
+    if (cuda_diff_capture()) {
+        void *exec=cuda_diff_finish(layers(d,pos,n));
+        if (exec) {
+            DiffGraph *slot=&g->graph[g->next];
+            g->next=(g->next+1)%DIFF_GRAPHS;
+            cuda_diff_release(slot->exec);
+            *slot=(DiffGraph){pos,n,exec};
+            return cuda_diff_replay(exec);
+        }
+    }
+    // A failed capture never ran. Retry normally and avoid further setup.
+    g->no_graphs=1;
+    return layers(d,pos,n);
+}
+
+int diff_cuda_forward(Diffusion *d,int pos,int n,int count,int greedy) {
+    DiffCuda *g=d->gpu;
+    LinearDriver *r=&g->driver;
+    Flash *m=&d->model;
+    int type=m->embed.type,bf=type==GG_BF16;
+    Address x=g->x,a=g->a,q=g->q;
+    int indices[DIFF_TILE*2];
+    memcpy(indices,d->ids+pos,4*n);
+    memcpy(indices+n,d->positions,4*count);
+    if (r->put(g->ids,indices,4*(n+count)) ||
+        point(x,g->embed,g->ids,type,0,0,0,n*1024)) return 1;
+    if (denoise(d,pos,n,count)) return 1;
     if (!count) return 0;
     if (point(a,x,g->ids+4*n,0,2,0,0,count*1024) ||
         cuda_diff_norm(a,g->final,q,count,bf) ||

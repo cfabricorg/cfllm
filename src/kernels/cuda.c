@@ -131,6 +131,14 @@ static int grouped_kernels(void) {
 }
 
 #define BIND(target,sym) if (!(target=dlsym(lib,sym))) { fprintf(stderr,"Missing %s\n",sym); return 1; }
+// Graphs are optional. A packed diffusion session captures device-only
+// work on a temporary nonblocking stream and replays on the normal stream.
+static void *diff_stream;
+static int (*stream_new)(void **,unsigned),(*stream_drop)(void *);
+static int (*graph_begin)(void *,unsigned),(*graph_end)(void *,void **);
+static int (*graph_build)(void **,void *,unsigned long long);
+static int (*graph_drop)(void *),(*graph_free)(void *),(*graph_run)(void *,void *);
+
 static int open_device(int host_weights) {
     void *lib=dlopen("libcuda.so.1",RTLD_NOW);
     if (!lib) { fprintf(stderr,"Cannot open NVIDIA driver\n"); return 1; }
@@ -142,6 +150,14 @@ static int open_device(int host_weights) {
     BIND(function,"cuModuleGetFunction")
     BIND(launch,"cuLaunchKernel")
     BIND(sync_gpu,"cuCtxSynchronize")
+    stream_new=dlsym(lib,"cuStreamCreate");
+    stream_drop=dlsym(lib,"cuStreamDestroy_v2");
+    graph_begin=dlsym(lib,"cuStreamBeginCapture_v2");
+    graph_end=dlsym(lib,"cuStreamEndCapture");
+    graph_build=dlsym(lib,"cuGraphInstantiateWithFlags");
+    graph_drop=dlsym(lib,"cuGraphDestroy");
+    graph_free=dlsym(lib,"cuGraphExecDestroy");
+    graph_run=dlsym(lib,"cuGraphLaunch");
     BIND(sync_stream,"cuStreamSynchronize")
     BIND(error_name,"cuGetErrorName")
     int device;
@@ -1361,10 +1377,38 @@ int cuda_diff_start(LinearDriver *driver,Address scratch) {
         LOAD_KERNEL(diff_grid[DIFF_PICK],diffpick);
 }
 
+int cuda_diff_capture(void) {
+    if (!stream_new || !stream_drop || !graph_begin || !graph_end || !graph_build ||
+        !graph_drop || !graph_free || !graph_run || diff_stream) return 0;
+    void *stream;
+    if (stream_new(&stream,1)) return 0;
+    if (graph_begin(stream,1)) { stream_drop(stream); return 0; }
+    diff_stream=stream;
+    return 1;
+}
+
+void *cuda_diff_finish(int failed) {
+    void *graph=NULL,*exec=NULL;
+    int rc=graph_end(diff_stream,&graph);
+    stream_drop(diff_stream);
+    diff_stream=NULL;
+    if (!failed && !rc && graph && graph_build(&exec,graph,0)) exec=NULL;
+    if (graph) graph_drop(graph);
+    return exec;
+}
+
+int cuda_diff_replay(void *graph) {
+    return check(graph_run(graph,NULL),"replay diffusion layers");
+}
+
+void cuda_diff_release(void *graph) {
+    if (graph) check(graph_free(graph),"release diffusion graph");
+}
+
 int cuda_diff_grid(int op,Address *args,int threads) {
     int width=op==DIFF_PICK ? 256 : 128;
     if (op<0 || op>DIFF_PICK || threads<=0 || threads%width) return 1;
-    return enqueue_values(diff_grid[op],args,threads/width,width,NULL);
+    return enqueue_values(diff_grid[op],args,threads/width,width,diff_stream);
 }
 
 int cuda_diff_wait(void) { return check(sync_stream(NULL),"drain diffusion stream"); }
@@ -1381,11 +1425,11 @@ int cuda_diff_project(Address packed,Address x,Address y,int rows,int cols,int n
 #if CFLLM_MMA_SLOTS >= 4
     blocks=((tiles+1)/2)*(rows/64);
 #endif
-    return enqueue_values(nv_pack,pack,tiles*(cols/16),128,NULL) ||
-        enqueue_values(diff_project,args,parts*blocks,128,NULL);
+    return enqueue_values(nv_pack,pack,tiles*(cols/16),128,diff_stream) ||
+        enqueue_values(diff_project,args,parts*blocks,128,diff_stream);
 }
 
 int cuda_diff_norm(Address x,Address w,Address y,int n,int bf16) {
     Address args[]={x,w,y,bf16};
-    return enqueue_values(diff_norm,args,n,256,NULL);
+    return enqueue_values(diff_norm,args,n,256,diff_stream);
 }

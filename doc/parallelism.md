@@ -754,3 +754,11 @@ vocabulary projection has enough independent rows for one partition.
 `diffpick` reduces a masked position across eight warps, choosing the
 lowest ID on ties. Greedy generation returns just an ID and confidence
 per hole. Sampling and head adapters retrieve full scores.
+
+Packed denoising replays the 28 layers in a CUDA Graph on the session's
+default stream. Four entries retain the exact prefix offset and tile
+length, which determine the KV addresses, visible keys and rotary angles.
+Embedding and selection run outside the graph because IDs, hole counts
+and output positions change on each pass. The session drains its stream
+before freeing graphs or buffers. Prefill, causal and compact models use
+direct launches. Set `CFLLM_NO_DIFF_GRAPH=1` for a direct comparison.

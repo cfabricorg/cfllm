@@ -1,15 +1,16 @@
 """Opt-in real checkpoint checks. Uses the pinned Q4 and BF16 snapshots."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
 
-def run(op, model, device, *args, fail=False):
+def run(op, model, device, *args, fail=False, env=None):
     p = subprocess.run(["./cfllm", "diffusion", op, model, device, *args],
-                       capture_output=True, timeout=300)
+                       capture_output=True, timeout=300, env=env)
     assert (p.returncode > 0 if fail else p.returncode == 0), (model, args, p.stderr)
     return p
 
@@ -63,8 +64,13 @@ with tempfile.TemporaryDirectory() as root:
     run("eval", q4, "--cuda", chat, "--adapter", adapter)
     # Force an initial partial block, a whole one, a tail and a repeated
     # pass through the same KV allocation. Compare prompt and output counts.
-    for device in ("--cuda-compact", "--cuda"):
+    direct = dict(os.environ, CFLLM_NO_DIFF_GRAPH="1")
+    for device, env in (("--cuda-compact", None), ("--cuda", direct), ("--cuda", None)):
         p = run("run", q4, device, "Write a C function that returns the larger of two integers. Code only.",
-                "-n", "64", "--steps", "16", "--repeat", "2")
+                "-n", "64", "--steps", "16", "--repeat", "2", env=env)
         assert p.stderr.count(b"prompt=27 generated=64 passes=21 ") == 2, p.stderr
+        if env is direct:
+            expected = p.stdout
+        elif device == "--cuda":
+            assert p.stdout == expected
 print("Qwen3 diffusion CUDA checks passed")
