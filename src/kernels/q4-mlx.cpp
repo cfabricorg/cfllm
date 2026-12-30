@@ -857,14 +857,20 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
     if (!kv || n<1 || n>8 || pos<0 || pos>kv->keys.shape(0)-n) return 1;
     // Dense rows within a tile crossing the search boundary have only
     // a count. Avoid reading their uninitialized index slots.
-    int lists[8*ATTENTION_STRIDE]={};
+    int lists[8*ATTENTION_STRIDE];
+    int stride=selected ? ATTENTION_STRIDE : 1;
+    if (selected) std::fill_n(lists,n*stride,0);
     int longest=0;
     for (int t=0;t<n;t++) {
         int end=pos+t+1;
         int count=selected ? selected[t*ATTENTION_STRIDE] : end;
         if (count<=0 || count>=ATTENTION_STRIDE || count>end) return 1;
-        int *list=lists+t*ATTENTION_STRIDE;
+        int *list=lists+t*stride;
         list[0]=count;
+        if (!selected) {
+            longest=end;
+            continue;
+        }
         if (count==end) {
             for (int i=0;i<count;i++) list[i+1]=i;
         } else {
@@ -882,7 +888,7 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
         {"partial"},R"MSL(
         uint i=thread_position_in_grid.x, lane=i%32, head=(i/32)*HEADS;
         uint part=thread_position_in_grid.y, t=thread_position_in_grid.z;
-        const device int *list=lists+t*STRIDE;
+        auto list=lists+t*STRIDE;
         uint lo=part*SPAN,hi=min(lo+uint(SPAN),uint(list[0]));
         uint col=lane*4, base=(t*16+head)*512+col;
         float4 qa[HEADS],qb[HEADS],a[HEADS]={},b[HEADS]={};
@@ -893,7 +899,8 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
             peak[h]=-INFINITY;
         }
         for (uint j=lo;j<hi;j++) {
-            uint at=uint(list[1+j])*512+(head/8)*256+col;
+            uint row=STRIDE==1 ? j : uint(list[1+j]);
+            uint at=row*512+(head/8)*256+col;
             float4 ka=*reinterpret_cast<const device float4 *>(keys+at);
             float4 kb=*reinterpret_cast<const device float4 *>(keys+at+128);
             float4 va=*reinterpret_cast<const device float4 *>(values+at);
@@ -939,9 +946,9 @@ int run_attention(void *cache,int pos,int n,const float *queries,const int *sele
     )MSL",attention_gate);
     constexpr int span=32,heads=2;
     int parts=(longest+span-1)/span;
-    array q(queries,{n,8192},mx::float32),indices(lists,{n,ATTENTION_STRIDE},mx::int32);
+    array q(queries,{n,8192},mx::float32),indices(lists,{n,stride},mx::int32);
     auto partial=split({q,kv->keys,kv->values,indices},{{n,16,parts,264}},{mx::float32},
-                       {512/heads,parts,n},{128,1,1},{{"HEADS",heads},{"SPAN",span},{"STRIDE",ATTENTION_STRIDE}},
+                       {512/heads,parts,n},{128,1,1},{{"HEADS",heads},{"SPAN",span},{"STRIDE",stride}},
                        std::nullopt,false,mx::Device::gpu);
     auto y=merge({q,partial[0],array({parts},mx::int32)},{{n,4096}},{mx::float32},
                  {n*512,1,1},{128,1,1},{},std::nullopt,false,mx::Device::gpu);

@@ -525,6 +525,7 @@ static void attention() {
     run(127,1,false);
     run(254,1,false);
     run(255,1,false);
+    run(255,1,true);
     run(383,1,false);
     run(63,8,false);
     run(511,1,false);
