@@ -138,6 +138,37 @@ __global__ void dense(Q4Matrix m,int stride,const float *x,float *out,int n) {
     else for (;t<n;t++,x+=m.cols,out+=m.rows) dense_row<type,1>(m,stride,row,x,out);
 }
 
+struct DenseBatch {
+    int count,n,total_waves,wave_off[4],stride[4];
+    const float *x;
+    float *out[4];
+    Q4Matrix m[4];
+};
+
+template<int type>
+static __device__ inline void dense_batch_row(const DenseBatch &b,int i,int row,int n,
+                                              const float *x,float *out,int t) {
+    if (n-t>=4) dense_row<type,4>(b.m[i],b.stride[i],row,x,out);
+    else for (;t<n;t++,x+=b.m[i].cols,out+=b.m[i].rows)
+        dense_row<type,1>(b.m[i],b.stride[i],row,x,out);
+}
+
+__global__ void dense_batch(DenseBatch b) {
+    int wave=__cf_tid()/32;
+    if (wave>=b.total_waves) return;
+    int i=0;
+    while (i+1<b.count && wave>=b.wave_off[i+1]) i++;
+    int local=wave-b.wave_off[i];
+    int n=b.n,t=n>4 ? (local%2)*4 : 0;
+    int row=n>4 ? local/2 : local;
+    if (row>=b.m[i].rows) return;
+    const float *x=b.x+t*b.m[i].cols;
+    float *out=b.out[i]+t*b.m[i].rows;
+    if (b.m[i].type==GG_Q3_K) dense_batch_row<GG_Q3_K>(b,i,row,n,x,out,t);
+    else if (b.m[i].type==GG_Q8_0) dense_batch_row<GG_Q8_0>(b,i,row,n,x,out,t);
+    else if (b.m[i].type==GG_BF16) dense_batch_row<GG_BF16>(b,i,row,n,x,out,t);
+}
+
 // Keep the selected expert intermediates on device. The host supplies
 // only active route IDs and masses, padded to eight slots per token.
 template<int type>

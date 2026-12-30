@@ -239,13 +239,34 @@ static int projections(const Q4Matrix *matrices,int count,const float *x,int n,f
     }
     if (begin(x,n*cols)) return 1;
     int offset=0;
-    for (int i=0;i<count;i++) {
-        float *y=worker.device+Worker::inputs+offset;
-        if (dense_launch(m[i],worker.device,y,n)) {
-            failed(hipStreamSynchronize(worker.stream));
+    auto stream=worker.stream;
+    if (count>1) {
+        DenseBatch b{};
+        b.count=count; b.n=n; b.x=worker.device;
+        int waves=0;
+        for (int i=0;i<count;i++) {
+            b.m[i]=m[i];
+            b.stride[i]=gg_row_bytes(m[i].type,cols);
+            b.out[i]=worker.device+Worker::inputs+offset;
+            b.wave_off[i]=waves;
+            waves+=m[i].rows*((n+3)/4);
+            offset+=m[i].rows*n;
+        }
+        b.total_waves=waves;
+        dense_batch<<<(waves+3)/4,128,0,stream>>>(b);
+        if (failed(hipGetLastError())) {
+            failed(hipStreamSynchronize(stream));
             return 1;
         }
-        offset+=m[i].rows*n;
+    } else {
+        for (int i=0;i<count;i++) {
+            float *y=worker.device+Worker::inputs+offset;
+            if (dense_launch(m[i],worker.device,y,n)) {
+                failed(hipStreamSynchronize(worker.stream));
+                return 1;
+            }
+            offset+=m[i].rows*n;
+        }
     }
     if (finish(total)) return 1;
     offset=0;
