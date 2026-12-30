@@ -58,40 +58,57 @@ typedef struct {
     DFlash *draft;
     int ids[PREFIX_LIMIT],count;
     unsigned long used;
-    int guesses[CF_COPY_TOKENS],lookahead;
+    CfCopyDraft greedy,sampled;
+    Sampling sampler;
 } Prefix;
 static _Thread_local Prefix tools,conversation[PROMPTS],reply;
 static _Thread_local unsigned long sequence;
 static _Thread_local int reply_prompt;
 
+static int sampled(const Sampling *s) {
+    return s->temperature && s->top_k!=1;
+}
+
+static int same_sample(const Sampling *a,const Sampling *b) {
+    return a->seed>=0 && a->seed==b->seed && a->temperature==b->temperature &&
+           a->top_k==b->top_k && a->top_p==b->top_p;
+}
+
 // Move a finished decoder into the next turn on this worker. Keep the
 // prompt checkpoint intact if the client edits or retokenizes the answer.
 void q_retain_reply(QGeneration *g) {
-    if (!g->retain || g->fallback) return;
+    if (!g->retain) return;
     // At a length stop the last emitted token is still an unprocessed
     // anchor. At EOS all emitted tokens have entered the target.
     int n=q_position(g->state);
     if (n<=g->prompt || n>g->pos || n>PREFIX_LIMIT) return;
+    // Keep one reproducible sample alongside the greedy proposal.
+    // A shorter identical retry preserves the rest of the longer draft.
+    int random=sampled(&g->sampling);
+    if (g->draft && !g->sampling.guide && (!random || g->sampling.seed>=0)) {
+        for (int i=0;i<PROMPTS;i++) {
+            Prefix *p=conversation+i;
+            if (p->count!=g->prompt || memcmp(p->ids,g->history,p->count*sizeof(int))) continue;
+            CfCopyDraft *d=random ? &p->sampled : &p->greedy;
+            if (random && !same_sample(&g->sampling,&p->sampler)) d->count=0;
+            if (random) p->sampler=g->sampling;
+            int count=n-p->count;
+            if (count>CF_COPY_TOKENS) count=CF_COPY_TOKENS;
+            if (count<d->count && !memcmp(d->ids,g->history+p->count,count*sizeof(int))) break;
+            d->start=p->count;
+            d->count=count;
+            memcpy(d->ids,g->history+p->count,count*sizeof(int));
+            break;
+        }
+    }
+    // Serial fallback still produced committed IDs, but its draft
+    // window stopped advancing. Never hand that state to the next turn.
+    if (g->fallback) return;
     reply.state=g->state;
     reply.draft=g->draft;
     reply.count=n;
     reply_prompt=g->prompt;
     memcpy(reply.ids,g->history,n*sizeof(int));
-    // Keep committed greedy proposals with the exact prompt. A shorter
-    // retry must not truncate an identical draft from a longer request.
-    // Sampled or guided outputs never replace these draft candidates.
-    if (g->draft && !g->sampling.guide && (!g->sampling.temperature || g->sampling.top_k==1)) {
-        for (int i=0;i<PROMPTS;i++) {
-            Prefix *p=conversation+i;
-            if (p->count!=g->prompt || memcmp(p->ids,reply.ids,p->count*sizeof(int))) continue;
-            int count=n-p->count;
-            if (count>CF_COPY_TOKENS) count=CF_COPY_TOKENS;
-            if (count<p->lookahead && !memcmp(p->guesses,reply.ids+p->count,count*sizeof(int))) break;
-            p->lookahead=count;
-            memcpy(p->guesses,reply.ids+p->count,count*sizeof(int));
-            break;
-        }
-    }
     g->state=NULL;
     g->draft=NULL;
 }
@@ -163,7 +180,7 @@ static void snapshot(Prefix *p,const QGeneration *g,const int *ids,int n) {
     p->state=q_clone_prefix(g->state,g->mtp);
     p->draft=p->state && g->draft ? dflash_clone_prefix(g->draft) : NULL;
     p->count=p->state ? n : 0;
-    p->lookahead=0;
+    p->greedy.count=p->sampled.count=0;
     if (p->count) memcpy(p->ids,ids,n*sizeof(int));
 }
 
@@ -231,13 +248,15 @@ int q_begin(QGeneration *g,const int *ids,int n,int prefix,int limit,const Sampl
         copy->count=retry<CF_COPY_TOKENS ? retry : CF_COPY_TOKENS;
         memcpy(copy->ids,reply.ids+n,copy->count*sizeof(int));
     }
-    // Prefer a longer continuation only if the previous reply agrees.
-    if (draft && prompt && prompt->lookahead>copy->count && g->cached==n &&
-        prompt->count==n && !memcmp(prompt->ids,ids,n*sizeof(int)) &&
-        !memcmp(copy->ids,prompt->guesses,copy->count*sizeof(int))) {
-        copy->start=n;
-        copy->count=prompt->lookahead;
-        memcpy(copy->ids,prompt->guesses,copy->count*sizeof(int));
+    // Reserve larger passes for a proposal with the same sampler.
+    // Other matches still get the usual short, interruptible verifier.
+    g->long_copy=0;
+    if (draft && prompt && g->cached==n && prompt->count==n &&
+        !memcmp(prompt->ids,ids,n*sizeof(int))) {
+        int seeded=prompt->sampled.count && same_sample(sampling,&prompt->sampler);
+        CfCopyDraft *saved=seeded ? &prompt->sampled : &prompt->greedy;
+        g->long_copy=saved->count && (seeded || !sampled(sampling));
+        if (g->long_copy || (!copy->count && saved->count)) *copy=*saved;
     }
     g->history=NULL;
     g->retain=g->retain && n<PREFIX_LIMIT;
@@ -329,16 +348,20 @@ static int copy_block(QGeneration *g,int remaining) {
 // with an earlier reply so far. Recheck every ID before publishing any.
 static int history_block(QGeneration *g,int anchor,int remaining) {
     CfCopyDraft *copy=&g->lookup.copy;
-    if (!g->draft || !g->history || !copy->count || remaining<2*Q_TILE ||
-        (g->sampling.temperature && g->sampling.top_k!=1) || !q_prompt_enabled(g->state)) return 0;
+    if (!g->long_copy || !g->history || !copy->count || remaining<2*Q_TILE ||
+        !q_prompt_enabled(g->state)) return 0;
     int ids[Q_HISTORY_ROWS]={anchor};
     int room=remaining<Q_HISTORY_ROWS ? remaining : Q_HISTORY_ROWS;
     int rows=1+cf_copy_extend(copy,g->history,g->pos,ids+1,room-1);
     if (rows<2*Q_TILE) return 0;
     double start=seconds();
-    int n=q_verify_history(g->state,ids,rows,g->scores,dflash_taps(g->draft),g->ready);
+    unsigned rng=g->rng;
+    QSelect select_row=sampled(&g->sampling) ? choose : NULL;
+    int n=q_verify_history(g->state,ids,rows,g->scores,dflash_taps(g->draft),g->ready,select_row,g);
     g->verify_time+=seconds()-start;
     if (n<=0) {
+        // No trial rows were committed. Retry from the same random draw.
+        g->rng=rng;
         copy->count=0;
         return n;
     }
@@ -424,7 +447,7 @@ static int verify_next(QGeneration *g,int anchor) {
         int ids[Q_TILE];
         ids[0]=anchor;
         for (int i=1; i<rows; i++) ids[i]=g->guesses[g->cursor+i-1];
-        QSelect select_row=g->sampling.temperature && g->sampling.top_k!=1 ? choose : NULL;
+        QSelect select_row=sampled(&g->sampling) ? choose : NULL;
         n=q_verify_scored(g->state,ids,rows,g->scores,taps,g->ready,select_row,g);
         if (n<1) return -1;
         g->tiles++;

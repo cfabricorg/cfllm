@@ -91,10 +91,10 @@ static int history_case(QState *batch,QState *serial,float *scores,float *block)
         if (r+1<ROWS) ids[r+1]=id;
     }
     ids[ROWS-1]=(ids[ROWS-1]+1)%q_vocab();
-    if (q_verify_history(batch,ids,ROWS,block,taps,result)!=0 || !q_same_state(batch,prefix)) return 1;
+    if (q_verify_history(batch,ids,ROWS,block,taps,result,NULL,NULL)!=0 || !q_same_state(batch,prefix)) return 1;
     q_free(prefix);
     ids[ROWS-1]=expected[ROWS-2];
-    if (q_verify_history(batch,ids,ROWS,block,taps,result)!=ROWS ||
+    if (q_verify_history(batch,ids,ROWS,block,taps,result,NULL,NULL)!=ROWS ||
         memcmp(result,expected,sizeof(result)) || memcmp(ref,taps,sizeof(ref)) ||
         memcmp(block,scores,q_vocab()*sizeof(float)) || !q_same_state(serial,batch)) return 1;
     puts("Long history rejection and full commit match serial state, predictions and taps");

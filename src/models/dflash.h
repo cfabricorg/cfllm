@@ -45,7 +45,9 @@ int q_verify_tile(QState *s,const int *ids,int rows,float *logits,float *taps,in
 typedef int (*QSelect)(void *ctx,int best,const float *scores);
 int q_verify_scored(QState *s,const int *ids,int rows,float *logits,float *taps,int *result,QSelect select_row,void *ctx);
 // Commit the entire history block or return zero with the prefix unchanged.
-int q_verify_history(QState *s,const int *ids,int rows,float *logits,float *taps,int *result);
+// Logits are scratch for Q_TILE rows. The caller rewinds any draws on rejection.
+int q_verify_history(QState *s,const int *ids,int rows,float *logits,float *taps,
+                     int *result,QSelect select_row,void *ctx);
 // CUDA prompt blocks stop at checkpoints. Non-null logits request the
 // last row's prediction. Optional taps hold rows FP32 feature vectors.
 int q_prompt_enabled(const QState *s);

@@ -446,6 +446,8 @@ void local_reply(int client, Story *s, char *json, int chat, const Sampling *def
         else if (q_text(&t,req.prompt)) error="Invalid prompt or context exceeded";
         prompt=error ? -1 : q_begin(&g,t.ids,t.count,chat_prefix(&c,client),req.limit,&req.sampling,client);
         if (prompt>0 && worker_memory && g.lookup.width) {
+            // The learner replaces the prompt's exact retry proposal.
+            g.long_copy=0;
             cf_lookup_begin(&g.lookup,worker_memory,t.ids,t.count);
             CfToolFormat tool={q_control(Q_CALL),q_control(Q_CALL_END),q_literal,NULL,q_code_part};
             cf_lookup_copy(&g.lookup,t.ids,t.count,&tool);

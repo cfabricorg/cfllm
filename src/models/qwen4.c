@@ -2432,7 +2432,8 @@ static int target_head(QState *s,int rows,Tensor *head,float *mix,float *logits,
 // A long continuation from this prompt can share the prompt projections.
 // Run in a private state until every input agrees with the live target.
 // The head still consumes at most Q_TILE rows of logits at a time.
-int q_verify_history(QState *s,const int *ids,int rows,float *logits,float *taps,int *result) {
+int q_verify_history(QState *s,const int *ids,int rows,float *logits,float *taps,
+                     int *result,QSelect select_row,void *ctx) {
     if (!ids || !logits || !taps || !result || !q_prompt_enabled(s) ||
         rows<Q_PROMPT_MIN || rows>Q_PROMPT_MAX || s->pos>q_context-rows) return -1;
     for (int i=0;i<rows;i++) if (ids[i]<0 || ids[i]>=vocab_size) return -1;
@@ -2457,11 +2458,15 @@ int q_verify_history(QState *s,const int *ids,int rows,float *logits,float *taps
         int n=rows-r<Q_TILE ? rows-r : Q_TILE;
         if (mix_streams(n,&l,NULL,w->x+r*8192,w->mix,NULL) ||
             target_head(trial,n,&head,w->mix,logits,result+r,1)<0) goto fail;
-        for (int i=r;i<r+n && i+1<rows;i++)
-            if (result[i]==eos_id || result[i]==eos_id+2 || result[i]!=ids[i+1]) {
+        int width=q_output_rows(q_target_vocab(trial));
+        for (int i=r;i<r+n;i++) {
+            if (select_row) result[i]=select_row(ctx,result[i],logits+(i-r)*width);
+            if (result[i]<0) goto fail;
+            if (i+1<rows && (result[i]==eos_id || result[i]==eos_id+2 || result[i]!=ids[i+1])) {
                 free(trial);
                 return 0;
             }
+        }
     }
     decoder->candidate=s->delta;
     memcpy(s,trial,sizeof(*s));

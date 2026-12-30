@@ -514,21 +514,24 @@ target-only comparison.
 DFlash2 can skip its five-layer draft for a long repeated continuation
 already present in this request. On an immediate retry of an identical
 chat prompt, it can also propose up to 1,024 committed IDs from the
-worker's last retained turn. Each prompt slot also keeps up to 1,024
-greedy token IDs (4 KiB) for later retries after other chats. A shorter
-retry preserves the longer draft if the committed prefix agrees. Replacing
-the prompt invalidates these IDs. Sampled replies never populate this
-per-prompt draft. Each block needs an exact match
-through the latest emitted token. The CUDA verifier still checks every token
+worker's last retained turn. For later retries after other chats, each
+prompt slot keeps a greedy draft and one seeded draft, each up to 1,024
+IDs (4 KiB). A shorter retry preserves the longer draft if the committed
+prefix agrees. Replacing the prompt invalidates both drafts. Each block
+needs an exact match through the latest emitted token. The CUDA
+verifier still checks every token
 and samples the target with the new request's settings. After a
 mismatch, DFlash2 resumes with the committed target features.
 
-With packed CUDA projections, greedy retries can verify 16 to 32 rows
-together. The target runs the same causal layers as a prompt block,
+With packed CUDA projections, retries can verify 16 to 32 rows together.
+Sampled retries require the same seed, temperature, top-k and top-p
+for a large pass. The target runs the same causal layers as a prompt block,
 then scores up to eight rows at a time. Each trial writes new KV rows
 after the committed prefix and keeps separate recurrent state. A
-mismatch discards the entire trial and resumes normal decoding at
-the original anchor. The 32-row limit bounds the work between chunks.
+mismatch discards the entire trial, restores the random stream and
+resumes normal decoding at the original anchor. The 32-row limit bounds
+the work between chunks. A reply finished in serial mode can still supply
+proposal IDs. Its stale DFlash2 window is discarded.
 
 DFlash2 switches to target-only generation if a window of eight CUDA
 tiles commits at most 11 tokens. Both FP32 and packed inputs use this

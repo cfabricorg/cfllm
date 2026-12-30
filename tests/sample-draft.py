@@ -31,8 +31,10 @@ def run(disabled):
             if args.dflash:
                 # Exercise a less predictable continuation and a short tail.
                 rainy = "Describe a rainy day in a new city."
-                cases.extend([(53, 17, rainy), (53, 17, rainy), (32, 23, rainy),
-                              (6, 42, "Explain long division.")])
+                # Switch topics before retrying with the same seed. A new
+                # seed must still follow its own target draws.
+                cases.extend([(53, 17, rainy), (6, 42, "Explain long division."),
+                              (53, 17, rainy), (32, 23, rainy)])
             for limit, seed, prompt in cases:
                 body = dict(model=model, messages=[dict(role="user", content=prompt)],
                             enable_thinking=False, temperature=1.15, top_p=.97,
@@ -51,7 +53,10 @@ def run(disabled):
                 # The packed path refreshes guesses after every pass.
                 counts = re.findall(rb"DFlash2 blocks=(\d+).*? tiles=(\d+)", report)
                 assert len(counts) == len(trace) and all(b == t for b, t in counts), counts
-            assert answers[2] == answers[3] and answers[3][0] != answers[4][0]
+                if answers[4][1] == 53:
+                    assert counts[4] == (b"2", b"2"), counts
+                    assert trace[4] == (b"50", b"50"), trace
+            assert answers[2] == answers[4] and answers[4][0] != answers[5][0]
         proposed = sum(int(p) for p, _ in trace)
         assert bool(proposed) != disabled, (disabled, trace)
         print(model, "disabled" if disabled else "automatic", "proposals", proposed,
