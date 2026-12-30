@@ -1,5 +1,49 @@
 # Qwen4 speculative decoding on Thor
 
+## Refreshing a partial DFlash2 draft on Exuo
+
+A four-row target pass checks three guesses after an anchor and also
+predicts the next token. If all four predictions match a seven-token
+draft, the old schedule checks the last three guesses in a second
+pass. With packed projections, `822844e` starts a new draft using the
+four newly committed target feature rows. Only the target picks output
+IDs. The FP32 schedule keeps the previous behavior.
+
+The [per-request timings and counters](thor-exuo-refresh.csv) include
+28 questions with up to 48 greedy tokens each. Run the four-worker
+Exuo profile on each port and send one streaming chat request at a
+time using `request(port, question, 0, 48)` from the
+[benchmark client](../tools/bench-qwen4-chat.py). Follow CSV order.
+The first request includes cold prompt setup. Each pass returned
+1,172 tokens per server. All CFLLM output hashes and lengths matched.
+
+Compare `49bbaa2` on 9998 with the refresh prototype in `sweep` and
+`822844e` in `quiet`, both on 9997. The first run overlapped heavy
+CPU work. The table shows the second run. Decode spans first text
+through stream completion. Verification time is already included.
+
+| Across 28 requests | Previous | Refresh |
+|---|---:|---:|
+| Accepted / proposed | 767 / 2,344 | 773 / 2,367 |
+| Corrections / bonuses | 308 / 38 | 302 / 38 |
+| Target passes | 361 | 356 |
+| Draft time, s | 1.653 | 1.651 |
+| Verification time, s | 14.192 | 13.979 |
+| Decode time, s | 16.787 | 16.571 |
+| Total time, s | 19.279 | 18.975 |
+
+Five questions each saved one pass in both runs. Excluding the first
+request, decode time in the second run fell from 15.432 to 15.271 s,
+while total time went from 17.354 to 17.392 s. The small decode saving
+does not guarantee lower latency on each request.
+
+The trial on 9999 also checked just two rows when estimated survival
+through the first two predictions fell below 20%. Total time rose to
+19.331 s. The separate `sizing` run compared a 30% threshold on 9999
+with refresh alone on 9998. Over two passes the trial took 38.367 s
+versus 37.002 s. Early fallback on one question added 20 serial steps
+per pass. Keep the four- and eight-row schedule.
+
 ## Full Qwen4 with CUDA DFlash2
 
 On Jetson AGX Thor, CFLLM `64abc5e` and CFabric `5655b109c`, one client
