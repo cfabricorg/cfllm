@@ -271,6 +271,17 @@ static int projections(int n,Projection *ops,int count,const CudaMixer *mixer) {
     if (n>DFLASH_STEPS+1 && (!gpu || !mixer || !mixer->block || n>Q_PROMPT_MAX || n%Q_PROMPT)) return 1;
     const float *x=ops[0].x;
     if (gguf_source && gguf_source->group && count<=4) {
+        if (gguf_source->project_tensors && n<=8) {
+            const void *tensors[4];
+            float *out[4];
+            for (int i=0;i<count;i++) {
+                if (ops[i].x!=x) return 1;
+                tensors[i]=ops[i].w;
+                out[i]=ops[i].out;
+            }
+            int rc=gguf_source->project_tensors(tensors,count,x,n,out);
+            if (rc>=0) return rc;
+        }
         const void *matrices[4];
         float *out[4];
         int packed=0;
