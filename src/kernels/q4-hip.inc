@@ -107,9 +107,10 @@ extern "C" const Q4Backend *cfllm_q4_hip_v1(long dense_bytes,const long *bytes,i
     static const Q4Backend api={nullptr,q4hip::projections,q4hip::experts};
     size_t available,total;
     if (failed(hipSetDevice(0)) || failed(hipMemGetInfo(&available,&total))) return nullptr;
-    // Leave space for every worker and runtime allocations. A fixed
-    // reserve lets the full Cyber expert set fit on an idle 16 GiB card.
-    size_t reserve=(256UL<<20)+workers*(Worker::inputs+Worker::outputs)*sizeof(float);
+    // Leave space for every worker, ROCm runtime allocations and
+    // fragmentation. A fixed reserve keeps large projection uploads
+    // (for example the output head) from failing near the limit.
+    size_t reserve=(1UL<<30)+workers*(Worker::inputs+Worker::outputs)*sizeof(float);
     if (available<=reserve) return nullptr;
     budget=available-reserve;
     size_t remaining=budget>(size_t)dense_bytes ? budget-dense_bytes : 0;
