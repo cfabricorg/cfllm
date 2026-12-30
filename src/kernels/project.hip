@@ -19,12 +19,14 @@ static bool failed(hipError_t rc) {
 static size_t budget;
 
 static int upload(const void *host,size_t bytes,void **result) {
-    if (failed(hipMalloc(result,bytes))) return false;
+    if (failed(hipMalloc(result,bytes))) {
+        return -1;
+    }
     if (failed(hipMemcpy(*result,host,bytes,hipMemcpyHostToDevice))) {
         failed(hipFree(*result));
-        return false;
+        return -2;
     }
-    return true;
+    return 0;
 }
 
 struct Worker {
